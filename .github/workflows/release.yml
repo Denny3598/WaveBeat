@@ -72,7 +72,7 @@ jobs:
       KEY_ALIAS: wavebeat
     steps:
       - name: 📥 Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           fetch-depth: 0
 
@@ -116,24 +116,155 @@ jobs:
 
       - name: ☕ Set up JDK 17
         if: steps.ver.outputs.skip != 'true'
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
 
-      - name: 🤖 Set up Android SDK (preinstalled on the runner)
+      - name: 🤖 Set up Android SDK (preinstalled, no sdkmanager if usable)
         if: steps.ver.outputs.skip != 'true'
         run: |
-          set -euo pipefail
-          # ubuntu-latest runners preinstall the Android SDK; do
-          # NOT use android-actions/setup-android (run #1 failed
-          # in that action). Just locate sdkmanager and install
-          # the platform/build-tools this build needs.
+          # Bulletproof: ubuntu-latest preinstalls an Android SDK.
+          # build.sh accepts the newest installed platform/build-tools,
+          # so sdkmanager is only a best-effort fallback here — runs
+          # #1/#2 died in SDK setup, so this step must not fail while
+          # any usable SDK pieces exist. No set -e/pipefail on purpose.
           SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           if [ ! -d "$SDK" ]; then
-            echo "::error::Android SDK not found at $SDK (ANDROID_HOME='${ANDROID_HOME:-}' ANDROID_SDK_ROOT='${ANDROID_SDK_ROOT:-}')."
+            for candidate in /usr/local/lib/android/sdk "$HOME/Android/Sdk"; do
+              if [ -d "$candidate" ]; then SDK="$candidate"; break; fi
+            done
+          fi
+          echo "ANDROID_HOME='${ANDROID_HOME:-}' ANDROID_SDK_ROOT='${ANDROID_SDK_ROOT:-}'"
+          echo "Using SDK candidate: $SDK"
+          echo "--- $SDK/platforms ---"; ls "$SDK/platforms" 2>/dev/null || echo "(none)"
+          echo "--- $SDK/build-tools ---"; ls "$SDK/build-tools" 2>/dev/null || echo "(none)"
+
+          usable() {
+            # usable if some platform jar AND some build-tools dir
+            # with all four tools exist (build.sh picks the newest).
+            local jar="" d
+            for d in "$SDK"/platforms/android-*; do
+              [ -f "$d/android.jar" ] && jar="$d/android.jar"
+            done
+            [ -n "$jar" ] || return 1
+            for d in "$SDK"/build-tools/*; do
+              if [ -x "$d/aapt2" ] && [ -x "$d/d8" ] && [ -x "$d/zipalign" ] && [ -x "$d/apksigner" ]; then
+                return 0
+              fi
+            done
+            return 1
+          }
+
+          if usable; then
+            echo "✅ Usable preinstalled SDK found — skipping sdkmanager entirely."
+          else
+            echo "⚠️ No complete preinstalled SDK — trying sdkmanager install (best effort)."
+            SDKMANAGER=""
+            for candidate in \
+              "$SDK/cmdline-tools/latest/bin/sdkmanager" \
+              "$SDK/cmdline-tools/bin/sdkmanager" \
+              "$SDK/tools/bin/sdkmanager"; do
+              if [ -x "$candidate" ]; then SDKMANAGER="$candidate"; break; fi
+            done
+            if [ -z "$SDKMANAGER" ]; then
+              SDKMANAGER="$(find "$SDK/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort | tail -1)"
+            fi
+            if [ -n "$SDKMANAGER" ] && [ -x "$SDKMANAGER" ]; then
+              echo "Using sdkmanager at $SDKMANAGER"
+              set +o pipefail
+              yes 2>/dev/null | "$SDKMANAGER" --sdk_root="$SDK" --licenses > /dev/null 2>&1
+              "$SDKMANAGER" --sdk_root="$SDK" "platforms;android-34" "build-tools;34.0.0" || \
+                echo "⚠️ sdkmanager install failed; will re-check for usable pieces."
+            else
+              echo "⚠️ sdkmanager not found under $SDK/cmdline-tools."
+            fi
+          fi
+
+          if usable; then
+            export ANDROID_HOME="$SDK"
+            export ANDROID_SDK_ROOT="$SDK"
+            echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+            echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+            echo "✅ Android SDK ready at $SDK"
+            exit 0
+          fi
+          echo "::error::No usable Android SDK at $SDK (see platform/build-tools listing above)."
+          exit 1
+
+      - name: 🔐 Prepare signing key (generate once, then reuse)
+        if: steps.ver.outputs.skip != 'true'
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${KEYSTORE_PASSWORD:-}" ]; then
+            echo "::error::Secret KEYSTORE_PASSWORD is missing or empty. Add it in Settings > Secrets and variables > Actions > New repository secret, then run again."
             exit 1
           fi
-          export ANDROID_HOME="$SDK"
-          export ANDROID_SDK_ROOT="$SDK"
-          echo "ANDROID_HOME
+          if [ "${#KEYSTORE_PASSWORD}" -lt 16 ]; then
+            echo "::error::KEYSTORE_PASSWORD is too short (minimum 16 characters). The encrypted key file is public, so please use a long password, e.g. four random words + numbers."
+            exit 1
+          fi
+          ENC="keystore/release.jks.enc"
+          KS="$RUNNER_TEMP/release.jks"
+          if [ -f "$ENC" ]; then
+            echo "Encrypted key found in repo — decrypting and reusing it."
+            if ! openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 \
+                -in "$ENC" -out "$KS" -pass env:KEYSTORE_PASSWORD; then
+              echo "::error::Could not decrypt $ENC. The KEYSTORE_PASSWORD secret was probably changed after the first run. Restore the original password — do not delete the encrypted key file."
+              exit 1
+            fi
+          else
+            echo "No encrypted key yet — generating a new signing key."
+            keytool -genkeypair -v \
+              -keystore "$KS" -storetype JKS \
+              -alias "$KEY_ALIAS" -keyalg RSA -keysize 2048 \
+              -validity 10000 \
+              -storepass "$KEYSTORE_PASSWORD" \
+              -keypass "$KEYSTORE_PASSWORD" \
+              -dname "CN=WaveBeat, O=Denny3598"
+            mkdir -p keystore
+            openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt \
+              -in "$KS" -out "$ENC" -pass env:KEYSTORE_PASSWORD
+            # Persist the encrypted key BEFORE building/publishing:
+            # never publish an APK signed with a key that was not saved.
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -f "$ENC"
+            git commit -m "🔐 Add encrypted WaveBeat signing key (auto-generated)"
+            if ! git push origin HEAD:main; then
+              echo "Push rejected (main moved?) — rebasing once and retrying."
+              git pull --rebase origin main
+              if ! git push origin HEAD:main; then
+                echo "::error::Could not save the encrypted signing key to main. Stopping before build so no APK is published with an unsaved key. Please run the workflow again."
+                exit 1
+              fi
+            fi
+            echo "Encrypted key committed to main. Future runs will reuse it."
+          fi
+          # Sanity check: key opens with the password and alias exists.
+          keytool -list -keystore "$KS" -alias "$KEY_ALIAS" \
+            -storepass "$KEYSTORE_PASSWORD" > /dev/null
+
+      - name: 🛠️ Build APK
+        if: steps.ver.outputs.skip != 'true'
+        env:
+          KEYSTORE_PATH: ${{ runner.temp }}/release.jks
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          VERSION_NAME: ${{ steps.ver.outputs.name }}
+          VERSION_CODE: ${{ steps.ver.outputs.code }}
+          OUT: ${{ github.workspace }}/WaveBeat-v${{ steps.ver.outputs.name }}.apk
+        run: |
+          chmod +x build.sh
+          ./build.sh
+
+      - name: 🚀 Publish GitHub Release
+        if: steps.ver.outputs.skip != 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.ver.outputs.name }}
+          name: 🎵 WaveBeat v${{ steps.ver.outputs.name }} 🌊
+          generate_release_notes: true
+          files: WaveBeat-v${{ steps.ver.outputs.name }}.apk
