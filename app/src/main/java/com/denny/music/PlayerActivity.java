@@ -118,6 +118,7 @@ public class PlayerActivity extends Activity {
     private boolean lowerAnimating = false;
     private int lowerFullHeight = 0;
     private ValueAnimator lowerAnimator;
+    private int lowerAnimToken = 0; // v1.1.3 supersede guard
     // v1.1.1 (D): in cover mode the lower block gets a definite
     // height (~56.5% of the screen) and weighted spacers inside it
     // distribute the slack, so seekbar/transport sit raised near
@@ -666,30 +667,31 @@ public class PlayerActivity extends Activity {
         LinearLayout.LayoutParams trLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        trLp.topMargin = dp(22);
+        trLp.topMargin = dp(20); // v1.1.3 tidy
         IconView prevIco = new IconView(this, IconView.PREV);
         prevIco.setIconColor(Color.WHITE);
-        FrameLayout prevBtn = transportButton(prevIco, dp(47), dp(31),
+        // v1.1.3: transport enlarged (Denny), centred row.
+        FrameLayout prevBtn = transportButton(prevIco, dp(54), dp(36),
                 v -> prev());
-        transport.addView(prevBtn, new LinearLayout.LayoutParams(dp(60), dp(56)));
+        transport.addView(prevBtn, new LinearLayout.LayoutParams(dp(68), dp(64)));
         playIcon = new IconView(this, IconView.PAUSE);
         playIcon.setIconColor(Color.WHITE);
         spinner = new SpinnerView(this);
         spinner.setVisibility(View.GONE);
         playBtn = new FrameLayout(this);
-        playBtn.addView(playIcon, centered(dp(40), dp(40)));
-        playBtn.addView(spinner, centered(dp(40), dp(40)));
+        playBtn.addView(playIcon, centered(dp(48), dp(48)));
+        playBtn.addView(spinner, centered(dp(48), dp(48)));
         playBtn.setOnClickListener(v -> togglePlay());
         addPressAnimation(playBtn);
-        LinearLayout.LayoutParams playLp = new LinearLayout.LayoutParams(dp(60), dp(56));
-        playLp.leftMargin = dp(44);
-        playLp.rightMargin = dp(44);
+        LinearLayout.LayoutParams playLp = new LinearLayout.LayoutParams(dp(68), dp(64));
+        playLp.leftMargin = dp(40);
+        playLp.rightMargin = dp(40);
         transport.addView(playBtn, playLp);
         IconView nextIco = new IconView(this, IconView.NEXT);
         nextIco.setIconColor(Color.WHITE);
-        FrameLayout nextBtn = transportButton(nextIco, dp(47), dp(31),
+        FrameLayout nextBtn = transportButton(nextIco, dp(54), dp(36),
                 v -> next());
-        transport.addView(nextBtn, new LinearLayout.LayoutParams(dp(60), dp(56)));
+        transport.addView(nextBtn, new LinearLayout.LayoutParams(dp(68), dp(64)));
         lower.addView(transport, trLp);
         lower.addView(flexSpacer(1.1f));
 
@@ -806,7 +808,7 @@ public class PlayerActivity extends Activity {
         if (contentH <= 0) {
             contentH = getResources().getDisplayMetrics().heightPixels;
         }
-        int min = dp(393) + insetBottom;
+        int min = dp(401) + insetBottom; // +8 transport v1.1.3
         int desired = Math.round(contentH * 0.565f);
         int h = Math.max(min, desired);
         int cap = Math.max(min, contentH - dp(260));
@@ -1967,10 +1969,19 @@ public class PlayerActivity extends Activity {
 
     /** Fold/unfold the whole bottom control block; header stays. */
     private void animateLower(boolean show) {
+        // v1.1.3 (Denny screenshot): after hide->show the header
+        // and lyrics vanished and lower filled the screen.
+        // Cause: show-end set lp.height=WRAP_CONTENT; lower's
+        // weighted spacers then measured huge, stage collapsed
+        // to 0 and panel (header+lyrics) was squeezed out.
+        // Fix: always land on the explicit panel-mode height,
+        // recompute it fresh, and restore panel state.
+        final int token = ++lowerAnimToken;
         if (lowerAnimator != null) lowerAnimator.cancel();
         if (lowerHeightAnimator != null) lowerHeightAnimator.cancel();
-        if (lowerFullHeight <= 0) lowerFullHeight = lower.getHeight();
+        lowerFullHeight = lowerHeightForPanel();
         if (lowerFullHeight <= 0) return;
+        if (show) restorePanelState();
         lowerHidden = !show;
         lowerAnimating = true;
         if (show) lower.setVisibility(View.VISIBLE);
@@ -1987,36 +1998,57 @@ public class PlayerActivity extends Activity {
             float f = a.getAnimatedFraction();
             lower.setAlpha(show ? f : 1f - f);
         });
-        final ValueAnimator self = lowerAnimator;
         lowerAnimator.addListener(new AnimatorListenerAdapter() {
             @Override public void onAnimationEnd(Animator animation) {
-                if (self != lowerAnimator) return; // superseded
+                if (token != lowerAnimToken) return; // superseded
                 lowerAnimating = false;
                 ViewGroup.LayoutParams lp = lower.getLayoutParams();
-                lp.height = show ? ViewGroup.LayoutParams.WRAP_CONTENT : 0;
+                // Explicit height, never WRAP_CONTENT (see above).
+                lp.height = show ? lowerHeightForPanel() : 0;
                 lower.setLayoutParams(lp);
                 lower.setAlpha(show ? 1f : 0f);
+                lower.setTranslationY(0f);
                 lower.setVisibility(show ? View.VISIBLE : View.GONE);
-                if (show && lower.getHeight() > 0) {
-                    lowerFullHeight = lower.getHeight();
-                }
+                if (show) restorePanelState();
+            }
+            @Override public void onAnimationCancel(Animator animation) {
+                // End listener still fires after cancel; token
+                // guard above makes a superseded one a no-op.
             }
         });
         lowerAnimator.start();
     }
 
+    /** Header+lyrics exactly as before auto-hide (v1.1.3). */
+    private void restorePanelState() {
+        if (panelMode == MODE_NONE) return;
+        panel.animate().cancel();
+        panel.setVisibility(View.VISIBLE);
+        panel.setAlpha(1f);
+        panel.setTranslationY(0f);
+        smallCover.setAlpha(1f);
+        panelContent.setAlpha(1f);
+        panelContent.setTranslationY(0f);
+        showPanelContent(panelMode);
+    }
+
     /** Restore controls immediately (leaving lyrics mode). */
     private void resetControls() {
         handler.removeCallbacks(hideControlsRunnable);
+        lowerAnimToken++;
         if (lowerAnimator != null) lowerAnimator.cancel();
         if (lowerHeightAnimator != null) lowerHeightAnimator.cancel();
         lowerHidden = false;
         lowerAnimating = false;
         ViewGroup.LayoutParams lp = lower.getLayoutParams();
-        lp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
+        // Explicit height (WRAP_CONTENT collapsed the stage).
+        lp.height = panelMode == MODE_NONE
+                ? lowerHeightForNone() : lowerHeightForPanel();
         lower.setLayoutParams(lp);
         lower.setAlpha(1f);
+        lower.setTranslationY(0f);
         lower.setVisibility(View.VISIBLE);
+        restorePanelState();
     }
 
     /**

@@ -1688,6 +1688,7 @@ public class PlayerService extends Service {
                 maxServedEnd = position + done;
             }
             prefetch(lastChunk + 1);
+            prefetch(lastChunk + 2); // v1.1.3: deeper warm-up
             return done;
         }
 
@@ -1782,7 +1783,7 @@ public class PlayerService extends Service {
                                 && e.getMessage().startsWith("HTTP 403");
                         boolean isTimeout = e instanceof
                                 java.net.SocketTimeoutException;
-                        if (is403 || (wallProne && isTimeout)) {
+                        if (is403 || isTimeout) {
                             InnerTube.noteChunk403(videoId, start,
                                     length, st.clientName,
                                     st.authenticatedMusic,

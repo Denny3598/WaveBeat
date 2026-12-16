@@ -153,6 +153,25 @@ public class InnerTube {
     private static class Client {
         String name, version, ua, clientId;
         JSONObject extra;
+        // v1.1.3 auth variant: "" = legacy auto, "cookie" =
+        // SAPISIDHASH cookie only (InnerTune style for MUSIC),
+        // "bearer" = OAuth bearer only, clean headers (yt-dlp /
+        // ytmusicapi style: no Origin/X-Goog-AuthUser mixing).
+        // Denny's v1.1.2 diag: ANDROID_MUSIC/IOS_MUSIC = HTTP 400
+        // with bearer+Origin+X-Goog-AuthUser, while the same
+        // request shape signed-out answers LOGIN_REQUIRED from
+        // the VM — so the 400 is the auth/header combination,
+        // and each combination now races as its own variant.
+        String variant = "";
+        Client variantOf(String v) {
+            Client c = new Client(name, version, ua, clientId, extra);
+            c.variant = v;
+            return c;
+        }
+        String label() {
+            return variant == null || variant.isEmpty()
+                    ? name : name + "(" + variant + ")";
+        }
         Client(String n, String v, String ua, String id, JSONObject extra) {
             name = n; version = v; this.ua = ua; clientId = id; this.extra = extra;
         }
@@ -226,6 +245,7 @@ public class InnerTube {
         public long expiresAtMs;
         public int itag;
         public String clientName = "";
+        public String clientLabel = "";
         public String userAgent = "";
         public long contentLength = -1;
         // v1.1.1 diagnostics / pool policy (never the URL itself):
@@ -242,6 +262,13 @@ public class InnerTube {
 
     static boolean isMusicClient(String name) {
         return name != null && name.contains("MUSIC");
+    }
+
+    /** Authenticated candidate worth waiting/injecting late. */
+    private static boolean isAuthVariant(Client c) {
+        return c != null && (isMusicClient(c.name)
+                || "WEB_REMIX".equals(c.name)
+                || c.name.startsWith("TVHTML5"));
     }
 
     /** True only if a real authenticated MUSIC URL is in the list. */
@@ -337,7 +364,7 @@ public class InnerTube {
                 if (!seen.add(name)) continue;
                 ClientResult found = null;
                 for (ClientResult r : results) {
-                    if (r.client != null && name.equals(r.client.name)) {
+                    if (r.client != null && name.equals(r.client.label())) {
                         found = r;
                         break;
                     }
@@ -365,7 +392,10 @@ public class InnerTube {
             diagMusicUrl = hasAuthenticatedMusic(merged);
             if (merged != null && !merged.isEmpty()) {
                 Stream first = merged.get(0);
-                diagPrimary = first.clientName == null
+                diagPrimary = first.clientLabel != null
+                        && !first.clientLabel.isEmpty()
+                        ? first.clientLabel
+                        : first.clientName == null
                         || first.clientName.isEmpty()
                         ? "-" : first.clientName;
                 diagPrimaryPot = first.hasPot;
@@ -404,7 +434,10 @@ public class InnerTube {
                     diag403VideoId = "";
                 }
             }
-            diagPrimary = stream.clientName == null
+            diagPrimary = stream.clientLabel != null
+                    && !stream.clientLabel.isEmpty()
+                    ? stream.clientLabel
+                    : stream.clientName == null
                     || stream.clientName.isEmpty()
                     ? "-" : stream.clientName;
             diagPrimaryPot = stream.hasPot;
@@ -575,8 +608,8 @@ public class InnerTube {
     // Wave 2 (only if wave 1 produced nothing): IOS_MUSIC, TV embedded,
     // and ANDROID_VR again with a freshly fetched visitorData.
     private static final int PLAYER_CONNECT_MS = 3000;
-    private static final int PLAYER_READ_MS = 5000;
-    private static final long WAVE_DEADLINE_MS = 4000;
+    private static final int PLAYER_READ_MS = 8000;
+    private static final long WAVE_DEADLINE_MS = 6000;
     private static final long SUCCESS_GRACE_MS = 250;
     /**
      * Max extra wait for MUSIC clients after any success before the
@@ -584,7 +617,7 @@ public class InnerTube {
      * injected into the live pool/cache instead of discarded; see
      * raceWave for the tradeoff vs waiting for the full deadline.
      */
-    private static final long MUSIC_WAIT_CAP_MS = 1100;
+    private static final long MUSIC_WAIT_CAP_MS = 2500;
     /** Cap tried candidates: each prepare can hang seconds on 4G. */
     static final int MAX_CANDIDATES = 6;
 
@@ -660,14 +693,33 @@ public class InnerTube {
         // googlevideo URLs are cut off part-way through the song
         // (403 beyond ~1MiB in the 2026-12-16 VM probe; Denny heard
         // every song stop at about half and skip to the next).
-        String[] wave1Names = useAuth
-                ? new String[]{"ANDROID_MUSIC", "IOS_MUSIC", "ANDROID_VR",
-                        "WEB_REMIX", "TVHTML5", "IOS", "ANDROID"}
-                : new String[]{"ANDROID_VR", "IOS", "ANDROID",
-                        "ANDROID_MUSIC"};
-        for (String name : wave1Names) {
-            Client c = byName(all, name);
-            if (c != null) { wave1.add(c); attempted.add(name); }
+        if (useAuth) {
+            // v1.1.3: race auth variants (see Client.variant).
+            // Cookie MUSIC (InnerTune), clean-bearer MUSIC/TV
+            // (yt-dlp), bearer WEB_REMIX (ytmusicapi OAuth),
+            // plus signed-out VR/IOS/ANDROID fallbacks.
+            String[][] spec = {
+                    {"ANDROID_MUSIC", "cookie"},
+                    {"IOS_MUSIC", "cookie"},
+                    {"ANDROID_MUSIC", "bearer"},
+                    {"WEB_REMIX", "bearer"},
+                    {"TVHTML5", "bearer"},
+                    {"ANDROID_VR", ""},
+                    {"IOS", ""},
+                    {"ANDROID", ""}};
+            for (String[] sp : spec) {
+                Client base = byName(all, sp[0]);
+                if (base == null) continue;
+                Client c = sp[1].isEmpty() ? base : base.variantOf(sp[1]);
+                wave1.add(c);
+                attempted.add(c.label());
+            }
+        } else {
+            for (String name : new String[]{"ANDROID_VR", "IOS",
+                    "ANDROID", "ANDROID_MUSIC"}) {
+                Client c = byName(all, name);
+                if (c != null) { wave1.add(c); attempted.add(name); }
+            }
         }
         List<ClientResult> results = raceWave(wave1, all, videoId, useAuth, vd);
         if (!anyOk(results) && !quick) {
@@ -752,9 +804,14 @@ public class InnerTube {
         if (wave.isEmpty()) return results;
         List<Future<ClientResult>> futures = new ArrayList<>();
         for (Client cl : wave) {
-            final int pref = all.indexOf(cl);
+            int pref = all.indexOf(cl);
+            if (pref < 0) {
+                Client base = byName(all, cl.name);
+                pref = base == null ? 99 : all.indexOf(base);
+            }
+            final int prefFinal = pref;
             futures.add(CLIENT_POOL.submit(
-                    () -> resolveOneClient(cl, pref, videoId, useAuth, vd)));
+                    () -> resolveOneClient(cl, prefFinal, videoId, useAuth, vd)));
         }
         long start = System.currentTimeMillis();
         long firstSuccessAt = -1;
@@ -766,7 +823,7 @@ public class InnerTube {
             int musicRemaining = 0;
             if (useAuth) {
                 for (int i = 0; i < wave.size(); i++) {
-                    if (!collected[i] && isMusicClient(wave.get(i).name)) {
+                    if (!collected[i] && isAuthVariant(wave.get(i))) {
                         musicRemaining++;
                     }
                 }
@@ -813,11 +870,11 @@ public class InnerTube {
         // Watch late MUSIC answers instead of discarding them.
         if (useAuth) {
             for (int i = 0; i < wave.size(); i++) {
-                if (collected[i] || !isMusicClient(wave.get(i).name)) {
+                if (collected[i] || !isAuthVariant(wave.get(i))) {
                     continue;
                 }
                 final Future<ClientResult> late = futures.get(i);
-                final String clientName = wave.get(i).name;
+                final String clientName = wave.get(i).label();
                 CLIENT_POOL.execute(() -> {
                     try {
                         // Generous: a bearer-token refresh inside
@@ -897,17 +954,28 @@ public class InnerTube {
             boolean webRemix = "WEB_REMIX".equals(cl.name);
             boolean tvClient = cl.name != null
                     && cl.name.startsWith("TVHTML5");
+            boolean bearerVariant = "bearer".equals(cl.variant);
+            boolean cookieVariant = "cookie".equals(cl.variant);
+            // Clean-bearer native/TV goes to www without web
+            // Origin headers (yt-dlp OAuth shape); bearer
+            // WEB_REMIX stays on music origin (ytmusicapi).
             String origin = (musicClient || webRemix)
+                    && !(bearerVariant && musicClient)
                     ? "https://music.youtube.com"
                     : "https://www.youtube.com";
             JSONObject headers = obj(
                     "Content-Type", "application/json",
                     "User-Agent", cl.ua,
                     "X-YouTube-Client-Name", cl.clientId,
-                    "X-YouTube-Client-Version", cl.version,
-                    "Origin", origin,
-                    "Referer", origin + "/",
-                    "X-Origin", origin);
+                    "X-YouTube-Client-Version", cl.version);
+            if (!bearerVariant || webRemix) {
+                headers.put("Origin", origin);
+                headers.put("Referer", origin + "/");
+                headers.put("X-Origin", origin);
+            }
+            if (vd != null && !vd.isEmpty()) {
+                headers.put("X-Goog-Visitor-Id", vd);
+            }
             // Web cookie only to MUSIC clients: sending it to the
             // native IOS/ANDROID/VR clients made them refuse
             // (v1.0.6 album-songs-all-fail pattern). Proven clients
@@ -926,7 +994,8 @@ public class InnerTube {
                 // is the web client and takes the cookie. Cookie
                 // remains the fallback for MUSIC without bearer.
                 try {
-                    if (appContext != null && (musicClient || tvClient)) {
+                    if (appContext != null && !cookieVariant
+                            && (musicClient || tvClient || webRemix)) {
                         JSONObject bearer = new JSONObject(
                                 Auth.bearerHeadersJson(appContext));
                         Iterator<String> bit = bearer.keys();
@@ -934,9 +1003,14 @@ public class InnerTube {
                             String k = bit.next();
                             headers.put(k, bearer.get(k));
                         }
+                        if (bearerVariant) {
+                            headers.remove("X-Goog-AuthUser");
+                            if (!webRemix) headers.remove("X-Origin");
+                        }
                         out.bearerSent = headers.has("Authorization");
                     }
                     if (appContext != null && !out.bearerSent
+                            && !bearerVariant
                             && (musicClient || webRemix)) {
                         JSONObject auth = new JSONObject(
                                 Auth.authHeadersJson(appContext));
@@ -947,7 +1021,8 @@ public class InnerTube {
                         }
                     }
                 } catch (Throwable ignored) {}
-                if (!headers.has("Cookie")
+                if (!bearerVariant
+                        && !headers.has("Cookie")
                         && !headers.has("Authorization")
                         && authCookie != null && !authCookie.isEmpty()) {
                     headers.put("Cookie", authCookie);
@@ -969,6 +1044,26 @@ public class InnerTube {
             if (r.status != 200) {
                 out.statusDetail = r.status < 0
                         ? "error jaringan" : "HTTP " + r.status;
+                // v1.1.3: error code/message snippet (no secrets:
+                // Google error bodies carry status + reason only)
+                // so a 400 says WHY in Denny's screenshot.
+                try {
+                    JSONObject err = new JSONObject(r.body)
+                            .optJSONObject("error");
+                    if (err != null) {
+                        String detail = err.optString("status");
+                        String msg = err.optString("message");
+                        if (msg.length() > 70) {
+                            msg = msg.substring(0, 70);
+                        }
+                        if (!detail.isEmpty()) {
+                            out.statusDetail += " " + detail;
+                        }
+                        if (!msg.isEmpty()) {
+                            out.statusDetail += ": " + msg;
+                        }
+                    }
+                } catch (Exception ignored) {}
             }
             if (r.status == 200) {
                 JSONObject root = new JSONObject(r.body);
@@ -1021,6 +1116,7 @@ public class InnerTube {
                                     f.optString("contentLength", "-1"));
                         } catch (Exception ignored) {}
                         st.clientName = cl.name;
+                        st.clientLabel = cl.label();
                         st.userAgent = cl.ua;
                         st.expiresAtMs = expiresAt;
                         st.hasPot = urlHasPot(url);
@@ -1047,6 +1143,7 @@ public class InnerTube {
                         st.url = hls;
                         st.mime = "application/x-mpegURL";
                         st.clientName = cl.name;
+                        st.clientLabel = cl.label();
                         st.userAgent = cl.ua;
                         st.expiresAtMs = expiresAt;
                         st.hasPot = urlHasPot(hls);
@@ -1091,14 +1188,19 @@ public class InnerTube {
             boolean bearer = false;
             for (Stream st : r.audio) if (st.bearerAuth) bearer = true;
             if (r.hls != null && r.hls.bearerAuth) bearer = true;
-            if (bearer && isMusicClient(n)) return 0;
-            if ("ANDROID_VR".equals(n)) return 1;
-            if ("IOS".equals(n)) return 2;
-            if ("ANDROID".equals(n)) return 3;
-            if (isMusicClient(n)) return 4;
-            if ("WEB_REMIX".equals(n)) return 5;
-            if (n != null && n.startsWith("TVHTML5")) return 6;
-            return 7 + r.preference;
+            boolean auth = false;
+            for (Stream st : r.audio) if (st.authenticatedMusic) auth = true;
+            if (r.hls != null && r.hls.authenticatedMusic) auth = true;
+            if (auth && isMusicClient(n)) return 0;
+            if (auth && ("WEB_REMIX".equals(n)
+                    || (n != null && n.startsWith("TVHTML5")))) return 1;
+            if ("ANDROID_VR".equals(n)) return 2;
+            if ("IOS".equals(n)) return 3;
+            if ("ANDROID".equals(n)) return 4;
+            if (isMusicClient(n)) return 5;
+            if ("WEB_REMIX".equals(n)) return 6;
+            if (n != null && n.startsWith("TVHTML5")) return 7;
+            return 8 + r.preference;
         }));
         List<List<Stream>> perClient = new ArrayList<>();
         List<Stream> hlsList = new ArrayList<>();
