@@ -547,6 +547,34 @@ public class InnerTube {
      * authenticated request. Default is now the music origin, which
      * is also correct for postYtm's music.youtube.com endpoint.
      */
+    /** Named-cookie hash auth, e.g. SAPISID3PHASH. "" if absent. */
+    private static String hashAuth(String cookie, String cookieName,
+                                   String scheme, String origin) {
+        try {
+            for (String part : cookie.split(";")) {
+                String t = part.trim();
+                int eq = t.indexOf('=');
+                if (eq <= 0) continue;
+                if (!t.substring(0, eq).trim().equals(cookieName)) {
+                    continue;
+                }
+                String sid = t.substring(eq + 1).trim();
+                if (sid.isEmpty()) return "";
+                long ts = System.currentTimeMillis() / 1000;
+                MessageDigest md = MessageDigest.getInstance("SHA-1");
+                byte[] digest = md.digest(
+                        (ts + " " + sid + " " + origin)
+                                .getBytes(StandardCharsets.UTF_8));
+                StringBuilder hex = new StringBuilder();
+                for (byte b : digest) {
+                    hex.append(String.format("%02x", b));
+                }
+                return scheme + " " + ts + "_" + hex;
+            }
+        } catch (Exception ignored) {}
+        return "";
+    }
+
     private static String sapisidHashAuth() {
         return sapisidHashAuth("https://music.youtube.com");
     }
@@ -698,11 +726,31 @@ public class InnerTube {
             // Cookie MUSIC (InnerTune), clean-bearer MUSIC/TV
             // (yt-dlp), bearer WEB_REMIX (ytmusicapi OAuth),
             // plus signed-out VR/IOS/ANDROID fallbacks.
+            // v1.1.4 bisect race: v1.1.3 diag showed ALL auth
+            // variants HTTP 400 INVALID_ARGUMENT while signed-out
+            // VR/IOS/ANDROID (same context) were OK. Common factor
+            // vs working browse (postYtm): player auth requests
+            // carried anonymous visitorData (fetchVisitorDataLocked
+            // sends NO auth headers) in context + X-Goog-Visitor-Id,
+            // plus playbackContext/utcOffset. ytmusicapi notes OAuth
+            // tokens are rejected 400 since 2025-08-29; cookie is
+            // the working auth. Each variant drops one suspect and
+            // is labelled in diagnostics so Denny's screenshot
+            // identifies the winner:
+            //  cookie-web   WEB_REMIX exact postYtm shape (browse
+            //               works with cookie; player may too)
+            //  cookie-novis MUSIC cookie, no visitorData/header
+            //  cookie-min   minimal context, no playback/utc/extra
+            //  cookie-3p    SAPISID3PHASH (__Secure-3PAPISID)
+            //  bearer-novis bearer without visitorData
             String[][] spec = {
-                    {"ANDROID_MUSIC", "cookie"},
-                    {"IOS_MUSIC", "cookie"},
-                    {"ANDROID_MUSIC", "bearer"},
-                    {"WEB_REMIX", "bearer"},
+                    {"WEB_REMIX", "cookie-web"},
+                    {"ANDROID_MUSIC", "cookie-novis"},
+                    {"ANDROID_MUSIC", "cookie-min"},
+                    {"ANDROID_MUSIC", "cookie-3p"},
+                    {"IOS_MUSIC", "cookie-novis"},
+                    {"WEB_REMIX", "bearer-novis"},
+                    {"ANDROID_MUSIC", "bearer-novis"},
                     {"TVHTML5", "bearer"},
                     {"ANDROID_VR", ""},
                     {"IOS", ""},
@@ -922,21 +970,43 @@ public class InnerTube {
         out.client = cl;
         out.preference = preference;
         try {
-            JSONObject client = obj(
-                    "clientName", cl.name,
-                    "clientVersion", cl.version,
-                    "hl", "id", "gl", "ID",
-                    "utcOffsetMinutes", 420);
-            Iterator<String> it = cl.extra.keys();
-            while (it.hasNext()) { String k = it.next(); client.put(k, cl.extra.get(k)); }
-            if (vd != null && !vd.isEmpty()) client.put("visitorData", vd);
+            String var = cl.variant == null ? "" : cl.variant;
+            boolean noVis = var.contains("novis") || var.contains("min")
+                    || var.contains("web") || var.contains("3p");
+            boolean minimal = var.contains("min");
+            boolean webShape = var.contains("web");
+            JSONObject client = minimal
+                    ? obj("clientName", cl.name,
+                            "clientVersion", cl.version,
+                            "hl", "id", "gl", "ID")
+                    : obj("clientName", cl.name,
+                            "clientVersion", cl.version,
+                            "hl", "id", "gl", "ID",
+                            "utcOffsetMinutes", 420);
+            if (!minimal) {
+                Iterator<String> it = cl.extra.keys();
+                while (it.hasNext()) { String k = it.next(); client.put(k, cl.extra.get(k)); }
+            }
+            if (!noVis && vd != null && !vd.isEmpty()) {
+                client.put("visitorData", vd);
+            }
+            JSONObject context = obj("client", client);
+            if (webShape) {
+                // ytmusicapi context shape: user + request.useSsl
+                context.put("user", obj());
+                context.put("request", obj("useSsl", true));
+            }
             JSONObject payload = obj(
-                    "context", obj("client", client),
+                    "context", context,
                     "videoId", videoId,
-                    "playbackContext", obj("contentPlaybackContext",
-                            obj("html5Preference", "HTML5_PREF_WANTS")),
                     "racyCheckOk", true,
                     "contentCheckOk", true);
+            if (!minimal && !webShape) {
+                payload.put("playbackContext",
+                        obj("contentPlaybackContext",
+                                obj("html5Preference",
+                                        "HTML5_PREF_WANTS")));
+            }
             // v1.1.1 auth route: MUSIC clients are YouTube Music
             // clients and Denny's session is a music.youtube.com web
             // session (Auth.ORIGIN; Auth.authHeadersJson hashes that
@@ -954,8 +1024,9 @@ public class InnerTube {
             boolean webRemix = "WEB_REMIX".equals(cl.name);
             boolean tvClient = cl.name != null
                     && cl.name.startsWith("TVHTML5");
-            boolean bearerVariant = "bearer".equals(cl.variant);
-            boolean cookieVariant = "cookie".equals(cl.variant);
+            boolean bearerVariant = var.startsWith("bearer");
+            boolean cookieVariant = var.startsWith("cookie");
+            boolean hash3p = var.contains("3p");
             // Clean-bearer native/TV goes to www without web
             // Origin headers (yt-dlp OAuth shape); bearer
             // WEB_REMIX stays on music origin (ytmusicapi).
@@ -973,7 +1044,7 @@ public class InnerTube {
                 headers.put("Referer", origin + "/");
                 headers.put("X-Origin", origin);
             }
-            if (vd != null && !vd.isEmpty()) {
+            if (!noVis && vd != null && !vd.isEmpty()) {
                 headers.put("X-Goog-Visitor-Id", vd);
             }
             // Web cookie only to MUSIC clients: sending it to the
@@ -1009,8 +1080,28 @@ public class InnerTube {
                         }
                         out.bearerSent = headers.has("Authorization");
                     }
+                    if (hash3p && authCookie != null
+                            && !authCookie.isEmpty()) {
+                        // SAPISID3PHASH scheme for the
+                        // __Secure-3PAPISID cookie (ytmusicapi
+                        // browser auth requires 3PAPISID).
+                        String h = hashAuth(authCookie,
+                                "__Secure-3PAPISID", "SAPISID3PHASH",
+                                "https://music.youtube.com");
+                        if (h.isEmpty()) {
+                            h = hashAuth(authCookie,
+                                    "__Secure-1PAPISID",
+                                    "SAPISID1PHASH",
+                                    "https://music.youtube.com");
+                        }
+                        if (!h.isEmpty()) {
+                            headers.put("Cookie", authCookie);
+                            headers.put("Authorization", h);
+                            headers.put("X-Goog-AuthUser", "0");
+                        }
+                    }
                     if (appContext != null && !out.bearerSent
-                            && !bearerVariant
+                            && !bearerVariant && !hash3p
                             && (musicClient || webRemix)) {
                         JSONObject auth = new JSONObject(
                                 Auth.authHeadersJson(appContext));

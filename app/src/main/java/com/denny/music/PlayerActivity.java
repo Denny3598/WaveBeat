@@ -608,8 +608,11 @@ public class PlayerActivity extends Activity {
         LinearLayout.LayoutParams dotsLp = new LinearLayout.LayoutParams(dp(38), dp(38));
         dotsLp.leftMargin = dp(10);
         meta.addView(dotsBtn, dotsLp);
-        metaWrap.addView(meta, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(58)));
+        // v1.1.4: title/artist row lowered a touch (Denny).
+        LinearLayout.LayoutParams metaLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(58));
+        metaLp.topMargin = dp(10);
+        metaWrap.addView(meta, metaLp);
 
         preview = text("Menelusuri buku lagu", 17, false, argb(0.58f));
         preview.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
@@ -619,7 +622,8 @@ public class PlayerActivity extends Activity {
         LinearLayout.LayoutParams prevLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        prevLp.topMargin = dp(18);
+        // v1.1.4: active lyric line lowered toward the seekbar.
+        prevLp.topMargin = dp(26);
         metaWrap.addView(preview, prevLp);
         lower.addView(metaWrap, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -628,11 +632,12 @@ public class PlayerActivity extends Activity {
             if (panelMode == MODE_NONE) metaWrapFullHeight = metaWrap.getHeight();
         });
 
-        lower.addView(flexSpacer(0.9f));
+        // v1.1.4: tighter lyric->seekbar gap (0.9 -> 0.55).
+        lower.addView(flexSpacer(0.55f));
         scrubber = new ScrubberView(this, 5, 0.34f, 0.95f);
         LinearLayout.LayoutParams seekLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(24));
-        seekLp.topMargin = dp(8);
+        seekLp.topMargin = dp(4);
         lower.addView(scrubber, seekLp);
         scrubber.setListener(new ScrubberView.Listener() {
             @Override public void onScrub(float p) {
