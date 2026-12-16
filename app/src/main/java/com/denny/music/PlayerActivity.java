@@ -611,7 +611,7 @@ public class PlayerActivity extends Activity {
         // v1.1.4: title/artist row lowered a touch (Denny).
         LinearLayout.LayoutParams metaLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(58));
-        metaLp.topMargin = dp(10);
+        metaLp.topMargin = dp(22); // v1.1.7 title row lower
         metaWrap.addView(meta, metaLp);
 
         preview = text("Menelusuri buku lagu", 17, false, argb(0.58f));
@@ -623,7 +623,7 @@ public class PlayerActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         // v1.1.4: active lyric line lowered toward the seekbar.
-        prevLp.topMargin = dp(26);
+        prevLp.topMargin = dp(32); // v1.1.7 lyric down
         metaWrap.addView(preview, prevLp);
         lower.addView(metaWrap, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -637,7 +637,7 @@ public class PlayerActivity extends Activity {
         scrubber = new ScrubberView(this, 5, 0.34f, 0.95f);
         LinearLayout.LayoutParams seekLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(24));
-        seekLp.topMargin = dp(4);
+        seekLp.topMargin = dp(1); // v1.1.7 lyric stuck to seekbar
         lower.addView(scrubber, seekLp);
         scrubber.setListener(new ScrubberView.Listener() {
             @Override public void onScrub(float p) {
