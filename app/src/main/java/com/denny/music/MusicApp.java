@@ -22,6 +22,7 @@ public class MusicApp extends Application {
     public void onCreate() {
         super.onCreate();
         InnerTube.appContext = getApplicationContext();
+        InnerTube.prefetchVisitorData();
         final Thread.UncaughtExceptionHandler previous =
                 Thread.getDefaultUncaughtExceptionHandler();
         Thread.setDefaultUncaughtExceptionHandler((thread, error) -> {

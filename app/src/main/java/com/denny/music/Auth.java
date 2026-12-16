@@ -211,15 +211,12 @@ public class Auth {
             JSONObject o = new JSONObject(r.body);
             if (r.status == 200 && !o.optString("access_token").isEmpty()) {
                 saveTokens(ctx, o);
-                // The code login is the fallback for when the WebView login
-                // is blocked; drop any stale cookie session so the fresh
-                // bearer token is the one that gets used.
-                prefs(ctx).edit().remove(KEY_COOKIE).apply();
-                try {
-                    CookieManager manager = CookieManager.getInstance();
-                    manager.removeAllCookies(null);
-                    manager.flush();
-                } catch (Exception ignored) {}
+                // v1.1.2 dual session: KEEP the cookie session too.
+                // Browse/library use the cookie (SAPISIDHASH, like
+                // ByteBeat); the player MUSIC clients use this
+                // bearer token, which is what native YouTube Music
+                // clients actually authenticate with — the cookie
+                // alone left songs walled at ~30% on Denny's phone.
                 return PollResult.SUCCESS;
             }
             String error = o.optString("error");
@@ -269,6 +266,36 @@ public class Auth {
             return false;
         } catch (Exception e) {
             return access != null && !access.isEmpty();
+        }
+    }
+
+    /** True when a device-code OAuth session exists (refresh token). */
+    public static boolean hasBearer(Context ctx) {
+        try {
+            String refresh = prefs(ctx).getString(KEY_REFRESH, "");
+            return refresh != null && !refresh.isEmpty();
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /**
+     * Bearer headers only (device-code OAuth), "{}" when none.
+     * Used for native MUSIC/TV player clients; browse keeps the
+     * cookie-first authHeadersJson below.
+     */
+    public static String bearerHeadersJson(Context ctx) {
+        try {
+            if (!ensureFreshToken(ctx)) return "{}";
+            String access = prefs(ctx).getString(KEY_ACCESS, "");
+            if (access == null || access.isEmpty()) return "{}";
+            JSONObject o = new JSONObject();
+            o.put("Authorization", "Bearer " + access);
+            o.put("X-Goog-AuthUser", "0");
+            o.put("X-Origin", ORIGIN);
+            return o.toString();
+        } catch (Exception e) {
+            return "{}";
         }
     }
 

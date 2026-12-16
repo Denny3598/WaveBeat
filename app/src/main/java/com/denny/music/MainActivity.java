@@ -532,6 +532,22 @@ public class MainActivity extends Activity implements Host {
                     startActivityForResult(
                             new Intent(this, LoginActivity.class), 42));
         }
+        if (loggedIn && !Auth.hasBearer(this)) {
+            // v1.1.2: cookie login alone left songs walled at ~30%;
+            // the one-time code login gives the bearer token native
+            // MUSIC clients need for full-length playback. Cookie
+            // session is kept (dual session).
+            TextView note = Ui.text(this,
+                    "Supaya lagu bisa diputar sampai habis, aktifkan "
+                            + "sekali login pakai kode (akunmu tetap "
+                            + "masuk, ini hanya menambah izin putar).",
+                    14, false, p.muted);
+            note.setPadding(0, Ui.dp(this, 14), 0, Ui.dp(this, 6));
+            panel.addView(note);
+            add.accept("Aktifkan putar full (login pakai kode)", () ->
+                    startActivityForResult(
+                            new Intent(this, LoginActivity.class), 42));
+        }
         add.accept(dark ? "Tema terang" : "Tema gelap", () -> {
             dark = !dark;
             NativeData.setRaw(this, NativeData.KEY_THEME,
@@ -553,7 +569,7 @@ public class MainActivity extends Activity implements Host {
                 toast("Sudah keluar dari akun");
             });
         }
-        TextView version = Ui.text(this, "Music " + appVersion(), 13,
+        TextView version = Ui.text(this, "WaveBeat " + appVersion(), 13,
                 false, p.muted);
         version.setPadding(Ui.dp(this, 4), Ui.dp(this, 10), 0, Ui.dp(this, 4));
         panel.addView(version);

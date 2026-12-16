@@ -42,6 +42,9 @@ public final class Api {
         public String album = "", albumId = "", thumbnail = "";
         public String browseId = "", playlistId = "", subtitle = "";
         public int durationSec = 0;
+        // v1.1.2 audio-only: MUSIC_VIDEO_TYPE_ATV = audio track;
+        // OMV/UGC/etc = video. "" when the renderer carries none.
+        public String musicVideoType = "";
 
         public InnerTube.Song toSong() {
             InnerTube.Song s = new InnerTube.Song();
@@ -53,6 +56,7 @@ public final class Api {
             s.albumId = nz(albumId);
             s.thumbnail = nz(thumbnail);
             s.durationSec = durationSec;
+            s.musicVideoType = nz(musicVideoType);
             return s;
         }
 
@@ -68,6 +72,7 @@ public final class Api {
             i.albumId = nz(s.albumId);
             i.thumbnail = nz(s.thumbnail);
             i.durationSec = s.durationSec;
+            i.musicVideoType = nz(s.musicVideoType);
             return i;
         }
     }
@@ -142,6 +147,7 @@ public final class Api {
         i.browseId = nz(i.browseId);
         i.playlistId = nz(i.playlistId);
         i.subtitle = nz(i.subtitle);
+        i.musicVideoType = nz(i.musicVideoType);
         return i;
     }
 
@@ -291,6 +297,106 @@ public final class Api {
         return nav;
     }
 
+    /** First musicVideoType anywhere in a renderer (watchEndpoint config). */
+    private static String musicVideoTypeOf(Object node) {
+        if (node instanceof JSONObject) {
+            JSONObject o = (JSONObject) node;
+            String t = str(o, "musicVideoType");
+            if (!t.isEmpty()) return t;
+            Iterator<String> it = o.keys();
+            while (it.hasNext()) {
+                String r = musicVideoTypeOf(o.opt(it.next()));
+                if (!r.isEmpty()) return r;
+            }
+        } else if (node instanceof JSONArray) {
+            JSONArray a = (JSONArray) node;
+            for (int i = 0; i < a.length(); i++) {
+                String r = musicVideoTypeOf(a.opt(i));
+                if (!r.isEmpty()) return r;
+            }
+        }
+        return "";
+    }
+
+    /**
+     * v1.1.2 (Denny: "khusus buat audio saja"): a song item is a
+     * VIDEO when its musicVideoType is known and not ATV, or its
+     * subtitle type word says Video. Unknown type + no Video word
+     * is kept (album/playlist tracks often carry no type and are
+     * audio); known videos are dropped or swapped to ATV.
+     */
+    static boolean isVideoSong(Item i) {
+        if (i == null || !"song".equals(i.kind)) return false;
+        String t = nz(i.musicVideoType);
+        if (!t.isEmpty()) return !"MUSIC_VIDEO_TYPE_ATV".equals(t);
+        String sub = nz(i.subtitle).trim().toLowerCase();
+        return sub.startsWith("video ") || sub.startsWith("video\u2022")
+                || sub.equals("video");
+    }
+
+    /** Drop video songs; albums/artists/playlists always kept. */
+    private static List<Item> audioOnlyItems(List<Item> items) {
+        List<Item> out = new ArrayList<>();
+        if (items != null) {
+            for (Item i : items) if (!isVideoSong(i)) out.add(i);
+        }
+        return out;
+    }
+
+    private static List<Section> audioOnlyShelves(List<Section> shelves) {
+        List<Section> out = new ArrayList<>();
+        if (shelves != null) {
+            for (Section s : shelves) {
+                List<Item> items = audioOnlyItems(s.items);
+                if (!items.isEmpty()) {
+                    out.add(new Section(s.title, nz(s.subtitle), items));
+                }
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Album/playlist tracks that are videos: swap each to the
+     * same recording's ATV audio version (strict search, cached
+     * in InnerTube); tracks with no audio version are dropped
+     * rather than played as video. Parallel, bounded.
+     */
+    private static List<Item> swapVideoSongs(List<Item> songs) {
+        if (songs == null || songs.isEmpty()) return new ArrayList<>();
+        List<Callable<Item>> tasks = new ArrayList<>();
+        for (final Item song : songs) {
+            tasks.add(new Callable<Item>() {
+                @Override public Item call() {
+                    if (!isVideoSong(song)) return song;
+                    InnerTube.Song audio = InnerTube.searchAudioVersion(
+                            song.title, song.artist, song.album,
+                            song.videoId, song.durationSec);
+                    if (audio == null || nz(audio.videoId).isEmpty()) {
+                        return null; // no audio version: skip, never video
+                    }
+                    song.videoId = audio.videoId;
+                    song.musicVideoType = "MUSIC_VIDEO_TYPE_ATV";
+                    if (audio.durationSec > 0) {
+                        song.durationSec = audio.durationSec;
+                    }
+                    if (nz(song.thumbnail).isEmpty()) {
+                        song.thumbnail = nz(audio.thumbnail);
+                    }
+                    return song;
+                }
+            });
+        }
+        List<Item> out = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (Item i : parallel(tasks, 20000)) {
+            if (i != null && seen.add(nz(i.videoId) + "|" + nz(i.title))) {
+                out.add(i);
+            }
+        }
+        return out;
+    }
+
     private static final Pattern DURATION_RE =
             Pattern.compile("^\\d+[.:]\\d{2}([.:]\\d{2})?$");
     private static final Pattern DURATION_PREFIX_RE =
@@ -374,6 +480,7 @@ public final class Api {
         item.browseId = nav.browseId;
         item.thumbnail = thumbOf(it);
         item.subtitle = joinParts(subParts);
+        item.musicVideoType = musicVideoTypeOf(it);
         return sanitize(item);
     }
 
@@ -430,6 +537,7 @@ public final class Api {
         item.title = runsText(obj(it, "title"));
         item.thumbnail = thumbOf(it);
         item.subtitle = joinParts(parts);
+        item.musicVideoType = musicVideoTypeOf(it);
         return sanitize(item);
     }
 
@@ -451,6 +559,7 @@ public final class Api {
         item.artist = runsText(obj(it, "secondTitle"));
         item.thumbnail = thumbOf(it);
         item.subtitle = runsText(obj(it, "subtitle"));
+        item.musicVideoType = musicVideoTypeOf(it);
         return sanitize(item);
     }
 
@@ -543,11 +652,15 @@ public final class Api {
 
     private static Section cleanHomeShelf(Section s, int minItems) {
         if (s == null || nz(s.title).isEmpty() || isPodcastShelf(s)) return null;
+        // Audio-only Beranda: no "Video Musik" shelf at all.
+        if (Pattern.compile("video musik|music videos",
+                Pattern.CASE_INSENSITIVE).matcher(s.title).find()) return null;
         Set<String> seen = new HashSet<>();
         List<Item> items = new ArrayList<>();
         for (Item i : s.items == null ? Collections.<Item>emptyList() : s.items) {
             if (i == null || nz(i.title).isEmpty()) continue;
             if (PODCAST_SUB_RE.matcher(nz(i.subtitle)).find()) continue;
+            if (isVideoSong(i)) continue;
             String id = homeItemId(i);
             if (id.isEmpty() || !seen.add(id)) continue;
             items.add(i);
@@ -981,7 +1094,7 @@ public final class Api {
     /** Shelves of any browse page (mood category, explore, ...). */
     public static List<Section> browseShelves(String browseId, String params) {
         try {
-            return parseShelves(browseRoot(browseId, params));
+            return audioOnlyShelves(parseShelves(browseRoot(browseId, params)));
         } catch (Throwable t) {
             return new ArrayList<>();
         }
@@ -1046,6 +1159,7 @@ public final class Api {
             }
             for (Item i : candidates) {
                 if (i == null || nz(i.title).isEmpty()) continue;
+                if (isVideoSong(i)) continue;
                 if (ADD_PODCAST_RE.matcher(i.title.trim()).matches()) continue;
                 String k = !nz(i.videoId).isEmpty() ? i.videoId
                         : !nz(i.browseId).isEmpty() ? i.browseId : i.title;
@@ -1211,7 +1325,8 @@ public final class Api {
                     for (Item i : sh.items) {
                         if ("playlist".equals(i.kind)) i.kind = "mix";
                     }
-                    shelves.add(new Section(sh.title, sh.subtitle, sh.items));
+                    shelves.add(new Section(sh.title, sh.subtitle,
+                            audioOnlyItems(sh.items)));
                 }
             }
             if (loggedIn()) {
@@ -1333,7 +1448,8 @@ public final class Api {
                             "musicResponsiveListItemRenderer")) {
                         Item i = parseListItem(r);
                         if (nz(i.title).isEmpty()) continue;
-                        if (kind == 0 && !nz(i.videoId).isEmpty()) {
+                        if (kind == 0 && !nz(i.videoId).isEmpty()
+                                && !isVideoSong(i)) {
                             i.kind = "song";
                             out.add(i);
                         } else if (kind == 1 && !nz(i.browseId).isEmpty()) {
@@ -1516,6 +1632,11 @@ public final class Api {
                     ? head.thumbnail : nz(item.thumbnail);
             String headTitle = head != null && !head.title.isEmpty()
                     ? head.title : nz(item.title);
+            // Audio-only: video tracks swap to ATV audio or drop.
+            for (Section sh : shelves) {
+                sh.items = swapVideoSongs(sh.items);
+            }
+            shelves.removeIf(sh -> sh.items.isEmpty());
             List<Item> songs = songsOf(shelves);
             for (Item s : songs) {
                 if (nz(s.thumbnail).isEmpty()) s.thumbnail = cover;
@@ -1569,7 +1690,7 @@ public final class Api {
             JSONObject root = browseRoot(browseId, null);
             if (root == null) return new ArrayList<>();
             loadPlaylistContinuation(root);
-            List<Item> songs = songsOf(parseShelves(root));
+            List<Item> songs = swapVideoSongs(songsOf(parseShelves(root)));
             Header head = headerInfo(root);
             String cover = head != null && !head.thumbnail.isEmpty()
                     ? head.thumbnail : nz(item.thumbnail);

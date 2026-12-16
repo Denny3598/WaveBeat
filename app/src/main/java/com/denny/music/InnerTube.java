@@ -177,6 +177,11 @@ public class InnerTube {
                 "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip",
                 "3",
                 obj("osName", "Android", "osVersion", "14", "androidSdkVersion", 34)));
+        // v1.1.2: VR 1.65.10 + visitorData answered OK in the VM
+        // probe (1.60.19 was LOGIN_REQUIRED for music ATV) and its
+        // URLs served a full non-music video past 90% with no pot=;
+        // music ATV still walled from the datacenter VM, so VR is
+        // preferred over IOS/ANDROID but below bearer MUSIC.
         list.add(new Client("ANDROID_VR", "1.65.10",
                 "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
                 "28",
@@ -191,6 +196,23 @@ public class InnerTube {
                 "26",
                 obj("deviceMake", "Apple", "deviceModel", "iPhone16,2",
                     "osName", "iPhone", "osVersion", "18.3.2.22D82")));
+        // v1.1.2: WEB_REMIX player with Denny's cookie session
+        // (the web client accepts SAPISIDHASH; native MUSIC
+        // clients may ignore it) and TVHTML5 with the bearer
+        // token. Only direct-url formats are used; signatureCipher
+        // formats are skipped as before, status shows in diag.
+        list.add(new Client("WEB_REMIX", "1.20250101.01.00",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                        + "AppleWebKit/537.36 (KHTML, like Gecko) "
+                        + "Chrome/141.0.0.0 Safari/537.36",
+                "67",
+                obj()));
+        list.add(new Client("TVHTML5", "7.20250101.00.00",
+                "Mozilla/5.0 (SMART-TV; Linux; Tizen 6.0) "
+                        + "AppleWebKit/537.36 (KHTML, like Gecko) "
+                        + "Version/6.0 TV Safari/537.36",
+                "7",
+                obj()));
         list.add(new Client("TVHTML5_SIMPLY_EMBEDDED_PLAYER", "2.0",
                 "Mozilla/5.0 (PlayStation; PlayStation 4/12.00) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.4 Safari/605.1.15",
                 "85",
@@ -213,6 +235,9 @@ public class InnerTube {
         public boolean hasPot = false;
         public boolean authenticatedMusic = false;
         public boolean isHls = false;
+        // v1.1.2: fetched with the device-code OAuth bearer token
+        // (native MUSIC/TV auth) rather than the web cookie.
+        public boolean bearerAuth = false;
     }
 
     static boolean isMusicClient(String name) {
@@ -259,6 +284,7 @@ public class InnerTube {
     private static boolean diagMusicUrl = false;
     private static boolean diagHlsMusic = false;
     private static boolean diagPrimaryPot = false;
+    private static boolean diagBearer = false;
 
     public static String diagSummary() {
         synchronized (DIAG_LOCK) {
@@ -276,6 +302,9 @@ public class InnerTube {
                     .append(" | pot=: ")
                     .append(diagPrimaryPot ? "ada" : "tidak ada")
                     .append('\n');
+            b.append("Bearer login kode: ")
+                    .append(diagBearer ? "ada" : "tidak ada")
+                    .append(" | ");
             b.append("URL MUSIC login: ")
                     .append(diagMusicUrl ? "ada" : "tidak ada")
                     .append(" | HLS MUSIC login: ")
@@ -331,6 +360,8 @@ public class InnerTube {
                 }
             }
             diagClients = b.length() == 0 ? "belum ada" : b.toString();
+            diagBearer = false;
+            for (ClientResult r : results) if (r.bearerSent) diagBearer = true;
             diagMusicUrl = hasAuthenticatedMusic(merged);
             if (merged != null && !merged.isEmpty()) {
                 Stream first = merged.get(0);
@@ -427,6 +458,11 @@ public class InnerTube {
      * force=true bypasses the 6h cache (but not more than once a minute)
      * for the case where the cached value itself is what gets refused.
      */
+    /** Warm the visitorData cache at app start (unlocks ANDROID_VR). */
+    public static void prefetchVisitorData() {
+        CLIENT_POOL.execute(() -> fetchVisitorData(false));
+    }
+
     private static String fetchVisitorData(boolean force) {
         synchronized (visitorDataLock) {
             long age = System.currentTimeMillis() - visitorDataAtMs;
@@ -570,6 +606,7 @@ public class InnerTube {
         String statusDetail = "tidak menjawab";
         boolean hlsPresent = false;
         boolean authSent = false;
+        boolean bearerSent = false;
         boolean ok() { return !audio.isEmpty() || hls != null; }
     }
 
@@ -608,7 +645,13 @@ public class InnerTube {
                                                        boolean quick) {
         List<Client> all = clients();
         List<String> attempted = new ArrayList<>();
-        String vd = cachedVisitorData(); // never block wave 1 on a browse
+        String vd = cachedVisitorData();
+        if (vd.isEmpty() && !quick) {
+            // v1.1.2: ANDROID_VR needs visitorData (VM probe:
+            // LOGIN_REQUIRED without, OK with). Prefetched at app
+            // start; this bounded fetch only runs when that missed.
+            vd = fetchVisitorData(false);
+        }
         List<Client> wave1 = new ArrayList<>();
         // v1.0.10: when signed in, IOS_MUSIC races in wave 1 too.
         // Before, it only ran in wave 2 if every wave-1 client
@@ -618,9 +661,9 @@ public class InnerTube {
         // (403 beyond ~1MiB in the 2026-12-16 VM probe; Denny heard
         // every song stop at about half and skip to the next).
         String[] wave1Names = useAuth
-                ? new String[]{"ANDROID_MUSIC", "IOS_MUSIC", "IOS",
-                        "ANDROID", "ANDROID_VR"}
-                : new String[]{"IOS", "ANDROID", "ANDROID_VR",
+                ? new String[]{"ANDROID_MUSIC", "IOS_MUSIC", "ANDROID_VR",
+                        "WEB_REMIX", "TVHTML5", "IOS", "ANDROID"}
+                : new String[]{"ANDROID_VR", "IOS", "ANDROID",
                         "ANDROID_MUSIC"};
         for (String name : wave1Names) {
             Client c = byName(all, name);
@@ -851,7 +894,10 @@ public class InnerTube {
             // (postYtm) already used music.youtube.com + Auth helper
             // and are untouched.
             boolean musicClient = isMusicClient(cl.name);
-            String origin = musicClient
+            boolean webRemix = "WEB_REMIX".equals(cl.name);
+            boolean tvClient = cl.name != null
+                    && cl.name.startsWith("TVHTML5");
+            String origin = (musicClient || webRemix)
                     ? "https://music.youtube.com"
                     : "https://www.youtube.com";
             JSONObject headers = obj(
@@ -871,9 +917,27 @@ public class InnerTube {
             // the music origin, or Bearer for device-code login);
             // fall back to the cookie copy + music-origin hash when
             // there is no app context.
-            if (useAuth && musicClient) {
+            if (useAuth && (musicClient || webRemix || tvClient)) {
+                // v1.1.2: native MUSIC/TV clients authenticate with
+                // the OAuth bearer token (device-code login) when
+                // Denny has one — SAPISIDHASH cookie auth is a web
+                // mechanism they may ignore, which is the likely
+                // reason v1.1.1 still walled on his phone. WEB_REMIX
+                // is the web client and takes the cookie. Cookie
+                // remains the fallback for MUSIC without bearer.
                 try {
-                    if (appContext != null) {
+                    if (appContext != null && (musicClient || tvClient)) {
+                        JSONObject bearer = new JSONObject(
+                                Auth.bearerHeadersJson(appContext));
+                        Iterator<String> bit = bearer.keys();
+                        while (bit.hasNext()) {
+                            String k = bit.next();
+                            headers.put(k, bearer.get(k));
+                        }
+                        out.bearerSent = headers.has("Authorization");
+                    }
+                    if (appContext != null && !out.bearerSent
+                            && (musicClient || webRemix)) {
                         JSONObject auth = new JSONObject(
                                 Auth.authHeadersJson(appContext));
                         Iterator<String> ait = auth.keys();
@@ -896,6 +960,7 @@ public class InnerTube {
                 }
                 out.authSent = headers.has("Cookie")
                         || headers.has("Authorization");
+                if (out.bearerSent) out.authSent = true;
             }
             HttpResult r = http("POST",
                     origin + "/youtubei/v1/player?prettyPrint=false",
@@ -959,7 +1024,9 @@ public class InnerTube {
                         st.userAgent = cl.ua;
                         st.expiresAtMs = expiresAt;
                         st.hasPot = urlHasPot(url);
-                        st.authenticatedMusic = musicClient && out.authSent;
+                        st.authenticatedMusic = (musicClient || tvClient
+                                || webRemix) && out.authSent;
+                        st.bearerAuth = out.bearerSent;
                         out.audio.add(st);
                     }
                     // v1.1.1 HLS: presence in an authenticated MUSIC
@@ -983,7 +1050,9 @@ public class InnerTube {
                         st.userAgent = cl.ua;
                         st.expiresAtMs = expiresAt;
                         st.hasPot = urlHasPot(hls);
-                        st.authenticatedMusic = musicClient && out.authSent;
+                        st.authenticatedMusic = (musicClient || tvClient
+                                || webRemix) && out.authSent;
+                        st.bearerAuth = out.bearerSent;
                         st.isHls = true;
                         out.hls = st;
                     }
@@ -1013,16 +1082,23 @@ public class InnerTube {
         // the long spinner Denny saw. Race is parallel, so preference
         // order costs no extra resolve time.
         List<ClientResult> ordered = new ArrayList<>(ok);
-        // v1.0.10: signed-in resolves prefer MUSIC-client URLs first
-        // (authenticated, full-length); signed-out order unchanged.
+        // v1.1.2 preference (VM probe 2026-12-16): bearer MUSIC
+        // (native auth, expected full-length) > ANDROID_VR (full
+        // past 90% for non-music, no pot=) > IOS/ANDROID (proven
+        // to wall at ~30% for music) > cookie MUSIC/WEB_REMIX/TV.
         ordered.sort(Comparator.comparingInt(r -> {
-            int pref = r.preference;
-            if (preferMusic && r.client != null
-                    && r.client.name != null
-                    && r.client.name.contains("MUSIC")) {
-                pref -= 100;
-            }
-            return pref;
+            String n = r.client == null ? "" : r.client.name;
+            boolean bearer = false;
+            for (Stream st : r.audio) if (st.bearerAuth) bearer = true;
+            if (r.hls != null && r.hls.bearerAuth) bearer = true;
+            if (bearer && isMusicClient(n)) return 0;
+            if ("ANDROID_VR".equals(n)) return 1;
+            if ("IOS".equals(n)) return 2;
+            if ("ANDROID".equals(n)) return 3;
+            if (isMusicClient(n)) return 4;
+            if ("WEB_REMIX".equals(n)) return 5;
+            if (n != null && n.startsWith("TVHTML5")) return 6;
+            return 7 + r.preference;
         }));
         List<List<Stream>> perClient = new ArrayList<>();
         List<Stream> hlsList = new ArrayList<>();
@@ -1085,6 +1161,139 @@ public class InnerTube {
     public static Stream resolveStream(String videoId) {
         List<Stream> list = resolveStreamCandidates(videoId);
         return list.isEmpty() ? null : list.get(0);
+    }
+
+    /** First musicVideoType anywhere in a renderer JSON. */
+    static String musicVideoTypeOf(Object node) {
+        if (node instanceof JSONObject) {
+            JSONObject o = (JSONObject) node;
+            String t = o.optString("musicVideoType");
+            if (!t.isEmpty()) return t;
+            Iterator<String> it = o.keys();
+            while (it.hasNext()) {
+                String r = musicVideoTypeOf(o.opt(it.next()));
+                if (!r.isEmpty()) return r;
+            }
+        } else if (node instanceof JSONArray) {
+            JSONArray a = (JSONArray) node;
+            for (int i = 0; i < a.length(); i++) {
+                String r = musicVideoTypeOf(a.opt(i));
+                if (!r.isEmpty()) return r;
+            }
+        }
+        return "";
+    }
+
+    // ---- audio-version swap (v1.1.2, Denny: audio saja) -----------------
+    private static final java.util.concurrent.ConcurrentHashMap<String, String>
+            AUDIO_SWAP_CACHE = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * Same recording's ATV audio version for a video track, via
+     * songs-filtered search with strict title+artist(+album)
+     * matching and '- Topic' preference (Music space approach).
+     * Null when no convincing ATV exists. Cached incl. negatives.
+     * Blocking; call off-main.
+     */
+    public static Song searchAudioVersion(String title, String artist,
+                                          String album, String excludeVideoId,
+                                          int durationSec) {
+        String key = norm(title) + "|" + norm(artist) + "|" + norm(album);
+        String cached = AUDIO_SWAP_CACHE.get(key);
+        if (cached != null) {
+            if (cached.isEmpty()) return null;
+            Song s = new Song();
+            s.videoId = cached;
+            s.title = title == null ? "" : title;
+            s.artist = artist == null ? "" : artist;
+            s.album = album == null ? "" : album;
+            s.musicVideoType = "MUSIC_VIDEO_TYPE_ATV";
+            return s;
+        }
+        Song found = searchAudioVersionUncached(title, artist, album,
+                excludeVideoId, durationSec);
+        AUDIO_SWAP_CACHE.put(key,
+                found == null ? "" : found.videoId);
+        return found;
+    }
+
+    private static Song searchAudioVersionUncached(String title, String artist,
+            String album, String excludeVideoId, int durationSec) {
+        try {
+            String cleanTitle = title == null ? "" : title
+                    .replaceAll("(?i)\\s*[\\(\\[][^\\)\\]]*(official|video|audio|lyric|visualizer|mv)[^\\)\\]]*[\\)\\]]", "")
+                    .trim();
+            String cleanArtist = artist == null ? ""
+                    : artist.replaceAll("(?i)\\s*-\\s*Topic$", "").trim();
+            String query = (cleanArtist + " " + cleanTitle).trim();
+            if (query.isEmpty()) return null;
+            JSONObject client = obj("clientName", "WEB_REMIX",
+                    "clientVersion", "1.20250101.01.00", "hl", "id", "gl", "ID",
+                    "utcOffsetMinutes", 420);
+            JSONObject payload = obj("context", obj("client", client),
+                    "query", query,
+                    "params", "EgWKAQIIAWoMEA4QChADEAQQCRAF"); // songs
+            JSONObject headers = obj("Content-Type", "application/json",
+                    "User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                            + "AppleWebKit/537.36 (KHTML, like Gecko) "
+                            + "Chrome/141.0.0.0 Safari/537.36",
+                    "Origin", "https://music.youtube.com",
+                    "Referer", "https://music.youtube.com/");
+            if (authCookie != null && !authCookie.isEmpty()) {
+                headers.put("Cookie", authCookie);
+            }
+            HttpResult r = http("POST",
+                    "https://music.youtube.com/youtubei/v1/search?prettyPrint=false",
+                    headers, payload.toString(), 4000, 7000);
+            if (r.status != 200) return null;
+            JSONObject root = new JSONObject(r.body);
+            List<JSONObject> items = new ArrayList<>();
+            findAll(root, "musicResponsiveListItemRenderer", items);
+            String nt = norm(cleanTitle), na = norm(cleanArtist);
+            String nal = norm(album);
+            Song best = null;
+            int bestScore = -1;
+            for (JSONObject it : items) {
+                Song s = parseSearchSong(it);
+                if (s == null || s.videoId.isEmpty()
+                        || s.videoId.equals(excludeVideoId)) continue;
+                if (!s.musicVideoType.isEmpty()
+                        && !"MUSIC_VIDEO_TYPE_ATV".equals(s.musicVideoType)) {
+                    continue; // audio-only: never swap to a video
+                }
+                // ATV only: unknown/other types are not audio proof.
+                if (!"MUSIC_VIDEO_TYPE_ATV".equals(s.musicVideoType)) {
+                    continue;
+                }
+                String st2 = norm(s.title), sa = norm(s.artist);
+                int score = 0;
+                if (st2.equals(nt)) score += 100;
+                else if (st2.contains(nt) || nt.contains(st2)) score += 55;
+                else continue;
+                String saClean = sa.replaceAll(" topic$", "").trim();
+                if (!na.isEmpty() && (saClean.equals(na)
+                        || saClean.contains(na) || na.contains(saClean))) {
+                    score += 60;
+                    if (sa.endsWith(" topic")) score += 15;
+                } else if (!na.isEmpty() && !sa.isEmpty()) {
+                    score -= 50;
+                }
+                if (!nal.isEmpty() && !s.album.isEmpty()) {
+                    String sal = norm(s.album);
+                    if (sal.equals(nal)) score += 40;
+                    else if (sal.contains(nal) || nal.contains(sal)) score += 20;
+                }
+                if (durationSec > 0 && s.durationSec > 0) {
+                    int diff = Math.abs(s.durationSec - durationSec);
+                    if (diff <= 3) score += 40;
+                    else if (diff <= 8) score += 25;
+                    else if (diff <= 20) score += 8;
+                    else score -= 30;
+                }
+                if (score > bestScore) { bestScore = score; best = s; }
+            }
+            return bestScore >= 140 ? best : null;
+        } catch (Exception e) { return null; }
     }
 
     private static String norm(String s) {
@@ -1215,6 +1424,7 @@ public class InnerTube {
                 }
             }
             s.thumbnail = bestThumb(it.optJSONObject("thumbnail"));
+            s.musicVideoType = musicVideoTypeOf(it);
             return s.title.isEmpty() ? null : s;
         } catch (Exception e) { return null; }
     }
@@ -1224,10 +1434,12 @@ public class InnerTube {
         public String videoId = "", title = "", artist = "", artistId = "",
                 album = "", albumId = "", thumbnail = "";
         public int durationSec = 0;
+        public String musicVideoType = "";
         public JSONObject toJson() {
             return obj("videoId", videoId, "title", title, "artist", artist,
                     "artistId", artistId, "album", album, "albumId", albumId,
-                    "thumbnail", thumbnail, "durationSec", durationSec);
+                    "thumbnail", thumbnail, "durationSec", durationSec,
+                    "musicVideoType", musicVideoType);
         }
         public static Song fromJson(JSONObject o) {
             Song s = new Song();
@@ -1240,6 +1452,7 @@ public class InnerTube {
             s.albumId = o.optString("albumId");
             s.thumbnail = o.optString("thumbnail");
             s.durationSec = o.optInt("durationSec");
+            s.musicVideoType = o.optString("musicVideoType");
             return s;
         }
     }
@@ -1272,7 +1485,13 @@ public class InnerTube {
             findAll(root, "playlistPanelVideoRenderer", panels);
             for (JSONObject p : panels) {
                 Song s = parsePanelVideo(p);
-                if (s != null && !s.videoId.isEmpty()) out.add(s);
+                // Audio-only queue: known non-ATV videos never queue.
+                if (s != null && !s.videoId.isEmpty()
+                        && (s.musicVideoType.isEmpty()
+                                || "MUSIC_VIDEO_TYPE_ATV"
+                                        .equals(s.musicVideoType))) {
+                    out.add(s);
+                }
             }
         } catch (Exception ignored) {}
         return out;
@@ -1322,6 +1541,7 @@ public class InnerTube {
             String len = runsText(p.optJSONObject("lengthText"));
             s.durationSec = parseDuration(len);
             s.thumbnail = bestThumb(p.optJSONObject("thumbnail"));
+            s.musicVideoType = musicVideoTypeOf(p);
             return s;
         } catch (Exception e) { return null; }
     }
