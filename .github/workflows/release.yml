@@ -1,8 +1,13 @@
 name: 🎵 Build & Release WaveBeat 🌊
 
-# Push a tag like v1.1.1 (or run manually) to build the APK in
-# the cloud and publish it as a GitHub Release. The app's
-# in-app updater reads the latest Release from this repo.
+# 🤖 AUTOMATIC releases: when a commit pushed to main changes
+# app/src/main/AndroidManifest.xml (a version bump), this
+# workflow builds the APK in the cloud and publishes it as a
+# GitHub Release — no manual "Run workflow" needed. If a
+# Release/tag for that version already exists, the run skips
+# gracefully, so ordinary pushes never republish anything.
+# Pushing a tag like v1.1.1, or running manually, also works.
+# The app's in-app updater reads the latest Release from here.
 #
 # 🔐 Signing key — fully automatic, ONE secret only:
 #   Settings → Secrets and variables → Actions →
@@ -27,8 +32,15 @@ name: 🎵 Build & Release WaveBeat 🌊
 
 on:
   push:
+    branches:
+      - main
     tags:
       - "v*"
+    # Only version bumps (manifest changes) on main trigger an
+    # automatic release. Path filters are not evaluated for
+    # tag pushes, so v* tags still always run.
+    paths:
+      - "app/src/main/AndroidManifest.xml"
   workflow_dispatch:
     inputs:
       version:
@@ -48,6 +60,13 @@ concurrency:
 
 jobs:
   release:
+    # The workflow's own encrypted-key commit must never
+    # retrigger a release (pushes made with GITHUB_TOKEN do
+    # not start runs anyway — this is a second lock).
+    if: >-
+      github.event_name != 'push' ||
+      github.ref_type == 'tag' ||
+      github.actor != 'github-actions[bot]'
     runs-on: ubuntu-latest
     env:
       KEY_ALIAS: wavebeat
@@ -57,102 +76,64 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: 🔢 Resolve version & check for existing release
+        id: ver
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          MANIFEST="app/src/main/AndroidManifest.xml"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            NAME="${{ inputs.version }}"
+            CODE="${{ inputs.version_code }}"
+          elif [ "${{ github.ref_type }}" = "tag" ]; then
+            NAME="${GITHUB_REF_NAME#v}"
+            CODE=$(grep -o 'android:versionCode="[0-9]*"' "$MANIFEST" | grep -o '[0-9]*')
+          else
+            # Automatic mode: version bump pushed to main.
+            NAME=$(grep -o 'android:versionName="[^"]*"' "$MANIFEST" | head -1 | cut -d'"' -f2)
+            CODE=$(grep -o 'android:versionCode="[0-9]*"' "$MANIFEST" | grep -o '[0-9]*')
+          fi
+          if [ -z "$NAME" ] || [ -z "$CODE" ]; then
+            echo "::error::Could not read versionName/versionCode (name='$NAME' code='$CODE'). Check $MANIFEST."
+            exit 1
+          fi
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          echo "code=$CODE" >> "$GITHUB_OUTPUT"
+          SKIP=false
+          if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref_type }}" = "branch" ]; then
+            # Already released? Skip quietly (success), so
+            # pushes that are not new versions do nothing.
+            if [ -n "$(git ls-remote --tags origin "refs/tags/v$NAME")" ] \
+               || gh release view "v$NAME" --repo "${{ github.repository }}" > /dev/null 2>&1; then
+              echo "⏭️ Release v$NAME already exists — nothing to do."
+              SKIP=true
+            else
+              echo "🚀 New version v$NAME (code $CODE) — building automatically."
+            fi
+          fi
+          echo "skip=$SKIP" >> "$GITHUB_OUTPUT"
+
       - name: ☕ Set up JDK 17
+        if: steps.ver.outputs.skip != 'true'
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
 
-      - name: 🤖 Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: 📦 Install Android platform & build-tools
-        run: |
-          sdkmanager "platforms;android-34" "build-tools;34.0.0"
-
-      - name: 🔢 Resolve version
-        id: ver
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "name=${{ inputs.version }}" >> "$GITHUB_OUTPUT"
-            echo "code=${{ inputs.version_code }}" >> "$GITHUB_OUTPUT"
-          else
-            echo "name=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
-            # versionCode from the manifest in the repo
-            CODE=$(grep -o 'android:versionCode="[0-9]*"' app/src/main/AndroidManifest.xml | grep -o '[0-9]*')
-            echo "code=$CODE" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: 🔐 Prepare signing key (generate once, then reuse)
-        env:
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+      - name: 🤖 Set up Android SDK (preinstalled on the runner)
+        if: steps.ver.outputs.skip != 'true'
         run: |
           set -euo pipefail
-          if [ -z "${KEYSTORE_PASSWORD:-}" ]; then
-            echo "::error::Secret KEYSTORE_PASSWORD is missing or empty. Add it in Settings > Secrets and variables > Actions > New repository secret, then run again."
+          # ubuntu-latest runners preinstall the Android SDK; do
+          # NOT use android-actions/setup-android (run #1 failed
+          # in that action). Just locate sdkmanager and install
+          # the platform/build-tools this build needs.
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "$SDK" ]; then
+            echo "::error::Android SDK not found at $SDK (ANDROID_HOME='${ANDROID_HOME:-}' ANDROID_SDK_ROOT='${ANDROID_SDK_ROOT:-}')."
             exit 1
           fi
-          if [ "${#KEYSTORE_PASSWORD}" -lt 16 ]; then
-            echo "::error::KEYSTORE_PASSWORD is too short (minimum 16 characters). The encrypted key file is public, so please use a long password, e.g. four random words + numbers."
-            exit 1
-          fi
-          ENC="keystore/release.jks.enc"
-          KS="$RUNNER_TEMP/release.jks"
-          if [ -f "$ENC" ]; then
-            echo "Encrypted key found in repo — decrypting and reusing it."
-            if ! openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 \
-                -in "$ENC" -out "$KS" -pass env:KEYSTORE_PASSWORD; then
-              echo "::error::Could not decrypt $ENC. The KEYSTORE_PASSWORD secret was probably changed after the first run. Restore the original password — do not delete the encrypted key file."
-              exit 1
-            fi
-          else
-            echo "No encrypted key yet — generating a new signing key."
-            keytool -genkeypair -v \
-              -keystore "$KS" -storetype JKS \
-              -alias "$KEY_ALIAS" -keyalg RSA -keysize 2048 \
-              -validity 10000 \
-              -storepass "$KEYSTORE_PASSWORD" \
-              -keypass "$KEYSTORE_PASSWORD" \
-              -dname "CN=WaveBeat, O=Denny3598"
-            mkdir -p keystore
-            openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt \
-              -in "$KS" -out "$ENC" -pass env:KEYSTORE_PASSWORD
-            # Persist the encrypted key BEFORE building/publishing:
-            # never publish an APK signed with a key that was not saved.
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add -f "$ENC"
-            git commit -m "🔐 Add encrypted WaveBeat signing key (auto-generated)"
-            if ! git push origin HEAD:main; then
-              echo "Push rejected (main moved?) — rebasing once and retrying."
-              git pull --rebase origin main
-              if ! git push origin HEAD:main; then
-                echo "::error::Could not save the encrypted signing key to main. Stopping before build so no APK is published with an unsaved key. Please run the workflow again."
-                exit 1
-              fi
-            fi
-            echo "Encrypted key committed to main. Future runs will reuse it."
-          fi
-          # Sanity check: key opens with the password and alias exists.
-          keytool -list -keystore "$KS" -alias "$KEY_ALIAS" \
-            -storepass "$KEYSTORE_PASSWORD" > /dev/null
-
-      - name: 🛠️ Build APK
-        env:
-          KEYSTORE_PATH: ${{ runner.temp }}/release.jks
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          VERSION_NAME: ${{ steps.ver.outputs.name }}
-          VERSION_CODE: ${{ steps.ver.outputs.code }}
-          OUT: ${{ github.workspace }}/WaveBeat-v${{ steps.ver.outputs.name }}.apk
-        run: |
-          chmod +x build.sh
-          ./build.sh
-
-      - name: 🚀 Publish GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: v${{ steps.ver.outputs.name }}
-          name: 🎵 WaveBeat v${{ steps.ver.outputs.name }} 🌊
-          generate_release_notes: true
-          files: WaveBeat-v${{ steps.ver.outputs.name }}.apk
+          export ANDROID_HOME="$SDK"
+          export ANDROID_SDK_ROOT="$SDK"
+          echo "ANDROID_HOME
