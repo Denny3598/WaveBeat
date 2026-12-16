@@ -36,6 +36,8 @@ KEY_ALIAS="${KEY_ALIAS:-music}"
 KEY_PASSWORD="${KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
 
 APP=app/src/main
+# --- binary assets from base64 sources (icons/avatar) ---
+bash tools/materialize-assets.sh
 MANIFEST="$APP/AndroidManifest.xml"
 if [ -n "${VERSION_NAME:-}" ] || [ -n "${VERSION_CODE:-}" ]; then
   MANIFEST="$BUILD/AndroidManifest.xml"

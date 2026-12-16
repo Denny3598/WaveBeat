@@ -9,3 +9,10 @@ keystore/
 build/
 *.apk
 *.aab
+
+# Materialized from assets-src/*.b64 by tools/materialize-assets.sh
+# (binary sources live in the repo as base64 text)
+app/src/main/res/mipmap-*/ic_launcher.png
+app/src/main/res/mipmap-*/ic_launcher_round.png
+app/src/main/res/drawable-xxhdpi/ic_stat_music.png
+app/src/main/assets/avatar.jpg
