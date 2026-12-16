@@ -698,7 +698,8 @@ public class PlayerActivity extends Activity {
                 v -> next());
         transport.addView(nextBtn, new LinearLayout.LayoutParams(dp(68), dp(64)));
         lower.addView(transport, trLp);
-        lower.addView(flexSpacer(1.1f));
+        // v1.1.5: volume/actions/device lowered (Denny).
+        lower.addView(flexSpacer(1.35f));
 
         // Volume row controlling real STREAM_MUSIC.
         LinearLayout volRow = new LinearLayout(this);
@@ -776,7 +777,7 @@ public class PlayerActivity extends Activity {
         actions.addView(actShuffle, actionLp(false));
         actions.addView(actRepeat, actionLp(false));
         actions.addView(actQueue, actionLp(false));
-        lower.addView(flexSpacer(0.8f));
+        lower.addView(flexSpacer(1.0f));
         lower.addView(actions, actLp);
 
         TextView device = text("Denny's Phone", 13.5f, false, argb(0.58f));
@@ -784,12 +785,12 @@ public class PlayerActivity extends Activity {
         LinearLayout.LayoutParams devLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        devLp.topMargin = dp(10);
+        devLp.topMargin = dp(12);
         lower.addView(device, devLp);
         // Largest share below the label: lifts the whole block off
         // the bottom edge (safe inset padding still applies under
         // this spacer) instead of cramming "Denny's Phone" there.
-        lower.addView(flexSpacer(1.4f));
+        lower.addView(flexSpacer(0.9f));
     }
 
     /** Weighted slack distributor for the lower block (D). */
@@ -2833,19 +2834,20 @@ public class PlayerActivity extends Activity {
         }
 
         private void drawDoubleTriangle(Canvas canvas, boolean prev) {
-            // Wide double triangles, no bar, no circle (56x36 space).
+            // v1.1.5: pointed tips (old flat 16-20 tip looked cut
+            // off in Denny's screenshot), safe padding inside the
+            // 56x36 space: x 6..50, y 7..29, tip point at y=18.
             float[][] first = prev
-                    ? new float[][]{{53, 5.5f}, {53, 30.5f}, {28.5f, 20}, {28.5f, 16}}
-                    : new float[][]{{3, 5.5f}, {3, 30.5f}, {27.5f, 20}, {27.5f, 16}};
+                    ? new float[][]{{50, 7}, {50, 29}, {29, 18}}
+                    : new float[][]{{6, 7}, {6, 29}, {27, 18}};
             float[][] second = prev
-                    ? new float[][]{{29, 5.5f}, {29, 30.5f}, {4.5f, 20}, {4.5f, 16}}
-                    : new float[][]{{27, 5.5f}, {27, 30.5f}, {51.5f, 20}, {51.5f, 16}};
+                    ? new float[][]{{27, 7}, {27, 29}, {6, 18}}
+                    : new float[][]{{29, 7}, {29, 29}, {50, 18}};
             for (float[][] tri : new float[][][]{first, second}) {
                 Path p = new Path();
                 p.moveTo(tri[0][0], tri[0][1]);
                 p.lineTo(tri[1][0], tri[1][1]);
                 p.lineTo(tri[2][0], tri[2][1]);
-                p.lineTo(tri[3][0], tri[3][1]);
                 p.close();
                 canvas.drawPath(p, fill);
             }
