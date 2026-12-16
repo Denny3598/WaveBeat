@@ -1,0 +1,862 @@
+package com.denny.music;
+
+import android.content.Context;
+import android.content.res.ColorStateList;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.ColorMatrix;
+import android.graphics.ColorMatrixColorFilter;
+import android.graphics.LinearGradient;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.RectF;
+import android.graphics.Shader;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.text.TextUtils;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * Jelajahi (mood/genre duotone tiles + in-tab mood page) and Radio
+ * (dynamic blurred tiles that play + mix shelves), full-native v1.0.9.
+ * Proportions/colours ported from the approved index.html:
+ * .mood-tile / loadExplore / moodCover and .radio-grad / renderRadio.
+ */
+public final class TabsExploreRadio {
+
+    private TabsExploreRadio() {}
+
+    public static Host.TabPage explore(Host h) { return new ExplorePage(h); }
+
+    public static Host.TabPage radio(Host h) { return new RadioPage(h); }
+
+    // ------------------------------------------------------------------
+    // shared helpers
+    // ------------------------------------------------------------------
+
+    private static String nz(String s) { return s == null ? "" : s; }
+
+    private static int screenW(Context ctx) {
+        return ctx.getResources().getDisplayMetrics().widthPixels;
+    }
+
+    /** Bottom space so content clears the dock + mini player. */
+    private static int bottomPad(Host h) {
+        return h.insetBottom() + Ui.dp(h.ctx(), 148);
+    }
+
+    /** FrameLayout that clips its children to a rounded rect. */
+    private static class ClipFrame extends FrameLayout {
+        private final float radius;
+        private final Path clip = new Path();
+
+        ClipFrame(Context ctx, float radiusDp) {
+            super(ctx);
+            radius = Ui.dp(ctx, radiusDp);
+        }
+
+        @Override
+        protected void dispatchDraw(Canvas canvas) {
+            if (getWidth() <= 0 || getHeight() <= 0) {
+                super.dispatchDraw(canvas);
+                return;
+            }
+            clip.reset();
+            clip.addRoundRect(new RectF(0, 0, getWidth(), getHeight()),
+                    radius, radius, Path.Direction.CW);
+            int save = canvas.save();
+            try {
+                canvas.clipPath(clip);
+                super.dispatchDraw(canvas);
+            } catch (Throwable ignored) {
+            } finally {
+                canvas.restoreToCount(save);
+            }
+        }
+    }
+
+    /** Vertical black gradient shade (CSS linear-gradient port). */
+    private static class Shade extends View {
+        private final int[] colors;
+        private final float[] positions;
+        private final Paint paint = new Paint();
+        private int cachedH = -1;
+
+        Shade(Context ctx, int[] colors, float[] positions) {
+            super(ctx);
+            this.colors = colors;
+            this.positions = positions;
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            int h = getHeight();
+            if (h <= 0 || getWidth() <= 0) return;
+            if (h != cachedH) {
+                cachedH = h;
+                paint.setShader(new LinearGradient(0, 0, 0, h,
+                        colors, positions, Shader.TileMode.CLAMP));
+            }
+            canvas.drawRect(0, 0, getWidth(), h, paint);
+        }
+    }
+
+    private static RippleDrawable whiteRipple(Context ctx, float radiusDp) {
+        GradientDrawable mask = new GradientDrawable();
+        mask.setColor(Color.WHITE);
+        mask.setCornerRadius(Ui.dp(ctx, radiusDp));
+        return new RippleDrawable(
+                ColorStateList.valueOf(0x33FFFFFF), null, mask);
+    }
+
+    private static ScrollView scrollOf(Context ctx, LinearLayout column) {
+        ScrollView sv = new ScrollView(ctx);
+        sv.setVerticalScrollBarEnabled(false);
+        sv.setFillViewport(true);
+        sv.addView(column, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        return sv;
+    }
+
+    private static LinearLayout columnOf(Context ctx) {
+        LinearLayout col = new LinearLayout(ctx);
+        col.setOrientation(LinearLayout.VERTICAL);
+        return col;
+    }
+
+    // ==================================================================
+    // Jelajahi
+    // ==================================================================
+
+    /** Mood cover URLs + shelves, kept across tab rebuilds (web caches too). */
+    private static final ConcurrentHashMap<String, String> COVER_CACHE =
+            new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, List<Api.Section>> SHELF_CACHE =
+            new ConcurrentHashMap<>();
+
+    private static String moodKey(Api.Mood m) {
+        return nz(m.browseId) + "|" + nz(m.params);
+    }
+
+    /** mixRgb port: channel += (target - channel) * amt, rounded. */
+    private static int mixChannel(int c, int target, float amt) {
+        return Math.round(c + (target - c) * amt);
+    }
+
+    private static int[] mixRgb(int argb, int target, float amt) {
+        return new int[]{
+                mixChannel(Color.red(argb), target, amt),
+                mixChannel(Color.green(argb), target, amt),
+                mixChannel(Color.blue(argb), target, amt)};
+    }
+
+    private static int rgb(int[] c) {
+        return Color.rgb(c[0], c[1], c[2]);
+    }
+
+    /**
+     * Duotone ColorMatrix exactly as the SVG feColorMatrix in loadExplore:
+     * luminance (0.299/0.587/0.114) mapped shadow -> highlight per channel.
+     * Android offsets are 0..255 (SVG used 0..1), coefficients identical.
+     */
+    private static ColorMatrixColorFilter duotoneFilter(int[] shadow,
+                                                        int[] highlight) {
+        float[] m = new float[20];
+        for (int c = 0; c < 3; c++) {
+            float span = (highlight[c] - shadow[c]) / 255f;
+            m[c * 5] = span * 0.299f;
+            m[c * 5 + 1] = span * 0.587f;
+            m[c * 5 + 2] = span * 0.114f;
+            m[c * 5 + 3] = 0f;
+            m[c * 5 + 4] = shadow[c];
+        }
+        m[18] = 1f;
+        return new ColorMatrixColorFilter(new ColorMatrix(m));
+    }
+
+    private static class ExplorePage implements Host.TabPage {
+        private final Host host;
+        private final Context ctx;
+        private final FrameLayout root;
+        private final LinearLayout column;
+        private final LinearLayout body;
+
+        // in-tab mood page (overlay inside the tab)
+        private final FrameLayout moodPage;
+        private final LinearLayout moodColumn;
+        private final LinearLayout moodBody;
+        private Api.Mood currentMood;
+        private List<Api.Section> currentSections;
+        private int moodGen = 0;
+
+        private List<Api.Mood> moods;
+        private boolean loaded = false;
+        private boolean loading = false;
+        private int gen = 0;
+        private boolean lastDark;
+        private int lastWidth;
+        private String lastPhoto;
+
+        // mood covers: lazy, max 3 concurrent (moodCover port)
+        private final ArrayDeque<Runnable> coverQueue = new ArrayDeque<>();
+        private int coverActive = 0;
+
+        ExplorePage(Host h) {
+            host = h;
+            ctx = h.ctx();
+            lastDark = h.dark();
+            lastWidth = screenW(ctx);
+            lastPhoto = nz(h.accountPhoto());
+
+            root = new FrameLayout(ctx);
+            root.setBackgroundColor(Ui.palette(h.dark()).bg);
+
+            column = columnOf(ctx);
+            column.setPadding(0, 0, 0, bottomPad(h));
+            column.addView(Ui.header(h, "Jelajahi", null));
+            body = columnOf(ctx);
+            column.addView(body);
+            ScrollView scroll = scrollOf(ctx, column);
+            root.addView(scroll, Ui.matchParent());
+            h.registerScroll(scroll);
+            Ui.pullRefresh(h, scroll, () -> refresh(true));
+
+            moodColumn = columnOf(ctx);
+            moodColumn.setPadding(0, 0, 0, bottomPad(h));
+            moodBody = columnOf(ctx);
+            ScrollView moodScroll = scrollOf(ctx, moodColumn);
+            moodPage = new FrameLayout(ctx);
+            moodPage.setBackgroundColor(Ui.palette(h.dark()).bg);
+            moodPage.addView(moodScroll, Ui.matchParent());
+            moodPage.setVisibility(View.GONE);
+            root.addView(moodPage, Ui.matchParent());
+            h.registerScroll(moodScroll);
+            Ui.pullRefresh(h, moodScroll, () -> {
+                if (currentMood != null) loadMood(currentMood, true);
+            });
+
+            showLoading();
+        }
+
+        @Override public View view() { return root; }
+
+        @Override
+        public void onShow() {
+            boolean darkChanged = host.dark() != lastDark;
+            boolean widthChanged = screenW(ctx) != lastWidth;
+            if (darkChanged || widthChanged) {
+                lastDark = host.dark();
+                lastWidth = screenW(ctx);
+                root.setBackgroundColor(Ui.palette(host.dark()).bg);
+                moodPage.setBackgroundColor(Ui.palette(host.dark()).bg);
+                replaceHeader();
+                if (moods != null && !moods.isEmpty()) renderGrid();
+                if (currentMood != null
+                        && moodPage.getVisibility() == View.VISIBLE) {
+                    renderMoodHead();
+                    if (currentSections != null) renderMoodSections();
+                }
+            } else if (!nz(host.accountPhoto()).equals(lastPhoto)) {
+                replaceHeader();
+            }
+            if (!loaded && !loading) load();
+        }
+
+        @Override
+        public void refresh(boolean force) {
+            if (loading) return;
+            if (loaded && !force) return;
+            if (force) {
+                COVER_CACHE.clear();
+                SHELF_CACHE.clear();
+            }
+            load();
+        }
+
+        private void replaceHeader() {
+            lastPhoto = nz(host.accountPhoto());
+            column.removeViewAt(0);
+            column.addView(Ui.header(host, "Jelajahi", null), 0);
+        }
+
+        private void showLoading() {
+            body.removeAllViews();
+            body.addView(Ui.loading(host, "Memuat Jelajahi…"));
+        }
+
+        private void load() {
+            loading = true;
+            final int myGen = ++gen;
+            if (!loaded) showLoading();
+            Ui.io(() -> {
+                List<Api.Mood> result = Api.moods();
+                final List<Api.Mood> clean = new ArrayList<>();
+                if (result != null) {
+                    for (Api.Mood m : result) {
+                        if (m != null && !nz(m.title).isEmpty()
+                                && !nz(m.browseId).isEmpty()) clean.add(m);
+                    }
+                }
+                Ui.main(() -> {
+                    if (myGen != gen) return;
+                    loading = false;
+                    if (clean.isEmpty()) {
+                        loaded = false;
+                        body.removeAllViews();
+                        body.addView(Ui.empty(host,
+                                "Jelajahi tidak bisa dimuat. "
+                                        + "Periksa koneksi internetmu.",
+                                () -> refresh(true)));
+                    } else {
+                        moods = clean;
+                        loaded = true;
+                        renderGrid();
+                    }
+                });
+            });
+        }
+
+        /** 2-column grid: padding 20, gap 12, tile ratio 1.72, radius 18. */
+        private void renderGrid() {
+            body.removeAllViews();
+            if (moods == null) return;
+            final int myGen = gen;
+            int pad = Ui.dp(ctx, 20);
+            int gap = Ui.dp(ctx, 12);
+            int tileW = (screenW(ctx) - pad * 2 - gap) / 2;
+            int tileH = Math.round(tileW / 1.72f);
+            for (int i = 0; i < moods.size(); i += 2) {
+                LinearLayout row = new LinearLayout(ctx);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setPadding(pad, 0, pad, 0);
+                LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, tileH);
+                rowLp.topMargin = Ui.dp(ctx, i == 0 ? 14 : 12);
+                row.setLayoutParams(rowLp);
+                row.addView(moodTile(moods.get(i), tileW, tileH, myGen),
+                        new LinearLayout.LayoutParams(tileW, tileH));
+                if (i + 1 < moods.size()) {
+                    LinearLayout.LayoutParams lp2 =
+                            new LinearLayout.LayoutParams(tileW, tileH);
+                    lp2.leftMargin = gap;
+                    row.addView(moodTile(moods.get(i + 1), tileW, tileH, myGen),
+                            lp2);
+                }
+                body.addView(row);
+            }
+        }
+
+        private View moodTile(final Api.Mood mood, int tileW, int tileH,
+                              int myGen) {
+            int base = mood.color != 0
+                    ? (mood.color | 0xFF000000)
+                    : Color.rgb(140, 140, 160);
+            int stripe = rgb(mixRgb(base, 0, 0.08f));
+            int[] shadow = mixRgb(base, 0, 0.68f);
+            int[] highlight = mixRgb(base, 255, 0.32f);
+
+            ClipFrame tile = new ClipFrame(ctx, 18);
+            tile.setBackground(Ui.rounded(stripe, Ui.dp(ctx, 18)));
+            tile.setForeground(whiteRipple(ctx, 18));
+            tile.setClickable(true);
+            tile.setContentDescription(nz(mood.title));
+
+            // right cover, 72% wide, duotone
+            final ImageView cover = new ImageView(ctx);
+            cover.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            cover.setColorFilter(duotoneFilter(shadow, highlight));
+            cover.setAlpha(0f);
+            FrameLayout.LayoutParams coverLp = new FrameLayout.LayoutParams(
+                    Math.round(tileW * 0.72f), tileH);
+            coverLp.gravity = Gravity.TOP | Gravity.END;
+            tile.addView(cover, coverLp);
+
+            // top black gradient: rgba(0,0,0,.24) -> transparent at 62%
+            tile.addView(new Shade(ctx,
+                    new int[]{0x3D000000, 0x00000000},
+                    new float[]{0f, 0.62f}), Ui.matchParent());
+
+            TextView title = Ui.text(ctx, nz(mood.title), 17, true, Color.WHITE);
+            title.setMaxLines(2);
+            title.setEllipsize(TextUtils.TruncateAt.END);
+            title.setLineSpacing(0, 1.25f);
+            title.setShadowLayer(Ui.dp(ctx, 6), 0, Ui.dp(ctx, 1), 0x59000000);
+            FrameLayout.LayoutParams titleLp = new FrameLayout.LayoutParams(
+                    Math.round(tileW * 0.88f),
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            titleLp.gravity = Gravity.TOP | Gravity.START;
+            titleLp.leftMargin = Ui.dp(ctx, 14);
+            titleLp.topMargin = Ui.dp(ctx, 12);
+            tile.addView(title, titleLp);
+
+            tile.setOnClickListener(v -> openMood(mood));
+            enqueueCover(mood, cover, myGen);
+            return tile;
+        }
+
+        // ---- lazy covers, max 3 concurrent ----
+
+        private void enqueueCover(final Api.Mood mood, final ImageView cover,
+                                  final int myGen) {
+            synchronized (coverQueue) {
+                coverQueue.add(() -> fetchCover(mood, cover, myGen));
+            }
+            pumpCovers();
+        }
+
+        private void pumpCovers() {
+            List<Runnable> start = new ArrayList<>();
+            synchronized (coverQueue) {
+                while (coverActive < 3 && !coverQueue.isEmpty()) {
+                    coverActive++;
+                    start.add(coverQueue.poll());
+                }
+            }
+            for (Runnable r : start) r.run();
+        }
+
+        private void coverDone() {
+            synchronized (coverQueue) { coverActive--; }
+            pumpCovers();
+        }
+
+        private void fetchCover(final Api.Mood mood, final ImageView cover,
+                                final int myGen) {
+            String known = !nz(mood.thumbnail).isEmpty()
+                    ? mood.thumbnail : COVER_CACHE.get(moodKey(mood));
+            if (known != null && !known.isEmpty()) {
+                loadCoverBitmap(known, cover);
+                return;
+            }
+            if (myGen != gen) { // grid rebuilt; don't waste a browse call
+                coverDone();
+                return;
+            }
+            Ui.io(() -> {
+                String url = "";
+                List<Api.Section> shelves =
+                        Api.browseShelves(mood.browseId, mood.params);
+                if (shelves != null && !shelves.isEmpty()) {
+                    SHELF_CACHE.put(moodKey(mood), shelves);
+                    outer:
+                    for (Api.Section s : shelves) {
+                        if (s == null || s.items == null) continue;
+                        for (Api.Item item : s.items) {
+                            if (item != null && !nz(item.thumbnail).isEmpty()) {
+                                url = item.thumbnail;
+                                break outer;
+                            }
+                        }
+                    }
+                }
+                if (!url.isEmpty()) COVER_CACHE.put(moodKey(mood), url);
+                final String found = url;
+                Ui.main(() -> {
+                    if (found.isEmpty()) coverDone();
+                    else loadCoverBitmap(found, cover);
+                });
+            });
+        }
+
+        private void loadCoverBitmap(String url, final ImageView cover) {
+            Img.load(Img.thumb(url, 420), 420, bmp -> {
+                if (bmp != null) {
+                    cover.setImageBitmap(bmp);
+                    cover.animate().alpha(1f).setDuration(260).start();
+                }
+                coverDone();
+            });
+        }
+
+        // ---- in-tab mood page ----
+
+        private void openMood(Api.Mood mood) {
+            currentMood = mood;
+            currentSections = null;
+            renderMoodHead();
+            moodBody.removeAllViews();
+            moodPage.setVisibility(View.VISIBLE);
+            int h = root.getHeight();
+            if (h > 0) {
+                moodPage.setTranslationY(h);
+                moodPage.animate().translationY(0).setDuration(380).start();
+            }
+            loadMood(mood, false);
+        }
+
+        private void closeMood() {
+            final int myGen = ++moodGen; // drop in-flight result
+            int h = root.getHeight();
+            if (h > 0 && moodPage.getVisibility() == View.VISIBLE) {
+                moodPage.animate().translationY(h).setDuration(320)
+                        .withEndAction(() -> {
+                            moodPage.setVisibility(View.GONE);
+                            moodPage.setTranslationY(0);
+                        }).start();
+            } else {
+                moodPage.setVisibility(View.GONE);
+            }
+            currentMood = null;
+            currentSections = null;
+        }
+
+        private void renderMoodHead() {
+            moodColumn.removeAllViews();
+            LinearLayout head = new LinearLayout(ctx);
+            head.setOrientation(LinearLayout.HORIZONTAL);
+            head.setGravity(Gravity.CENTER_VERTICAL);
+            head.setPadding(Ui.dp(ctx, 20), host.insetTop() + Ui.dp(ctx, 12),
+                    Ui.dp(ctx, 20), Ui.dp(ctx, 4));
+            head.addView(Ui.glassCircle(host, Ui.IconView.CHEVRON_LEFT,
+                    v -> closeMood()));
+            Ui.P p = Ui.palette(host.dark());
+            TextView title = Ui.oneLine(Ui.text(ctx,
+                    currentMood == null ? "" : nz(currentMood.title),
+                    26, true, p.text));
+            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            tlp.leftMargin = Ui.dp(ctx, 14);
+            head.addView(title, tlp);
+            moodColumn.addView(head);
+            moodColumn.addView(moodBody);
+        }
+
+        private void loadMood(final Api.Mood mood, boolean force) {
+            final int myGen = ++moodGen;
+            List<Api.Section> cached = force ? null : SHELF_CACHE.get(moodKey(mood));
+            if (cached != null && !cached.isEmpty()) {
+                currentSections = cached;
+                renderMoodSections();
+                return;
+            }
+            moodBody.removeAllViews();
+            moodBody.addView(Ui.loading(host, "Memuat…"));
+            Ui.io(() -> {
+                List<Api.Section> result =
+                        Api.browseShelves(mood.browseId, mood.params);
+                final List<Api.Section> clean = cleanSections(result);
+                if (!clean.isEmpty()) SHELF_CACHE.put(moodKey(mood), clean);
+                Ui.main(() -> {
+                    if (myGen != moodGen || currentMood != mood) return;
+                    if (clean.isEmpty()) {
+                        currentSections = null;
+                        moodBody.removeAllViews();
+                        moodBody.addView(Ui.empty(host,
+                                "Halaman ini tidak bisa dimuat.",
+                                () -> loadMood(mood, true)));
+                    } else {
+                        currentSections = clean;
+                        renderMoodSections();
+                    }
+                });
+            });
+        }
+
+        private void renderMoodSections() {
+            moodBody.removeAllViews();
+            if (currentSections == null) return;
+            for (Api.Section s : currentSections) {
+                moodBody.addView(Ui.sectionView(host, s, false));
+            }
+        }
+    }
+
+    private static List<Api.Section> cleanSections(List<Api.Section> in) {
+        List<Api.Section> out = new ArrayList<>();
+        if (in == null) return out;
+        for (Api.Section s : in) {
+            if (s == null || s.items == null || s.items.isEmpty()) continue;
+            List<Api.Item> items = new ArrayList<>();
+            for (Api.Item i : s.items) if (i != null) items.add(i);
+            if (!items.isEmpty()) out.add(new Api.Section(s.title, s.subtitle, items));
+        }
+        return out;
+    }
+
+    // ==================================================================
+    // Radio
+    // ==================================================================
+
+    /** Fallback tile gradients (from the approved RADIO_TILES defs). */
+    private static final int[][] TILE_GRADS = {
+            {0xFF8A8D93, 0xFF4C4F55},
+            {0xFF7B6FD6, 0xFF3D348B},
+            {0xFFA05A44, 0xFF5F2D20},
+            {0xFF5B4A8A, 0xFF241B45},
+            {0xFF3F6B4F, 0xFF17301F},
+            {0xFFC94F8C, 0xFF6D1D4E},
+    };
+
+    private static class RadioPage implements Host.TabPage {
+        private final Host host;
+        private final Context ctx;
+        private final FrameLayout root;
+        private final LinearLayout column;
+        private final LinearLayout tilesBox;
+        private final LinearLayout body;
+
+        private List<Api.Item> tiles;
+        private List<Api.Section> shelves;
+        private boolean loaded = false;
+        private boolean loading = false;
+        private int gen = 0;
+        private boolean lastDark;
+        private int lastWidth;
+        private String lastPhoto;
+
+        RadioPage(Host h) {
+            host = h;
+            ctx = h.ctx();
+            lastDark = h.dark();
+            lastWidth = screenW(ctx);
+            lastPhoto = nz(h.accountPhoto());
+
+            root = new FrameLayout(ctx);
+            root.setBackgroundColor(Ui.palette(h.dark()).bg);
+            column = columnOf(ctx);
+            column.setPadding(0, 0, 0, bottomPad(h));
+            column.addView(Ui.header(h, "Radio", null));
+            tilesBox = columnOf(ctx);
+            column.addView(tilesBox);
+            body = columnOf(ctx);
+            column.addView(body);
+            ScrollView scroll = scrollOf(ctx, column);
+            root.addView(scroll, Ui.matchParent());
+            h.registerScroll(scroll);
+            Ui.pullRefresh(h, scroll, () -> refresh(true));
+
+            body.addView(Ui.loading(h, "Memuat mix untukmu…"));
+        }
+
+        @Override public View view() { return root; }
+
+        @Override
+        public void onShow() {
+            boolean darkChanged = host.dark() != lastDark;
+            boolean widthChanged = screenW(ctx) != lastWidth;
+            if (darkChanged || widthChanged) {
+                lastDark = host.dark();
+                lastWidth = screenW(ctx);
+                root.setBackgroundColor(Ui.palette(host.dark()).bg);
+                replaceHeader();
+                if (tiles != null) renderTiles();
+                if (shelves != null) renderShelves();
+            } else if (!nz(host.accountPhoto()).equals(lastPhoto)) {
+                replaceHeader();
+            }
+            if (!loaded && !loading) load();
+        }
+
+        @Override
+        public void refresh(boolean force) {
+            if (loading) return;
+            if (loaded && !force) return;
+            load();
+        }
+
+        private void replaceHeader() {
+            lastPhoto = nz(host.accountPhoto());
+            column.removeViewAt(0);
+            column.addView(Ui.header(host, "Radio", null), 0);
+        }
+
+        private void load() {
+            loading = true;
+            final int myGen = ++gen;
+            final boolean[] tilesDone = {false};
+            final boolean[] shelvesDone = {false};
+            if (!loaded) {
+                body.removeAllViews();
+                body.addView(Ui.loading(host, "Memuat mix untukmu…"));
+            }
+            Ui.io(() -> {
+                List<Api.Item> result = Api.radioTiles();
+                final List<Api.Item> clean = new ArrayList<>();
+                if (result != null) {
+                    for (Api.Item i : result) if (i != null) clean.add(i);
+                }
+                Ui.main(() -> {
+                    if (myGen != gen) return;
+                    tiles = clean;
+                    tilesDone[0] = true;
+                    renderTiles();
+                    finishLoad(myGen, tilesDone, shelvesDone);
+                });
+            });
+            Ui.io(() -> {
+                final List<Api.Section> clean =
+                        cleanSections(Api.radioShelves());
+                Ui.main(() -> {
+                    if (myGen != gen) return;
+                    shelves = clean;
+                    shelvesDone[0] = true;
+                    renderShelves();
+                    finishLoad(myGen, tilesDone, shelvesDone);
+                });
+            });
+        }
+
+        private void finishLoad(int myGen, boolean[] tilesDone,
+                                boolean[] shelvesDone) {
+            if (myGen != gen || !tilesDone[0] || !shelvesDone[0]) return;
+            loading = false;
+            boolean hasTiles = tiles != null && !tiles.isEmpty();
+            boolean hasShelves = shelves != null && !shelves.isEmpty();
+            loaded = hasTiles || hasShelves;
+            if (hasTiles && !hasShelves) renderShelves(); // "Belum ada mix…"
+            if (!loaded) {
+                body.removeAllViews();
+                body.addView(Ui.empty(host,
+                        "Mix Radio tidak bisa dimuat. "
+                                + "Periksa koneksi internetmu.",
+                        () -> refresh(true)));
+            }
+        }
+
+        /** 3-column square tiles, only those Api returned (dynamic). */
+        private void renderTiles() {
+            tilesBox.removeAllViews();
+            if (tiles == null || tiles.isEmpty()) return;
+            int pad = Ui.dp(ctx, 20);
+            int gap = Ui.dp(ctx, 12);
+            int tileW = (screenW(ctx) - pad * 2 - gap * 2) / 3;
+            for (int i = 0; i < tiles.size(); i += 3) {
+                LinearLayout row = new LinearLayout(ctx);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setPadding(pad, 0, pad, 0);
+                LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, tileW);
+                rowLp.topMargin = Ui.dp(ctx, i == 0 ? 14 : 12);
+                row.setLayoutParams(rowLp);
+                for (int c = 0; c < 3 && i + c < tiles.size(); c++) {
+                    LinearLayout.LayoutParams lp =
+                            new LinearLayout.LayoutParams(tileW, tileW);
+                    if (c > 0) lp.leftMargin = gap;
+                    row.addView(radioTile(tiles.get(i + c), tileW), lp);
+                }
+                tilesBox.addView(row);
+            }
+        }
+
+        private View radioTile(final Api.Item item, int tileW) {
+            String label = nz(item.title).isEmpty() ? "Radio" : item.title;
+            ClipFrame tile = new ClipFrame(ctx, 16);
+            int[] grad = TILE_GRADS[
+                    Math.abs(label.hashCode()) % TILE_GRADS.length];
+            GradientDrawable bg = new GradientDrawable(
+                    GradientDrawable.Orientation.TL_BR, grad);
+            bg.setCornerRadius(Ui.dp(ctx, 16));
+            tile.setBackground(bg);
+            tile.setElevation(Ui.dp(ctx, 5));
+            tile.setForeground(whiteRipple(ctx, 16));
+            tile.setClickable(true);
+            tile.setContentDescription(label);
+
+            // blurred cover background (gradient stays as fallback)
+            if (!nz(item.thumbnail).isEmpty()) {
+                final ImageView bgImg = new ImageView(ctx);
+                bgImg.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                ColorMatrix sat = new ColorMatrix();
+                sat.setSaturation(1.2f);
+                ColorMatrix bright = new ColorMatrix(new float[]{
+                        1.06f, 0, 0, 0, 0,
+                        0, 1.06f, 0, 0, 0,
+                        0, 0, 1.06f, 0, 0,
+                        0, 0, 0, 1f, 0});
+                sat.postConcat(bright);
+                bgImg.setColorFilter(new ColorMatrixColorFilter(sat));
+                bgImg.setAlpha(0f);
+                int big = Math.round(tileW * 1.3f); // CSS inset:-22% scale
+                FrameLayout.LayoutParams bgLp =
+                        new FrameLayout.LayoutParams(big, big);
+                bgLp.gravity = Gravity.CENTER;
+                tile.addView(bgImg, bgLp);
+                Img.load(Img.thumb(item.thumbnail, 340), 340, bmp -> {
+                    if (bmp == null) return;
+                    Ui.io(() -> {
+                        Bitmap blurred = Img.blurBg(bmp);
+                        final Bitmap out = blurred != null ? blurred : bmp;
+                        Ui.main(() -> {
+                            bgImg.setImageBitmap(out);
+                            bgImg.animate().alpha(1f).setDuration(300).start();
+                        });
+                    });
+                });
+            }
+
+            // shade: rgba(0,0,0,.05) -> rgba(0,0,0,.30)
+            tile.addView(new Shade(ctx,
+                    new int[]{0x0D000000, 0x4D000000},
+                    new float[]{0f, 1f}), Ui.matchParent());
+
+            // white wave icon, centre, unchanged from approved design
+            Ui.IconView wave = new Ui.IconView(ctx, Ui.IconView.WAVE);
+            wave.setIconColor(0xEBFFFFFF);
+            wave.setStrokeUnits(2.6f);
+            int waveSize = Math.round(tileW * 0.44f);
+            FrameLayout.LayoutParams waveLp =
+                    new FrameLayout.LayoutParams(waveSize, waveSize);
+            waveLp.gravity = Gravity.CENTER;
+            waveLp.bottomMargin = Ui.dp(ctx, 18);
+            tile.addView(wave, waveLp);
+
+            TextView labelView = Ui.oneLine(
+                    Ui.text(ctx, label, 13.5f, false, Color.WHITE));
+            labelView.setTypeface(Typeface.create(
+                    "sans-serif-medium", Typeface.NORMAL));
+            labelView.setShadowLayer(Ui.dp(ctx, 5), 0, Ui.dp(ctx, 1),
+                    0x66000000);
+            FrameLayout.LayoutParams labelLp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            labelLp.gravity = Gravity.BOTTOM | Gravity.START;
+            labelLp.leftMargin = Ui.dp(ctx, 11);
+            labelLp.rightMargin = Ui.dp(ctx, 8);
+            labelLp.bottomMargin = Ui.dp(ctx, 10);
+            tile.addView(labelView, labelLp);
+
+            // tiles play their songs; mixes (below) open
+            tile.setOnClickListener(v -> host.playItem(item, null));
+            return tile;
+        }
+
+        /** Mix shelves as card shelves with official artwork. */
+        private void renderShelves() {
+            body.removeAllViews();
+            if (shelves == null) return;
+            if (shelves.isEmpty()) {
+                boolean hasTiles = tiles != null && !tiles.isEmpty();
+                if (hasTiles) {
+                    Ui.P p = Ui.palette(host.dark());
+                    TextView t = Ui.text(ctx,
+                            "Belum ada mix yang bisa ditampilkan.",
+                            15, false, p.muted);
+                    t.setPadding(Ui.dp(ctx, 20), Ui.dp(ctx, 28),
+                            Ui.dp(ctx, 20), Ui.dp(ctx, 8));
+                    body.addView(t);
+                }
+                // both empty: finishLoad shows empty + retry
+                return;
+            }
+            for (Api.Section s : shelves) {
+                body.addView(Ui.sectionView(host, s, true));
+            }
+        }
+    }
+}

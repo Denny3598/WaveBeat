@@ -1,0 +1,479 @@
+package com.denny.music;
+
+import android.app.Dialog;
+import android.content.Context;
+import android.content.Intent;
+import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowManager;
+import android.view.animation.DecelerateInterpolator;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import org.json.JSONArray;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
+/**
+ * Pop up lagu (titik tiga): bottom sheet seperti #sheet-menu di
+ * index.html — kepala cover+judul+artis, lalu Putar berikutnya,
+ * Tambah ke antrean, Favorit, Tambah ke playlist, Bagikan,
+ * Lihat Artis, Lihat Album. Tema terang/gelap mengikuti Host.
+ * Helper sheet-nya dipakai juga DetailActivity (urutkan/akun).
+ */
+public final class SongMenu {
+
+    private SongMenu() {}
+
+    public static void show(final Host host, final InnerTube.Song song) {
+        if (host == null || song == null) return;
+        final Context ctx = host.ctx();
+        if (ctx == null) return;
+        try {
+            Ui.P p = Ui.palette(host.dark());
+            LinearLayout panel = newPanel(ctx, p);
+            panel.addView(headView(ctx, p, song));
+            panel.addView(divider(ctx, p));
+
+            boolean fav = NativeData.isFavorite(ctx, song.videoId);
+            panel.addView(menuRow(host, Ui.IconView.NEXT, "Putar berikutnya",
+                    false, () -> playNext(host, song)));
+            panel.addView(divider(ctx, p));
+            panel.addView(menuRow(host, Ui.IconView.LIST, "Tambah ke antrean",
+                    false, () -> append(host, song)));
+            panel.addView(divider(ctx, p));
+            panel.addView(menuRow(host, Ui.IconView.STAR,
+                    fav ? "Hapus dari Favorit" : "Tambah ke Favorit", fav,
+                    () -> {
+                        NativeData.setFavorite(ctx,
+                                song.toJson().toString(), !fav);
+                        host.toast(!fav ? "Ditambah ke favorit"
+                                : "Dihapus dari favorit");
+                    }));
+            panel.addView(divider(ctx, p));
+            panel.addView(menuRow(host, Ui.IconView.PLUS, "Tambah ke playlist",
+                    false, () -> showPlaylists(host, song)));
+            panel.addView(divider(ctx, p));
+            panel.addView(menuRow(host, Ui.IconView.SHARE, "Bagikan",
+                    false, () -> share(host, song)));
+            if (!nz(song.artist).isEmpty() || !nz(song.artistId).isEmpty()) {
+                panel.addView(divider(ctx, p));
+                panel.addView(menuRow(host, Ui.IconView.PERSON, "Lihat Artis",
+                        false, () -> openArtist(host, song)));
+            }
+            panel.addView(divider(ctx, p));
+            panel.addView(menuRow(host, Ui.IconView.DISC, "Lihat Album",
+                    false, () -> openAlbum(host, song)));
+
+            showSheet(host, panel);
+        } catch (Throwable t) {
+            host.toast("Menu lagu tidak tersedia");
+        }
+    }
+
+    // ---- actions -----------------------------------------------------------
+
+    private static void playNext(Host host, InnerTube.Song song) {
+        if (queueActive()) {
+            if (sendQueueAction(host, PlayerService.ACTION_PLAY_NEXT, song)) {
+                host.toast("Diputar berikutnya");
+                return;
+            }
+        }
+        host.playSongs(Collections.singletonList(song), 0);
+    }
+
+    private static void append(Host host, InnerTube.Song song) {
+        if (queueActive()) {
+            if (sendQueueAction(host, PlayerService.ACTION_APPEND, song)) {
+                host.toast("Ditambah ke antrean");
+                return;
+            }
+        }
+        host.playSongs(Collections.singletonList(song), 0);
+    }
+
+    private static boolean queueActive() {
+        try {
+            return PlayerService.instance != null
+                    && PlayerService.currentSong() != null
+                    && !PlayerService.queue.isEmpty();
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static boolean sendQueueAction(Host host, String action,
+                                           InnerTube.Song song) {
+        try {
+            JSONArray q = new JSONArray();
+            q.put(song.toJson());
+            Intent i = new Intent(host.ctx(), PlayerService.class)
+                    .setAction(action)
+                    .putExtra("queue", q.toString());
+            host.ctx().startService(i);
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static void share(Host host, InnerTube.Song song) {
+        try {
+            String text = nz(song.title)
+                    + (nz(song.artist).isEmpty() ? "" : " — " + song.artist)
+                    + "\nhttps://music.youtube.com/watch?v=" + nz(song.videoId);
+            Intent send = new Intent(Intent.ACTION_SEND)
+                    .setType("text/plain")
+                    .putExtra(Intent.EXTRA_TEXT, text);
+            Intent chooser = Intent.createChooser(send, "Bagikan");
+            if (!(host.ctx() instanceof android.app.Activity)) {
+                chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            }
+            host.ctx().startActivity(chooser);
+        } catch (Throwable t) {
+            host.toast("Bagikan tidak tersedia");
+        }
+    }
+
+    private static void openArtist(final Host host, final InnerTube.Song song) {
+        if (!nz(song.artistId).isEmpty()) {
+            Api.Item item = new Api.Item();
+            item.kind = "artist";
+            item.browseId = song.artistId;
+            item.title = nz(song.artist);
+            host.openItem(item);
+            return;
+        }
+        host.toast("Mencari artis…");
+        Ui.io(() -> {
+            Api.Item found = null;
+            try { found = Api.resolveArtist(song); } catch (Throwable ignored) {}
+            final Api.Item result = found;
+            Ui.main(() -> {
+                if (result != null) host.openItem(result);
+                else host.toast("Halaman artis tidak ditemukan");
+            });
+        });
+    }
+
+    private static void openAlbum(final Host host, final InnerTube.Song song) {
+        if (!nz(song.albumId).isEmpty()) {
+            Api.Item item = new Api.Item();
+            item.kind = "album";
+            item.browseId = song.albumId;
+            item.title = nz(song.album);
+            item.artist = nz(song.artist);
+            item.artistId = nz(song.artistId);
+            item.thumbnail = nz(song.thumbnail);
+            host.openItem(item);
+            return;
+        }
+        host.toast("Mencari album…");
+        Ui.io(() -> {
+            Api.Item found = null;
+            try { found = Api.resolveAlbum(song); } catch (Throwable ignored) {}
+            final Api.Item result = found;
+            Ui.main(() -> {
+                if (result != null) host.openItem(result);
+                else host.toast("Halaman album tidak ditemukan");
+            });
+        });
+    }
+
+    /** Sheet kedua: Favorit lokal + playlist akun. */
+    private static void showPlaylists(final Host host,
+                                      final InnerTube.Song song) {
+        final Context ctx = host.ctx();
+        Ui.P p = Ui.palette(host.dark());
+        LinearLayout panel = newPanel(ctx, p);
+        panel.addView(headView(ctx, p, song));
+        panel.addView(divider(ctx, p));
+
+        TextView head = Ui.text(ctx, "Tambah ke playlist", 16, true, p.text);
+        head.setPadding(Ui.dp(ctx, 16), Ui.dp(ctx, 13),
+                Ui.dp(ctx, 16), Ui.dp(ctx, 9));
+        panel.addView(head);
+
+        final boolean fav = NativeData.isFavorite(ctx, song.videoId);
+        panel.addView(menuRow(host, Ui.IconView.STAR, "Favorit di HP Ini", fav,
+                () -> {
+                    if (fav) {
+                        host.toast("Sudah ada di favorit");
+                    } else {
+                        NativeData.setFavorite(ctx,
+                                song.toJson().toString(), true);
+                        host.toast("Ditambah ke favorit");
+                    }
+                }));
+
+        // Baris loading, diganti daftar playlist akun setelah fetch.
+        final LinearLayout loadingRow = new LinearLayout(ctx);
+        loadingRow.setOrientation(LinearLayout.HORIZONTAL);
+        loadingRow.setGravity(Gravity.CENTER_VERTICAL);
+        loadingRow.setPadding(Ui.dp(ctx, 16), Ui.dp(ctx, 14),
+                Ui.dp(ctx, 16), Ui.dp(ctx, 14));
+        Ui.Spinner spinner = new Ui.Spinner(ctx, p.muted);
+        loadingRow.addView(spinner,
+                new LinearLayout.LayoutParams(Ui.dp(ctx, 20), Ui.dp(ctx, 20)));
+        TextView loadingText = Ui.text(ctx, "Memuat playlist…", 15, false,
+                p.muted);
+        LinearLayout.LayoutParams ltLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        ltLp.leftMargin = Ui.dp(ctx, 14);
+        loadingRow.addView(loadingText, ltLp);
+        panel.addView(divider(ctx, p));
+        panel.addView(loadingRow);
+
+        final Dialog dialog = showSheet(host, panel);
+        if (dialog == null) return;
+
+        Ui.io(() -> {
+            List<Api.Item> playlists = new ArrayList<>();
+            try {
+                List<Api.Item> got = Api.accountPlaylists();
+                if (got != null) playlists = got;
+            } catch (Throwable ignored) {}
+            final List<Api.Item> result = playlists;
+            Ui.main(() -> {
+                if (!dialog.isShowing()) return;
+                panel.removeView(loadingRow);
+                int shown = 0;
+                for (final Api.Item pl : result) {
+                    if (pl == null || shown >= 30) continue;
+                    final String playlistId = playlistIdOf(pl);
+                    if (playlistId.isEmpty()) continue;
+                    shown++;
+                    panel.addView(divider(ctx, p));
+                    panel.addView(menuRow(host, Ui.IconView.PLUS,
+                            nz(pl.title).isEmpty() ? "Playlist" : pl.title,
+                            false, () -> addToPlaylist(host, song, pl,
+                                    playlistId)));
+                }
+                if (shown == 0) {
+                    TextView empty = Ui.text(ctx,
+                            "Belum ada playlist di akunmu.", 15, false, p.muted);
+                    empty.setPadding(Ui.dp(ctx, 16), Ui.dp(ctx, 14),
+                            Ui.dp(ctx, 16), Ui.dp(ctx, 14));
+                    panel.addView(empty);
+                }
+            });
+        });
+    }
+
+    private static String playlistIdOf(Api.Item pl) {
+        String id = nz(pl.playlistId);
+        if (id.isEmpty()) id = nz(pl.browseId);
+        if (id.startsWith("VL")) id = id.substring(2);
+        return id;
+    }
+
+    private static void addToPlaylist(final Host host,
+                                      final InnerTube.Song song,
+                                      final Api.Item pl,
+                                      final String playlistId) {
+        Ui.io(() -> {
+            boolean ok = false;
+            try { ok = Api.addToPlaylist(playlistId, song); }
+            catch (Throwable ignored) {}
+            final boolean result = ok;
+            Ui.main(() -> host.toast(result
+                    ? "Ditambah ke " + nz(pl.title)
+                    : "Gagal menambah ke " + nz(pl.title)));
+        });
+    }
+
+    // ---- sheet building (dipakai juga DetailActivity) ----------------------
+
+    static LinearLayout newPanel(Context ctx, Ui.P p) {
+        LinearLayout panel = new LinearLayout(ctx);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(p.surface);
+        bg.setCornerRadius(Ui.dp(ctx, 20));
+        panel.setBackground(bg);
+        panel.setPadding(Ui.dp(ctx, 8), Ui.dp(ctx, 8),
+                Ui.dp(ctx, 8), Ui.dp(ctx, 8));
+        return panel;
+    }
+
+    static View headView(Context ctx, Ui.P p, InnerTube.Song song) {
+        LinearLayout head = new LinearLayout(ctx);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.setPadding(Ui.dp(ctx, 16), Ui.dp(ctx, 14),
+                Ui.dp(ctx, 16), Ui.dp(ctx, 13));
+        Ui.RoundImage cover = new Ui.RoundImage(ctx, 9);
+        cover.setBackgroundColor(p.surface2);
+        Img.load(cover, nz(song.thumbnail), 160);
+        head.addView(cover,
+                new LinearLayout.LayoutParams(Ui.dp(ctx, 52), Ui.dp(ctx, 52)));
+        LinearLayout meta = new LinearLayout(ctx);
+        meta.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams metaLp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        metaLp.leftMargin = Ui.dp(ctx, 13);
+        meta.addView(Ui.oneLine(Ui.text(ctx, nz(song.title), 16.5f, true,
+                p.text)));
+        String sub = nz(song.artist);
+        if (sub.isEmpty()) sub = nz(song.album);
+        TextView subTv = Ui.oneLine(Ui.text(ctx, sub, 13.5f, false, p.muted));
+        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        subLp.topMargin = Ui.dp(ctx, 2);
+        meta.addView(subTv, subLp);
+        head.addView(meta, metaLp);
+        return head;
+    }
+
+    static View divider(Context ctx, Ui.P p) {
+        View v = new View(ctx);
+        v.setBackgroundColor(p.line);
+        v.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                Math.max(1, Ui.dp(ctx, 1))));
+        return v;
+    }
+
+    /**
+     * Baris menu sheet: ikon + label + centang aksen bila check.
+     * Klik menutup sheet dulu (seperti closeMenu() di JS), lalu aksi.
+     * Dialog ditutup lewat tag pada panel induk saat showSheet.
+     */
+    static View menuRow(final Host host, int iconType, String label,
+                        boolean check, final Runnable action) {
+        Context ctx = host.ctx();
+        Ui.P p = Ui.palette(host.dark());
+        LinearLayout row = new LinearLayout(ctx);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(Ui.dp(ctx, 16), Ui.dp(ctx, 14),
+                Ui.dp(ctx, 16), Ui.dp(ctx, 14));
+        Ui.IconView icon = new Ui.IconView(ctx, iconType);
+        icon.setIconColor(p.text);
+        icon.setStrokeUnits(1.8f);
+        if (iconType == Ui.IconView.STAR) icon.setFilled(check);
+        row.addView(icon,
+                new LinearLayout.LayoutParams(Ui.dp(ctx, 22), Ui.dp(ctx, 22)));
+        TextView tv = Ui.oneLine(Ui.text(ctx, label, 16.5f, false, p.text));
+        LinearLayout.LayoutParams tvLp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        tvLp.leftMargin = Ui.dp(ctx, 14);
+        row.addView(tv, tvLp);
+        if (check) {
+            Ui.IconView mark = new Ui.IconView(ctx, Ui.IconView.CHECK);
+            mark.setIconColor(Ui.ACCENT);
+            mark.setStrokeUnits(2.4f);
+            row.addView(mark, new LinearLayout.LayoutParams(
+                    Ui.dp(ctx, 20), Ui.dp(ctx, 20)));
+        }
+        row.setOnClickListener(v -> {
+            dismissSheetOf(v);
+            if (action != null) {
+                try { action.run(); } catch (Throwable ignored) {}
+            }
+        });
+        return row;
+    }
+
+    /** ScrollView dengan tinggi maksimum (panel panjang tetap muat). */
+    static class MaxScroll extends ScrollView {
+        private final int maxH;
+
+        MaxScroll(Context ctx, int maxH) {
+            super(ctx);
+            this.maxH = maxH;
+            setVerticalScrollBarEnabled(false);
+        }
+
+        @Override
+        protected void onMeasure(int wSpec, int hSpec) {
+            int capped = MeasureSpec.makeMeasureSpec(maxH,
+                    MeasureSpec.AT_MOST);
+            super.onMeasure(wSpec, capped);
+        }
+    }
+
+    /**
+     * Tampilkan panel sebagai bottom sheet: scrim redup, panel
+     * melayang 12dp dari tepi bawah (di atas inset), animasi naik.
+     * Mengembalikan Dialog atau null bila gagal.
+     */
+    static Dialog showSheet(final Host host, final LinearLayout panel) {
+        final Context ctx = host.ctx();
+        try {
+            final Dialog dialog = new Dialog(ctx,
+                    android.R.style.Theme_Translucent_NoTitleBar);
+
+            int screenH = ctx.getResources().getDisplayMetrics().heightPixels;
+            MaxScroll scroll = new MaxScroll(ctx, (int) (screenH * 0.78f));
+            scroll.addView(panel, new ScrollView.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT));
+            // Panel perlu tahu dialog-nya untuk menutup dari menuRow.
+            panel.setTag(dialog);
+
+            FrameLayout wrap = new FrameLayout(ctx);
+            FrameLayout.LayoutParams wrapLp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            wrapLp.gravity = Gravity.BOTTOM;
+            wrapLp.leftMargin = Ui.dp(ctx, 12);
+            wrapLp.rightMargin = Ui.dp(ctx, 12);
+            wrapLp.bottomMargin = host.insetBottom() + Ui.dp(ctx, 12);
+            wrap.addView(scroll, wrapLp);
+            wrap.setOnClickListener(v -> dialog.dismiss());
+            scroll.setOnClickListener(v -> { /* telan klik panel */ });
+
+            dialog.setContentView(wrap, new ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT));
+            Window w = dialog.getWindow();
+            if (w != null) {
+                w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+                w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT);
+                w.setDimAmount(0.42f);
+                w.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+                if (Build.VERSION.SDK_INT >= 30) {
+                    w.setDecorFitsSystemWindows(false);
+                }
+            }
+            dialog.show();
+            scroll.setTranslationY(Ui.dp(ctx, 30));
+            scroll.setAlpha(0f);
+            scroll.animate().translationY(0).alpha(1f).setDuration(280)
+                    .setInterpolator(new DecelerateInterpolator()).start();
+            return dialog;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static void dismissSheetOf(View v) {
+        View cur = v;
+        while (cur != null) {
+            Object tag = cur.getTag();
+            if (tag instanceof Dialog) {
+                try { ((Dialog) tag).dismiss(); } catch (Throwable ignored) {}
+                return;
+            }
+            cur = cur.getParent() instanceof View ? (View) cur.getParent() : null;
+        }
+    }
+
+    static String nz(String s) { return s == null ? "" : s; }
+
+}

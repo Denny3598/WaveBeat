@@ -1,0 +1,1680 @@
+package com.denny.music;
+
+import android.content.Context;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
+
+/**
+ * InnerTube data layer for the native UI: model + parsers ported
+ * faithfully from index.html (innertube/runsText/thumbOf/navInfo/
+ * parseListItem/parseTwoRow/parseMultiRow/shelfItems/parseShelves,
+ * home assembly, moods, radio, library, search, browse detail,
+ * add-to-playlist, artist/album resolution). All methods are
+ * blocking (call off-main), never throw, and return empty/null on
+ * failure. String fields are never null. See NATIVE-SPEC-v1.0.9.md.
+ */
+public final class Api {
+
+    private Api() {}
+
+    public static class Item {
+        public String kind = "song"; // song|album|artist|playlist|podcast|mix|tile
+        public String videoId = "", title = "", artist = "", artistId = "";
+        public String album = "", albumId = "", thumbnail = "";
+        public String browseId = "", playlistId = "", subtitle = "";
+        public int durationSec = 0;
+
+        public InnerTube.Song toSong() {
+            InnerTube.Song s = new InnerTube.Song();
+            s.videoId = nz(videoId);
+            s.title = nz(title);
+            s.artist = nz(artist);
+            s.artistId = nz(artistId);
+            s.album = nz(album);
+            s.albumId = nz(albumId);
+            s.thumbnail = nz(thumbnail);
+            s.durationSec = durationSec;
+            return s;
+        }
+
+        public static Item fromSong(InnerTube.Song s) {
+            Item i = new Item();
+            if (s == null) return i;
+            i.kind = "song";
+            i.videoId = nz(s.videoId);
+            i.title = nz(s.title);
+            i.artist = nz(s.artist);
+            i.artistId = nz(s.artistId);
+            i.album = nz(s.album);
+            i.albumId = nz(s.albumId);
+            i.thumbnail = nz(s.thumbnail);
+            i.durationSec = s.durationSec;
+            return i;
+        }
+    }
+
+    public static class Section {
+        public String title = "", subtitle = "";
+        public List<Item> items = new ArrayList<>();
+
+        public Section() {}
+
+        public Section(String title, String subtitle, List<Item> items) {
+            this.title = nz(title);
+            this.subtitle = nz(subtitle);
+            if (items != null) this.items = items;
+        }
+    }
+
+    public static class Mood {
+        public String title = "", params = "", browseId = "", thumbnail = "";
+        public int color = 0xFF444444; // ARGB
+    }
+
+    public static class Detail {
+        public String kind = "", title = "", subtitle = "", thumbnail = "";
+        public String description = "", browseId = "", playlistId = "";
+        public List<Item> songs = new ArrayList<>();
+        public List<Section> shelves = new ArrayList<>();
+    }
+
+    static String nz(String s) { return s == null ? "" : s; }
+
+    // ---- small JSON helpers -------------------------------------------------
+
+    private static JSONObject obj(JSONObject o, String k) {
+        return o == null ? null : o.optJSONObject(k);
+    }
+
+    private static JSONArray arr(JSONObject o, String k) {
+        return o == null ? null : o.optJSONArray(k);
+    }
+
+    /** String field, "" when missing/null/not a scalar (never "null"). */
+    private static String str(JSONObject o, String k) {
+        if (o == null) return "";
+        Object v = o.opt(k);
+        if (v == null || v == JSONObject.NULL) return "";
+        if (v instanceof String) return (String) v;
+        if (v instanceof Number || v instanceof Boolean) return String.valueOf(v);
+        return "";
+    }
+
+    private static JSONObject payload(Object... kv) {
+        JSONObject o = new JSONObject();
+        try {
+            for (int i = 0; i + 1 < kv.length; i += 2) {
+                o.put((String) kv[i], kv[i + 1]);
+            }
+        } catch (Exception ignored) {}
+        return o;
+    }
+
+    private static Item sanitize(Item i) {
+        if (i == null) return new Item();
+        i.kind = nz(i.kind).isEmpty() ? "song" : i.kind;
+        i.videoId = nz(i.videoId);
+        i.title = nz(i.title);
+        i.artist = nz(i.artist);
+        i.artistId = nz(i.artistId);
+        i.album = nz(i.album);
+        i.albumId = nz(i.albumId);
+        i.thumbnail = nz(i.thumbnail);
+        i.browseId = nz(i.browseId);
+        i.playlistId = nz(i.playlistId);
+        i.subtitle = nz(i.subtitle);
+        return i;
+    }
+
+    private static boolean loggedIn() {
+        try {
+            Context ctx = InnerTube.appContext;
+            if (ctx != null) return Auth.isLoggedIn(ctx);
+        } catch (Throwable ignored) {}
+        String c = InnerTube.authCookie;
+        return c != null && !c.isEmpty();
+    }
+
+    private static String accountName() {
+        try {
+            Context ctx = InnerTube.appContext;
+            if (ctx == null) return "";
+            JSONObject a = new JSONObject(NativeData.accountJson(ctx));
+            return str(a, "name");
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    private static JSONObject browseRoot(String browseId, String params) {
+        if (browseId == null || browseId.isEmpty()) return null;
+        JSONObject p = payload("browseId", browseId);
+        if (params != null && !params.isEmpty()) {
+            try { p.put("params", params); } catch (Exception ignored) {}
+        }
+        return InnerTube.postYtm("browse", p);
+    }
+
+    // ---- parallel helper (JS Promise.allSettled + promiseTimeout) -----------
+
+    private static final ThreadFactory DAEMON = new ThreadFactory() {
+        private int n = 0;
+        @Override public Thread newThread(Runnable r) {
+            Thread t = new Thread(r, "api-" + (++n));
+            t.setDaemon(true);
+            return t;
+        }
+    };
+
+    /**
+     * Run tasks in parallel; result list aligns with tasks, null where a
+     * task failed or exceeded its timeout (ms from start, per task).
+     */
+    private static <T> List<T> parallel(List<Callable<T>> tasks, long[] timeoutsMs) {
+        List<T> out = new ArrayList<>(Collections.<T>nCopies(tasks.size(), null));
+        if (tasks.isEmpty()) return out;
+        ExecutorService pool = Executors.newFixedThreadPool(
+                Math.min(tasks.size(), 8), DAEMON);
+        try {
+            List<Future<T>> futures = new ArrayList<>();
+            for (Callable<T> t : tasks) futures.add(pool.submit(t));
+            long start = System.currentTimeMillis();
+            for (int i = 0; i < futures.size(); i++) {
+                long budget = timeoutsMs[Math.min(i, timeoutsMs.length - 1)];
+                long remain = start + budget - System.currentTimeMillis();
+                try {
+                    out.set(i, futures.get(i).get(Math.max(remain, 1),
+                            TimeUnit.MILLISECONDS));
+                } catch (Throwable t) {
+                    futures.get(i).cancel(true);
+                }
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            pool.shutdownNow();
+        }
+        return out;
+    }
+
+    private static <T> List<T> parallel(List<Callable<T>> tasks, long timeoutMs) {
+        return parallel(tasks, new long[]{timeoutMs});
+    }
+
+    // ---- InnerTube parsing (port of index.html) ------------------------------
+
+    private static String runsText(JSONObject o) {
+        if (o == null) return "";
+        String simple = str(o, "simpleText");
+        if (!simple.isEmpty()) return simple;
+        JSONArray runs = arr(o, "runs");
+        if (runs == null) return "";
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < runs.length(); i++) {
+            JSONObject r = runs.optJSONObject(i);
+            if (r != null) sb.append(str(r, "text"));
+        }
+        return sb.toString();
+    }
+
+    private static void findAll(Object node, String key, List<JSONObject> out) {
+        if (node instanceof JSONArray) {
+            JSONArray a = (JSONArray) node;
+            for (int i = 0; i < a.length(); i++) findAll(a.opt(i), key, out);
+        } else if (node instanceof JSONObject) {
+            JSONObject o = (JSONObject) node;
+            JSONObject hit = o.optJSONObject(key);
+            if (hit != null) out.add(hit);
+            Iterator<String> it = o.keys();
+            while (it.hasNext()) findAll(o.opt(it.next()), key, out);
+        }
+    }
+
+    private static List<JSONObject> findAll(JSONObject root, String key) {
+        List<JSONObject> out = new ArrayList<>();
+        if (root != null) findAll(root, key, out);
+        return out;
+    }
+
+    private static String thumbOf(JSONObject item) {
+        if (item == null) return "";
+        JSONObject t = obj(item, "thumbnail");
+        if (t == null) t = obj(item, "thumbnailRenderer");
+        if (t == null) return "";
+        JSONObject mt = obj(t, "musicThumbnailRenderer");
+        if (mt == null) mt = t;
+        JSONArray thumbs = null;
+        JSONObject inner = obj(mt, "thumbnail");
+        if (inner != null) thumbs = arr(inner, "thumbnails");
+        if (thumbs == null) thumbs = arr(mt, "thumbnails");
+        if (thumbs == null || thumbs.length() == 0) return "";
+        JSONObject last = thumbs.optJSONObject(thumbs.length() - 1);
+        return last == null ? "" : str(last, "url");
+    }
+
+    private static class Nav {
+        String browseId = "", videoId = "", pageType = "", params = "";
+    }
+
+    private static Nav navInfo(JSONObject endpoint) {
+        Nav nav = new Nav();
+        if (endpoint == null) return nav;
+        JSONObject be = obj(endpoint, "browseEndpoint");
+        JSONObject we = obj(endpoint, "watchEndpoint");
+        if (be != null) {
+            nav.browseId = str(be, "browseId");
+            nav.params = str(be, "params");
+            JSONObject cfg = obj(be, "browseEndpointContextSupportedConfigs");
+            JSONObject mcfg = cfg == null ? null
+                    : obj(cfg, "browseEndpointContextMusicConfig");
+            if (mcfg != null) nav.pageType = str(mcfg, "pageType");
+        }
+        if (we != null) nav.videoId = str(we, "videoId");
+        return nav;
+    }
+
+    private static final Pattern DURATION_RE =
+            Pattern.compile("^\\d+[.:]\\d{2}([.:]\\d{2})?$");
+    private static final Pattern DURATION_PREFIX_RE =
+            Pattern.compile("^\\d+[.:]\\d{2}");
+    private static final Pattern TYPE_WORD_RE =
+            Pattern.compile("^(album|single|ep)");
+    private static final Pattern SONG_TYPE_WORD_RE =
+            Pattern.compile("^(lagu|video|album|single|ep)$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern YEAR_RE = Pattern.compile("^\\d{4}$");
+
+    private static Item parseListItem(JSONObject it) {
+        Item item = new Item();
+        if (it == null) return item;
+        JSONArray cols = arr(it, "flexColumns");
+        JSONObject col0 = flexColumnText(cols, 0);
+        JSONObject col1 = flexColumnText(cols, 1);
+        item.title = runsText(col0);
+        JSONArray subRuns = col1 == null ? null : arr(col1, "runs");
+        Nav nav = navInfo(obj(it, "navigationEndpoint"));
+        JSONObject pid = obj(it, "playlistItemData");
+        String videoId = pid == null ? "" : str(pid, "videoId");
+        if (videoId.isEmpty()) videoId = nav.videoId;
+        item.videoId = videoId;
+        List<String> subParts = new ArrayList<>();
+        if (subRuns != null) {
+            for (int i = 0; i < subRuns.length(); i++) {
+                JSONObject r = subRuns.optJSONObject(i);
+                if (r == null) continue;
+                Nav info = navInfo(obj(r, "navigationEndpoint"));
+                String text = str(r, "text").trim();
+                if (!text.isEmpty() && !"•".equals(text)) subParts.add(text);
+                if ("MUSIC_PAGE_TYPE_ARTIST".equals(info.pageType)
+                        && item.artist.isEmpty()) {
+                    item.artist = text;
+                    item.artistId = info.browseId;
+                } else if ("MUSIC_PAGE_TYPE_ALBUM".equals(info.pageType)
+                        && item.album.isEmpty()) {
+                    item.album = text;
+                    item.albumId = info.browseId;
+                }
+                if (DURATION_RE.matcher(text).matches()) {
+                    item.durationSec = InnerTube.parseDuration(text);
+                }
+            }
+        }
+        JSONArray fixed = arr(it, "fixedColumns");
+        if (fixed != null) {
+            for (int i = 0; i < fixed.length(); i++) {
+                JSONObject c = fixed.optJSONObject(i);
+                JSONObject rend = c == null ? null
+                        : obj(c, "musicResponsiveListItemFixedColumnRenderer");
+                String t = runsText(rend == null ? null : obj(rend, "text"));
+                if (DURATION_PREFIX_RE.matcher(t.trim()).find()) {
+                    item.durationSec = InnerTube.parseDuration(t);
+                }
+            }
+        }
+        String typeWord = subParts.isEmpty() ? "" : subParts.get(0).toLowerCase();
+        String kind = "song";
+        if ("MUSIC_PAGE_TYPE_ARTIST".equals(nav.pageType)
+                || "artis".equals(typeWord)) {
+            kind = "artist";
+        } else if ("MUSIC_PAGE_TYPE_ALBUM".equals(nav.pageType)
+                || TYPE_WORD_RE.matcher(typeWord).find()) {
+            kind = "album";
+        } else if (!nav.browseId.isEmpty() && videoId.isEmpty()) {
+            kind = "playlist";
+        }
+        item.kind = kind;
+        if ("song".equals(kind) && item.artist.isEmpty()) {
+            List<String> cand = new ArrayList<>();
+            for (String p : subParts) {
+                if (SONG_TYPE_WORD_RE.matcher(p).matches()) continue;
+                if (DURATION_PREFIX_RE.matcher(p).find()) continue;
+                if (YEAR_RE.matcher(p).matches()) continue;
+                cand.add(p);
+            }
+            if (!cand.isEmpty()) item.artist = cand.get(0);
+            if (item.album.isEmpty() && cand.size() > 1) item.album = cand.get(1);
+        }
+        item.browseId = nav.browseId;
+        item.thumbnail = thumbOf(it);
+        item.subtitle = joinParts(subParts);
+        return sanitize(item);
+    }
+
+    private static JSONObject flexColumnText(JSONArray cols, int i) {
+        if (cols == null || i >= cols.length()) return null;
+        JSONObject c = cols.optJSONObject(i);
+        JSONObject rend = c == null ? null
+                : obj(c, "musicResponsiveListItemFlexColumnRenderer");
+        return rend == null ? null : obj(rend, "text");
+    }
+
+    private static String joinParts(List<String> parts) {
+        StringBuilder sb = new StringBuilder();
+        for (String p : parts) {
+            if (sb.length() > 0) sb.append(" • ");
+            sb.append(p);
+        }
+        return sb.toString();
+    }
+
+    private static Item parseTwoRow(JSONObject it) {
+        Item item = new Item();
+        if (it == null) return item;
+        Nav nav = navInfo(obj(it, "navigationEndpoint"));
+        JSONObject subtitle = obj(it, "subtitle");
+        JSONArray subRuns = subtitle == null ? null : arr(subtitle, "runs");
+        List<String> parts = new ArrayList<>();
+        if (subRuns != null) {
+            for (int i = 0; i < subRuns.length(); i++) {
+                JSONObject r = subRuns.optJSONObject(i);
+                if (r == null) continue;
+                Nav info = navInfo(obj(r, "navigationEndpoint"));
+                String text = str(r, "text").trim();
+                if (!text.isEmpty() && !"•".equals(text)) parts.add(text);
+                if ("MUSIC_PAGE_TYPE_ARTIST".equals(info.pageType)
+                        && item.artist.isEmpty()) {
+                    item.artist = text;
+                    item.artistId = info.browseId;
+                }
+                if ("MUSIC_PAGE_TYPE_ALBUM".equals(info.pageType)
+                        && item.album.isEmpty()) {
+                    item.album = text;
+                    item.albumId = info.browseId;
+                }
+            }
+        }
+        String kind = "playlist";
+        if (!nav.videoId.isEmpty()) kind = "song";
+        else if ("MUSIC_PAGE_TYPE_ARTIST".equals(nav.pageType)) kind = "artist";
+        else if ("MUSIC_PAGE_TYPE_ALBUM".equals(nav.pageType)) kind = "album";
+        item.kind = kind;
+        item.videoId = nav.videoId;
+        item.browseId = nav.browseId;
+        item.title = runsText(obj(it, "title"));
+        item.thumbnail = thumbOf(it);
+        item.subtitle = joinParts(parts);
+        return sanitize(item);
+    }
+
+    private static Item parseMultiRow(JSONObject it) {
+        Item item = new Item();
+        if (it == null) return item;
+        String videoId = "";
+        List<JSONObject> overlays = findAll(it, "musicPlayButtonRenderer");
+        if (!overlays.isEmpty()) {
+            Nav nav = navInfo(obj(overlays.get(0), "playNavigationEndpoint"));
+            videoId = nav.videoId;
+        }
+        Nav nav = navInfo(obj(it, "onTap"));
+        if (videoId.isEmpty()) videoId = nav.videoId;
+        item.kind = videoId.isEmpty() ? "playlist" : "song";
+        item.videoId = videoId;
+        item.browseId = nav.browseId;
+        item.title = runsText(obj(it, "title"));
+        item.artist = runsText(obj(it, "secondTitle"));
+        item.thumbnail = thumbOf(it);
+        item.subtitle = runsText(obj(it, "subtitle"));
+        return sanitize(item);
+    }
+
+    private static List<Item> shelfItems(JSONObject shelf) {
+        List<Item> items = new ArrayList<>();
+        JSONArray contents = shelf == null ? null : arr(shelf, "contents");
+        if (contents == null) return items;
+        for (int i = 0; i < contents.length(); i++) {
+            JSONObject c = contents.optJSONObject(i);
+            if (c == null) continue;
+            JSONObject list = obj(c, "musicResponsiveListItemRenderer");
+            JSONObject two = obj(c, "musicTwoRowItemRenderer");
+            JSONObject multi = obj(c, "musicMultiRowListItemRenderer");
+            Item item = null;
+            if (list != null) item = parseListItem(list);
+            else if (two != null) item = parseTwoRow(two);
+            else if (multi != null) item = parseMultiRow(multi);
+            if (item != null && !item.title.isEmpty()) items.add(item);
+        }
+        return items;
+    }
+
+    private static List<Section> parseShelves(JSONObject root) {
+        List<Section> shelves = new ArrayList<>();
+        if (root == null) return shelves;
+        Set<String> seen = new HashSet<>();
+        String[] carouselKeys = {"musicCarouselShelfRenderer",
+                "musicImmersiveCarouselShelfRenderer"};
+        for (String key : carouselKeys) {
+            for (JSONObject sh : findAll(root, key)) {
+                JSONObject header = obj(sh, "header");
+                JSONObject h = header == null ? null
+                        : obj(header, "musicCarouselShelfBasicHeaderRenderer");
+                String title = h == null ? "" : runsText(obj(h, "title"));
+                String sub = "";
+                if (h != null) {
+                    sub = runsText(obj(h, "strapline"));
+                    if (sub.isEmpty()) sub = runsText(obj(h, "subtitle"));
+                }
+                addShelf(shelves, seen, title, sub, shelfItems(sh));
+            }
+        }
+        for (String key : new String[]{"musicShelfRenderer",
+                "musicPlaylistShelfRenderer"}) {
+            for (JSONObject sh : findAll(root, key)) {
+                addShelf(shelves, seen, runsText(obj(sh, "title")), "",
+                        shelfItems(sh));
+            }
+        }
+        return shelves;
+    }
+
+    private static void addShelf(List<Section> shelves, Set<String> seen,
+                                 String title, String subtitle, List<Item> items) {
+        if (items == null || items.isEmpty()) return;
+        Item first = items.get(0);
+        String firstId = !first.videoId.isEmpty() ? first.videoId
+                : !first.browseId.isEmpty() ? first.browseId : first.title;
+        String key = nz(title) + "|" + firstId;
+        if (!seen.add(key)) return;
+        shelves.add(new Section(nz(title), nz(subtitle), items));
+    }
+
+    // ---- Beranda (home assembly, port of HOME-ASSEMBLE + fetchers) -----------
+
+    private static final Pattern PODCAST_SHELF_RE =
+            Pattern.compile("podcast|episode", Pattern.CASE_INSENSITIVE);
+    private static final Pattern PODCAST_SUB_RE =
+            Pattern.compile("^(podcast|episode)\\b", Pattern.CASE_INSENSITIVE);
+    private static final Pattern LISTEN_AGAIN_RE =
+            Pattern.compile("dengarkan lagi|listen again", Pattern.CASE_INSENSITIVE);
+    private static final Pattern LAGU_PREFIX_RE =
+            Pattern.compile("^lagu", Pattern.CASE_INSENSITIVE);
+
+    private static String homeItemId(Item i) {
+        if (!nz(i.videoId).isEmpty()) return i.videoId;
+        if (!nz(i.browseId).isEmpty()) return i.browseId;
+        return nz(i.title);
+    }
+
+    private static boolean isPodcastShelf(Section s) {
+        if (PODCAST_SHELF_RE.matcher(nz(s.title)).find()) return true;
+        List<Item> items = s.items == null ? Collections.<Item>emptyList() : s.items;
+        if (items.isEmpty()) return false;
+        for (Item i : items) {
+            if (!PODCAST_SUB_RE.matcher(nz(i.subtitle)).find()) return false;
+        }
+        return true;
+    }
+
+    private static Section cleanHomeShelf(Section s, int minItems) {
+        if (s == null || nz(s.title).isEmpty() || isPodcastShelf(s)) return null;
+        Set<String> seen = new HashSet<>();
+        List<Item> items = new ArrayList<>();
+        for (Item i : s.items == null ? Collections.<Item>emptyList() : s.items) {
+            if (i == null || nz(i.title).isEmpty()) continue;
+            if (PODCAST_SUB_RE.matcher(nz(i.subtitle)).find()) continue;
+            String id = homeItemId(i);
+            if (id.isEmpty() || !seen.add(id)) continue;
+            items.add(i);
+        }
+        if (items.size() < minItems) return null;
+        int songs = 0;
+        for (Item i : items) {
+            if ("song".equals(i.kind) && !nz(i.videoId).isEmpty()) songs++;
+        }
+        int cap = songs >= (items.size() + 1) / 2 ? 20 : 12;
+        if (items.size() > cap) items = new ArrayList<>(items.subList(0, cap));
+        return new Section(s.title, nz(s.subtitle), items);
+    }
+
+    private static int supplementScore(Section s) {
+        String t = nz(s.title);
+        if (Pattern.compile("trending|sedang tren", Pattern.CASE_INSENSITIVE)
+                .matcher(t).find()) return 10;
+        if (Pattern.compile("album & single|rilis baru", Pattern.CASE_INSENSITIVE)
+                .matcher(t).find()) return 20;
+        if (Pattern.compile("video musik", Pattern.CASE_INSENSITIVE)
+                .matcher(t).find()) return 30;
+        if (Pattern.compile("tangga lagu", Pattern.CASE_INSENSITIVE)
+                .matcher(t).find()) return 40;
+        if (Pattern.compile("album teratas", Pattern.CASE_INSENSITIVE)
+                .matcher(t).find()) return 50;
+        if (Pattern.compile("artis teratas", Pattern.CASE_INSENSITIVE)
+                .matcher(t).find()) return 60;
+        if (Pattern.compile("^genre$", Pattern.CASE_INSENSITIVE)
+                .matcher(t).find()) return 70;
+        return 45;
+    }
+
+    private static class Ranked {
+        final Section shelf;
+        final int idx;
+        Ranked(Section s, int i) { shelf = s; idx = i; }
+    }
+
+    /** groups: parallel lists of source names and their shelves. */
+    private static List<Section> assembleHomeShelves(List<String> sources,
+            List<List<Section>> groups, int maxShelves) {
+        List<Ranked> home = new ArrayList<>();
+        List<Ranked> supp = new ArrayList<>();
+        for (int g = 0; g < groups.size(); g++) {
+            boolean isHome = "home".equals(sources.get(g));
+            List<Section> shelves = groups.get(g);
+            if (shelves == null) continue;
+            for (int idx = 0; idx < shelves.size(); idx++) {
+                Section raw = shelves.get(idx);
+                int min = isHome
+                        ? (LISTEN_AGAIN_RE.matcher(nz(raw.title)).find() ? 1 : 2)
+                        : 4;
+                Section shelf = cleanHomeShelf(raw, min);
+                if (shelf != null) (isHome ? home : supp).add(new Ranked(shelf, idx));
+            }
+        }
+        Collections.sort(home, new Comparator<Ranked>() {
+            @Override public int compare(Ranked a, Ranked b) {
+                int da = LISTEN_AGAIN_RE.matcher(a.shelf.title).find() ? 0 : 1;
+                int db = LISTEN_AGAIN_RE.matcher(b.shelf.title).find() ? 0 : 1;
+                return da != db ? da - db : a.idx - b.idx;
+            }
+        });
+        Collections.sort(supp, new Comparator<Ranked>() {
+            @Override public int compare(Ranked a, Ranked b) {
+                int d = supplementScore(a.shelf) - supplementScore(b.shelf);
+                return d != 0 ? d : a.idx - b.idx;
+            }
+        });
+        List<Section> out = new ArrayList<>();
+        Set<String> keys = new HashSet<>();
+        List<Set<String>> idSets = new ArrayList<>();
+        List<Ranked> ordered = new ArrayList<>(home);
+        ordered.addAll(supp);
+        for (Ranked r : ordered) {
+            if (out.size() >= maxShelves) break;
+            Section shelf = r.shelf;
+            String key = shelf.title.trim().toLowerCase() + "|"
+                    + homeItemId(shelf.items.get(0));
+            if (keys.contains(key)) continue;
+            Set<String> ids = new HashSet<>();
+            for (Item i : shelf.items) ids.add(homeItemId(i));
+            boolean nearDuplicate = false;
+            for (Set<String> prev : idSets) {
+                int overlap = 0;
+                for (String id : ids) if (prev.contains(id)) overlap++;
+                int minSize = Math.min(ids.size(), prev.size());
+                if (overlap >= 4 && minSize > 0
+                        && (double) overlap / minSize >= 0.8) {
+                    nearDuplicate = true;
+                    break;
+                }
+            }
+            if (nearDuplicate) continue;
+            keys.add(key);
+            idSets.add(ids);
+            out.add(shelf);
+        }
+        return out;
+    }
+
+    private static List<Section> fetchHomeFeed() {
+        JSONObject root = browseRoot("FEmusic_home", null);
+        List<Section> shelves = parseShelves(root);
+        // Continuation pages only return shelves when the previous
+        // response's visitorData rides along (proven in VM probe).
+        for (int page = 0; page < 3 && shelves.size() < 16 && root != null; page++) {
+            List<JSONObject> lists = findAll(root, "sectionListRenderer");
+            String cont = "";
+            if (!lists.isEmpty()) {
+                JSONArray conts = arr(lists.get(0), "continuations");
+                JSONObject first = conts == null || conts.length() == 0
+                        ? null : conts.optJSONObject(0);
+                JSONObject next = first == null ? null
+                        : obj(first, "nextContinuationData");
+                if (next != null) cont = str(next, "continuation");
+            }
+            if (cont.isEmpty()) break;
+            JSONObject p = payload("continuation", cont);
+            JSONObject rc = obj(root, "responseContext");
+            String vd = rc == null ? "" : str(rc, "visitorData");
+            if (!vd.isEmpty()) {
+                try { p.put("__visitorData", vd); } catch (Exception ignored) {}
+            }
+            root = InnerTube.postYtm("browse", p);
+            List<Section> more = parseShelves(root);
+            if (more.isEmpty()) break;
+            shelves.addAll(more);
+        }
+        return shelves;
+    }
+
+    private static List<Section> fetchBrowseShelves(String browseId) {
+        return parseShelves(browseRoot(browseId, null));
+    }
+
+    private static List<Section> fetchMoodShelves() {
+        List<Mood> moods = moodsRaw();
+        Pattern[] prefs = {
+                Pattern.compile("santai", Pattern.CASE_INSENSITIVE),
+                Pattern.compile("fokus", Pattern.CASE_INSENSITIVE),
+                Pattern.compile("semangat", Pattern.CASE_INSENSITIVE),
+                Pattern.compile("merasa senang", Pattern.CASE_INSENSITIVE),
+                Pattern.compile("romantis", Pattern.CASE_INSENSITIVE),
+                Pattern.compile("olah ?raga", Pattern.CASE_INSENSITIVE),
+                Pattern.compile("sedih", Pattern.CASE_INSENSITIVE),
+                Pattern.compile("pesta|parti", Pattern.CASE_INSENSITIVE),
+                Pattern.compile("tidur", Pattern.CASE_INSENSITIVE),
+                Pattern.compile("bepergian", Pattern.CASE_INSENSITIVE)};
+        List<Mood> picks = new ArrayList<>();
+        for (Pattern re : prefs) {
+            for (Mood m : moods) {
+                if (re.matcher(m.title).find()) {
+                    if (!picks.contains(m)) picks.add(m);
+                    break;
+                }
+            }
+        }
+        if (picks.isEmpty()) return new ArrayList<>();
+        // Three mood categories rotating daily: fresh each day,
+        // stable within the day (same UTC-day math as JS).
+        int start = (int) ((System.currentTimeMillis() / 86400000L) % picks.size());
+        List<Mood> chosen = new ArrayList<>();
+        for (int i = 0; i < 3; i++) {
+            Mood m = picks.get((start + i) % picks.size());
+            if (!chosen.contains(m)) chosen.add(m);
+        }
+        List<Callable<List<Section>>> tasks = new ArrayList<>();
+        for (final Mood mood : chosen) {
+            tasks.add(new Callable<List<Section>>() {
+                @Override public List<Section> call() {
+                    List<Section> shelves = parseShelves(
+                            browseRoot(mood.browseId, mood.params));
+                    return shelves.size() > 2
+                            ? new ArrayList<>(shelves.subList(0, 2)) : shelves;
+                }
+            });
+        }
+        List<Section> out = new ArrayList<>();
+        for (List<Section> part : parallel(tasks, 10000)) {
+            if (part != null) out.addAll(part);
+        }
+        return out;
+    }
+
+    /**
+     * Beranda: account feed (FEmusic_home + continuations) first with
+     * Dengarkan lagi in front, supplemented from explore/charts/
+     * new-releases/rotating moods so it always passes 10 sections.
+     * All sources fetched in parallel; one failure never sinks it.
+     */
+    public static List<Section> homeSections() {
+        try {
+            List<Callable<List<Section>>> tasks = new ArrayList<>();
+            tasks.add(new Callable<List<Section>>() {
+                @Override public List<Section> call() { return fetchHomeFeed(); }
+            });
+            tasks.add(new Callable<List<Section>>() {
+                @Override public List<Section> call() {
+                    return fetchBrowseShelves("FEmusic_explore");
+                }
+            });
+            tasks.add(new Callable<List<Section>>() {
+                @Override public List<Section> call() {
+                    return fetchBrowseShelves("FEmusic_charts");
+                }
+            });
+            tasks.add(new Callable<List<Section>>() {
+                @Override public List<Section> call() {
+                    return fetchBrowseShelves("FEmusic_new_releases");
+                }
+            });
+            tasks.add(new Callable<List<Section>>() {
+                @Override public List<Section> call() { return fetchMoodShelves(); }
+            });
+            List<List<Section>> groups = parallel(tasks,
+                    new long[]{20000, 12000, 12000, 12000, 14000});
+            List<String> sources = new ArrayList<>();
+            Collections.addAll(sources, "home", "explore", "charts", "new", "mood");
+            List<Section> shelves = assembleHomeShelves(sources, groups, 18);
+            // Dengarkan lagi: account-name subtitle + "Lagu • Artis"
+            // captions, as approved in renderHome.
+            for (Section s : shelves) {
+                if (!LISTEN_AGAIN_RE.matcher(s.title).find()) continue;
+                if (nz(s.subtitle).isEmpty()) s.subtitle = accountName();
+                for (Item i : s.items) {
+                    if ("song".equals(i.kind) && !nz(i.artist).isEmpty()
+                            && !LAGU_PREFIX_RE.matcher(nz(i.subtitle)).find()) {
+                        i.subtitle = "Lagu • " + i.artist;
+                    }
+                }
+            }
+            return shelves;
+        } catch (Throwable t) {
+            return new ArrayList<>();
+        }
+    }
+
+    // ---- Jelajahi moods (fetchMoods + moodCover) ------------------------------
+
+    private static volatile List<Mood> moodCache = null;
+    private static final Map<String, String> moodCoverCache =
+            new ConcurrentHashMap<>();
+    private static volatile boolean moodCoversLoaded = false;
+
+    private static Mood moodButton(JSONObject b) {
+        if (b == null) return null;
+        JSONObject ep = null;
+        JSONObject click = obj(b, "clickCommand");
+        if (click != null) ep = obj(click, "browseEndpoint");
+        if (ep == null) {
+            JSONObject nav = obj(b, "navigationEndpoint");
+            if (nav != null) ep = obj(nav, "browseEndpoint");
+        }
+        Mood m = new Mood();
+        m.title = runsText(obj(b, "buttonText"));
+        m.browseId = ep == null ? "" : str(ep, "browseId");
+        m.params = ep == null ? "" : str(ep, "params");
+        JSONObject solid = obj(b, "solid");
+        long stripe = solid == null ? 0 : solid.optLong("leftStripeColor", 0);
+        if (stripe != 0) {
+            m.color = (int) (stripe & 0xFFFFFFFFL);
+            if ((m.color >>> 24) == 0) m.color |= 0xFF000000;
+        } else {
+            m.color = 0xFF8C8CA0; // JS fallback base [140,140,160]
+        }
+        return m.title.isEmpty() || m.browseId.isEmpty() ? null : m;
+    }
+
+    /** Mood list without covers (cached for the session, like JS moodList). */
+    private static List<Mood> moodsRaw() {
+        List<Mood> cached = moodCache;
+        if (cached != null && !cached.isEmpty()) return cached;
+        synchronized (Api.class) {
+            cached = moodCache;
+            if (cached != null && !cached.isEmpty()) return cached;
+            List<Mood> moods = fetchMoods();
+            if (!moods.isEmpty()) moodCache = moods;
+            return moods;
+        }
+    }
+
+    private static List<Mood> fetchMoods() {
+        JSONObject root = browseRoot("FEmusic_moods_and_genres", null);
+        List<Mood> out = new ArrayList<>();
+        if (root == null) return out;
+        List<String> gridTitles = new ArrayList<>();
+        List<List<Mood>> gridButtons = new ArrayList<>();
+        for (JSONObject g : findAll(root, "gridRenderer")) {
+            JSONObject header = obj(g, "header");
+            JSONObject gh = header == null ? null : obj(header, "gridHeaderRenderer");
+            String title = gh == null ? "" : runsText(obj(gh, "title"));
+            List<Mood> buttons = new ArrayList<>();
+            JSONArray items = arr(g, "items");
+            if (items != null) {
+                for (int i = 0; i < items.length(); i++) {
+                    JSONObject it = items.optJSONObject(i);
+                    Mood m = moodButton(it == null ? null
+                            : obj(it, "musicNavigationButtonRenderer"));
+                    if (m != null) buttons.add(m);
+                }
+            }
+            if (!title.isEmpty() && !buttons.isEmpty()) {
+                gridTitles.add(title);
+                gridButtons.add(buttons);
+            }
+        }
+        // Drop shortcut sections whose buttons reappear later, and "For you".
+        List<Mood> moods = new ArrayList<>();
+        for (int i = 0; i < gridTitles.size(); i++) {
+            Set<String> later = new HashSet<>();
+            for (int j = i + 1; j < gridButtons.size(); j++) {
+                for (Mood b : gridButtons.get(j)) later.add(b.browseId + "|" + b.params);
+            }
+            boolean shortcut = false;
+            for (Mood b : gridButtons.get(i)) {
+                if (later.contains(b.browseId + "|" + b.params)) {
+                    shortcut = true;
+                    break;
+                }
+            }
+            if (!shortcut && !"for you".equalsIgnoreCase(gridTitles.get(i))) {
+                moods.addAll(gridButtons.get(i));
+            }
+        }
+        if (moods.isEmpty()) {
+            for (JSONObject b : findAll(root, "musicNavigationButtonRenderer")) {
+                Mood m = moodButton(b);
+                if (m != null) moods.add(m);
+            }
+        }
+        Set<String> seen = new HashSet<>();
+        for (Mood m : moods) {
+            if (seen.add(m.browseId + "|" + m.params)) out.add(m);
+        }
+        return out;
+    }
+
+    private static void loadMoodCovers() {
+        if (moodCoversLoaded) return;
+        moodCoversLoaded = true;
+        try {
+            Context ctx = InnerTube.appContext;
+            if (ctx == null) return;
+            JSONObject saved = new JSONObject(
+                    NativeData.getRaw(ctx, "music-mood-covers", "{}"));
+            Iterator<String> it = saved.keys();
+            while (it.hasNext()) {
+                String k = it.next();
+                String v = str(saved, k);
+                if (!v.isEmpty()) moodCoverCache.put(k, v);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static void saveMoodCovers() {
+        try {
+            Context ctx = InnerTube.appContext;
+            if (ctx == null) return;
+            JSONObject o = new JSONObject();
+            for (Map.Entry<String, String> e : moodCoverCache.entrySet()) {
+                o.put(e.getKey(), e.getValue());
+            }
+            NativeData.setRaw(ctx, "music-mood-covers", o.toString());
+        } catch (Throwable ignored) {}
+    }
+
+    /**
+     * Mood/genre tiles for Jelajahi: title, params, browseId, stripe
+     * color (ARGB), and a cover thumbnail (first shelf artwork of the
+     * mood page, cached in memory + NativeData like JS moodCoverCache).
+     */
+    public static List<Mood> moods() {
+        try {
+            List<Mood> raw = moodsRaw();
+            loadMoodCovers();
+            List<Callable<String>> tasks = new ArrayList<>();
+            List<Mood> needCover = new ArrayList<>();
+            for (Mood m : raw) {
+                String key = m.browseId + "|" + m.params;
+                String cover = moodCoverCache.get(key);
+                if (cover != null && !cover.isEmpty()) {
+                    m.thumbnail = cover;
+                } else if (nz(m.thumbnail).isEmpty()) {
+                    needCover.add(m);
+                    final Mood mood = m;
+                    tasks.add(new Callable<String>() {
+                        @Override public String call() {
+                            JSONObject root = browseRoot(mood.browseId, mood.params);
+                            for (Section sh : parseShelves(root)) {
+                                for (Item i : sh.items) {
+                                    if (!nz(i.thumbnail).isEmpty()) return i.thumbnail;
+                                }
+                            }
+                            return "";
+                        }
+                    });
+                }
+            }
+            if (!tasks.isEmpty()) {
+                List<String> covers = parallel(tasks, 20000);
+                boolean changed = false;
+                for (int i = 0; i < needCover.size(); i++) {
+                    String cover = covers.get(i);
+                    if (cover != null && !cover.isEmpty()) {
+                        Mood m = needCover.get(i);
+                        m.thumbnail = cover;
+                        moodCoverCache.put(m.browseId + "|" + m.params, cover);
+                        changed = true;
+                    }
+                }
+                if (changed) saveMoodCovers();
+            }
+            List<Mood> out = new ArrayList<>();
+            for (Mood m : raw) {
+                Mood copy = new Mood();
+                copy.title = nz(m.title);
+                copy.params = nz(m.params);
+                copy.browseId = nz(m.browseId);
+                copy.thumbnail = nz(m.thumbnail);
+                copy.color = m.color;
+                out.add(copy);
+            }
+            return out;
+        } catch (Throwable t) {
+            return new ArrayList<>();
+        }
+    }
+
+    /** Shelves of any browse page (mood category, explore, ...). */
+    public static List<Section> browseShelves(String browseId, String params) {
+        try {
+            return parseShelves(browseRoot(browseId, params));
+        } catch (Throwable t) {
+            return new ArrayList<>();
+        }
+    }
+
+    // ---- Perpustakaan (LIB_SECTIONS + fetchLibraryItems) ----------------------
+
+    private static class LibSection {
+        final String id, browseId, kind;
+        LibSection(String id, String browseId, String kind) {
+            this.id = id; this.browseId = browseId; this.kind = kind;
+        }
+    }
+
+    private static LibSection libSection(String key) {
+        if (key == null) return null;
+        switch (key) {
+            case "playlist":
+                return new LibSection("playlist", "FEmusic_liked_playlists", "playlist");
+            case "album":
+                return new LibSection("album", "FEmusic_liked_albums", "album");
+            case "artist":
+            case "artis":
+                return new LibSection("artis",
+                        "FEmusic_library_corpus_track_artists", "artist");
+            case "podcast":
+                return new LibSection("podcast",
+                        "FEmusic_library_non_music_audio_list", "playlist");
+            case "subscribe":
+                return new LibSection("subscribe",
+                        "FEmusic_library_corpus_artists", "artist");
+            default:
+                return null;
+        }
+    }
+
+    private static final Pattern ADD_PODCAST_RE =
+            Pattern.compile("^(tambah|add) podcast$", Pattern.CASE_INSENSITIVE);
+
+    /**
+     * Library items for key playlist|album|artist|podcast|subscribe
+     * ("artis" also accepted, the JS id). Empty when signed out.
+     */
+    public static List<Item> libraryItems(String key) {
+        try {
+            LibSection sec = libSection(key);
+            if (sec == null || !loggedIn()) return new ArrayList<>();
+            JSONObject root = browseRoot(sec.browseId, null);
+            List<Item> items = new ArrayList<>();
+            if (root == null) return items;
+            Set<String> seen = new HashSet<>();
+            List<Item> candidates = new ArrayList<>();
+            for (Section s : parseShelves(root)) candidates.addAll(s.items);
+            for (JSONObject r : findAll(root, "musicResponsiveListItemRenderer")) {
+                candidates.add(parseListItem(r));
+            }
+            for (JSONObject r : findAll(root, "musicTwoRowItemRenderer")) {
+                candidates.add(parseTwoRow(r));
+            }
+            for (JSONObject r : findAll(root, "musicMultiRowListItemRenderer")) {
+                candidates.add(parseMultiRow(r));
+            }
+            for (Item i : candidates) {
+                if (i == null || nz(i.title).isEmpty()) continue;
+                if (ADD_PODCAST_RE.matcher(i.title.trim()).matches()) continue;
+                String k = !nz(i.videoId).isEmpty() ? i.videoId
+                        : !nz(i.browseId).isEmpty() ? i.browseId : i.title;
+                if (!seen.add(k)) continue;
+                if ("artis".equals(sec.id)) {
+                    i.kind = "artist";
+                } else if ("subscribe".equals(sec.id) && !"song".equals(i.kind)) {
+                    i.kind = "playlist"; // square cards, as approved
+                } else if (!"song".equals(i.kind) || nz(i.videoId).isEmpty()) {
+                    i.kind = sec.kind;
+                }
+                if (nz(i.playlistId).isEmpty() && nz(i.browseId).startsWith("VL")) {
+                    i.playlistId = i.browseId.substring(2);
+                }
+                items.add(sanitize(i));
+            }
+            return items;
+        } catch (Throwable t) {
+            return new ArrayList<>();
+        }
+    }
+
+    // ---- Radio (resolveRadioTiles + fetchRadioShelves + fillMixArtwork) -------
+
+    private static class RadioTileDef {
+        final String label;
+        final Pattern match;      // matched against library playlist titles
+        final String browseId;    // or a fixed browse page verified to have content
+        RadioTileDef(String label, String matchRe, String browseId) {
+            this.label = label;
+            this.match = matchRe == null ? null
+                    : Pattern.compile(matchRe, Pattern.CASE_INSENSITIVE);
+            this.browseId = browseId;
+        }
+    }
+
+    // Order/labels exactly as RADIO_TILES; gradients live in the UI
+    // (Item has no color field).
+    private static final RadioTileDef[] RADIO_TILES = {
+            new RadioTileDef("Mix Favorit Saya", "mix favorit|supermix", null),
+            new RadioTileDef("Kompilasi Musik yang Disukai", "kompilasi", null),
+            new RadioTileDef("Rilis Baru", null, "FEmusic_new_releases"),
+            new RadioTileDef("Replay Mix", "replay", null),
+            new RadioTileDef("Arsipkan Video Musik yang Disukai", "arsip", null),
+            new RadioTileDef("Musik yang Disukai", null, "VLLM"),
+    };
+
+    private static Item tileItem(String title, String browseId, String thumbnail,
+                                 String subtitle) {
+        Item i = new Item();
+        i.kind = "tile";
+        i.title = nz(title);
+        i.browseId = nz(browseId);
+        i.thumbnail = nz(thumbnail);
+        i.subtitle = nz(subtitle);
+        if (i.browseId.startsWith("VL")) i.playlistId = i.browseId.substring(2);
+        return sanitize(i);
+    }
+
+    /**
+     * Dynamic Radio tiles: only tiles that truly exist / have content
+     * (account mixes matched in the library, Musik yang Disukai only
+     * when it has songs, Rilis Baru only when its page has shelves).
+     */
+    public static List<Item> radioTiles() {
+        try {
+            final boolean signedIn = loggedIn();
+            List<Callable<Object>> tasks = new ArrayList<>();
+            tasks.add(new Callable<Object>() { // library playlists
+                @Override public Object call() {
+                    return signedIn ? libraryItems("playlist")
+                            : new ArrayList<Item>();
+                }
+            });
+            tasks.add(new Callable<Object>() { // Musik yang Disukai (VLLM)
+                @Override public Object call() {
+                    return signedIn ? browseRoot("VLLM", null) : null;
+                }
+            });
+            tasks.add(new Callable<Object>() { // Rilis Baru
+                @Override public Object call() {
+                    return browseRoot("FEmusic_new_releases", null);
+                }
+            });
+            List<Object> res = parallel(tasks, 15000);
+            @SuppressWarnings("unchecked")
+            List<Item> lib = res.get(0) instanceof List
+                    ? (List<Item>) res.get(0) : new ArrayList<Item>();
+            JSONObject vllmRoot = res.get(1) instanceof JSONObject
+                    ? (JSONObject) res.get(1) : null;
+            JSONObject newRoot = res.get(2) instanceof JSONObject
+                    ? (JSONObject) res.get(2) : null;
+
+            List<Item> tiles = new ArrayList<>();
+            for (RadioTileDef def : RADIO_TILES) {
+                Item tile = null;
+                if (def.match != null) {
+                    for (Item i : lib) {
+                        if (def.match.matcher(nz(i.title)).find()) {
+                            tile = tileItem(i.title, i.browseId, i.thumbnail,
+                                    i.subtitle);
+                            break;
+                        }
+                    }
+                } else if ("VLLM".equals(def.browseId)) {
+                    if (signedIn && vllmRoot != null) {
+                        List<Item> songs = songsOf(parseShelves(vllmRoot));
+                        if (!songs.isEmpty()) {
+                            tile = tileItem(def.label, "VLLM",
+                                    songs.get(0).thumbnail, "");
+                        }
+                    }
+                } else if (def.browseId != null) {
+                    List<Section> shelves = parseShelves(newRoot);
+                    boolean hasContent = false;
+                    String thumb = "";
+                    for (Section sh : shelves) {
+                        if (!sh.items.isEmpty()) hasContent = true;
+                        for (Item i : sh.items) {
+                            if (thumb.isEmpty() && !nz(i.thumbnail).isEmpty()) {
+                                thumb = i.thumbnail;
+                            }
+                        }
+                    }
+                    if (hasContent) {
+                        tile = tileItem(def.label, def.browseId, thumb, "");
+                    }
+                }
+                if (tile != null && !tile.browseId.isEmpty()) tiles.add(tile);
+            }
+            return tiles;
+        } catch (Throwable t) {
+            return new ArrayList<>();
+        }
+    }
+
+    private static final String[][] RADIO_MIX_SHELVES = {
+            {"Mix Olahraga", "olah ?raga"},
+            {"Mix Fokus", "^fokus$"},
+            {"Mix Santai", "santai"},
+            {"Mix Menghibur", "merasa senang"},
+            {"Mix Tidur", "tidur"},
+            {"Mix Pesta", "pesta|parti"},
+            {"Mix Lagu Sedih", "sedih"},
+            {"Mix Semangat", "semangat"},
+            {"Mix Romantis", "romantis"},
+    };
+
+    private static final Pattern MIX_RE =
+            Pattern.compile("mix", Pattern.CASE_INSENSITIVE);
+    private static final Pattern YOUR_MIX_RE =
+            Pattern.compile("mix anda|your mix", Pattern.CASE_INSENSITIVE);
+    private static final Map<String, String> mixArtworkCache =
+            new ConcurrentHashMap<>();
+
+    /** Mix shelves: account mixes first, then mood mix shelves. */
+    public static List<Section> radioShelves() {
+        try {
+            List<Section> shelves = new ArrayList<>();
+            List<Section> homeShelves = parseShelves(browseRoot("FEmusic_home", null));
+            for (Section sh : homeShelves) {
+                if (MIX_RE.matcher(nz(sh.title)).find() && !sh.items.isEmpty()) {
+                    for (Item i : sh.items) {
+                        if ("playlist".equals(i.kind)) i.kind = "mix";
+                    }
+                    shelves.add(new Section(sh.title, sh.subtitle, sh.items));
+                }
+            }
+            if (loggedIn()) {
+                List<Item> mixes = new ArrayList<>();
+                for (Item i : libraryItems("playlist")) {
+                    if (MIX_RE.matcher(nz(i.title)).find()) {
+                        if ("playlist".equals(i.kind)) i.kind = "mix";
+                        mixes.add(i);
+                    }
+                }
+                boolean hasYourMix = false;
+                for (Section sh : shelves) {
+                    if (YOUR_MIX_RE.matcher(nz(sh.title)).find()) hasYourMix = true;
+                }
+                if (!mixes.isEmpty() && !hasYourMix) {
+                    shelves.add(0, new Section("Mix Anda", "", mixes));
+                }
+            }
+            final List<Mood> moods = moodsRaw();
+            List<Callable<Section>> tasks = new ArrayList<>();
+            for (String[] def : RADIO_MIX_SHELVES) {
+                final String name = def[0];
+                final Pattern re = Pattern.compile(def[1], Pattern.CASE_INSENSITIVE);
+                tasks.add(new Callable<Section>() {
+                    @Override public Section call() {
+                        Mood mood = null;
+                        for (Mood m : moods) {
+                            if (re.matcher(m.title).find()) { mood = m; break; }
+                        }
+                        if (mood == null) return null;
+                        JSONObject root = browseRoot(mood.browseId, mood.params);
+                        List<Item> items = new ArrayList<>();
+                        Set<String> seen = new HashSet<>();
+                        for (Section sh : parseShelves(root)) {
+                            for (Item i : sh.items) {
+                                String k = !nz(i.browseId).isEmpty() ? i.browseId
+                                        : !nz(i.videoId).isEmpty() ? i.videoId
+                                        : i.title;
+                                if (!nz(i.browseId).isEmpty() && seen.add(k)) {
+                                    if ("playlist".equals(i.kind)) i.kind = "mix";
+                                    items.add(i);
+                                }
+                            }
+                        }
+                        if (items.isEmpty()) return null;
+                        if (items.size() > 14) {
+                            items = new ArrayList<>(items.subList(0, 14));
+                        }
+                        return new Section(name, "", items);
+                    }
+                });
+            }
+            for (Section sh : parallel(tasks, 15000)) {
+                if (sh != null) shelves.add(sh);
+            }
+            fillMixArtwork(shelves);
+            return shelves;
+        } catch (Throwable t) {
+            return new ArrayList<>();
+        }
+    }
+
+    /** Official mix artwork: header thumbnail of the mix page. */
+    private static void fillMixArtwork(List<Section> shelves) {
+        List<Item> need = new ArrayList<>();
+        for (Section sh : shelves) {
+            for (Item i : sh.items) {
+                if (nz(i.thumbnail).isEmpty() && !nz(i.browseId).isEmpty()) {
+                    String cached = mixArtworkCache.get(i.browseId);
+                    if (cached != null) {
+                        if (!cached.isEmpty()) i.thumbnail = cached;
+                    } else {
+                        need.add(i);
+                    }
+                }
+            }
+        }
+        if (need.isEmpty()) return;
+        List<Callable<String>> tasks = new ArrayList<>();
+        for (final Item item : need) {
+            tasks.add(new Callable<String>() {
+                @Override public String call() {
+                    JSONObject root = browseRoot(item.browseId, null);
+                    Header head = headerInfo(root);
+                    return head == null ? "" : head.thumbnail;
+                }
+            });
+        }
+        List<String> urls = parallel(tasks, 15000);
+        for (int i = 0; i < need.size(); i++) {
+            String url = urls.get(i) == null ? "" : urls.get(i);
+            mixArtworkCache.put(need.get(i).browseId, url);
+            if (!url.isEmpty()) need.get(i).thumbnail = url;
+        }
+    }
+
+    // ---- Cari (searchMusic + grouped sections) --------------------------------
+
+    /** [songs, albums, artists, playlists], deduped, unsliced. */
+    private static List<List<Item>> searchGroups(String query) {
+        List<List<Item>> groups = new ArrayList<>();
+        for (int i = 0; i < 4; i++) groups.add(new ArrayList<Item>());
+        if (query == null || query.trim().isEmpty()) return groups;
+        final String q = query.trim();
+        final String[] params = {
+                "EgWKAQIIAWoMEA4QChADEAQQCRAF",   // songs
+                "EgWKAQIYAWoMEA4QChADEAQQCRAF",   // albums
+                "EgWKAQIgAWoMEA4QChADEAQQCRAF",   // artists
+                "EgWKAQIoAWoMEA4QChADEAQQCRAF"};  // playlists
+        List<Callable<List<Item>>> tasks = new ArrayList<>();
+        for (int k = 0; k < params.length; k++) {
+            final int kind = k;
+            tasks.add(new Callable<List<Item>>() {
+                @Override public List<Item> call() {
+                    JSONObject root = InnerTube.postYtm("search",
+                            payload("query", q, "params", params[kind]));
+                    List<Item> out = new ArrayList<>();
+                    for (JSONObject r : findAll(root,
+                            "musicResponsiveListItemRenderer")) {
+                        Item i = parseListItem(r);
+                        if (nz(i.title).isEmpty()) continue;
+                        if (kind == 0 && !nz(i.videoId).isEmpty()) {
+                            i.kind = "song";
+                            out.add(i);
+                        } else if (kind == 1 && !nz(i.browseId).isEmpty()) {
+                            if ("song".equals(i.kind)) i.kind = "album";
+                            out.add(i);
+                        } else if (kind == 2 && !nz(i.browseId).isEmpty()) {
+                            i.kind = "artist";
+                            out.add(i);
+                        } else if (kind == 3 && !nz(i.browseId).isEmpty()) {
+                            i.kind = "playlist";
+                            if (nz(i.playlistId).isEmpty()
+                                    && i.browseId.startsWith("VL")) {
+                                i.playlistId = i.browseId.substring(2);
+                            }
+                            out.add(i);
+                        }
+                    }
+                    return out;
+                }
+            });
+        }
+        List<List<Item>> results = parallel(tasks, 15000);
+        for (int k = 0; k < 4; k++) {
+            List<Item> list = results.get(k);
+            if (list == null) continue;
+            Set<String> seen = new HashSet<>();
+            for (Item i : list) {
+                String key = !nz(i.videoId).isEmpty() ? i.videoId : i.browseId;
+                if (key.isEmpty() || !seen.add(key)) continue;
+                groups.get(k).add(sanitize(i));
+            }
+        }
+        return groups;
+    }
+
+    /** Grouped search: Lagu / Album & Single / Artis / Playlist. */
+    public static List<Section> search(String q) {
+        try {
+            List<List<Item>> g = searchGroups(q);
+            List<Section> out = new ArrayList<>();
+            addSearchSection(out, "Lagu", g.get(0), 15);
+            addSearchSection(out, "Album & Single", g.get(1), 12);
+            addSearchSection(out, "Artis", g.get(2), 8);
+            addSearchSection(out, "Playlist", g.get(3), 12);
+            return out;
+        } catch (Throwable t) {
+            return new ArrayList<>();
+        }
+    }
+
+    private static void addSearchSection(List<Section> out, String title,
+                                         List<Item> items, int cap) {
+        if (items == null || items.isEmpty()) return;
+        if (items.size() > cap) items = new ArrayList<>(items.subList(0, cap));
+        out.add(new Section(title, "", items));
+    }
+
+    // ---- Detail (openBrowse/headerInfo/continuation/renderBrowse data) --------
+
+    private static class Header {
+        String title = "", subtitle = "", second = "", description = "";
+        String thumbnail = "";
+    }
+
+    private static Header headerInfo(JSONObject root) {
+        if (root == null) return null;
+        List<JSONObject> heads = new ArrayList<>();
+        heads.addAll(findAll(root, "musicResponsiveHeaderRenderer"));
+        heads.addAll(findAll(root, "musicDetailHeaderRenderer"));
+        heads.addAll(findAll(root, "musicImmersiveHeaderRenderer"));
+        if (heads.isEmpty()) return null;
+        JSONObject h = heads.get(0);
+        Header head = new Header();
+        head.title = runsText(obj(h, "title"));
+        head.subtitle = runsText(obj(h, "subtitle"));
+        head.second = runsText(obj(h, "secondSubtitle"));
+        head.description = runsText(obj(h, "description"));
+        head.thumbnail = thumbOf(h);
+        return head;
+    }
+
+    /** Long playlists (incl. Musik yang Disukai) continue in stages. */
+    private static void loadPlaylistContinuation(JSONObject root) {
+        try {
+            List<JSONObject> shelves = findAll(root, "musicPlaylistShelfRenderer");
+            if (shelves.isEmpty()) return;
+            JSONObject shelf = shelves.get(0);
+            for (int page = 0; page < 6; page++) {
+                JSONArray conts = arr(shelf, "continuations");
+                JSONObject first = conts == null || conts.length() == 0
+                        ? null : conts.optJSONObject(0);
+                JSONObject next = first == null ? null
+                        : obj(first, "nextContinuationData");
+                String cont = next == null ? "" : str(next, "continuation");
+                if (cont.isEmpty()) break;
+                JSONObject more = InnerTube.postYtm("browse",
+                        payload("continuation", cont));
+                List<JSONObject> contShelves =
+                        findAll(more, "musicPlaylistShelfContinuation");
+                if (contShelves.isEmpty()) break;
+                JSONObject contShelf = contShelves.get(0);
+                JSONArray moreContents = arr(contShelf, "contents");
+                if (moreContents == null || moreContents.length() == 0) break;
+                JSONArray contents = arr(shelf, "contents");
+                JSONArray merged = new JSONArray();
+                if (contents != null) {
+                    for (int i = 0; i < contents.length(); i++) {
+                        merged.put(contents.opt(i));
+                    }
+                }
+                for (int i = 0; i < moreContents.length(); i++) {
+                    merged.put(moreContents.opt(i));
+                }
+                shelf.put("contents", merged);
+                Object nextConts = contShelf.opt("continuations");
+                if (nextConts == null || nextConts == JSONObject.NULL) {
+                    shelf.remove("continuations");
+                } else {
+                    shelf.put("continuations", nextConts);
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static List<Item> songsOf(List<Section> shelves) {
+        List<Item> songs = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (Section sh : shelves) {
+            for (Item i : sh.items) {
+                if ("song".equals(i.kind) && !nz(i.videoId).isEmpty()
+                        && seen.add(i.videoId)) {
+                    songs.add(i);
+                }
+            }
+        }
+        return songs;
+    }
+
+    private static final Pattern TOP_SONGS_RE =
+            Pattern.compile("teratas|top songs", Pattern.CASE_INSENSITIVE);
+    private static final Pattern RILIS_UNTUKMU_RE = Pattern.compile(
+            "rilis untuk (anda|kamu)|rilis untukmu|new releases for you",
+            Pattern.CASE_INSENSITIVE);
+
+    /**
+     * Album/artist/playlist/mix/podcast page data: header, main song
+     * list (deduped, cover/album inherited), and all shelves in
+     * display order (artist top-songs first, Rilis untuk Anda last).
+     * Null when the item has no browseId or the page cannot load.
+     */
+    public static Detail detail(Item item) {
+        try {
+            if (item == null || nz(item.browseId).isEmpty()) return null;
+            JSONObject root = browseRoot(item.browseId, null);
+            if (root == null) return null;
+            loadPlaylistContinuation(root);
+            Header head = headerInfo(root);
+            List<Section> shelves = new ArrayList<>();
+            for (Section s : parseShelves(root)) {
+                if (!s.items.isEmpty()) shelves.add(s);
+            }
+            final boolean isArtist = "artist".equals(item.kind);
+            if (isArtist) {
+                Collections.sort(shelves, new Comparator<Section>() {
+                    @Override public int compare(Section a, Section b) {
+                        int ta = TOP_SONGS_RE.matcher(nz(a.title)).find() ? 1 : 0;
+                        int tb = TOP_SONGS_RE.matcher(nz(b.title)).find() ? 1 : 0;
+                        return tb - ta;
+                    }
+                });
+            }
+            Collections.sort(shelves, new Comparator<Section>() {
+                @Override public int compare(Section a, Section b) {
+                    int ra = RILIS_UNTUKMU_RE.matcher(nz(a.title)).find() ? 1 : 0;
+                    int rb = RILIS_UNTUKMU_RE.matcher(nz(b.title)).find() ? 1 : 0;
+                    return ra - rb;
+                }
+            });
+            String cover = head != null && !head.thumbnail.isEmpty()
+                    ? head.thumbnail : nz(item.thumbnail);
+            String headTitle = head != null && !head.title.isEmpty()
+                    ? head.title : nz(item.title);
+            List<Item> songs = songsOf(shelves);
+            for (Item s : songs) {
+                if (nz(s.thumbnail).isEmpty()) s.thumbnail = cover;
+                if (nz(s.album).isEmpty() && !isArtist) s.album = headTitle;
+                sanitize(s);
+            }
+            Detail d = new Detail();
+            d.kind = nz(item.kind);
+            d.title = headTitle;
+            String sub = "";
+            if (head != null) {
+                if (!head.subtitle.isEmpty()) sub = head.subtitle;
+                if (!head.second.isEmpty()) {
+                    sub = sub.isEmpty() ? head.second : sub + "\n" + head.second;
+                }
+            }
+            d.subtitle = sub.isEmpty() ? nz(item.subtitle) : sub;
+            d.thumbnail = cover;
+            d.description = head == null ? "" : head.description;
+            d.browseId = nz(item.browseId);
+            d.playlistId = nz(item.playlistId);
+            if (d.playlistId.isEmpty() && d.browseId.startsWith("VL")) {
+                d.playlistId = d.browseId.substring(2);
+            }
+            d.songs = songs;
+            d.shelves = shelves;
+            return d;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /**
+     * Songs for direct play of a tile/mix/playlist/album (playBrowse),
+     * including playlist continuations. Empty when the page has no
+     * songs (caller opens the detail page instead, as JS did).
+     */
+    public static List<Item> browseSongs(Item item) {
+        try {
+            if (item == null) return new ArrayList<>();
+            if ("song".equals(item.kind) && !nz(item.videoId).isEmpty()) {
+                List<Item> one = new ArrayList<>();
+                one.add(sanitize(item));
+                return one;
+            }
+            String browseId = nz(item.browseId);
+            if (browseId.isEmpty() && !nz(item.playlistId).isEmpty()) {
+                browseId = "VL" + item.playlistId;
+            }
+            if (browseId.isEmpty()) return new ArrayList<>();
+            JSONObject root = browseRoot(browseId, null);
+            if (root == null) return new ArrayList<>();
+            loadPlaylistContinuation(root);
+            List<Item> songs = songsOf(parseShelves(root));
+            Header head = headerInfo(root);
+            String cover = head != null && !head.thumbnail.isEmpty()
+                    ? head.thumbnail : nz(item.thumbnail);
+            for (Item s : songs) {
+                if (nz(s.thumbnail).isEmpty()) s.thumbnail = cover;
+                sanitize(s);
+            }
+            return songs;
+        } catch (Throwable t) {
+            return new ArrayList<>();
+        }
+    }
+
+    // ---- Tambah ke playlist (addToPlaylistMenu) -------------------------------
+
+    /** The account's own playlists for the add-to-playlist sheet. */
+    public static List<Item> accountPlaylists() {
+        try {
+            if (!loggedIn()) return new ArrayList<>();
+            List<Item> out = new ArrayList<>();
+            for (Item i : libraryItems("playlist")) {
+                if (!nz(i.browseId).isEmpty() && !"song".equals(i.kind)) {
+                    if (nz(i.playlistId).isEmpty()
+                            && i.browseId.startsWith("VL")) {
+                        i.playlistId = i.browseId.substring(2);
+                    }
+                    out.add(i);
+                    if (out.size() >= 30) break;
+                }
+            }
+            return out;
+        } catch (Throwable t) {
+            return new ArrayList<>();
+        }
+    }
+
+    public static boolean addToPlaylist(String playlistId, InnerTube.Song song) {
+        try {
+            if (playlistId == null || song == null
+                    || nz(song.videoId).isEmpty()) {
+                return false;
+            }
+            String pid = playlistId.startsWith("VL")
+                    ? playlistId.substring(2) : playlistId;
+            if (pid.isEmpty()) return false;
+            JSONArray actions = new JSONArray();
+            actions.put(payload("action", "ACTION_ADD_VIDEO",
+                    "addedVideoId", song.videoId));
+            JSONObject root = InnerTube.postYtm("playlist/edit",
+                    payload("playlistId", pid, "actions", actions));
+            return root != null;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    // ---- Lihat Artis / Lihat Album (openArtistFor/openAlbumFor) ---------------
+
+    public static Item resolveArtist(InnerTube.Song s) {
+        try {
+            if (s == null) return null;
+            if (!nz(s.artistId).isEmpty()) {
+                Item i = new Item();
+                i.kind = "artist";
+                i.browseId = s.artistId;
+                i.title = nz(s.artist);
+                return sanitize(i);
+            }
+            String q = !nz(s.artist).isEmpty() ? s.artist : nz(s.title);
+            if (q.isEmpty()) return null;
+            List<Item> artists = searchGroups(q).get(2);
+            for (Item a : artists) {
+                if (a.title.equalsIgnoreCase(nz(s.artist))) return a;
+            }
+            return artists.isEmpty() ? null : artists.get(0);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    public static Item resolveAlbum(InnerTube.Song s) {
+        try {
+            if (s == null) return null;
+            if (!nz(s.albumId).isEmpty()) {
+                Item i = new Item();
+                i.kind = "album";
+                i.browseId = s.albumId;
+                i.title = nz(s.album);
+                i.artist = nz(s.artist);
+                i.artistId = nz(s.artistId);
+                i.thumbnail = nz(s.thumbnail);
+                return sanitize(i);
+            }
+            String base = !nz(s.album).isEmpty() ? s.album : nz(s.title);
+            String q = (base + " " + nz(s.artist)).trim();
+            if (q.isEmpty()) return null;
+            List<Item> albums = searchGroups(q).get(1);
+            if (!nz(s.album).isEmpty()) {
+                for (Item a : albums) {
+                    if (a.title.equalsIgnoreCase(s.album)) return a;
+                }
+            }
+            return albums.isEmpty() ? null : albums.get(0);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+}

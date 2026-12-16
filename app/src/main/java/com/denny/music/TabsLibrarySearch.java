@@ -1,0 +1,1235 @@
+package com.denny.music;
+
+import android.content.Context;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.text.Editable;
+import android.text.TextWatcher;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.text.Collator;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * Perpustakaan + Lihat semua + Riwayat, and Cari (search), native
+ * Java Views. Behaviour ported from index.html renderLibrary /
+ * openLibrarySection / openHistory / renderSearch / addRecentSearch /
+ * renderRecentSearches / doSearch. See NATIVE-SPEC-v1.0.9.md.
+ *
+ * Sub-pages (Lihat semua, Riwayat) are in-tab overlays over the tab
+ * content, like the WebView #libpage / #detail overlays.
+ */
+public final class TabsLibrarySearch {
+
+    private TabsLibrarySearch() {}
+
+    public static Host.TabPage library(Host h) { return new LibraryPage(h); }
+
+    public static Host.TabPage search(Host h) { return new SearchPage(h); }
+
+    // ------------------------------------------------------------------
+    // shared helpers
+    // ------------------------------------------------------------------
+
+    private static String nz(String s) { return s == null ? "" : s; }
+
+    private static int dp(Host h, float v) { return Ui.dp(h.ctx(), v); }
+
+    /** Bottom room for dock + mini player over edge-to-edge content. */
+    private static int bottomPad(Host h) { return h.insetBottom() + dp(h, 120); }
+
+    private static LinearLayout col(Context ctx) {
+        LinearLayout l = new LinearLayout(ctx);
+        l.setOrientation(LinearLayout.VERTICAL);
+        return l;
+    }
+
+    private static LinearLayout row(Context ctx) {
+        LinearLayout l = new LinearLayout(ctx);
+        l.setOrientation(LinearLayout.HORIZONTAL);
+        l.setGravity(Gravity.CENTER_VERTICAL);
+        return l;
+    }
+
+    private static LinearLayout.LayoutParams lp(int w, int h) {
+        return new LinearLayout.LayoutParams(w, h);
+    }
+
+    private static LinearLayout.LayoutParams weightLp() {
+        return new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+    }
+
+    /** Round account avatar; tap = account sheet (host.avatarClicked). */
+    private static View avatarView(final Host host, int sizeDp) {
+        Context ctx = host.ctx();
+        Ui.P p = Ui.palette(host.dark());
+        FrameLayout wrap = new FrameLayout(ctx);
+        Ui.RoundImage img = new Ui.RoundImage(ctx, 999);
+        img.setBackgroundColor(p.surface2);
+        String photo = host.accountPhoto();
+        boolean hasPhoto = photo != null && photo.startsWith("http");
+        if (hasPhoto) Img.load(img, photo, 96);
+        wrap.addView(img, new FrameLayout.LayoutParams(
+                dp(host, sizeDp), dp(host, sizeDp)));
+        if (!hasPhoto) {
+            Ui.IconView icon = new Ui.IconView(ctx, Ui.IconView.PERSON);
+            icon.setIconColor(p.muted);
+            wrap.addView(icon, Ui.centered(dp(host, sizeDp * 0.58f),
+                    dp(host, sizeDp * 0.58f)));
+        }
+        wrap.setLayoutParams(lp(dp(host, sizeDp), dp(host, sizeDp)));
+        wrap.setOnClickListener(v -> host.avatarClicked());
+        return wrap;
+    }
+
+    /**
+     * Sub-page header like JS libpageHeader: glass back chevron left,
+     * optional glass sort + avatar right, big title below.
+     */
+    private static View subPageHeader(final Host host, String title,
+                                      float titleSp,
+                                      View.OnClickListener onBack,
+                                      View.OnClickListener onSort) {
+        Context ctx = host.ctx();
+        Ui.P p = Ui.palette(host.dark());
+        LinearLayout wrap = col(ctx);
+        LinearLayout head = row(ctx);
+        head.setPadding(dp(host, 20), host.insetTop() + dp(host, 10),
+                dp(host, 20), dp(host, 6));
+        head.addView(Ui.glassCircle(host, Ui.IconView.CHEVRON_LEFT, onBack));
+        head.addView(new View(ctx), weightLp());
+        if (onSort != null) {
+            head.addView(Ui.glassCircle(host, Ui.IconView.SORT, onSort));
+            View spacer = new View(ctx);
+            head.addView(spacer, lp(dp(host, 10), 1));
+        }
+        head.addView(avatarView(host, 38));
+        wrap.addView(head);
+        TextView t = Ui.oneLine(Ui.text(ctx, title, titleSp, true, p.text));
+        t.setPadding(dp(host, 20), dp(host, 4), dp(host, 20), dp(host, 14));
+        wrap.addView(t);
+        return wrap;
+    }
+
+    /** Login prompt card (JS .login-card); button opens the account sheet. */
+    private static View loginCard(final Host host, String title, String sub) {
+        Context ctx = host.ctx();
+        Ui.P p = Ui.palette(host.dark());
+        LinearLayout outer = col(ctx);
+        outer.setPadding(dp(host, 20), dp(host, 8), dp(host, 20), dp(host, 4));
+        LinearLayout card = col(ctx);
+        card.setGravity(Gravity.CENTER_HORIZONTAL);
+        card.setBackground(Ui.rounded(p.surface, dp(host, 18)));
+        card.setPadding(dp(host, 20), dp(host, 20), dp(host, 20), dp(host, 20));
+        TextView lt = Ui.text(ctx, title, 18, true, p.text);
+        lt.setGravity(Gravity.CENTER);
+        card.addView(lt);
+        TextView ls = Ui.text(ctx, sub, 14.5f, false, p.muted);
+        ls.setGravity(Gravity.CENTER);
+        ls.setLineSpacing(0, 1.35f);
+        LinearLayout.LayoutParams lsLp = lp(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        lsLp.topMargin = dp(host, 6);
+        card.addView(ls, lsLp);
+        TextView btn = Ui.text(ctx, "Masuk dengan Akun Google", 15.5f,
+                true, Color.WHITE);
+        btn.setBackground(Ui.rounded(Ui.ACCENT, dp(host, 999)));
+        btn.setPadding(dp(host, 26), dp(host, 11), dp(host, 26), dp(host, 11));
+        btn.setOnClickListener(v -> host.avatarClicked());
+        LinearLayout.LayoutParams btnLp = lp(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        btnLp.topMargin = dp(host, 14);
+        card.addView(btn, btnLp);
+        outer.addView(card);
+        return outer;
+    }
+
+    /** Muted one-block text with page side padding (JS .sub). */
+    private static View mutedBlock(Host host, String text) {
+        Context ctx = host.ctx();
+        Ui.P p = Ui.palette(host.dark());
+        TextView t = Ui.text(ctx, text, 14, false, p.muted);
+        t.setPadding(dp(host, 20), dp(host, 2), dp(host, 20), dp(host, 6));
+        return t;
+    }
+
+    /** Section head: big title left, optional action ("Lihat semua") right. */
+    private static View sectionHead(final Host host, String title,
+                                    String action,
+                                    final View.OnClickListener onAction) {
+        Context ctx = host.ctx();
+        Ui.P p = Ui.palette(host.dark());
+        LinearLayout head = row(ctx);
+        head.setPadding(dp(host, 20), 0, dp(host, 20), dp(host, 12));
+        TextView t = Ui.oneLine(Ui.text(ctx, title, 22, true, p.text));
+        if (onAction != null) t.setOnClickListener(onAction);
+        head.addView(t, weightLp());
+        if (action != null && onAction != null) {
+            TextView a = Ui.text(ctx, action, 16, false, p.text);
+            a.setPadding(dp(host, 12), dp(host, 4), 0, dp(host, 4));
+            a.setOnClickListener(onAction);
+            head.addView(a);
+        }
+        return head;
+    }
+
+    interface ItemTap { void tap(Api.Item item); }
+
+    /**
+     * Horizontal shelf of large cards (~158dp), title+caption 1 line
+     * via Ui.itemCard. round=true only for Artis; Subscribe is square.
+     * onTap overrides the card click (search records recent searches);
+     * null keeps Ui.itemCard's default host.openItem.
+     */
+    private static View cardShelf(final Host host, List<Api.Item> items,
+                                  boolean round, final ItemTap onTap,
+                                  int limit) {
+        Context ctx = host.ctx();
+        HorizontalScrollView hsv = new HorizontalScrollView(ctx);
+        hsv.setHorizontalScrollBarEnabled(false);
+        LinearLayout row = row(ctx);
+        row.setGravity(Gravity.TOP);
+        row.setPadding(dp(host, 20), 0, dp(host, 20), dp(host, 2));
+        int shown = 0;
+        for (final Api.Item item : items) {
+            if (shown >= limit) break;
+            View card = Ui.itemCard(host, item, round, 158);
+            if (onTap != null) {
+                card.setOnClickListener(v -> onTap.tap(item));
+                // Play badge (playlist/mix/tile) also records the tap.
+                try {
+                    View coverWrap = ((LinearLayout) card).getChildAt(0);
+                    if (coverWrap instanceof FrameLayout
+                            && ((FrameLayout) coverWrap).getChildCount() > 1) {
+                        ((FrameLayout) coverWrap).getChildAt(1)
+                                .setOnClickListener(v -> {
+                                    onTap.tap(item);
+                                    host.playItem(item, null);
+                                });
+                    }
+                } catch (Throwable ignored) {}
+            }
+            LinearLayout.LayoutParams clp =
+                    (LinearLayout.LayoutParams) card.getLayoutParams();
+            if (shown > 0) clp.leftMargin = dp(host, 14);
+            row.addView(card);
+            shown++;
+        }
+        hsv.addView(row);
+        return hsv;
+    }
+
+    /** Drop null/untitled items and the "Tambah podcast" card. */
+    private static List<Api.Item> cleanItems(List<Api.Item> in) {
+        List<Api.Item> out = new ArrayList<>();
+        if (in == null) return out;
+        for (Api.Item i : in) {
+            if (i == null || nz(i.title).trim().isEmpty()) continue;
+            String t = i.title.trim();
+            if (t.equalsIgnoreCase("Tambah podcast")
+                    || t.equalsIgnoreCase("Add podcast")) continue;
+            out.add(i);
+        }
+        return out;
+    }
+
+    /** Parse a stored song array (history / favorites JSON). */
+    private static List<InnerTube.Song> parseSongs(String json) {
+        List<InnerTube.Song> out = new ArrayList<>();
+        try {
+            JSONArray a = new JSONArray(nz(json).isEmpty() ? "[]" : json);
+            for (int i = 0; i < a.length(); i++) {
+                JSONObject o = a.optJSONObject(i);
+                if (o == null) continue;
+                InnerTube.Song s = InnerTube.Song.fromJson(o);
+                if (!nz(s.videoId).isEmpty() && !nz(s.title).isEmpty()) {
+                    out.add(s);
+                }
+            }
+        } catch (Throwable ignored) {}
+        return out;
+    }
+
+    private static List<Api.Item> songItems(List<InnerTube.Song> songs) {
+        List<Api.Item> out = new ArrayList<>();
+        for (InnerTube.Song s : songs) out.add(Api.Item.fromSong(s));
+        return out;
+    }
+
+    /** In-tab overlay page container (Lihat semua / Riwayat). */
+    private static class Overlay {
+        final Host host;
+        final FrameLayout root;
+        boolean open = false;
+
+        Overlay(Host host) {
+            this.host = host;
+            root = new FrameLayout(host.ctx());
+            root.setBackgroundColor(Ui.palette(host.dark()).bg);
+            root.setVisibility(View.GONE);
+        }
+
+        /** Show a fresh scroll page; returns its content column. */
+        LinearLayout show() {
+            Context ctx = host.ctx();
+            root.removeAllViews();
+            ScrollView scroll = new ScrollView(ctx);
+            scroll.setVerticalScrollBarEnabled(false);
+            LinearLayout content = col(ctx);
+            content.setPadding(0, 0, 0, bottomPad(host));
+            scroll.addView(content);
+            root.addView(scroll, Ui.matchParent());
+            host.registerScroll(scroll);
+            root.setVisibility(View.VISIBLE);
+            root.setAlpha(0f);
+            root.setTranslationX(dp(host, 36));
+            root.animate().alpha(1f).translationX(0f).setDuration(220).start();
+            open = true;
+            return content;
+        }
+
+        void hide() {
+            if (!open) return;
+            open = false;
+            root.animate().alpha(0f).translationX(dp(host, 36))
+                    .setDuration(180)
+                    .withEndAction(() -> {
+                        root.setVisibility(View.GONE);
+                        root.removeAllViews();
+                    }).start();
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Perpustakaan
+    // ------------------------------------------------------------------
+
+    private static class LibSection {
+        final String key, label, empty;
+        final boolean round;
+
+        LibSection(String key, String label, String empty, boolean round) {
+            this.key = key;
+            this.label = label;
+            this.empty = empty;
+            this.round = round;
+        }
+    }
+
+    // JS LIB_SECTIONS (Api keys: playlist|album|artist|podcast|subscribe).
+    private static final LibSection[] LIB_SECTIONS = {
+            new LibSection("playlist", "Playlist",
+                    "Belum ada playlist di akunmu.", false),
+            new LibSection("album", "Album",
+                    "Belum ada album yang disimpan di akunmu.", false),
+            new LibSection("artist", "Artis",
+                    "Belum ada artis di perpustakaanmu.", true),
+            new LibSection("podcast", "Podcast",
+                    "Belum ada podcast yang disimpan di akunmu.", false),
+            new LibSection("subscribe", "Subscribe",
+                    "Belum ada artis yang kamu subscribe.", false),
+    };
+
+    private static class LibraryPage implements Host.TabPage {
+        private final Host host;
+        private final FrameLayout root;
+        private final Map<String, List<Api.Item>> cache = new HashMap<>();
+        private final Map<String, LinearLayout> bodies = new HashMap<>();
+        private final Set<String> loading = new HashSet<>();
+        private final Map<String, List<Runnable>> waiters = new HashMap<>();
+        private LinearLayout loginWrap;
+        private LinearLayout favoritesWrap;
+        private Overlay overlay;
+        private boolean built = false;
+        private boolean builtDark;
+        private String builtPhoto = "";
+        private Boolean lastLoggedIn = null;
+        private int generation = 0;
+
+        LibraryPage(Host host) {
+            this.host = host;
+            root = new FrameLayout(host.ctx());
+        }
+
+        @Override public View view() {
+            if (!built) build();
+            return root;
+        }
+
+        private boolean loggedIn() {
+            try {
+                return Auth.isLoggedIn(host.ctx());
+            } catch (Throwable t) {
+                return false;
+            }
+        }
+
+        private void build() {
+            built = true;
+            builtDark = host.dark();
+            builtPhoto = nz(host.accountPhoto());
+            Context ctx = host.ctx();
+            Ui.P p = Ui.palette(host.dark());
+            root.removeAllViews();
+            root.setBackgroundColor(p.bg);
+            bodies.clear();
+
+            ScrollView scroll = new ScrollView(ctx);
+            scroll.setVerticalScrollBarEnabled(false);
+            LinearLayout content = col(ctx);
+            content.setPadding(0, 0, 0, bottomPad(host));
+            scroll.addView(content);
+            root.addView(scroll, Ui.matchParent());
+
+            View historyBtn = Ui.glassCircle(host, Ui.IconView.CLOCK,
+                    v -> openHistory());
+            content.addView(Ui.header(host, "Perpustakaan", historyBtn));
+
+            loginWrap = col(ctx);
+            content.addView(loginWrap);
+
+            for (final LibSection sec : LIB_SECTIONS) {
+                LinearLayout wrap = col(ctx);
+                LinearLayout.LayoutParams wlp = lp(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT);
+                wlp.topMargin = dp(host, 26);
+                wrap.setLayoutParams(wlp);
+                wrap.addView(sectionHead(host, sec.label, "Lihat semua",
+                        v -> openSection(sec)));
+                LinearLayout body = col(ctx);
+                bodies.put(sec.key, body);
+                wrap.addView(body);
+                content.addView(wrap);
+            }
+
+            favoritesWrap = col(ctx);
+            content.addView(favoritesWrap);
+
+            overlay = new Overlay(host);
+            // Pull-to-refresh first so its indicator sits under overlay.
+            Ui.pullRefresh(host, scroll, () -> refresh(true));
+            root.addView(overlay.root, Ui.matchParent());
+            host.registerScroll(scroll);
+
+            renderAll();
+            ensureLoad();
+        }
+
+        /** Login card + every section body + local favorites. */
+        private void renderAll() {
+            boolean in = loggedIn();
+            lastLoggedIn = in;
+            loginWrap.removeAllViews();
+            if (!in) {
+                loginWrap.addView(loginCard(host, "Masuk ke YouTube Music",
+                        "Playlist, album, artis, podcast, dan Subscribe dari "
+                                + "akunmu tampil di sini setelah masuk. Ketuk "
+                                + "avatar di Beranda, atau tombol di bawah ini."));
+            }
+            for (LibSection sec : LIB_SECTIONS) renderSection(sec);
+            renderFavorites();
+        }
+
+        private void renderSection(LibSection sec) {
+            LinearLayout body = bodies.get(sec.key);
+            if (body == null) return;
+            body.removeAllViews();
+            if (!loggedIn()) {
+                body.addView(mutedBlock(host,
+                        "Masuk untuk melihat " + sec.label + " dari akunmu."));
+                return;
+            }
+            List<Api.Item> items = cache.get(sec.key);
+            if (items == null) {
+                body.addView(mutedBlock(host, "Memuat…"));
+            } else if (items.isEmpty()) {
+                body.addView(mutedBlock(host, sec.empty));
+            } else {
+                body.addView(cardShelf(host, items, sec.round, null, 12));
+            }
+        }
+
+        /** JS fallback: local favorites shelf at the bottom. */
+        private void renderFavorites() {
+            if (favoritesWrap == null) return;
+            favoritesWrap.removeAllViews();
+            List<InnerTube.Song> favs = parseSongs(
+                    NativeData.favoritesJson(host.ctx()));
+            if (favs.isEmpty()) return;
+            LinearLayout wrap = col(host.ctx());
+            LinearLayout.LayoutParams wlp = lp(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            wlp.topMargin = dp(host, 26);
+            wrap.setLayoutParams(wlp);
+            wrap.addView(sectionHead(host, "Favorit di HP Ini", null, null));
+            wrap.addView(Ui.pagedSongs(host, songItems(favs)));
+            favoritesWrap.addView(wrap);
+        }
+
+        private void ensureLoad() {
+            if (!loggedIn()) return;
+            for (LibSection sec : LIB_SECTIONS) {
+                if (!cache.containsKey(sec.key)) fetch(sec, null);
+            }
+        }
+
+        private void fetch(final LibSection sec, Runnable done) {
+            if (done != null) {
+                List<Runnable> list = waiters.get(sec.key);
+                if (list == null) {
+                    list = new ArrayList<>();
+                    waiters.put(sec.key, list);
+                }
+                list.add(done);
+            }
+            if (!loading.add(sec.key)) return;
+            final int gen = generation;
+            Ui.io(() -> {
+                List<Api.Item> items;
+                try {
+                    items = cleanItems(Api.libraryItems(sec.key));
+                } catch (Throwable t) {
+                    items = new ArrayList<>();
+                }
+                final List<Api.Item> result = items;
+                Ui.main(() -> {
+                    loading.remove(sec.key);
+                    if (gen != generation) return;
+                    cache.put(sec.key, result);
+                    renderSection(sec);
+                    List<Runnable> list = waiters.remove(sec.key);
+                    if (list != null) {
+                        for (Runnable r : list) {
+                            try { r.run(); } catch (Throwable ignored) {}
+                        }
+                    }
+                });
+            });
+        }
+
+        @Override public void refresh(boolean force) {
+            if (!built) { build(); return; }
+            if (force) {
+                generation++;
+                loading.clear();
+                cache.clear();
+                renderAll();
+                ensureLoad();
+            } else {
+                renderAll();
+                ensureLoad();
+            }
+        }
+
+        @Override public void onShow() {
+            if (!built) { build(); return; }
+            if (builtDark != host.dark()
+                    || !builtPhoto.equals(nz(host.accountPhoto()))) {
+                build(); // theme/account changed: rebuild, cache kept
+                return;
+            }
+            if (lastLoggedIn == null || lastLoggedIn != loggedIn()) {
+                generation++;
+                loading.clear();
+                cache.clear();
+                renderAll();
+                ensureLoad();
+            } else {
+                renderFavorites();
+                ensureLoad();
+            }
+        }
+
+        // ---- Lihat semua ------------------------------------------------
+
+        private void openSection(final LibSection sec) {
+            LinearLayout content = overlay.show();
+            final boolean[] sorted = {false};
+            final LinearLayout body = col(host.ctx());
+            final Runnable render = () -> renderGrid(sec, body, sorted[0]);
+            content.addView(subPageHeader(host, sec.label, 28,
+                    v -> overlay.hide(),
+                    v -> {
+                        sorted[0] = !sorted[0];
+                        render.run();
+                        host.toast(sorted[0]
+                                ? "Diurutkan A–Z" : "Urutan semula");
+                    }));
+            content.addView(body);
+
+            if (!loggedIn()) {
+                body.addView(loginCard(host,
+                        "Masuk untuk melihat " + sec.label + " kamu",
+                        sec.label + " dari akun YouTube Music kamu tampil di "
+                                + "halaman ini setelah masuk."));
+                return;
+            }
+            if (cache.containsKey(sec.key)) {
+                render.run();
+            } else {
+                body.addView(Ui.loading(host, "Memuat " + sec.label + "…"));
+                fetch(sec, render);
+            }
+        }
+
+        private void renderGrid(LibSection sec, LinearLayout body,
+                                boolean sorted) {
+            body.removeAllViews();
+            List<Api.Item> items = cache.get(sec.key);
+            if (items == null) {
+                body.addView(Ui.loading(host, "Memuat " + sec.label + "…"));
+                return;
+            }
+            if (items.isEmpty()) {
+                body.addView(Ui.empty(host, sec.empty, () -> {
+                    cache.remove(sec.key);
+                    body.removeAllViews();
+                    body.addView(Ui.loading(host,
+                            "Memuat " + sec.label + "…"));
+                    fetch(sec, () -> renderGrid(sec, body, sorted));
+                }));
+                return;
+            }
+            List<Api.Item> list = new ArrayList<>(items);
+            if (sorted) {
+                final Collator collator =
+                        Collator.getInstance(new Locale("id"));
+                Collections.sort(list, (a, b) -> collator.compare(
+                        nz(a.title), nz(b.title)));
+            }
+            // 2-column grid: 20dp side padding, 16dp column gap.
+            int screenDp = Math.round(host.ctx().getResources()
+                    .getDisplayMetrics().widthPixels
+                    / host.ctx().getResources().getDisplayMetrics().density);
+            int cellDp = Math.max(80, (screenDp - 40 - 16) / 2);
+            LinearLayout grid = col(host.ctx());
+            grid.setPadding(dp(host, 20), dp(host, 8), dp(host, 20), 0);
+            for (int i = 0; i < list.size(); i += 2) {
+                LinearLayout gridRow = row(host.ctx());
+                gridRow.setGravity(Gravity.TOP);
+                LinearLayout.LayoutParams rlp = lp(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT);
+                if (i > 0) rlp.topMargin = dp(host, 20);
+                gridRow.setLayoutParams(rlp);
+                gridRow.addView(gridCell(list.get(i), sec.round, cellDp));
+                if (i + 1 < list.size()) {
+                    View cell = gridCell(list.get(i + 1), sec.round, cellDp);
+                    LinearLayout.LayoutParams clp =
+                            (LinearLayout.LayoutParams) cell.getLayoutParams();
+                    clp.leftMargin = dp(host, 16);
+                    gridRow.addView(cell);
+                }
+                grid.addView(gridRow);
+            }
+            body.addView(grid);
+        }
+
+        /** Grid cell: square cover (round for Artis), name+caption 1 line. */
+        private View gridCell(final Api.Item item, boolean round, int cellDp) {
+            Context ctx = host.ctx();
+            Ui.P p = Ui.palette(host.dark());
+            LinearLayout cell = col(ctx);
+            int w = dp(host, cellDp);
+            FrameLayout coverWrap = new FrameLayout(ctx);
+            Ui.RoundImage cover = new Ui.RoundImage(ctx, round ? 999 : 14);
+            cover.setBackgroundColor(p.surface2);
+            boolean hasThumb = !nz(item.thumbnail).isEmpty();
+            if (hasThumb) Img.load(cover, item.thumbnail, cellDp * 2);
+            coverWrap.addView(cover, new FrameLayout.LayoutParams(w, w));
+            if (!hasThumb) {
+                Ui.IconView ph = new Ui.IconView(ctx, Ui.IconView.PERSON);
+                ph.setIconColor(p.muted);
+                coverWrap.addView(ph, Ui.centered(dp(host, 56), dp(host, 56)));
+            }
+            cell.addView(coverWrap, lp(w, w));
+            TextView title = Ui.oneLine(Ui.text(ctx, item.title, 15, false,
+                    p.text));
+            title.setTypeface(Typeface.create("sans-serif-medium",
+                    Typeface.NORMAL));
+            if (round) title.setGravity(Gravity.CENTER);
+            LinearLayout.LayoutParams tlp = lp(w,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            tlp.topMargin = dp(host, 8);
+            cell.addView(title, tlp);
+            TextView cap = Ui.oneLine(Ui.text(ctx, Ui.captionOf(item), 13,
+                    false, p.muted));
+            if (round) cap.setGravity(Gravity.CENTER);
+            cell.addView(cap, lp(w, ViewGroup.LayoutParams.WRAP_CONTENT));
+            cell.setLayoutParams(lp(w, ViewGroup.LayoutParams.WRAP_CONTENT));
+            cell.setOnClickListener(v -> host.openItem(item));
+            return cell;
+        }
+
+        // ---- Riwayat ----------------------------------------------------
+
+        private void openHistory() {
+            LinearLayout content = overlay.show();
+            content.addView(subPageHeader(host, "Riwayat", 32,
+                    v -> overlay.hide(), null));
+            final List<InnerTube.Song> songs = parseSongs(
+                    NativeData.historyJson(host.ctx()));
+            if (songs.isEmpty()) {
+                content.addView(Ui.empty(host,
+                        "Belum ada lagu yang diputar.", null));
+                return;
+            }
+            List<Api.Item> items = songItems(songs);
+            for (int i = 0; i < items.size(); i++) {
+                final int index = i;
+                View rowView = Ui.songRow(host, items.get(i), items, true);
+                // Tap plays with the whole history as the queue.
+                rowView.setOnClickListener(
+                        v -> host.playSongs(songs, index));
+                content.addView(rowView);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Cari
+    // ------------------------------------------------------------------
+
+    private static class RecentEntry {
+        Api.Item item;
+        boolean query; // legacy plain-string entry
+    }
+
+    private static List<RecentEntry> parseRecents(Context ctx) {
+        List<RecentEntry> out = new ArrayList<>();
+        try {
+            JSONArray a = new JSONArray(NativeData.recentSearchesJson(ctx));
+            for (int i = 0; i < a.length(); i++) {
+                Object o = a.opt(i);
+                RecentEntry e = new RecentEntry();
+                Api.Item item = new Api.Item();
+                if (o instanceof String) {
+                    e.query = true;
+                    item.kind = "query";
+                    item.title = (String) o;
+                    item.subtitle = "Pencarian";
+                } else if (o instanceof JSONObject) {
+                    JSONObject j = (JSONObject) o;
+                    item.kind = j.optString("kind", "song");
+                    item.title = j.optString("title");
+                    item.subtitle = j.optString("subtitle");
+                    item.artist = j.optString("artist");
+                    item.artistId = j.optString("artistId");
+                    item.album = j.optString("album");
+                    item.albumId = j.optString("albumId");
+                    item.thumbnail = j.optString("thumbnail");
+                    item.browseId = j.optString("browseId");
+                    item.videoId = j.optString("videoId");
+                    item.durationSec = j.optInt("durationSec", 0);
+                } else {
+                    continue;
+                }
+                if (nz(item.title).isEmpty()) continue;
+                e.item = item;
+                out.add(e);
+            }
+        } catch (Throwable ignored) {}
+        return out;
+    }
+
+    private static String recentKey(String videoId, String browseId,
+                                    String title) {
+        if (!nz(videoId).isEmpty()) return videoId;
+        if (!nz(browseId).isEmpty()) return browseId;
+        return nz(title);
+    }
+
+    /** JS addRecentSearch: same JSON shape, dedup, newest first, max 20. */
+    private static void addRecentSearch(Context ctx, Api.Item item) {
+        if (ctx == null || item == null || nz(item.title).isEmpty()) return;
+        try {
+            JSONObject entry = new JSONObject();
+            entry.put("kind", nz(item.kind).isEmpty() ? "song" : item.kind);
+            entry.put("title", item.title);
+            entry.put("subtitle", !nz(item.subtitle).isEmpty()
+                    ? item.subtitle : nz(item.artist));
+            entry.put("artist", nz(item.artist));
+            entry.put("thumbnail", nz(item.thumbnail));
+            entry.put("browseId", nz(item.browseId));
+            entry.put("videoId", nz(item.videoId));
+            entry.put("artistId", nz(item.artistId));
+            entry.put("album", nz(item.album));
+            entry.put("albumId", nz(item.albumId));
+            entry.put("durationSec", item.durationSec);
+            String key = recentKey(item.videoId, item.browseId, item.title);
+
+            JSONArray cur;
+            try {
+                cur = new JSONArray(NativeData.recentSearchesJson(ctx));
+            } catch (Throwable t) {
+                cur = new JSONArray();
+            }
+            JSONArray out = new JSONArray();
+            out.put(entry);
+            for (int i = 0; i < cur.length() && out.length() < 20; i++) {
+                Object o = cur.opt(i);
+                String k;
+                if (o instanceof String) {
+                    k = (String) o;
+                } else if (o instanceof JSONObject) {
+                    JSONObject j = (JSONObject) o;
+                    k = recentKey(j.optString("videoId"),
+                            j.optString("browseId"), j.optString("title"));
+                } else {
+                    continue;
+                }
+                if (k.equals(key)) continue;
+                out.put(o);
+            }
+            NativeData.setRaw(ctx, NativeData.KEY_RECENT_SEARCHES,
+                    out.toString());
+        } catch (Throwable ignored) {}
+    }
+
+    private static class SearchPage implements Host.TabPage {
+        private final Host host;
+        private final FrameLayout root;
+        private EditText input;
+        private View clearBtn;
+        private LinearLayout results;
+        private String query = "";
+        private List<Api.Section> lastSections = null;
+        private String lastQuery = "";
+        private boolean showingResults = false;
+        private boolean suppressWatcher = false;
+        private boolean built = false;
+        private boolean builtDark;
+        private String builtPhoto = "";
+        private int seq = 0;
+        private Runnable pendingSearch = null;
+
+        SearchPage(Host host) {
+            this.host = host;
+            root = new FrameLayout(host.ctx());
+        }
+
+        @Override public View view() {
+            if (!built) build();
+            return root;
+        }
+
+        private void build() {
+            built = true;
+            builtDark = host.dark();
+            builtPhoto = nz(host.accountPhoto());
+            Context ctx = host.ctx();
+            Ui.P p = Ui.palette(host.dark());
+            root.removeAllViews();
+            root.setBackgroundColor(p.bg);
+
+            ScrollView scroll = new ScrollView(ctx);
+            scroll.setVerticalScrollBarEnabled(false);
+            LinearLayout content = col(ctx);
+            content.setPadding(0, 0, 0, bottomPad(host));
+            scroll.addView(content);
+            root.addView(scroll, Ui.matchParent());
+
+            // Search pill + avatar (JS .search-top / .search-box).
+            LinearLayout top = row(ctx);
+            top.setPadding(dp(host, 20), host.insetTop() + dp(host, 12),
+                    dp(host, 20), dp(host, 8));
+            LinearLayout pill = row(ctx);
+            pill.setBackground(Ui.rounded(
+                    p.dark ? 0x1AFFFFFF : 0x0F000000, dp(host, 999)));
+            pill.setPadding(dp(host, 18), dp(host, 6), dp(host, 12), dp(host, 6));
+            Ui.IconView searchIcon = new Ui.IconView(ctx, Ui.IconView.SEARCH);
+            searchIcon.setIconColor(p.muted);
+            pill.addView(searchIcon, lp(dp(host, 20), dp(host, 20)));
+
+            input = new EditText(ctx);
+            input.setHint("Artis, Lagu, Lirik, dan Lainnya");
+            input.setHintTextColor(p.muted);
+            input.setTextColor(p.text);
+            input.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16.5f);
+            input.setTypeface(Typeface.create("sans-serif",
+                    Typeface.NORMAL));
+            input.setSingleLine(true);
+            input.setBackground(null);
+            input.setPadding(dp(host, 9), dp(host, 8), dp(host, 4), dp(host, 8));
+            input.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+            input.setInputType(android.text.InputType.TYPE_CLASS_TEXT);
+            LinearLayout.LayoutParams inputLp = weightLp();
+            pill.addView(input, inputLp);
+
+            FrameLayout clear = new FrameLayout(ctx);
+            Ui.IconView x = new Ui.IconView(ctx, Ui.IconView.X);
+            x.setIconColor(p.muted);
+            clear.addView(x, Ui.centered(dp(host, 16), dp(host, 16)));
+            clear.setVisibility(View.GONE);
+            clear.setOnClickListener(v -> {
+                suppressWatcher = true;
+                input.setText("");
+                suppressWatcher = false;
+                query = "";
+                clearBtn.setVisibility(View.GONE);
+                seq++; // cancel any in-flight render
+                renderRecent();
+            });
+            clearBtn = clear;
+            pill.addView(clear, lp(dp(host, 32), dp(host, 36)));
+
+            top.addView(pill, weightLp());
+            View spacer = new View(ctx);
+            top.addView(spacer, lp(dp(host, 12), 1));
+            top.addView(avatarView(host, 40));
+            content.addView(top);
+
+            results = col(ctx);
+            content.addView(results);
+
+            input.addTextChangedListener(new TextWatcher() {
+                @Override public void beforeTextChanged(CharSequence s,
+                        int a, int b, int c) {}
+                @Override public void onTextChanged(CharSequence s,
+                        int a, int b, int c) {}
+                @Override public void afterTextChanged(Editable s) {
+                    if (suppressWatcher) return;
+                    query = s == null ? "" : s.toString();
+                    clearBtn.setVisibility(query.isEmpty()
+                            ? View.GONE : View.VISIBLE);
+                    if (pendingSearch != null) {
+                        input.removeCallbacks(pendingSearch);
+                        pendingSearch = null;
+                    }
+                    final String q = query.trim();
+                    if (q.length() < 2) {
+                        seq++;
+                        renderRecent();
+                        return;
+                    }
+                    pendingSearch = () -> {
+                        if (q.equals(query.trim())) doSearch(q);
+                    };
+                    input.postDelayed(pendingSearch, 450);
+                }
+            });
+            input.setOnEditorActionListener((v, actionId, event) -> {
+                String q = query.trim();
+                hideKeyboard();
+                if (q.length() >= 2) doSearch(q);
+                else renderRecent();
+                return true;
+            });
+
+            Ui.pullRefresh(host, scroll, () -> refresh(true));
+            host.registerScroll(scroll);
+
+            // Restore state after a theme/account rebuild.
+            if (!query.isEmpty()) {
+                suppressWatcher = true;
+                input.setText(query);
+                input.setSelection(query.length());
+                suppressWatcher = false;
+                clearBtn.setVisibility(View.VISIBLE);
+            }
+            if (showingResults && lastSections != null
+                    && query.trim().length() >= 2) {
+                renderSections(lastSections, lastQuery);
+            } else {
+                renderRecent();
+            }
+        }
+
+        private void hideKeyboard() {
+            try {
+                InputMethodManager imm = (InputMethodManager) host.ctx()
+                        .getSystemService(Context.INPUT_METHOD_SERVICE);
+                if (imm != null && input != null) {
+                    imm.hideSoftInputFromWindow(input.getWindowToken(), 0);
+                }
+            } catch (Throwable ignored) {}
+        }
+
+        @Override public void refresh(boolean force) {
+            if (!built) { build(); return; }
+            // Refresh initial content / current results; never clear
+            // the typed text or the recent-search history.
+            String q = query.trim();
+            if (q.length() >= 2) doSearch(q);
+            else renderRecent();
+        }
+
+        @Override public void onShow() {
+            if (!built) { build(); return; }
+            if (builtDark != host.dark()
+                    || !builtPhoto.equals(nz(host.accountPhoto()))) {
+                build(); // preserves query + results
+                return;
+            }
+            if (!showingResults) renderRecent();
+        }
+
+        // ---- recent searches -------------------------------------------
+
+        private void renderRecent() {
+            showingResults = false;
+            if (results == null) return;
+            Context ctx = host.ctx();
+            Ui.P p = Ui.palette(host.dark());
+            results.removeAllViews();
+            final List<RecentEntry> entries = parseRecents(ctx);
+            if (entries.isEmpty()) {
+                TextView empty = Ui.text(ctx,
+                        "Cari artis, lagu, atau lirik favoritmu.",
+                        15, false, p.muted);
+                empty.setGravity(Gravity.CENTER);
+                empty.setPadding(dp(host, 24), dp(host, 48),
+                        dp(host, 24), dp(host, 48));
+                results.addView(empty);
+                return;
+            }
+            LinearLayout head = row(ctx);
+            head.setPadding(dp(host, 20), dp(host, 20), dp(host, 20), dp(host, 6));
+            head.addView(Ui.oneLine(Ui.text(ctx, "Pencarian terbaru",
+                    24, true, p.text)), weightLp());
+            TextView clearAll = Ui.text(ctx, "Hapus", 16, false, p.text);
+            clearAll.setPadding(dp(host, 12), dp(host, 4), 0, dp(host, 4));
+            clearAll.setOnClickListener(v -> {
+                NativeData.setRaw(ctx, NativeData.KEY_RECENT_SEARCHES, "[]");
+                renderRecent();
+            });
+            head.addView(clearAll);
+            results.addView(head);
+
+            for (int i = 0; i < entries.size(); i++) {
+                results.addView(recentRow(entries.get(i), i,
+                        i == entries.size() - 1));
+            }
+        }
+
+        private View recentRow(final RecentEntry entry, final int index,
+                               boolean last) {
+            Context ctx = host.ctx();
+            Ui.P p = Ui.palette(host.dark());
+            final Api.Item item = entry.item;
+            LinearLayout wrap = col(ctx);
+            LinearLayout rowView = row(ctx);
+            rowView.setPadding(dp(host, 20), dp(host, 7),
+                    dp(host, 12), dp(host, 7));
+
+            FrameLayout coverWrap = new FrameLayout(ctx);
+            Ui.RoundImage cover = new Ui.RoundImage(ctx, 8);
+            cover.setBackgroundColor(p.surface2);
+            boolean hasThumb = !nz(item.thumbnail).isEmpty();
+            if (hasThumb) Img.load(cover, item.thumbnail, 120);
+            coverWrap.addView(cover, new FrameLayout.LayoutParams(
+                    dp(host, 52), dp(host, 52)));
+            if (!hasThumb) {
+                Ui.IconView ph = new Ui.IconView(ctx, Ui.IconView.PERSON);
+                ph.setIconColor(p.muted);
+                coverWrap.addView(ph, Ui.centered(dp(host, 26), dp(host, 26)));
+            }
+            rowView.addView(coverWrap, lp(dp(host, 52), dp(host, 52)));
+
+            LinearLayout meta = col(ctx);
+            meta.addView(Ui.oneLine(Ui.text(ctx, item.title, 16, false,
+                    p.text)));
+            String sub = !nz(item.subtitle).isEmpty()
+                    ? item.subtitle : nz(item.artist);
+            meta.addView(Ui.oneLine(Ui.text(ctx, sub, 14, false, p.muted)));
+            LinearLayout.LayoutParams metaLp = weightLp();
+            metaLp.leftMargin = dp(host, 12);
+            rowView.addView(meta, metaLp);
+
+            FrameLayout xBtn = new FrameLayout(ctx);
+            Ui.IconView x = new Ui.IconView(ctx, Ui.IconView.X);
+            x.setIconColor(p.muted);
+            xBtn.addView(x, Ui.centered(dp(host, 17), dp(host, 17)));
+            xBtn.setOnClickListener(v -> {
+                removeRecentAt(index);
+                renderRecent();
+            });
+            rowView.addView(xBtn, lp(dp(host, 36), dp(host, 44)));
+
+            rowView.setOnClickListener(v -> openRecent(entry));
+            wrap.addView(rowView);
+            if (!last) {
+                View divider = new View(ctx);
+                divider.setBackgroundColor(p.line);
+                LinearLayout.LayoutParams dlp = lp(
+                        ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1,
+                                dp(host, 1) / 2));
+                dlp.leftMargin = dp(host, 84);
+                dlp.rightMargin = dp(host, 20);
+                wrap.addView(divider, dlp);
+            }
+            return wrap;
+        }
+
+        private void removeRecentAt(int index) {
+            Context ctx = host.ctx();
+            try {
+                JSONArray cur = new JSONArray(
+                        NativeData.recentSearchesJson(ctx));
+                JSONArray out = new JSONArray();
+                for (int i = 0; i < cur.length(); i++) {
+                    if (i != index) out.put(cur.opt(i));
+                }
+                NativeData.setRaw(ctx, NativeData.KEY_RECENT_SEARCHES,
+                        out.toString());
+            } catch (Throwable ignored) {}
+        }
+
+        private void openRecent(RecentEntry entry) {
+            Api.Item item = entry.item;
+            if (entry.query || "query".equals(item.kind)) {
+                query = item.title;
+                suppressWatcher = true;
+                input.setText(item.title);
+                input.setSelection(item.title.length());
+                suppressWatcher = false;
+                clearBtn.setVisibility(View.VISIBLE);
+                doSearch(item.title.trim());
+                return;
+            }
+            addRecentSearch(host.ctx(), item);
+            renderRecent(); // newest-first order, still behind playback
+            if ("song".equals(item.kind) && !nz(item.videoId).isEmpty()) {
+                List<Api.Item> context = new ArrayList<>();
+                context.add(item);
+                host.playItem(item, context);
+            } else {
+                host.openItem(item);
+            }
+        }
+
+        // ---- search results --------------------------------------------
+
+        private void doSearch(final String q) {
+            if (q == null || q.trim().length() < 2) {
+                renderRecent();
+                return;
+            }
+            showingResults = true;
+            final int mySeq = ++seq;
+            results.removeAllViews();
+            results.addView(Ui.loading(host, "Mencari…"));
+            Ui.io(() -> {
+                List<Api.Section> sections;
+                try {
+                    sections = Api.search(q);
+                } catch (Throwable t) {
+                    sections = null;
+                }
+                final List<Api.Section> result = sections;
+                Ui.main(() -> {
+                    if (mySeq != seq) return; // superseded / cleared
+                    if (!q.equals(query.trim())) return;
+                    lastSections = result;
+                    lastQuery = q;
+                    renderSections(result, q);
+                });
+            });
+        }
+
+        private void renderSections(List<Api.Section> sections, String q) {
+            showingResults = true;
+            if (results == null) return;
+            results.removeAllViews();
+            List<Api.Section> usable = new ArrayList<>();
+            if (sections != null) {
+                for (Api.Section s : sections) {
+                    if (s == null) continue;
+                    List<Api.Item> items = cleanItems(s.items);
+                    if (!items.isEmpty()) {
+                        usable.add(new Api.Section(nz(s.title),
+                                nz(s.subtitle), items));
+                    }
+                }
+            }
+            if (usable.isEmpty()) {
+                results.addView(Ui.empty(host,
+                        "Tidak ada hasil untuk \"" + q + "\".",
+                        () -> doSearch(q)));
+                return;
+            }
+            for (Api.Section section : usable) {
+                results.addView(resultSection(section));
+            }
+        }
+
+        private View resultSection(Api.Section section) {
+            Context ctx = host.ctx();
+            LinearLayout wrap = col(ctx);
+            LinearLayout.LayoutParams wlp = lp(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            wlp.topMargin = dp(host, 26);
+            wrap.setLayoutParams(wlp);
+            String title = nz(section.title).isEmpty()
+                    ? "Hasil" : section.title;
+            wrap.addView(sectionHead(host, title, null, null));
+
+            List<Api.Item> items = section.items;
+            boolean songSection = title.equalsIgnoreCase("Lagu")
+                    || allSongs(items);
+            boolean artistSection = title.equalsIgnoreCase("Artis");
+            if (songSection) {
+                final List<Api.Item> songs = new ArrayList<>();
+                for (Api.Item i : items) {
+                    if ("song".equals(i.kind)
+                            && !nz(i.videoId).isEmpty()) songs.add(i);
+                }
+                List<Api.Item> shown = songs.isEmpty() ? items : songs;
+                int limit = Math.min(15, shown.size());
+                for (int i = 0; i < limit; i++) {
+                    final Api.Item item = shown.get(i);
+                    View rowView = Ui.songRow(host, item, shown, true);
+                    rowView.setOnClickListener(v -> {
+                        addRecentSearch(ctx, item);
+                        host.playItem(item, shown);
+                    });
+                    wrap.addView(rowView);
+                }
+            } else {
+                // Album & Single / Artis (round) / Playlist card shelves.
+                wrap.addView(cardShelf(host, items, artistSection,
+                        item -> {
+                            addRecentSearch(ctx, item);
+                            host.openItem(item);
+                        },
+                        artistSection ? 8 : 12));
+            }
+            return wrap;
+        }
+
+        private boolean allSongs(List<Api.Item> items) {
+            if (items.isEmpty()) return false;
+            for (Api.Item i : items) {
+                if (!"song".equals(i.kind)) return false;
+            }
+            return true;
+        }
+    }
+}

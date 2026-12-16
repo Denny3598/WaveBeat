@@ -1,0 +1,1220 @@
+package com.denny.music;
+
+import android.Manifest;
+import android.animation.ValueAnimator;
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowManager;
+import android.view.animation.DecelerateInterpolator;
+import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Native shell (v1.0.9, full native): 5 tabs with Apple-style dock
+ * pill animation, scroll compact morph, mini player, account sheet.
+ * WebView remains only for Google login + one-shot localStorage
+ * export for upgraders. See NATIVE-SPEC-v1.0.9.md.
+ */
+public class MainActivity extends Activity implements Host {
+
+    private static final int TAB_HOME = 0, TAB_EXPLORE = 1, TAB_RADIO = 2,
+            TAB_LIBRARY = 3, TAB_SEARCH = 4;
+    private static final String[] TAB_LABELS =
+            {"Beranda", "Jelajahi", "Radio", "Perpustakaan", "Cari"};
+    private static final int[] TAB_ICONS = {Ui.IconView.HOME,
+            Ui.IconView.EXPLORE, Ui.IconView.RADIO, Ui.IconView.LIBRARY,
+            Ui.IconView.SEARCH};
+
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private boolean dark = false;
+    private int insetTop = 0, insetBottom = 0;
+
+    private FrameLayout root;
+    private FrameLayout tabContainer;
+    private Host.TabPage[] pages = new Host.TabPage[5];
+    private int activeTab = TAB_HOME;
+
+    private FrameLayout dockWrap;
+    private LinearLayout dockBar;
+    private View dockPill;
+    private LinearLayout[] dockItems = new LinearLayout[5];
+    private Ui.IconView[] dockIcons = new Ui.IconView[5];
+    private TextView[] dockLabels = new TextView[5];
+    private FrameLayout mini;
+    private Ui.RoundImage miniCover;
+    private TextView miniTitle, miniArtist;
+    private Ui.IconView miniPlayIcon;
+    private Ui.Spinner miniSpinner;
+    private FrameLayout compactActiveCircle, compactSearchCircle;
+    private Ui.IconView compactActiveIcon;
+    private boolean compact = false;
+    // v1.0.10: continuous morph progress 0 (full dock) .. 1 (compact
+    // circles + mini pill), driven by accumulated scroll delta so a
+    // slow scroll moves it too (was: per-event dy threshold of 10dp,
+    // which slow scrolling never reached, so nothing moved).
+    private float compactProgress = 0f;
+    private ValueAnimator compactAnim;
+    private Runnable compactSnap;
+    private boolean hasSong = false;
+    private String miniForVid = "";
+
+    private JSONObject account;
+    private WebView exportWeb;
+
+    private final Runnable poll = new Runnable() {
+        @Override
+        public void run() {
+            try { refreshMini(); } catch (Throwable ignored) {}
+            main.postDelayed(this, 500);
+        }
+    };
+
+    // ---- Host ---------------------------------------------------------------
+
+    @Override public Context ctx() { return this; }
+    @Override public boolean dark() { return dark; }
+    @Override public int insetTop() { return insetTop; }
+    @Override public int insetBottom() { return insetBottom; }
+
+    @Override
+    public void playSongs(List<InnerTube.Song> songs, int index) {
+        if (songs == null || songs.isEmpty()) return;
+        try {
+            JSONArray arr = new JSONArray();
+            for (InnerTube.Song s : songs) arr.put(s.toJson());
+            Intent i = new Intent(this, PlayerService.class);
+            i.setAction(PlayerService.ACTION_PLAY_QUEUE);
+            i.putExtra("queue", arr.toString());
+            i.putExtra("index", Math.max(0, Math.min(index, songs.size() - 1)));
+            startServiceCompat(i);
+        } catch (Throwable t) {
+            toast("Lagu gagal diputar");
+        }
+    }
+
+    @Override
+    public void playItem(Api.Item item, List<Api.Item> context) {
+        if (item == null) return;
+        if ("song".equals(item.kind)) {
+            List<InnerTube.Song> songs = new ArrayList<>();
+            int index = 0;
+            if (context != null && !context.isEmpty()) {
+                for (Api.Item c : context) {
+                    if ("song".equals(c.kind) && !c.videoId.isEmpty()) {
+                        if (c.videoId.equals(item.videoId)) index = songs.size();
+                        songs.add(c.toSong());
+                    }
+                }
+            }
+            if (songs.isEmpty()) songs.add(item.toSong());
+            playSongs(songs, index);
+            return;
+        }
+        toast("Memuat lagu…");
+        Ui.io(() -> {
+            List<Api.Item> found = Api.browseSongs(item);
+            List<InnerTube.Song> songs = new ArrayList<>();
+            for (Api.Item c : found) {
+                if ("song".equals(c.kind) && !c.videoId.isEmpty()) {
+                    songs.add(c.toSong());
+                }
+            }
+            Ui.main(() -> {
+                if (songs.isEmpty()) toast("Tidak ada lagu yang bisa diputar");
+                else playSongs(songs, 0);
+            });
+        });
+    }
+
+    @Override
+    public void openItem(Api.Item item) {
+        if (item == null) return;
+        if ("song".equals(item.kind)) {
+            playItem(item, null);
+            return;
+        }
+        try {
+            Intent i = new Intent(this, DetailActivity.class);
+            i.putExtra("kind", item.kind);
+            i.putExtra("browseId", item.browseId);
+            i.putExtra("playlistId", item.playlistId);
+            i.putExtra("videoId", item.videoId);
+            i.putExtra("title", item.title);
+            i.putExtra("subtitle", item.subtitle);
+            i.putExtra("thumbnail", item.thumbnail);
+            i.putExtra("artist", item.artist);
+            i.putExtra("artistId", item.artistId);
+            i.putExtra("album", item.album);
+            i.putExtra("albumId", item.albumId);
+            startActivity(i);
+        } catch (Throwable t) {
+            toast("Halaman gagal dibuka");
+        }
+    }
+
+    @Override
+    public void songMenu(InnerTube.Song song) {
+        try { SongMenu.show(this, song); } catch (Throwable t) {
+            toast("Menu gagal dibuka");
+        }
+    }
+
+    @Override
+    public void toast(String msg) {
+        main.post(() -> {
+            try {
+                Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
+            } catch (Throwable ignored) {}
+        });
+    }
+
+    @Override
+    public String accountName() {
+        return account == null ? "" : account.optString("name");
+    }
+
+    @Override
+    public String accountPhoto() {
+        return account == null ? "" : account.optString("photo");
+    }
+
+    @Override
+    public void avatarClicked() { showAccountSheet(); }
+
+    @Override
+    public void registerScroll(View scrollView) {
+        if (scrollView == null) return;
+        scrollView.setOnScrollChangeListener((v, x, y, ox, oy) -> {
+            int dy = y - oy;
+            if (!hasSong) {
+                if (compactProgress != 0f) setCompact(false);
+                return;
+            }
+            if (y <= Ui.dp(this, 8)) {
+                setCompact(false);
+                return;
+            }
+            // Accumulate every small delta: ~140dp of scrolling in
+            // either direction drives the morph fully, following the
+            // finger even on a slow scroll. Snap to the nearest end
+            // shortly after scrolling stops.
+            if (compactAnim != null) compactAnim.cancel();
+            float next = compactProgress + dy / (float) Ui.dp(this, 140);
+            next = Math.max(0f, Math.min(1f, next));
+            if (next != compactProgress) applyCompactProgress(next);
+            if (compactSnap != null) main.removeCallbacks(compactSnap);
+            compactSnap = () -> {
+                if (compactProgress > 0f && compactProgress < 1f) {
+                    setCompact(compactProgress >= 0.5f);
+                }
+            };
+            main.postDelayed(compactSnap, 160);
+        });
+    }
+
+    private void startServiceCompat(Intent i) {
+        try {
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(i);
+            else startService(i);
+        } catch (Throwable t) {
+            try { startService(i); } catch (Throwable ignored) {}
+        }
+    }
+
+    // ---- lifecycle ----------------------------------------------------------
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        InnerTube.appContext = getApplicationContext();
+        InnerTube.authCookie = Auth.cookie(this);
+        dark = "dark".equals(NativeData.theme(this));
+        loadAccountCache();
+        setupWindow();
+        buildShell();
+        selectTab(TAB_HOME, false);
+        if (savedInstanceState == null) showSplash();
+        else Updater.checkOnce(this);
+        runOneShotExport();
+        if (Auth.isLoggedIn(this)) fetchAccount();
+        String crash = MusicApp.consumeLastCrashSummary(this);
+        if (crash != null) toast("Catatan crash terakhir: " + crash);
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(
+                    new String[]{Manifest.permission.POST_NOTIFICATIONS}, 7);
+        }
+    }
+
+    private void setupWindow() {
+        Window w = getWindow();
+        w.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+        w.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS);
+        w.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION);
+        if (Build.VERSION.SDK_INT >= 30) {
+            w.setDecorFitsSystemWindows(false);
+        } else {
+            w.getDecorView().setSystemUiVisibility(
+                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                            | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                            | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+        }
+        applyBarColors();
+    }
+
+    private void applyBarColors() {
+        Window w = getWindow();
+        w.setStatusBarColor(Color.TRANSPARENT);
+        w.setNavigationBarColor(Color.TRANSPARENT);
+        View decor = w.getDecorView();
+        int flags = decor.getSystemUiVisibility();
+        if (Build.VERSION.SDK_INT >= 23) {
+            flags = dark ? flags & ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                    : flags | View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+        }
+        if (Build.VERSION.SDK_INT >= 26) {
+            flags = dark ? flags & ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+                    : flags | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+        }
+        decor.setSystemUiVisibility(flags);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        main.removeCallbacks(poll);
+        main.post(poll);
+        try {
+            String pending = NativeData.consumePendingWebAction();
+            if (pending != null && !pending.isEmpty()) handlePending(pending);
+        } catch (Throwable ignored) {}
+    }
+
+    @Override
+    protected void onPause() {
+        main.removeCallbacks(poll);
+        super.onPause();
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (activeTab != TAB_HOME) selectTab(TAB_HOME, true);
+        else moveTaskToBack(true);
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == 42) {
+            boolean ok = resultCode == RESULT_OK && Auth.isLoggedIn(this);
+            if (ok) {
+                InnerTube.authCookie = Auth.cookie(this);
+                fetchAccount();
+                refreshAllTabs();
+                toast("Berhasil masuk ke YouTube Music");
+            } else {
+                toast("Login belum berhasil. Coba lagi ya, Denny");
+            }
+        }
+    }
+
+    private void handlePending(String json) {
+        try {
+            JSONObject o = new JSONObject(json);
+            String type = o.optString("type");
+            if ("artist".equals(type) || "album".equals(type)
+                    || "browse".equals(type)) {
+                Api.Item item = new Api.Item();
+                item.kind = "artist".equals(type) ? "artist"
+                        : "album".equals(type) ? "album" : "playlist";
+                item.browseId = o.optString("browseId");
+                item.playlistId = o.optString("playlistId");
+                item.title = o.optString("title");
+                if (!item.browseId.isEmpty() || !item.playlistId.isEmpty()) {
+                    openItem(item);
+                }
+            } else if ("radio".equals(type)) {
+                selectTab(TAB_RADIO, true);
+            } else if ("favoritesChanged".equals(type)) {
+                if (pages[TAB_LIBRARY] != null) pages[TAB_LIBRARY].refresh(true);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private void refreshAllTabs() {
+        for (Host.TabPage p : pages) {
+            if (p != null) {
+                try { p.refresh(true); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    // ---- account --------------------------------------------------------------
+
+    private void loadAccountCache() {
+        try {
+            String raw = NativeData.accountJson(this);
+            if (raw != null && raw.startsWith("{")) account = new JSONObject(raw);
+        } catch (Throwable t) {
+            account = null;
+        }
+    }
+
+    private void fetchAccount() {
+        Ui.io(() -> {
+            try {
+                JSONObject root = InnerTube.postYtm("account/account_menu",
+                        new JSONObject());
+                JSONObject head = root == null ? null
+                        : findObject(root, "activeAccountHeaderRenderer");
+                if (head == null) return;
+                JSONObject photo = head.optJSONObject("accountPhoto");
+                String url = "";
+                if (photo != null) {
+                    JSONArray thumbs = photo.optJSONArray("thumbnails");
+                    if (thumbs != null && thumbs.length() > 0) {
+                        JSONObject last = thumbs.optJSONObject(thumbs.length() - 1);
+                        if (last != null) url = last.optString("url");
+                    }
+                }
+                JSONObject acc = new JSONObject();
+                acc.put("name", runsText(head.optJSONObject("accountName")));
+                String handle = runsText(head.optJSONObject("email"));
+                if (handle.isEmpty()) {
+                    handle = runsText(head.optJSONObject("channelHandle"));
+                }
+                if (handle.isEmpty()) {
+                    handle = runsText(head.optJSONObject("accountByline"));
+                }
+                acc.put("handle", handle);
+                acc.put("photo", Img.thumb(url, 160));
+                NativeData.setRaw(this, NativeData.KEY_ACCOUNT, acc.toString());
+                Ui.main(() -> {
+                    account = acc;
+                    rebuildShellForTheme();
+                });
+            } catch (Throwable ignored) {}
+        });
+    }
+
+    private static JSONObject findObject(Object node, String key) {
+        try {
+            if (node instanceof JSONObject) {
+                JSONObject o = (JSONObject) node;
+                if (o.optJSONObject(key) != null) return o.optJSONObject(key);
+                java.util.Iterator<String> it = o.keys();
+                while (it.hasNext()) {
+                    JSONObject found = findObject(o.opt(it.next()), key);
+                    if (found != null) return found;
+                }
+            } else if (node instanceof JSONArray) {
+                JSONArray a = (JSONArray) node;
+                for (int i = 0; i < a.length(); i++) {
+                    JSONObject found = findObject(a.opt(i), key);
+                    if (found != null) return found;
+                }
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    private static String runsText(JSONObject o) {
+        if (o == null) return "";
+        String simple = o.optString("simpleText");
+        if (!simple.isEmpty()) return simple;
+        StringBuilder sb = new StringBuilder();
+        JSONArray runs = o.optJSONArray("runs");
+        if (runs != null) {
+            for (int i = 0; i < runs.length(); i++) {
+                JSONObject r = runs.optJSONObject(i);
+                if (r != null) sb.append(r.optString("text"));
+            }
+        }
+        return sb.toString();
+    }
+
+    private void showAccountSheet() {
+        Ui.P p = Ui.palette(dark);
+        boolean loggedIn = Auth.isLoggedIn(this);
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(Ui.dp(this, 22), Ui.dp(this, 18),
+                Ui.dp(this, 22), Ui.dp(this, 14));
+        panel.setBackground(Ui.rounded(p.surface, Ui.dp(this, 22)));
+
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        Ui.RoundImage avatar = new Ui.RoundImage(this, 999);
+        avatar.setBackgroundColor(p.surface2);
+        if (!accountPhoto().isEmpty()) Img.load(avatar, accountPhoto(), 128);
+        head.addView(avatar, new LinearLayout.LayoutParams(
+                Ui.dp(this, 52), Ui.dp(this, 52)));
+        LinearLayout meta = new LinearLayout(this);
+        meta.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams metaLp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        metaLp.leftMargin = Ui.dp(this, 14);
+        meta.addView(Ui.oneLine(Ui.text(this,
+                loggedIn && account != null && !accountName().isEmpty()
+                        ? accountName() : "Belum masuk",
+                18, true, p.text)));
+        String handle = account == null ? "" : account.optString("handle");
+        meta.addView(Ui.oneLine(Ui.text(this,
+                loggedIn && !handle.isEmpty() ? handle : "YouTube Music",
+                14, false, p.muted)));
+        head.addView(meta, metaLp);
+        panel.addView(head);
+
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setView(panel).create();
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().setBackgroundDrawable(
+                    new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
+        }
+
+        java.util.function.BiConsumer<String, Runnable> add = (label, fn) -> {
+            TextView b = Ui.text(this, label, 16.5f, false, p.text);
+            b.setPadding(Ui.dp(this, 4), Ui.dp(this, 15),
+                    Ui.dp(this, 4), Ui.dp(this, 15));
+            b.setOnClickListener(v -> {
+                dialog.dismiss();
+                fn.run();
+            });
+            panel.addView(b);
+        };
+
+        if (!loggedIn) {
+            TextView note = Ui.text(this,
+                    "Masuk supaya Beranda jadi personal, Perpustakaan "
+                            + "terisi, dan foto profilmu tampil di sini. "
+                            + "Login-nya langsung di aplikasi ini lewat "
+                            + "halaman resmi Google, sama seperti di ByteBeat.",
+                    14, false, p.muted);
+            note.setPadding(0, Ui.dp(this, 14), 0, Ui.dp(this, 6));
+            panel.addView(note);
+            add.accept("Masuk dengan Google", () -> startActivityForResult(
+                    new Intent(this, WebLoginActivity.class), 42));
+            add.accept("Cara lain: masuk pakai kode", () ->
+                    startActivityForResult(
+                            new Intent(this, LoginActivity.class), 42));
+        }
+        add.accept(dark ? "Tema terang" : "Tema gelap", () -> {
+            dark = !dark;
+            NativeData.setRaw(this, NativeData.KEY_THEME,
+                    JSONObject.quote(dark ? "dark" : "light"));
+            applyBarColors();
+            rebuildShellForTheme();
+            refreshAllTabs();
+        });
+        if (loggedIn) {
+            add.accept("Keluar dari Akun", () -> {
+                Auth.clear(this);
+                InnerTube.authCookie = "";
+                CookieManager.getInstance().removeAllCookies(null);
+                CookieManager.getInstance().flush();
+                account = null;
+                NativeData.setRaw(this, NativeData.KEY_ACCOUNT, "null");
+                rebuildShellForTheme();
+                refreshAllTabs();
+                toast("Sudah keluar dari akun");
+            });
+        }
+        TextView version = Ui.text(this, "Music " + appVersion(), 13,
+                false, p.muted);
+        version.setPadding(Ui.dp(this, 4), Ui.dp(this, 10), 0, Ui.dp(this, 4));
+        panel.addView(version);
+        dialog.show();
+    }
+
+    private String appVersion() {
+        try {
+            android.content.pm.PackageInfo pi = getPackageManager()
+                    .getPackageInfo(getPackageName(), 0);
+            return pi.versionName + " (" + pi.versionCode + ")";
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    // ---- one-shot localStorage export for upgraders ---------------------------
+
+    private void runOneShotExport() {
+        try {
+            android.content.SharedPreferences flag =
+                    getSharedPreferences("native_ui", MODE_PRIVATE);
+            if (flag.getBoolean("exported_v109", false)) return;
+            exportWeb = new WebView(this);
+            WebSettings ws = exportWeb.getSettings();
+            ws.setJavaScriptEnabled(true);
+            ws.setDomStorageEnabled(true);
+            exportWeb.addJavascriptInterface(new Object() {
+                @JavascriptInterface
+                public void exportData(String json) {
+                    main.post(() -> {
+                        try {
+                            NativeData.importExportJson(MainActivity.this, json);
+                            flag.edit().putBoolean("exported_v109", true).apply();
+                            dark = "dark".equals(
+                                    NativeData.theme(MainActivity.this));
+                            loadAccountCache();
+                            applyBarColors();
+                            rebuildShellForTheme();
+                            refreshAllTabs();
+                        } catch (Throwable ignored) {}
+                        destroyExportWeb();
+                    });
+                }
+            }, "AndroidExport");
+            exportWeb.setWebViewClient(new WebViewClient() {
+                @Override
+                public void onPageFinished(WebView view, String url) {
+                    view.evaluateJavascript(
+                            "(function(){var o={};"
+                                    + "['music-favorites','music-history',"
+                                    + "'music-recent-searches','music-theme',"
+                                    + "'music-account','music-session']"
+                                    + ".forEach(function(k){var v=null;"
+                                    + "try{v=localStorage.getItem(k)}catch(e){}"
+                                    + "if(v!=null)o[k]=v});"
+                                    + "AndroidExport.exportData(JSON.stringify(o))})()",
+                            null);
+                }
+            });
+            exportWeb.loadUrl("file:///android_asset/index.html");
+            main.postDelayed(this::destroyExportWeb, 6000);
+        } catch (Throwable t) {
+            destroyExportWeb();
+        }
+    }
+
+    private void destroyExportWeb() {
+        if (exportWeb != null) {
+            try { exportWeb.destroy(); } catch (Throwable ignored) {}
+            exportWeb = null;
+        }
+    }
+
+    // ---- shell ----------------------------------------------------------------
+
+    private void rebuildShellForTheme() {
+        int tab = activeTab;
+        pages = new Host.TabPage[5];
+        buildShell();
+        selectTab(tab, false);
+        refreshMini();
+    }
+
+    /** WaveBeat opening animation overlay; tap to skip. */
+    private void showSplash() {
+        try {
+            SplashView splash = new SplashView(this);
+            root.addView(splash, Ui.matchParent());
+            // Home content starts slightly small/faded and eases
+            // up under the splash crossfade, so entering Beranda
+            // is one continuous motion, never a jump.
+            tabContainer.setAlpha(0f);
+            tabContainer.setScaleX(0.965f);
+            tabContainer.setScaleY(0.965f);
+            dockWrap.setAlpha(0f);
+            dockWrap.setTranslationY(Ui.dp(this, 26));
+            main.postDelayed(() -> {
+                tabContainer.animate().alpha(1f).scaleX(1f).scaleY(1f)
+                        .setDuration(820)
+                        .setInterpolator(new DecelerateInterpolator(1.6f))
+                        .start();
+                dockWrap.animate().alpha(1f).translationY(0f)
+                        .setDuration(820)
+                        .setInterpolator(new DecelerateInterpolator(1.6f))
+                        .start();
+            }, 1780);
+            splash.start(() -> {
+                try { root.removeView(splash); } catch (Throwable ignored) {}
+                tabContainer.setAlpha(1f);
+                tabContainer.setScaleX(1f);
+                tabContainer.setScaleY(1f);
+                dockWrap.setAlpha(1f);
+                dockWrap.setTranslationY(0f);
+                Updater.checkOnce(MainActivity.this);
+            });
+        } catch (Throwable ignored) {}
+    }
+
+    private void buildShell() {
+        Ui.P p = Ui.palette(dark);
+        root = new FrameLayout(this);
+        root.setBackgroundColor(p.bg);
+        tabContainer = new FrameLayout(this);
+        root.addView(tabContainer, Ui.matchParent());
+
+        dockWrap = new FrameLayout(this);
+        dockWrap.setClipChildren(false);
+        dockWrap.setClipToPadding(false);
+
+        // Mini player (above dock; in compact mode it becomes the pill)
+        mini = buildMini(p);
+        FrameLayout.LayoutParams miniLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 58));
+        miniLp.gravity = Gravity.BOTTOM;
+        miniLp.leftMargin = Ui.dp(this, 16);
+        miniLp.rightMargin = Ui.dp(this, 16);
+        miniLp.bottomMargin = Ui.dp(this, 82);
+        dockWrap.addView(mini, miniLp);
+
+        // Compact circles
+        compactActiveCircle = buildCompactCircle(p, TAB_ICONS[activeTab]);
+        compactActiveIcon = (Ui.IconView) compactActiveCircle.getChildAt(0);
+        compactActiveCircle.setOnClickListener(v -> setCompact(false));
+        FrameLayout.LayoutParams cacLp = new FrameLayout.LayoutParams(
+                Ui.dp(this, 58), Ui.dp(this, 58));
+        cacLp.gravity = Gravity.BOTTOM | Gravity.START;
+        cacLp.leftMargin = Ui.dp(this, 16);
+        cacLp.bottomMargin = Ui.dp(this, 14);
+        compactActiveCircle.setVisibility(View.GONE);
+        dockWrap.addView(compactActiveCircle, cacLp);
+
+        compactSearchCircle = buildCompactCircle(p, Ui.IconView.SEARCH);
+        compactSearchCircle.setOnClickListener(v -> {
+            setCompact(false);
+            selectTab(TAB_SEARCH, true);
+        });
+        FrameLayout.LayoutParams cscLp = new FrameLayout.LayoutParams(
+                Ui.dp(this, 58), Ui.dp(this, 58));
+        cscLp.gravity = Gravity.BOTTOM | Gravity.END;
+        cscLp.rightMargin = Ui.dp(this, 16);
+        cscLp.bottomMargin = Ui.dp(this, 14);
+        compactSearchCircle.setVisibility(View.GONE);
+        dockWrap.addView(compactSearchCircle, cscLp);
+
+        // Dock bar with sliding pill
+        FrameLayout dockHolder = new FrameLayout(this);
+        dockPill = new View(this);
+        GradientDrawable pillBg = new GradientDrawable();
+        pillBg.setCornerRadius(Ui.dp(this, 999));
+        pillBg.setColor(dark ? 0x2EFFFFFF : 0x14000000);
+        dockPill.setBackground(pillBg);
+        dockHolder.addView(dockPill, new FrameLayout.LayoutParams(
+                Ui.dp(this, 62), Ui.dp(this, 52)));
+
+        dockBar = new LinearLayout(this);
+        dockBar.setOrientation(LinearLayout.HORIZONTAL);
+        dockBar.setGravity(Gravity.CENTER_VERTICAL);
+        dockBar.setPadding(Ui.dp(this, 8), Ui.dp(this, 6),
+                Ui.dp(this, 8), Ui.dp(this, 6));
+        GradientDrawable dockBg = new GradientDrawable();
+        dockBg.setCornerRadius(Ui.dp(this, 999));
+        dockBg.setColor(p.dockBg);
+        dockBg.setStroke(Math.max(1, Ui.dp(this, 1)), p.line);
+        dockBar.setBackground(dockBg);
+        dockBar.setElevation(Ui.dp(this, 10));
+        for (int i = 0; i < 5; i++) {
+            final int tab = i;
+            LinearLayout item = new LinearLayout(this);
+            item.setOrientation(LinearLayout.VERTICAL);
+            item.setGravity(Gravity.CENTER);
+            Ui.IconView icon = new Ui.IconView(this, TAB_ICONS[i]);
+            icon.setStrokeUnits(1.8f);
+            item.addView(icon, new LinearLayout.LayoutParams(
+                    Ui.dp(this, 24), Ui.dp(this, 24)));
+            TextView label = Ui.oneLine(Ui.text(this, TAB_LABELS[i], 10.5f,
+                    false, p.muted));
+            label.setGravity(Gravity.CENTER);
+            item.addView(label);
+            item.setOnClickListener(v -> selectTab(tab, true));
+            dockItems[i] = item;
+            dockIcons[i] = icon;
+            dockLabels[i] = label;
+            dockBar.addView(item, new LinearLayout.LayoutParams(0,
+                    Ui.dp(this, 52), 1f));
+        }
+        dockHolder.addView(dockBar, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 64)));
+        FrameLayout.LayoutParams dockLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 64));
+        dockLp.gravity = Gravity.BOTTOM;
+        dockLp.leftMargin = Ui.dp(this, 16);
+        dockLp.rightMargin = Ui.dp(this, 16);
+        dockLp.bottomMargin = Ui.dp(this, 10);
+        dockHolder.setLayoutParams(dockLp);
+        dockHolder.setTag("dockHolder");
+        dockWrap.addView(dockHolder);
+
+        FrameLayout.LayoutParams wrapLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT);
+        root.addView(dockWrap, wrapLp);
+
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            insetTop = insets.getSystemWindowInsetTop();
+            insetBottom = insets.getSystemWindowInsetBottom();
+            applyDockInsets();
+            return insets;
+        });
+        setContentView(root);
+        root.post(() -> {
+            applyDockInsets();
+            movePill(activeTab, false);
+        });
+    }
+
+    private FrameLayout buildCompactCircle(Ui.P p, int iconType) {
+        FrameLayout circle = new FrameLayout(this);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setShape(GradientDrawable.OVAL);
+        bg.setColor(p.dockBg);
+        bg.setStroke(Math.max(1, Ui.dp(this, 1)), p.line);
+        circle.setBackground(bg);
+        circle.setElevation(Ui.dp(this, 10));
+        Ui.IconView icon = new Ui.IconView(this, iconType);
+        icon.setIconColor(Ui.ACCENT);
+        icon.setStrokeUnits(1.9f);
+        circle.addView(icon, Ui.centered(Ui.dp(this, 25), Ui.dp(this, 25)));
+        return circle;
+    }
+
+    private void applyDockInsets() {
+        if (dockWrap == null) return;
+        View dockHolder = dockWrap.findViewWithTag("dockHolder");
+        if (dockHolder != null) {
+            FrameLayout.LayoutParams lp =
+                    (FrameLayout.LayoutParams) dockHolder.getLayoutParams();
+            lp.bottomMargin = insetBottom + Ui.dp(this, 10);
+            dockHolder.setLayoutParams(lp);
+        }
+        for (FrameLayout circle : new FrameLayout[]{
+                compactActiveCircle, compactSearchCircle}) {
+            if (circle != null) {
+                FrameLayout.LayoutParams lp =
+                        (FrameLayout.LayoutParams) circle.getLayoutParams();
+                lp.bottomMargin = insetBottom + Ui.dp(this, 14);
+                circle.setLayoutParams(lp);
+            }
+        }
+        if (mini != null) applyCompactProgress(compactProgress);
+    }
+
+    private FrameLayout buildMini(Ui.P p) {
+        FrameLayout bar = new FrameLayout(this);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(Ui.dp(this, 999));
+        bg.setColor(p.dockBg);
+        bg.setStroke(Math.max(1, Ui.dp(this, 1)), p.line);
+        bar.setBackground(bg);
+        bar.setElevation(Ui.dp(this, 10));
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(Ui.dp(this, 8), Ui.dp(this, 6),
+                Ui.dp(this, 10), Ui.dp(this, 6));
+        miniCover = new Ui.RoundImage(this, 10);
+        miniCover.setBackgroundColor(p.surface2);
+        row.addView(miniCover, new LinearLayout.LayoutParams(
+                Ui.dp(this, 46), Ui.dp(this, 46)));
+        LinearLayout meta = new LinearLayout(this);
+        meta.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams metaLp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        metaLp.leftMargin = Ui.dp(this, 11);
+        miniTitle = Ui.oneLine(Ui.text(this, "", 15, true, p.text));
+        miniArtist = Ui.oneLine(Ui.text(this, "", 13, false, p.muted));
+        meta.addView(miniTitle);
+        meta.addView(miniArtist);
+        row.addView(meta, metaLp);
+
+        FrameLayout playBtn = new FrameLayout(this);
+        miniPlayIcon = new Ui.IconView(this, Ui.IconView.PLAY);
+        miniPlayIcon.setIconColor(p.text);
+        playBtn.addView(miniPlayIcon, Ui.centered(Ui.dp(this, 27), Ui.dp(this, 27)));
+        miniSpinner = new Ui.Spinner(this, p.muted);
+        miniSpinner.setVisibility(View.GONE);
+        playBtn.addView(miniSpinner, Ui.centered(Ui.dp(this, 22), Ui.dp(this, 22)));
+        playBtn.setOnClickListener(v -> sendService(PlayerService.ACTION_TOGGLE));
+        row.addView(playBtn, new LinearLayout.LayoutParams(
+                Ui.dp(this, 44), Ui.dp(this, 44)));
+
+        FrameLayout nextBtn = new FrameLayout(this);
+        Ui.IconView nextIcon = new Ui.IconView(this, Ui.IconView.NEXT);
+        nextIcon.setIconColor(p.text);
+        nextBtn.addView(nextIcon, Ui.centered(Ui.dp(this, 25), Ui.dp(this, 25)));
+        nextBtn.setOnClickListener(v -> sendService(PlayerService.ACTION_NEXT));
+        row.addView(nextBtn, new LinearLayout.LayoutParams(
+                Ui.dp(this, 40), Ui.dp(this, 44)));
+
+        bar.addView(row, Ui.matchParent());
+        bar.setVisibility(View.GONE);
+
+        // Tap opens player; swipe down dismisses + clears queue.
+        final float[] downY = {0f};
+        final boolean[] swiped = {false};
+        bar.setOnTouchListener((v, e) -> {
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    downY[0] = e.getRawY();
+                    swiped[0] = false;
+                    return true;
+                case MotionEvent.ACTION_MOVE: {
+                    float dy = e.getRawY() - downY[0];
+                    if (dy > 0) {
+                        bar.setTranslationY(dy * 0.7f);
+                        if (dy > Ui.dp(this, 44)) swiped[0] = true;
+                    }
+                    return true;
+                }
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL: {
+                    float dy = e.getRawY() - downY[0];
+                    if (swiped[0] || dy > Ui.dp(this, 64)) {
+                        bar.animate().translationY(Ui.dp(this, 120)).alpha(0f)
+                                .setDuration(220).withEndAction(() -> {
+                                    bar.setTranslationY(0);
+                                    bar.setAlpha(1f);
+                                    sendService(PlayerService.ACTION_STOP);
+                                }).start();
+                    } else {
+                        bar.animate().translationY(0).setDuration(180).start();
+                        if (e.getActionMasked() == MotionEvent.ACTION_UP
+                                && Math.abs(dy) < Ui.dp(this, 14)) {
+                            openPlayer();
+                        }
+                    }
+                    return true;
+                }
+                default:
+                    return true;
+            }
+        });
+        return bar;
+    }
+
+    private void sendService(String action) {
+        try {
+            Intent i = new Intent(this, PlayerService.class);
+            i.setAction(action);
+            startServiceCompat(i);
+        } catch (Throwable ignored) {}
+        main.postDelayed(this::refreshMini, 180);
+    }
+
+    private void openPlayer() {
+        if (PlayerService.currentSong() == null) return;
+        try {
+            startActivity(new Intent(this, PlayerActivity.class));
+            overridePendingTransition(android.R.anim.fade_in,
+                    android.R.anim.fade_out);
+        } catch (Throwable t) {
+            toast("Pemutar gagal dibuka");
+        }
+    }
+
+    private void refreshMini() {
+        InnerTube.Song song = PlayerService.currentSong();
+        hasSong = song != null;
+        if (!hasSong) {
+            mini.setVisibility(View.GONE);
+            if (compact) setCompact(false);
+            miniForVid = "";
+            return;
+        }
+        mini.setVisibility(View.VISIBLE);
+        if (!song.videoId.equals(miniForVid)) {
+            miniForVid = song.videoId;
+            miniTitle.setText(song.title == null ? "" : song.title);
+            miniArtist.setText(song.artist == null ? "" : song.artist);
+            Img.load(miniCover, song.thumbnail, 120);
+        }
+        boolean buffering = PlayerService.isBuffering()
+                && !PlayerService.isPlaying();
+        miniSpinner.setVisibility(buffering ? View.VISIBLE : View.GONE);
+        miniPlayIcon.setVisibility(buffering ? View.GONE : View.VISIBLE);
+        miniPlayIcon.setType(PlayerService.isPlaying()
+                ? Ui.IconView.PAUSE : Ui.IconView.PLAY);
+    }
+
+    // ---- dock animation ---------------------------------------------------------
+
+    private void selectTab(int tab, boolean animate) {
+        int prevTab = activeTab;
+        activeTab = tab;
+        if (pages[tab] == null) pages[tab] = createPage(tab);
+        View oldView = tabContainer.getChildCount() > 0
+                ? tabContainer.getChildAt(0) : null;
+        View newView = pages[tab] == null ? null : pages[tab].view();
+        if (newView != null && newView != oldView) {
+            if (newView.getParent() != null) {
+                ((ViewGroup) newView.getParent()).removeView(newView);
+            }
+            tabContainer.addView(newView, Ui.matchParent());
+            if (animate && oldView != null) {
+                newView.animate().cancel();
+                oldView.animate().cancel();
+                // Native tab transition: incoming page fades/slides
+                // in from the direction of travel, outgoing fades.
+                float dir = tab > prevTab ? 1f : -1f;
+                newView.setAlpha(0f);
+                newView.setTranslationX(dir * Ui.dp(this, 26));
+                newView.animate().alpha(1f).translationX(0f)
+                        .setDuration(300)
+                        .setInterpolator(new DecelerateInterpolator(1.6f))
+                        .start();
+                final View out = oldView;
+                out.animate().alpha(0f)
+                        .translationX(-dir * Ui.dp(this, 18))
+                        .setDuration(240)
+                        .withEndAction(() -> {
+                            tabContainer.removeView(out);
+                            out.setAlpha(1f);
+                            out.setTranslationX(0f);
+                        }).start();
+            } else if (oldView != null) {
+                tabContainer.removeView(oldView);
+            }
+            try { pages[tab].onShow(); } catch (Throwable ignored) {}
+        }
+        Ui.P p = Ui.palette(dark);
+        for (int i = 0; i < 5; i++) {
+            boolean active = i == tab;
+            dockIcons[i].setIconColor(active ? Ui.ACCENT : p.muted);
+            dockLabels[i].setTextColor(active ? Ui.ACCENT : p.muted);
+        }
+        if (compactActiveIcon != null) {
+            compactActiveIcon.setType(TAB_ICONS[tab]);
+        }
+        if (animate && dockIcons[tab] != null) {
+            dockIcons[tab].setScaleX(0.82f);
+            dockIcons[tab].setScaleY(0.82f);
+            dockIcons[tab].animate().scaleX(1f).scaleY(1f)
+                    .setDuration(320)
+                    .setInterpolator(new DecelerateInterpolator(1.8f))
+                    .start();
+        }
+        movePill(tab, animate);
+    }
+
+    private Host.TabPage createPage(int tab) {
+        try {
+            switch (tab) {
+                case TAB_HOME: return homePage();
+                case TAB_EXPLORE: return TabsExploreRadio.explore(this);
+                case TAB_RADIO: return TabsExploreRadio.radio(this);
+                case TAB_LIBRARY: return TabsLibrarySearch.library(this);
+                case TAB_SEARCH: return TabsLibrarySearch.search(this);
+                default: return homePage();
+            }
+        } catch (Throwable t) {
+            return fallbackPage(TAB_LABELS[tab]);
+        }
+    }
+
+    private Host.TabPage fallbackPage(String title) {
+        FrameLayout wrap = new FrameLayout(this);
+        wrap.setBackgroundColor(Ui.palette(dark).bg);
+        wrap.addView(Ui.empty(this, title + " gagal dimuat.", null),
+                Ui.centered(ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT));
+        return new Host.TabPage() {
+            @Override public View view() { return wrap; }
+            @Override public void refresh(boolean force) {}
+            @Override public void onShow() {}
+        };
+    }
+
+    private void movePill(int tab, boolean animate) {
+        if (dockBar == null || dockItems[tab] == null) return;
+        dockBar.post(() -> {
+            try {
+                View item = dockItems[tab];
+                int itemW = item.getWidth();
+                if (itemW <= 0) return;
+                int pillW = Math.min(itemW - Ui.dp(this, 4), Ui.dp(this, 72));
+                FrameLayout.LayoutParams lp =
+                        (FrameLayout.LayoutParams) dockPill.getLayoutParams();
+                lp.width = pillW;
+                lp.height = Ui.dp(this, 52);
+                lp.topMargin = Ui.dp(this, 6);
+                dockPill.setLayoutParams(lp);
+                float targetX = item.getLeft()
+                        + (itemW - pillW) / 2f;
+                if (animate) {
+                    ValueAnimator anim = ValueAnimator.ofFloat(
+                            dockPill.getTranslationX(), targetX);
+                    anim.setDuration(340);
+                    anim.setInterpolator(new DecelerateInterpolator(1.6f));
+                    anim.addUpdateListener(a ->
+                            dockPill.setTranslationX(
+                                    (Float) a.getAnimatedValue()));
+                    anim.start();
+                } else {
+                    dockPill.setTranslationX(targetX);
+                }
+            } catch (Throwable ignored) {}
+        });
+    }
+
+    /** Scroll-down compact morph; only while a song is playing. */
+    private void setCompact(boolean want) {
+        if (want && !hasSong) want = false;
+        compact = want;
+        float target = want ? 1f : 0f;
+        if (compactAnim != null) compactAnim.cancel();
+        if (compactProgress == target) {
+            applyCompactProgress(target);
+            return;
+        }
+        compactAnim = ValueAnimator.ofFloat(compactProgress, target);
+        compactAnim.setDuration(300);
+        compactAnim.setInterpolator(new DecelerateInterpolator(1.5f));
+        compactAnim.addUpdateListener(a ->
+                applyCompactProgress((Float) a.getAnimatedValue()));
+        compactAnim.start();
+    }
+
+    /**
+     * One joined morph at progress f: dock slides/fades away, the
+     * two compact circles scale/fade in, and the mini player shrinks
+     * into the centre pill — all interpolated from the same f, so
+     * scroll position and animation never disagree.
+     */
+    private void applyCompactProgress(float f) {
+        compactProgress = Math.max(0f, Math.min(1f, f));
+        compact = compactProgress >= 0.5f;
+        if (dockWrap == null) return;
+        View dockHolder = dockWrap.findViewWithTag("dockHolder");
+        if (dockHolder != null) {
+            dockHolder.setVisibility(compactProgress >= 1f
+                    ? View.GONE : View.VISIBLE);
+            dockHolder.setTranslationY(Ui.dp(this, 110) * compactProgress);
+            dockHolder.setAlpha(1f - compactProgress);
+        }
+        for (FrameLayout c : new FrameLayout[]{
+                compactActiveCircle, compactSearchCircle}) {
+            if (c == null) continue;
+            c.setVisibility(compactProgress <= 0f
+                    ? View.GONE : View.VISIBLE);
+            c.setAlpha(compactProgress);
+            float scale = 0.7f + 0.3f * compactProgress;
+            c.setScaleX(scale);
+            c.setScaleY(scale);
+        }
+        if (mini != null) {
+            int screenW = getResources().getDisplayMetrics().widthPixels;
+            FrameLayout.LayoutParams lp =
+                    (FrameLayout.LayoutParams) mini.getLayoutParams();
+            int fullW = screenW - Ui.dp(this, 32);
+            int pillW = screenW - Ui.dp(this, 180);
+            lp.width = Math.round(fullW + (pillW - fullW) * compactProgress);
+            lp.leftMargin = Math.round(Ui.dp(this, 16)
+                    + (Ui.dp(this, 90) - Ui.dp(this, 16)) * compactProgress);
+            lp.rightMargin = Ui.dp(this, 16);
+            lp.bottomMargin = insetBottom + Math.round(Ui.dp(this, 82)
+                    + (Ui.dp(this, 14) - Ui.dp(this, 82)) * compactProgress);
+            mini.setLayoutParams(lp);
+        }
+    }
+
+    // ---- Beranda ----------------------------------------------------------------
+
+    private Host.TabPage homePage() {
+        Ui.P p = Ui.palette(dark);
+        FrameLayout wrap = new FrameLayout(this);
+        wrap.setBackgroundColor(p.bg);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(0, 0, 0, Ui.dp(this, 170));
+        scroll.addView(col, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        wrap.addView(scroll, Ui.matchParent());
+        registerScroll(scroll);
+
+        final boolean[] loaded = {false};
+        final boolean[] loading = {false};
+        Runnable load = new Runnable() {
+            @Override
+            public void run() {
+                if (loading[0]) return;
+                loading[0] = true;
+                col.removeAllViews();
+                col.addView(Ui.header(MainActivity.this, "Beranda", null));
+                col.addView(Ui.loading(MainActivity.this, "Memuat Beranda…"));
+                Ui.io(() -> {
+                    List<Api.Section> sections = Api.homeSections();
+                    Ui.main(() -> {
+                        loading[0] = false;
+                        col.removeAllViews();
+                        col.addView(Ui.header(MainActivity.this,
+                                "Beranda", null));
+                        if (sections == null || sections.isEmpty()) {
+                            col.addView(Ui.empty(MainActivity.this,
+                                    "Beranda belum bisa dimuat. "
+                                            + "Periksa koneksi lalu coba lagi.",
+                                    this));
+                            return;
+                        }
+                        loaded[0] = true;
+                        int i = 0;
+                        for (Api.Section section : sections) {
+                            if (section == null || section.items == null
+                                    || section.items.isEmpty()) continue;
+                            boolean cards = i == 0
+                                    || section.title.toLowerCase()
+                                    .contains("dengarkan lagi");
+                            col.addView(Ui.sectionView(
+                                    MainActivity.this, section, cards));
+                            i++;
+                        }
+                    });
+                });
+            }
+        };
+        Ui.pullRefresh(this, scroll, load);
+
+        return new Host.TabPage() {
+            @Override public View view() { return wrap; }
+
+            @Override
+            public void refresh(boolean force) {
+                if (force) {
+                    loaded[0] = false;
+                    load.run();
+                }
+            }
+
+            @Override
+            public void onShow() {
+                if (!loaded[0]) load.run();
+            }
+        };
+    }
+}

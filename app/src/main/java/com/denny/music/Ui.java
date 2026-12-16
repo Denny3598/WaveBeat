@@ -1,0 +1,813 @@
+package com.denny.music;
+
+import android.content.Context;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.RectF;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.TextUtils;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * Shared native UI tokens + components (see NATIVE-SPEC-v1.0.9.md).
+ * One visual language for every tab: warm white / near-black,
+ * accent pink, rounded cards, big titles, glass circles.
+ */
+public final class Ui {
+
+    private Ui() {}
+
+    public static final int ACCENT = 0xFFFA2D55;
+
+    public static class P {
+        public final boolean dark;
+        public final int bg, surface, surface2, text, muted, line, glass, dockBg;
+
+        P(boolean dark) {
+            this.dark = dark;
+            if (dark) {
+                bg = 0xFF0B0B0D;
+                surface = 0xFF1C1C1E;
+                surface2 = 0xFF2A2A2E;
+                text = 0xFFF5F5F7;
+                muted = 0xFF98989F;
+                line = 0x24FFFFFF;
+                glass = 0x2EFFFFFF;
+                dockBg = 0xE61C1C1E;
+            } else {
+                bg = 0xFFFFFFFF;
+                surface = 0xFFF5F5F7;
+                surface2 = 0xFFE9E9EE;
+                text = 0xFF1D1D1F;
+                muted = 0xFF86868B;
+                line = 0x1A000000;
+                glass = 0x14FFFFFF;
+                dockBg = 0xE6F5F5F7;
+            }
+        }
+    }
+
+    public static P palette(boolean dark) { return new P(dark); }
+
+    private static final ExecutorService IO = Executors.newFixedThreadPool(4, r -> {
+        Thread t = new Thread(r, "ui-io");
+        t.setDaemon(true);
+        return t;
+    });
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+
+    /** Run blocking work off-main; exceptions are swallowed. */
+    public static void io(Runnable r) {
+        IO.execute(() -> {
+            try { r.run(); } catch (Throwable ignored) {}
+        });
+    }
+
+    public static void main(Runnable r) {
+        MAIN.post(() -> {
+            try { r.run(); } catch (Throwable ignored) {}
+        });
+    }
+
+    public static int dp(Context ctx, float v) {
+        return Math.round(v * ctx.getResources().getDisplayMetrics().density);
+    }
+
+    public static TextView text(Context ctx, String s, float sp, boolean bold,
+                                int color) {
+        TextView tv = new TextView(ctx);
+        tv.setText(s == null ? "" : s);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
+        tv.setTextColor(color);
+        tv.setTypeface(Typeface.create("sans-serif",
+                bold ? Typeface.BOLD : Typeface.NORMAL));
+        tv.setIncludeFontPadding(false);
+        return tv;
+    }
+
+    public static TextView oneLine(TextView tv) {
+        tv.setSingleLine(true);
+        tv.setEllipsize(TextUtils.TruncateAt.END);
+        return tv;
+    }
+
+    public static GradientDrawable rounded(int color, float radiusPx) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(color);
+        g.setCornerRadius(radiusPx);
+        return g;
+    }
+
+    public static FrameLayout.LayoutParams matchParent() {
+        return new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT);
+    }
+
+    public static FrameLayout.LayoutParams centered(int w, int h) {
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(w, h);
+        lp.gravity = Gravity.CENTER;
+        return lp;
+    }
+
+    /** Rounded-corner image with a placeholder background. */
+    public static class RoundImage extends ImageView {
+        private float radius = 0f;
+        private final Path clip = new Path();
+
+        public RoundImage(Context ctx, float radiusDp) {
+            super(ctx);
+            radius = dp(ctx, radiusDp);
+            setScaleType(ScaleType.CENTER_CROP);
+        }
+
+        public void setRadiusDp(float r) {
+            radius = dp(getContext(), r);
+            invalidate();
+        }
+
+        @Override
+        public void draw(Canvas canvas) {
+            if (radius <= 0.5f || getWidth() <= 0 || getHeight() <= 0) {
+                super.draw(canvas);
+                return;
+            }
+            clip.reset();
+            clip.addRoundRect(new RectF(0, 0, getWidth(), getHeight()),
+                    radius, radius, Path.Direction.CW);
+            int save = canvas.save();
+            try {
+                canvas.clipPath(clip);
+                super.draw(canvas);
+            } catch (Throwable ignored) {
+            } finally {
+                canvas.restoreToCount(save);
+            }
+        }
+    }
+
+    /** Hand-drawn line icons, one style across the app. */
+    public static class IconView extends View {
+        public static final int HOME = 1, EXPLORE = 2, RADIO = 3, LIBRARY = 4,
+                SEARCH = 5, DOTS = 6, CLOCK = 7, CHEVRON_LEFT = 8, PLAY = 9,
+                PAUSE = 10, NEXT = 11, STAR = 12, X = 13, SORT = 14,
+                CHECK = 15, PLUS = 16, WAVE = 17, HEART = 18, LIST = 19,
+                SHARE = 20, PERSON = 21, DISC = 22;
+
+        private int type;
+        private int color = Color.BLACK;
+        private boolean filled = false;
+        private float strokeUnits = 1.9f;
+        private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        public IconView(Context ctx, int type) {
+            super(ctx);
+            this.type = type;
+            stroke.setStyle(Paint.Style.STROKE);
+            stroke.setStrokeCap(Paint.Cap.ROUND);
+            stroke.setStrokeJoin(Paint.Join.ROUND);
+            fill.setStyle(Paint.Style.FILL);
+        }
+
+        public void setType(int t) { type = t; invalidate(); }
+        public void setIconColor(int c) { color = c; invalidate(); }
+        public void setFilled(boolean f) { filled = f; invalidate(); }
+        public void setStrokeUnits(float u) { strokeUnits = u; invalidate(); }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            if (getWidth() <= 0 || getHeight() <= 0) return;
+            float scale = Math.min(getWidth(), getHeight()) / 24f;
+            canvas.save();
+            canvas.translate((getWidth() - 24 * scale) / 2f,
+                    (getHeight() - 24 * scale) / 2f);
+            canvas.scale(scale, scale);
+            stroke.setColor(color);
+            stroke.setStrokeWidth(strokeUnits);
+            fill.setColor(color);
+            try {
+                drawIcon(canvas);
+            } catch (Throwable ignored) {}
+            canvas.restore();
+        }
+
+        private void path(Canvas c, float[][] pts, boolean close, Paint p) {
+            Path path = new Path();
+            path.moveTo(pts[0][0], pts[0][1]);
+            for (int i = 1; i < pts.length; i++) path.lineTo(pts[i][0], pts[i][1]);
+            if (close) path.close();
+            c.drawPath(path, p);
+        }
+
+        private void drawIcon(Canvas c) {
+            switch (type) {
+                case HOME: {
+                    Path p = new Path();
+                    p.moveTo(4, 11); p.lineTo(12, 4); p.lineTo(20, 11);
+                    p.moveTo(6, 9.5f); p.lineTo(6, 20); p.lineTo(18, 20);
+                    p.lineTo(18, 9.5f);
+                    c.drawPath(p, filled ? fill : stroke);
+                    break;
+                }
+                case EXPLORE:
+                    c.drawCircle(12, 12, 8.5f, stroke);
+                    path(c, new float[][]{{15.5f, 8.5f}, {13.5f, 13.5f},
+                            {8.5f, 15.5f}, {10.5f, 10.5f}}, true, fill);
+                    break;
+                case RADIO:
+                    c.drawCircle(12, 12, 2.2f, stroke);
+                    c.drawArc(new RectF(5.6f, 5.6f, 18.4f, 18.4f), 135, 90, false, stroke);
+                    c.drawArc(new RectF(5.6f, 5.6f, 18.4f, 18.4f), -45, 90, false, stroke);
+                    c.drawArc(new RectF(2, 2, 22, 22), 135, 90, false, stroke);
+                    c.drawArc(new RectF(2, 2, 22, 22), -45, 90, false, stroke);
+                    break;
+                case LIBRARY: {
+                    Path p = new Path();
+                    p.moveTo(5, 4); p.lineTo(5, 20);
+                    p.moveTo(10, 4); p.lineTo(10, 20);
+                    p.moveTo(14.5f, 4.8f); p.lineTo(18.5f, 19.2f);
+                    c.drawPath(p, stroke);
+                    break;
+                }
+                case SEARCH:
+                    c.drawCircle(10.5f, 10.5f, 6.5f, stroke);
+                    path(c, new float[][]{{15.5f, 15.5f}, {20.5f, 20.5f}}, false, stroke);
+                    break;
+                case DOTS:
+                    c.drawCircle(12, 5, 1.7f, fill);
+                    c.drawCircle(12, 12, 1.7f, fill);
+                    c.drawCircle(12, 19, 1.7f, fill);
+                    break;
+                case CLOCK:
+                    c.drawCircle(12, 12, 8.5f, stroke);
+                    path(c, new float[][]{{12, 7.5f}, {12, 12}, {15.5f, 14}}, false, stroke);
+                    break;
+                case CHEVRON_LEFT:
+                    path(c, new float[][]{{14.5f, 5}, {8, 12}, {14.5f, 19}}, false, stroke);
+                    break;
+                case PLAY:
+                    path(c, new float[][]{{8, 5}, {8, 19}, {19, 12}}, true, fill);
+                    break;
+                case PAUSE:
+                    c.drawRoundRect(new RectF(6.5f, 5, 10.5f, 19), 1.4f, 1.4f, fill);
+                    c.drawRoundRect(new RectF(13.5f, 5, 17.5f, 19), 1.4f, 1.4f, fill);
+                    break;
+                case NEXT:
+                    path(c, new float[][]{{6, 6}, {6, 18}, {15, 12}}, true, fill);
+                    path(c, new float[][]{{17.5f, 6}, {17.5f, 18}}, false, stroke);
+                    break;
+                case STAR: {
+                    float[][] pts = {{12, 4.2f}, {14.3f, 9.1f}, {19.7f, 9.8f},
+                            {15.7f, 13.5f}, {16.7f, 18.8f}, {12, 16.2f},
+                            {7.3f, 18.8f}, {8.3f, 13.5f}, {4.3f, 9.8f}, {9.7f, 9.1f}};
+                    path(c, pts, true, filled ? fill : stroke);
+                    break;
+                }
+                case X:
+                    path(c, new float[][]{{6, 6}, {18, 18}}, false, stroke);
+                    path(c, new float[][]{{18, 6}, {6, 18}}, false, stroke);
+                    break;
+                case SORT: {
+                    Path p = new Path();
+                    p.moveTo(7, 5); p.lineTo(7, 19);
+                    p.moveTo(4, 15.5f); p.lineTo(7, 19); p.lineTo(10, 15.5f);
+                    p.moveTo(13, 7); p.lineTo(20, 7);
+                    p.moveTo(13, 12); p.lineTo(18, 12);
+                    p.moveTo(13, 17); p.lineTo(16, 17);
+                    c.drawPath(p, stroke);
+                    break;
+                }
+                case CHECK:
+                    path(c, new float[][]{{5, 12.5f}, {10, 17.5f}, {19, 6.5f}}, false, stroke);
+                    break;
+                case PLUS:
+                    path(c, new float[][]{{12, 5}, {12, 19}}, false, stroke);
+                    path(c, new float[][]{{5, 12}, {19, 12}}, false, stroke);
+                    break;
+                case WAVE: {
+                    // Radio tile wave: unchanged from the approved design.
+                    Path p = new Path();
+                    p.moveTo(2, 12);
+                    p.lineTo(6, 12); p.lineTo(8.5f, 6); p.lineTo(11.5f, 18);
+                    p.lineTo(14, 9); p.lineTo(15.8f, 12); p.lineTo(22, 12);
+                    c.drawPath(p, stroke);
+                    break;
+                }
+                case HEART: {
+                    Path p = new Path();
+                    p.moveTo(12, 20);
+                    p.cubicTo(5, 15.5f, 3.5f, 11.5f, 3.5f, 8.6f);
+                    p.cubicTo(3.5f, 6, 5.4f, 4.2f, 7.8f, 4.2f);
+                    p.cubicTo(9.6f, 4.2f, 11.2f, 5.2f, 12, 6.6f);
+                    p.cubicTo(12.8f, 5.2f, 14.4f, 4.2f, 16.2f, 4.2f);
+                    p.cubicTo(18.6f, 4.2f, 20.5f, 6, 20.5f, 8.6f);
+                    p.cubicTo(20.5f, 11.5f, 19, 15.5f, 12, 20);
+                    p.close();
+                    c.drawPath(p, filled ? fill : stroke);
+                    break;
+                }
+                case LIST: {
+                    Path p = new Path();
+                    for (float y : new float[]{6.2f, 12f, 17.8f}) {
+                        p.moveTo(9, y); p.lineTo(20.5f, y);
+                        c.drawCircle(4.7f, y, 1.5f, fill);
+                    }
+                    c.drawPath(p, stroke);
+                    break;
+                }
+                case SHARE: {
+                    Path p = new Path();
+                    p.moveTo(12, 15); p.lineTo(12, 4);
+                    p.moveTo(8, 7.5f); p.lineTo(12, 3.5f); p.lineTo(16, 7.5f);
+                    p.moveTo(5, 12.5f); p.lineTo(5, 19.5f);
+                    p.quadTo(5, 21, 6.5f, 21); p.lineTo(17.5f, 21);
+                    p.quadTo(19, 21, 19, 19.5f); p.lineTo(19, 12.5f);
+                    c.drawPath(p, stroke);
+                    break;
+                }
+                case PERSON:
+                    c.drawCircle(12, 8, 4, stroke);
+                    c.drawArc(new RectF(4.5f, 13, 19.5f, 28), 180, 180, false, stroke);
+                    break;
+                case DISC:
+                    c.drawRoundRect(new RectF(3.5f, 3.5f, 20.5f, 20.5f), 3, 3, stroke);
+                    c.drawCircle(12, 12, 3.4f, stroke);
+                    break;
+                default:
+                    break;
+            }
+        }
+    }
+
+    /** Glass circle button (back / sort / history style). */
+    public static FrameLayout glassCircle(Host host, int iconType,
+                                          View.OnClickListener click) {
+        Context ctx = host.ctx();
+        P p = palette(host.dark());
+        FrameLayout b = new FrameLayout(ctx);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setShape(GradientDrawable.OVAL);
+        bg.setColor(p.dark ? 0x2EFFFFFF : 0x14000000);
+        bg.setStroke(Math.max(1, dp(ctx, 1)), p.line);
+        b.setBackground(bg);
+        IconView icon = new IconView(ctx, iconType);
+        icon.setIconColor(p.text);
+        icon.setStrokeUnits(1.8f);
+        b.addView(icon, centered(dp(ctx, 19), dp(ctx, 19)));
+        b.setLayoutParams(new LinearLayout.LayoutParams(dp(ctx, 38), dp(ctx, 38)));
+        if (click != null) b.setOnClickListener(click);
+        return b;
+    }
+
+    /** Big title left + optional extra view + avatar right. */
+    public static View header(Host host, String title, View extraRight) {
+        Context ctx = host.ctx();
+        P p = palette(host.dark());
+        LinearLayout row = new LinearLayout(ctx);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(ctx, 20), host.insetTop() + dp(ctx, 14),
+                dp(ctx, 20), dp(ctx, 8));
+        TextView t = text(ctx, title, 32, true, p.text);
+        row.addView(t, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        if (extraRight != null) {
+            row.addView(extraRight);
+            View spacer = new View(ctx);
+            row.addView(spacer, new LinearLayout.LayoutParams(dp(ctx, 12), 1));
+        }
+        RoundImage avatar = new RoundImage(ctx, 999);
+        avatar.setBackgroundColor(p.surface2);
+        String photo = host.accountPhoto();
+        if (photo != null && photo.startsWith("http")) {
+            Img.load(avatar, photo, 96);
+        }
+        avatar.setOnClickListener(v -> host.avatarClicked());
+        row.addView(avatar, new LinearLayout.LayoutParams(dp(ctx, 40), dp(ctx, 40)));
+        return row;
+    }
+
+    public static View loading(Host host, String label) {
+        Context ctx = host.ctx();
+        P p = palette(host.dark());
+        LinearLayout col = new LinearLayout(ctx);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setGravity(Gravity.CENTER);
+        col.setPadding(dp(ctx, 24), dp(ctx, 48), dp(ctx, 24), dp(ctx, 48));
+        Spinner spinner = new Spinner(ctx, p.muted);
+        col.addView(spinner, new LinearLayout.LayoutParams(dp(ctx, 26), dp(ctx, 26)));
+        TextView t = text(ctx, label == null ? "Memuat…" : label, 15, false, p.muted);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(ctx, 14);
+        col.addView(t, lp);
+        return col;
+    }
+
+    public static View empty(Host host, String label, Runnable retry) {
+        Context ctx = host.ctx();
+        P p = palette(host.dark());
+        LinearLayout col = new LinearLayout(ctx);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setGravity(Gravity.CENTER);
+        col.setPadding(dp(ctx, 24), dp(ctx, 48), dp(ctx, 24), dp(ctx, 48));
+        TextView t = text(ctx, label == null ? "Tidak ada isi." : label,
+                15, false, p.muted);
+        t.setGravity(Gravity.CENTER);
+        col.addView(t);
+        if (retry != null) {
+            TextView btn = text(ctx, "Coba lagi", 15, true, ACCENT);
+            btn.setPadding(dp(ctx, 18), dp(ctx, 12), dp(ctx, 18), dp(ctx, 12));
+            btn.setOnClickListener(v -> retry.run());
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.topMargin = dp(ctx, 10);
+            col.addView(btn, lp);
+        }
+        return col;
+    }
+
+    public static class Spinner extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        public Spinner(Context ctx, int color) {
+            super(ctx);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setColor(color);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            if (getWidth() <= 0 || getHeight() <= 0) return;
+            float d = getResources().getDisplayMetrics().density;
+            paint.setStrokeWidth(2.2f * d);
+            float inset = 3f * d;
+            RectF rect = new RectF(inset, inset,
+                    getWidth() - inset, getHeight() - inset);
+            float rot = (System.currentTimeMillis() % 800) / 800f * 360f;
+            canvas.drawArc(rect, rot, 265, false, paint);
+            if (getVisibility() == View.VISIBLE && isAttachedToWindow()) {
+                postInvalidateDelayed(30);
+            }
+        }
+    }
+
+    static String fmtDur(int sec) {
+        sec = Math.max(0, sec);
+        int m = sec / 60, s = sec % 60;
+        return m + ":" + (s < 10 ? "0" : "") + s;
+    }
+
+    static String captionOf(Api.Item item) {
+        if (item == null) return "";
+        if (item.subtitle != null && !item.subtitle.isEmpty()) return item.subtitle;
+        String artist = item.artist == null ? "" : item.artist;
+        switch (item.kind == null ? "" : item.kind) {
+            case "song": return artist.isEmpty() ? "Lagu" : "Lagu • " + artist;
+            case "album": return artist.isEmpty() ? "Album" : "Album • " + artist;
+            case "artist": return "Artis";
+            case "playlist": return "Playlist";
+            case "podcast": return "Podcast";
+            case "mix": return artist.isEmpty() ? "Mix" : artist;
+            default: return artist;
+        }
+    }
+
+    /** Song row: cover, title/artist, duration, three-dot with edge gap. */
+    public static View songRow(Host host, Api.Item item,
+                               List<Api.Item> context, boolean showDots) {
+        return songRow(host, item, context, showDots, false);
+    }
+
+    /**
+     * paged=true: row inside a swipeable Beranda page. v1.0.10: the
+     * three-dot sat ~68dp from the next page's peeking cover (page
+     * margin + row paddings stacked up) — Denny asked for a much
+     * tighter gap. Paged rows drop the right padding and use a
+     * narrower dot button so the dots sit close to the peek, while
+     * normal list rows keep their comfortable edge gap.
+     */
+    public static View songRow(Host host, Api.Item item,
+                               List<Api.Item> context, boolean showDots,
+                               boolean paged) {
+        Context ctx = host.ctx();
+        P p = palette(host.dark());
+        LinearLayout row = new LinearLayout(ctx);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(ctx, 20), dp(ctx, 6),
+                dp(ctx, paged ? 0 : 20), dp(ctx, 6));
+        RoundImage cover = new RoundImage(ctx, 8);
+        cover.setBackgroundColor(p.surface2);
+        Img.load(cover, item.thumbnail, 120);
+        row.addView(cover, new LinearLayout.LayoutParams(dp(ctx, 50), dp(ctx, 50)));
+        LinearLayout meta = new LinearLayout(ctx);
+        meta.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams metaLp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        metaLp.leftMargin = dp(ctx, 12);
+        boolean current = PlayerService.currentSong() != null
+                && item.videoId != null
+                && item.videoId.equals(PlayerService.currentSong().videoId);
+        meta.addView(oneLine(text(ctx, item.title, 15.5f, false,
+                current ? ACCENT : p.text)));
+        meta.addView(oneLine(text(ctx,
+                item.artist == null || item.artist.isEmpty()
+                        ? captionOf(item) : item.artist,
+                13.5f, false, p.muted)));
+        row.addView(meta, metaLp);
+        if (item.durationSec > 0) {
+            TextView dur = text(ctx, fmtDur(item.durationSec), 13, false, p.muted);
+            row.addView(dur);
+        }
+        if (showDots) {
+            FrameLayout dots = new FrameLayout(ctx);
+            IconView icon = new IconView(ctx, IconView.DOTS);
+            icon.setIconColor(p.muted);
+            dots.addView(icon, centered(dp(ctx, 20), dp(ctx, 20)));
+            dots.setOnClickListener(v -> host.songMenu(item.toSong()));
+            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                    dp(ctx, paged ? 30 : 40), dp(ctx, 44));
+            dlp.leftMargin = dp(ctx, paged ? 2 : 4);
+            row.addView(dots, dlp);
+        }
+        row.setOnClickListener(v -> host.playItem(item, context));
+        return row;
+    }
+
+    /** Large square (or round for artists) card, title+caption 1 line. */
+    public static View itemCard(Host host, Api.Item item, boolean round,
+                                int widthDp) {
+        Context ctx = host.ctx();
+        P p = palette(host.dark());
+        LinearLayout col = new LinearLayout(ctx);
+        col.setOrientation(LinearLayout.VERTICAL);
+        int w = dp(ctx, widthDp);
+        FrameLayout coverWrap = new FrameLayout(ctx);
+        RoundImage cover = new RoundImage(ctx, round ? 999 : 14);
+        cover.setBackgroundColor(p.surface2);
+        Img.load(cover, item.thumbnail, Math.max(160, widthDp * 2));
+        coverWrap.addView(cover, new FrameLayout.LayoutParams(w, w));
+        if ("mix".equals(item.kind) || "playlist".equals(item.kind)
+                || "tile".equals(item.kind)) {
+            FrameLayout badge = new FrameLayout(ctx);
+            GradientDrawable bg = new GradientDrawable();
+            bg.setShape(GradientDrawable.OVAL);
+            bg.setColor(0x59000000);
+            badge.setBackground(bg);
+            IconView play = new IconView(ctx, IconView.PLAY);
+            play.setIconColor(Color.WHITE);
+            badge.addView(play, centered(dp(ctx, 13), dp(ctx, 13)));
+            FrameLayout.LayoutParams blp =
+                    new FrameLayout.LayoutParams(dp(ctx, 26), dp(ctx, 26));
+            blp.gravity = Gravity.TOP | Gravity.START;
+            blp.leftMargin = dp(ctx, 8);
+            blp.topMargin = dp(ctx, 8);
+            coverWrap.addView(badge, blp);
+            badge.setOnClickListener(v -> host.playItem(item, null));
+        }
+        col.addView(coverWrap, new LinearLayout.LayoutParams(w, w));
+        TextView title = oneLine(text(ctx, item.title, 15, false, p.text));
+        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                w, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tlp.topMargin = dp(ctx, 8);
+        if (round) title.setGravity(Gravity.CENTER);
+        col.addView(title, tlp);
+        TextView cap = oneLine(text(ctx, captionOf(item), 13, false, p.muted));
+        if (round) cap.setGravity(Gravity.CENTER);
+        col.addView(cap, new LinearLayout.LayoutParams(
+                w, ViewGroup.LayoutParams.WRAP_CONTENT));
+        col.setLayoutParams(new LinearLayout.LayoutParams(
+                w, ViewGroup.LayoutParams.WRAP_CONTENT));
+        col.setOnClickListener(v -> host.openItem(item));
+        return col;
+    }
+
+    /**
+     * Section: header (title + optional subtitle) + content.
+     * cards=true -> horizontal card shelf; otherwise song sections use
+     * paged 4-row pages with next-page peek + dots, mixed sections use
+     * a card shelf.
+     */
+    public static View sectionView(Host host, Api.Section section, boolean cards) {
+        Context ctx = host.ctx();
+        P p = palette(host.dark());
+        LinearLayout wrap = new LinearLayout(ctx);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams wrapLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        wrapLp.topMargin = dp(ctx, 26);
+        wrap.setLayoutParams(wrapLp);
+
+        LinearLayout head = new LinearLayout(ctx);
+        head.setOrientation(LinearLayout.VERTICAL);
+        head.setPadding(dp(ctx, 20), 0, dp(ctx, 20), dp(ctx, 12));
+        head.addView(oneLine(text(ctx, section.title, 22, true, p.text)));
+        if (section.subtitle != null && !section.subtitle.isEmpty()) {
+            head.addView(oneLine(text(ctx, section.subtitle, 13, true, p.muted)));
+        }
+        wrap.addView(head);
+
+        List<Api.Item> items = section.items == null
+                ? new ArrayList<>() : section.items;
+        long songs = 0;
+        for (Api.Item i : items) if ("song".equals(i.kind)) songs++;
+        boolean songShelf = !cards && songs >= Math.max(1, items.size() * 3 / 4);
+        if (songShelf) {
+            wrap.addView(pagedSongs(host, items));
+        } else {
+            HorizontalScrollView hsv = new HorizontalScrollView(ctx);
+            hsv.setHorizontalScrollBarEnabled(false);
+            LinearLayout row = new LinearLayout(ctx);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setPadding(dp(ctx, 20), 0, dp(ctx, 20), dp(ctx, 2));
+            int shown = 0;
+            for (Api.Item item : items) {
+                if (shown++ >= 20) break;
+                View card = itemCard(host, item, "artist".equals(item.kind), 158);
+                LinearLayout.LayoutParams clp = (LinearLayout.LayoutParams)
+                        card.getLayoutParams();
+                if (shown > 1) clp.leftMargin = dp(ctx, 14);
+                row.addView(card);
+            }
+            hsv.addView(row);
+            wrap.addView(hsv);
+        }
+        return wrap;
+    }
+
+    /** 4 rows per page, swipe sideways, next covers peek at right edge. */
+    public static View pagedSongs(Host host, List<Api.Item> items) {
+        Context ctx = host.ctx();
+        P p = palette(host.dark());
+        List<Api.Item> songs = new ArrayList<>();
+        for (Api.Item i : items) {
+            if ("song".equals(i.kind) && i.videoId != null
+                    && !i.videoId.isEmpty()) songs.add(i);
+        }
+        if (songs.isEmpty()) songs = items;
+        LinearLayout wrap = new LinearLayout(ctx);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        HorizontalScrollView hsv = new HorizontalScrollView(ctx);
+        hsv.setHorizontalScrollBarEnabled(false);
+        LinearLayout pages = new LinearLayout(ctx);
+        pages.setOrientation(LinearLayout.HORIZONTAL);
+        pages.setPadding(0, 0, dp(ctx, 20), 0);
+        int screenW = ctx.getResources().getDisplayMetrics().widthPixels;
+        // v1.0.10: wider page (was screen-64) so the row's three-dot
+        // sits close to the next page's peeking cover (~26dp of cover
+        // visible at the right edge, dot-to-peek gap roughly halved).
+        int pageW = screenW - dp(ctx, 46); // peek of next page covers
+        int rowsPerPage = 4;
+        int pageCount = (songs.size() + rowsPerPage - 1) / rowsPerPage;
+        for (int pg = 0; pg < pageCount; pg++) {
+            LinearLayout page = new LinearLayout(ctx);
+            page.setOrientation(LinearLayout.VERTICAL);
+            for (int r = 0; r < rowsPerPage; r++) {
+                int idx = pg * rowsPerPage + r;
+                if (idx >= songs.size()) break;
+                page.addView(songRow(host, songs.get(idx), songs, true, true));
+            }
+            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
+                    pageW, ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (pg > 0) plp.leftMargin = 0;
+            pages.addView(page, plp);
+        }
+        hsv.addView(pages);
+        wrap.addView(hsv);
+        if (pageCount > 1) {
+            LinearLayout dots = new LinearLayout(ctx);
+            dots.setOrientation(LinearLayout.HORIZONTAL);
+            dots.setGravity(Gravity.CENTER);
+            dots.setPadding(0, dp(ctx, 8), 0, 0);
+            List<View> dotViews = new ArrayList<>();
+            for (int i = 0; i < pageCount; i++) {
+                View d = new View(ctx);
+                d.setBackground(rounded(i == 0 ? p.text : p.line, dp(ctx, 3)));
+                LinearLayout.LayoutParams dlp =
+                        new LinearLayout.LayoutParams(dp(ctx, 6), dp(ctx, 6));
+                if (i > 0) dlp.leftMargin = dp(ctx, 6);
+                dots.addView(d, dlp);
+                dotViews.add(d);
+            }
+            hsv.setOnScrollChangeListener((v, x, y, ox, oy) -> {
+                int page = Math.round((float) x / Math.max(1, pageW));
+                page = Math.max(0, Math.min(pageCount - 1, page));
+                for (int i = 0; i < dotViews.size(); i++) {
+                    dotViews.get(i).setBackground(
+                            rounded(i == page ? p.text : p.line, dp(ctx, 3)));
+                }
+            });
+            wrap.addView(dots);
+        }
+        return wrap;
+    }
+
+    /**
+     * Pull-to-refresh for a ScrollView: glass circle indicator that
+     * follows the pull, spins while refreshing. Scroll must be at top.
+     */
+    public static void pullRefresh(Host host, ScrollView scroll,
+                                   Runnable onRefresh) {
+        Context ctx = host.ctx();
+        P p = palette(host.dark());
+        FrameLayout parent = scroll.getParent() instanceof FrameLayout
+                ? (FrameLayout) scroll.getParent() : null;
+        if (parent == null) return;
+        FrameLayout indicator = new FrameLayout(ctx);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setShape(GradientDrawable.OVAL);
+        bg.setColor(p.surface);
+        bg.setStroke(Math.max(1, dp(ctx, 1)), p.line);
+        indicator.setBackground(bg);
+        indicator.setElevation(dp(ctx, 6));
+        Spinner spinner = new Spinner(ctx, p.muted);
+        indicator.addView(spinner, centered(dp(ctx, 20), dp(ctx, 20)));
+        FrameLayout.LayoutParams ilp =
+                new FrameLayout.LayoutParams(dp(ctx, 40), dp(ctx, 40));
+        ilp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        ilp.topMargin = host.insetTop() + dp(ctx, 8);
+        indicator.setLayoutParams(ilp);
+        indicator.setAlpha(0f);
+        indicator.setTranslationY(-dp(ctx, 56));
+        parent.addView(indicator);
+
+        final float[] startY = {0f};
+        final boolean[] pulling = {false};
+        final boolean[] refreshing = {false};
+        scroll.setOnTouchListener((v, e) -> {
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    startY[0] = e.getRawY();
+                    pulling[0] = scroll.getScrollY() <= 0;
+                    return false;
+                case MotionEvent.ACTION_MOVE: {
+                    if (!pulling[0] || refreshing[0] || scroll.getScrollY() > 0) {
+                        return false;
+                    }
+                    float dy = e.getRawY() - startY[0];
+                    if (dy > dp(ctx, 12)) {
+                        float pull = Math.min(dp(ctx, 84), dy * 0.55f);
+                        indicator.setAlpha(Math.min(1f, pull / dp(ctx, 56)));
+                        indicator.setTranslationY(-dp(ctx, 56) + pull);
+                        return true;
+                    }
+                    return false;
+                }
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL: {
+                    float dy = e.getRawY() - startY[0];
+                    boolean trigger = pulling[0] && !refreshing[0]
+                            && scroll.getScrollY() <= 0 && dy > dp(ctx, 96);
+                    pulling[0] = false;
+                    if (trigger) {
+                        refreshing[0] = true;
+                        indicator.animate().alpha(1f)
+                                .translationY(dp(ctx, 12)).setDuration(180).start();
+                        try { onRefresh.run(); } catch (Throwable ignored) {}
+                        indicator.postDelayed(() -> {
+                            refreshing[0] = false;
+                            indicator.animate().alpha(0f)
+                                    .translationY(-dp(ctx, 56))
+                                    .setDuration(260).start();
+                        }, 1400);
+                    } else {
+                        indicator.animate().alpha(0f)
+                                .translationY(-dp(ctx, 56)).setDuration(220).start();
+                    }
+                    return trigger;
+                }
+                default:
+                    return false;
+            }
+        });
+    }
+}

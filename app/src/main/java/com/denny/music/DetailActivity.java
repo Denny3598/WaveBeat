@@ -1,0 +1,935 @@
+package com.denny.music;
+
+import android.app.Activity;
+import android.app.Dialog;
+import android.content.Context;
+import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
+import android.os.Bundle;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.text.Collator;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Random;
+import java.util.Set;
+import java.util.regex.Pattern;
+
+/**
+ * Halaman detail album/artis/playlist/mix/podcast (full-native
+ * v1.0.9), port renderBrowse di index.html: cover full-bleed
+ * memudar di bawah ke latar blur warna cover, tombol kembali +
+ * urutkan kaca, judul/subjudul tengah, Acak + Putar, daftar lagu
+ * (antrean mengikuti sortir), rak-rak di bawah dengan
+ * "Rilis untuk Anda" paling akhir. Artis: foto besar + nama di
+ * atas foto, pendengar bulanan, lagu teratas, rak album/single,
+ * artis serupa bulat. Tanpa dock/mini — lagu diputar lewat
+ * PlayerService, mini ada di shell.
+ */
+public class DetailActivity extends Activity implements Host {
+
+    private static final Pattern RILIS = Pattern.compile(
+            "rilis untuk (anda|kamu)|rilis untukmu|new releases for you",
+            Pattern.CASE_INSENSITIVE);
+    private static final int MAX_ROWS = 400;
+
+    private Api.Item item = new Api.Item();
+    private Api.Detail detail;
+    private boolean darkTheme;
+    private int insetTopPx;
+    private int insetBottomPx;
+    private boolean destroyed;
+    private int loadGen;
+    private int heroGen;
+
+    private FrameLayout root;
+    private ImageView bgBlur;
+    private ScrollView scroll;
+    private LinearLayout content;
+    private FrameLayout backBtn;
+    private FrameLayout sortBtn;
+    private LinearLayout songListBox;
+
+    private List<Api.Item> originalSongs = new ArrayList<>();
+    private List<Api.Item> displayedSongs = new ArrayList<>();
+    private String sortMode = "asli";
+
+    // ---- lifecycle ---------------------------------------------------------
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        try {
+            darkTheme = "dark".equals(NativeData.theme(this));
+        } catch (Throwable ignored) {}
+        item = itemFromIntent(getIntent());
+        insetTopPx = statusBarHeight();
+        setupWindow();
+        buildShell();
+        render(null, true);
+        load();
+    }
+
+    @Override
+    protected void onDestroy() {
+        destroyed = true;
+        loadGen++;
+        super.onDestroy();
+    }
+
+    private Api.Item itemFromIntent(Intent intent) {
+        Api.Item it = new Api.Item();
+        try {
+            if (intent != null) {
+                it.kind = nz(intent.getStringExtra("kind"));
+                it.browseId = nz(intent.getStringExtra("browseId"));
+                it.playlistId = nz(intent.getStringExtra("playlistId"));
+                it.videoId = nz(intent.getStringExtra("videoId"));
+                it.title = nz(intent.getStringExtra("title"));
+                it.subtitle = nz(intent.getStringExtra("subtitle"));
+                it.thumbnail = nz(intent.getStringExtra("thumbnail"));
+                it.artist = nz(intent.getStringExtra("artist"));
+                it.artistId = nz(intent.getStringExtra("artistId"));
+                it.album = nz(intent.getStringExtra("album"));
+                it.albumId = nz(intent.getStringExtra("albumId"));
+            }
+        } catch (Throwable ignored) {}
+        if (it.kind.isEmpty()) it.kind = "album";
+        return it;
+    }
+
+    private void setupWindow() {
+        Window w = getWindow();
+        Ui.P p = Ui.palette(darkTheme);
+        w.setBackgroundDrawable(new ColorDrawable(p.bg));
+        w.setStatusBarColor(Color.TRANSPARENT);
+        w.setNavigationBarColor(Color.TRANSPARENT);
+        if (Build.VERSION.SDK_INT >= 30) {
+            w.setDecorFitsSystemWindows(false);
+        }
+        // Ikon status bar: putih di atas foto artis / tema gelap,
+        // gelap di tema terang (detailDarkTop di JS).
+        boolean lightIcons = darkTheme || "artist".equals(item.kind);
+        int flags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
+        if (!lightIcons && Build.VERSION.SDK_INT >= 23) {
+            flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+        }
+        if (!darkTheme && Build.VERSION.SDK_INT >= 26) {
+            flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+        }
+        w.getDecorView().setSystemUiVisibility(flags);
+        w.getDecorView().setOnApplyWindowInsetsListener((v, insets) -> {
+            insetTopPx = insets.getSystemWindowInsetTop();
+            insetBottomPx = insets.getSystemWindowInsetBottom();
+            applyInsets();
+            return insets;
+        });
+    }
+
+    private int statusBarHeight() {
+        try {
+            int id = getResources().getIdentifier(
+                    "status_bar_height", "dimen", "android");
+            if (id > 0) return getResources().getDimensionPixelSize(id);
+        } catch (Throwable ignored) {}
+        return Ui.dp(this, 24);
+    }
+
+    private void buildShell() {
+        Ui.P p = Ui.palette(darkTheme);
+        root = new FrameLayout(this);
+        root.setBackgroundColor(p.bg);
+
+        // Latar dinamis v1.0.10: blur warna cover mengisi SELURUH
+        // halaman (seperti referensi Jamila Denny), bukan cuma strip
+        // 560dp di atas yang memudar ke putih polos. Overlay tema
+        // tipis di atas, makin kuat ke bawah supaya daftar lagu tetap
+        // terbaca, tapi warna cover tetap terasa di seluruh halaman.
+        bgBlur = new ImageView(this);
+        bgBlur.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        bgBlur.setAlpha(0f);
+        // Slight overscale so blur edges never show.
+        bgBlur.setScaleX(1.18f);
+        bgBlur.setScaleY(1.18f);
+        root.addView(bgBlur, Ui.matchParent());
+        View bgFade = new View(this);
+        GradientDrawable fade = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{withAlpha(p.bg, darkTheme ? 0x14 : 0x1F),
+                        withAlpha(p.bg, darkTheme ? 0x4D : 0x66),
+                        withAlpha(p.bg, darkTheme ? 0x8C : 0xA6)});
+        fade.setGradientType(GradientDrawable.LINEAR_GRADIENT);
+        bgFade.setBackground(fade);
+        root.addView(bgFade, Ui.matchParent());
+
+        scroll = new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.setFillViewport(true);
+        content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(content, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(scroll, Ui.matchParent());
+
+        backBtn = glassButton(Ui.IconView.CHEVRON_LEFT, 40,
+                v -> finish());
+        FrameLayout.LayoutParams backLp = new FrameLayout.LayoutParams(
+                Ui.dp(this, 40), Ui.dp(this, 40));
+        backLp.gravity = Gravity.TOP | Gravity.START;
+        backLp.leftMargin = Ui.dp(this, 16);
+        root.addView(backBtn, backLp);
+
+        sortBtn = glassButton(Ui.IconView.SORT, 44, v -> showSortMenu());
+        FrameLayout.LayoutParams sortLp = new FrameLayout.LayoutParams(
+                Ui.dp(this, 44), Ui.dp(this, 44));
+        sortLp.gravity = Gravity.TOP | Gravity.END;
+        sortLp.rightMargin = Ui.dp(this, 16);
+        sortBtn.setVisibility(View.GONE);
+        root.addView(sortBtn, sortLp);
+
+        setContentView(root);
+        applyInsets();
+        Ui.pullRefresh(this, scroll, this::load);
+    }
+
+    private void applyInsets() {
+        if (backBtn != null) {
+            FrameLayout.LayoutParams lp =
+                    (FrameLayout.LayoutParams) backBtn.getLayoutParams();
+            lp.topMargin = insetTopPx + Ui.dp(this, 12);
+            backBtn.setLayoutParams(lp);
+        }
+        if (sortBtn != null) {
+            FrameLayout.LayoutParams lp =
+                    (FrameLayout.LayoutParams) sortBtn.getLayoutParams();
+            lp.topMargin = insetTopPx + Ui.dp(this, 12);
+            sortBtn.setLayoutParams(lp);
+        }
+        if (content != null) {
+            content.setPadding(0, 0, 0, insetBottomPx + Ui.dp(this, 36));
+        }
+    }
+
+    /** Lingkaran kaca gelap + ikon putih seperti .back-btn/.sort-btn JS. */
+    private FrameLayout glassButton(int iconType, int sizeDp,
+                                    View.OnClickListener click) {
+        FrameLayout b = new FrameLayout(this);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setShape(GradientDrawable.OVAL);
+        bg.setColor(0x59000000);
+        b.setBackground(bg);
+        Ui.IconView icon = new Ui.IconView(this, iconType);
+        icon.setIconColor(Color.WHITE);
+        icon.setStrokeUnits(2f);
+        b.addView(icon, Ui.centered(Ui.dp(this, sizeDp * 0.48f),
+                Ui.dp(this, sizeDp * 0.48f)));
+        b.setOnClickListener(click);
+        return b;
+    }
+
+    // ---- loading -----------------------------------------------------------
+
+    private void load() {
+        final int gen = ++loadGen;
+        final Api.Item target = item;
+        Ui.io(() -> {
+            Api.Detail got = null;
+            try { got = Api.detail(target); } catch (Throwable ignored) {}
+            final Api.Detail result = got;
+            Ui.main(() -> {
+                if (destroyed || gen != loadGen) return;
+                detail = result;
+                int y = scroll == null ? 0 : scroll.getScrollY();
+                render(result, false);
+                if (y > 0 && scroll != null) {
+                    scroll.post(() -> scroll.scrollTo(0, y));
+                }
+            });
+        });
+    }
+
+    // ---- rendering ---------------------------------------------------------
+
+    private void render(Api.Detail d, boolean loading) {
+        Ui.P p = Ui.palette(darkTheme);
+        content.removeAllViews();
+        songListBox = null;
+
+        boolean isArtist = "artist".equals(kindOf(d));
+        String cover = firstNonEmpty(d == null ? "" : d.thumbnail,
+                item.thumbnail);
+        String title = firstNonEmpty(d == null ? "" : d.title, item.title);
+        if (title.isEmpty()) title = "Music";
+        String subtitle = firstNonEmpty(d == null ? "" : d.subtitle,
+                item.subtitle);
+        if (subtitle.isEmpty() && !isArtist) subtitle = nz(item.artist);
+
+        // Pisahkan lagu utama + rak yang ditampilkan.
+        List<Api.Section> shelves = new ArrayList<>();
+        String mainTitle = "";
+        originalSongs = new ArrayList<>();
+        if (d != null) {
+            List<Api.Section> allShelves = cleanShelves(d.shelves);
+            originalSongs = validSongs(d.songs);
+            if (originalSongs.isEmpty()) {
+                // Lagu utama dari rak lagu pertama (mis. lagu teratas).
+                Api.Section chosen = null;
+                for (Api.Section s : allShelves) {
+                    if (isPureSongShelf(s)) { chosen = s; break; }
+                }
+                if (chosen != null) {
+                    originalSongs = validSongs(chosen.items);
+                    mainTitle = nz(chosen.title);
+                    for (Api.Section s : allShelves) {
+                        if (s == chosen) continue;
+                        // Non-artis: rak lagu murni lain dilewati (JS).
+                        if (!isArtist && isPureSongShelf(s)) continue;
+                        shelves.add(s);
+                    }
+                } else {
+                    shelves.addAll(allShelves);
+                }
+            } else {
+                Set<String> mainIds = new HashSet<>();
+                for (Api.Item s : originalSongs) mainIds.add(s.videoId);
+                for (Api.Section s : allShelves) {
+                    if (isDuplicateOfMain(s, mainIds)) {
+                        if (mainTitle.isEmpty()) mainTitle = nz(s.title);
+                        continue;
+                    }
+                    shelves.add(s);
+                }
+            }
+            // Lagu album sering tanpa cover/album: warisi dari header.
+            for (Api.Item s : originalSongs) {
+                if (nz(s.thumbnail).isEmpty()) s.thumbnail = cover;
+                if (nz(s.album).isEmpty() && !isArtist) s.album = title;
+                if (nz(s.artist).isEmpty() && !isArtist) {
+                    s.artist = nz(item.artist);
+                }
+            }
+        }
+        // "Rilis untuk Anda" selalu paling bawah.
+        List<Api.Section> ordered = new ArrayList<>();
+        List<Api.Section> rilis = new ArrayList<>();
+        for (Api.Section s : shelves) {
+            if (RILIS.matcher(nz(s.title)).find()) rilis.add(s);
+            else ordered.add(s);
+        }
+
+        displayedSongs = sortedSongs();
+
+        // Hero + judul.
+        if (!cover.isEmpty()) {
+            content.addView(heroView(p, cover, isArtist, title));
+            loadHeroBitmaps(cover);
+        } else {
+            View spacer = new View(this);
+            content.addView(spacer, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    insetTopPx + Ui.dp(this, 64)));
+            bgBlur.setAlpha(0f);
+        }
+        if (!isArtist) {
+            TextView t = Ui.text(this, title, 25, true, p.text);
+            t.setGravity(Gravity.CENTER);
+            t.setPadding(Ui.dp(this, 20), Ui.dp(this, 18),
+                    Ui.dp(this, 20), 0);
+            content.addView(t);
+        }
+        if (!subtitle.isEmpty()) {
+            TextView sub = Ui.text(this, subtitle, 15, false, p.muted);
+            sub.setGravity(Gravity.CENTER);
+            sub.setLineSpacing(0, 1.45f);
+            sub.setPadding(Ui.dp(this, 24),
+                    Ui.dp(this, isArtist ? 14 : 4),
+                    Ui.dp(this, 24), 0);
+            content.addView(sub);
+        }
+
+        sortBtn.setVisibility(!isArtist && originalSongs.size() > 1
+                ? View.VISIBLE : View.GONE);
+
+        if (loading) {
+            content.addView(Ui.loading(this, "Memuat…"));
+            return;
+        }
+
+        boolean empty = originalSongs.isEmpty() && ordered.isEmpty()
+                && rilis.isEmpty();
+        if (empty) {
+            content.addView(Ui.empty(this,
+                    d == null
+                            ? "Gagal memuat. Periksa koneksi lalu coba lagi."
+                            : "Tidak ada isi di halaman ini.",
+                    this::load));
+            return;
+        }
+
+        if (!originalSongs.isEmpty()) {
+            content.addView(playRow(p));
+            String heading = mainTitle;
+            if (heading.isEmpty() && isArtist) heading = "Lagu teratas";
+            if (!heading.isEmpty() && !heading.equals(title)) {
+                TextView h = Ui.text(this, heading, 22, true, p.text);
+                h.setPadding(Ui.dp(this, 20), Ui.dp(this, 4),
+                        Ui.dp(this, 20), Ui.dp(this, 6));
+                content.addView(Ui.oneLine(h));
+            }
+            songListBox = new LinearLayout(this);
+            songListBox.setOrientation(LinearLayout.VERTICAL);
+            content.addView(songListBox);
+            renderSongList();
+        }
+
+        for (Api.Section s : ordered) {
+            content.addView(Ui.sectionView(this, s, !isPureSongShelf(s)));
+        }
+
+        String bio = d == null ? "" : nz(d.description);
+        if (!bio.isEmpty() && !bio.equals(subtitle)) {
+            TextView bioTv = Ui.text(this, bio, 15, false, p.muted);
+            bioTv.setLineSpacing(0, 1.55f);
+            bioTv.setPadding(Ui.dp(this, 20), Ui.dp(this, 22),
+                    Ui.dp(this, 20), 0);
+            content.addView(bioTv);
+        }
+
+        for (Api.Section s : rilis) {
+            content.addView(Ui.sectionView(this, s, !isPureSongShelf(s)));
+        }
+    }
+
+    private View heroView(Ui.P p, String cover, boolean isArtist,
+                          String title) {
+        int width = getResources().getDisplayMetrics().widthPixels;
+        int height = isArtist ? Math.round(width * 1.1f) : width;
+        FrameLayout hero = new FrameLayout(this);
+        ImageView img = new ImageView(this);
+        img.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        // Transparent: the baked bottom fade must reveal the blurred
+        // dynamic background behind, not a pale surface colour
+        // (that pale block was the hard cut Denny saw, v1.0.10).
+        img.setBackgroundColor(Color.TRANSPARENT);
+        img.setTag("hero");
+        hero.addView(img, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        if (isArtist) {
+            TextView name = Ui.text(this, title, 36, true, Color.WHITE);
+            name.setGravity(Gravity.CENTER);
+            name.setShadowLayer(Ui.dp(this, 9), 0, Ui.dp(this, 2),
+                    0x8C000000);
+            name.setPadding(Ui.dp(this, 20), 0, Ui.dp(this, 20), 0);
+            FrameLayout.LayoutParams nameLp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            nameLp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+            nameLp.bottomMargin = Math.round(height * 0.09f);
+            hero.addView(name, nameLp);
+        }
+        hero.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, height));
+        return hero;
+    }
+
+    /** Cover memudar di bawah + latar blur, diproses off-main. */
+    private void loadHeroBitmaps(final String cover) {
+        final int gen = ++heroGen;
+        Img.load(Img.thumb(cover, 800), 800, bmp -> {
+            if (bmp == null || destroyed) return;
+            Ui.io(() -> {
+                Bitmap faded = Img.fadeBottom(bmp);
+                Bitmap blurred = Img.blurBg(bmp);
+                Ui.main(() -> {
+                    if (destroyed || gen != heroGen) return;
+                    ImageView hero = findHeroImage();
+                    if (hero != null && faded != null) {
+                        hero.setImageBitmap(faded);
+                    }
+                    if (blurred != null) {
+                        bgBlur.setImageBitmap(blurred);
+                        bgBlur.animate().alpha(1f)
+                                .setDuration(350).start();
+                    }
+                });
+            });
+        });
+    }
+
+    private ImageView findHeroImage() {
+        if (content.getChildCount() == 0) return null;
+        View first = content.getChildAt(0);
+        if (first instanceof FrameLayout) {
+            FrameLayout hero = (FrameLayout) first;
+            for (int i = 0; i < hero.getChildCount(); i++) {
+                View c = hero.getChildAt(i);
+                if (c instanceof ImageView && "hero".equals(c.getTag())) {
+                    return (ImageView) c;
+                }
+            }
+        }
+        return null;
+    }
+
+    private View playRow(Ui.P p) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setPadding(Ui.dp(this, 20), Ui.dp(this, 18),
+                Ui.dp(this, 20), Ui.dp(this, 20));
+
+        LinearLayout shuffle = bigButton(p.surface2, Ui.ACCENT,
+                new ShuffleIcon(this, Ui.ACCENT), "Acak");
+        shuffle.setOnClickListener(v -> {
+            List<Api.Item> list = new ArrayList<>(displayedSongs);
+            Collections.shuffle(list, new Random());
+            playItems(list, 0);
+        });
+        row.addView(shuffle, new LinearLayout.LayoutParams(0,
+                Ui.dp(this, 52), 1f));
+
+        View gap = new View(this);
+        row.addView(gap, new LinearLayout.LayoutParams(Ui.dp(this, 12), 1));
+
+        Ui.IconView playIcon = new Ui.IconView(this, Ui.IconView.PLAY);
+        playIcon.setIconColor(p.bg);
+        LinearLayout play = bigButton(p.text, p.bg, playIcon, "Putar");
+        play.setOnClickListener(v -> playItems(displayedSongs, 0));
+        row.addView(play, new LinearLayout.LayoutParams(0,
+                Ui.dp(this, 52), 1f));
+        return row;
+    }
+
+    private LinearLayout bigButton(int bgColor, int fgColor, View icon,
+                                   String label) {
+        LinearLayout b = new LinearLayout(this);
+        b.setOrientation(LinearLayout.HORIZONTAL);
+        b.setGravity(Gravity.CENTER);
+        b.setBackground(Ui.rounded(bgColor, Ui.dp(this, 13)));
+        b.addView(icon, new LinearLayout.LayoutParams(
+                Ui.dp(this, 20), Ui.dp(this, 20)));
+        TextView tv = Ui.text(this, label, 17, true, fgColor);
+        LinearLayout.LayoutParams tvLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        tvLp.leftMargin = Ui.dp(this, 8);
+        b.addView(tv, tvLp);
+        return b;
+    }
+
+    /** Ikon acak seperti ICO.shuffle di JS. */
+    private static class ShuffleIcon extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        ShuffleIcon(Context ctx, int color) {
+            super(ctx);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setStrokeJoin(Paint.Join.ROUND);
+            paint.setColor(color);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            if (getWidth() <= 0 || getHeight() <= 0) return;
+            float scale = Math.min(getWidth(), getHeight()) / 24f;
+            canvas.save();
+            canvas.translate((getWidth() - 24 * scale) / 2f,
+                    (getHeight() - 24 * scale) / 2f);
+            canvas.scale(scale, scale);
+            paint.setStrokeWidth(2f);
+            Path p = new Path();
+            p.moveTo(4, 6); p.lineTo(7.5f, 6);
+            p.cubicTo(12.5f, 6, 13.5f, 18, 17.5f, 18);
+            p.lineTo(20, 18);
+            p.moveTo(4, 18); p.lineTo(7.5f, 18);
+            p.cubicTo(9.1f, 18, 10.3f, 16.1f, 11.7f, 13.6f);
+            p.moveTo(13.2f, 10.4f);
+            p.cubicTo(14.3f, 7.9f, 15.4f, 6, 17, 6);
+            p.lineTo(20, 6);
+            p.moveTo(17.5f, 3.5f); p.lineTo(20.2f, 6); p.lineTo(17.5f, 8.5f);
+            p.moveTo(17.5f, 15.5f); p.lineTo(20.2f, 18);
+            p.lineTo(17.5f, 20.5f);
+            canvas.drawPath(p, paint);
+            canvas.restore();
+        }
+    }
+
+    private void renderSongList() {
+        if (songListBox == null) return;
+        songListBox.removeAllViews();
+        int shown = 0;
+        for (Api.Item song : displayedSongs) {
+            if (shown++ >= MAX_ROWS) break;
+            // Konteks = daftar yang tampil (hasil sortir), jadi
+            // antrean mengikuti urutan ini persis.
+            songListBox.addView(Ui.songRow(this, song, displayedSongs, true));
+        }
+    }
+
+    // ---- sort --------------------------------------------------------------
+
+    private List<Api.Item> sortedSongs() {
+        List<Api.Item> list = new ArrayList<>(originalSongs);
+        final Collator collator = Collator.getInstance(new Locale("id"));
+        Comparator<Api.Item> byTitle = (a, b) ->
+                collator.compare(nz(a.title), nz(b.title));
+        switch (sortMode) {
+            case "judul-az":
+                Collections.sort(list, byTitle);
+                break;
+            case "judul-za":
+                Collections.sort(list, (a, b) -> byTitle.compare(b, a));
+                break;
+            case "artis":
+                Collections.sort(list, (a, b) -> {
+                    int c = collator.compare(nz(a.artist), nz(b.artist));
+                    return c != 0 ? c : byTitle.compare(a, b);
+                });
+                break;
+            case "durasi-pendek":
+                Collections.sort(list, (a, b) ->
+                        Integer.compare(a.durationSec, b.durationSec));
+                break;
+            case "durasi-panjang":
+                Collections.sort(list, (a, b) ->
+                        Integer.compare(b.durationSec, a.durationSec));
+                break;
+            default:
+                break;
+        }
+        return list;
+    }
+
+    private void showSortMenu() {
+        Ui.P p = Ui.palette(darkTheme);
+        LinearLayout panel = SongMenu.newPanel(this, p);
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.VERTICAL);
+        head.setPadding(Ui.dp(this, 16), Ui.dp(this, 13),
+                Ui.dp(this, 16), Ui.dp(this, 9));
+        head.addView(Ui.text(this, "Urutkan lagu", 16, true, p.text));
+        TextView sub = Ui.text(this, "Antrean mengikuti urutan ini",
+                13.5f, false, p.muted);
+        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        subLp.topMargin = Ui.dp(this, 2);
+        head.addView(sub, subLp);
+        panel.addView(head);
+
+        String[][] opts = {
+                {"asli", "Urutan asli"},
+                {"judul-az", "Judul A–Z"},
+                {"judul-za", "Judul Z–A"},
+                {"artis", "Artis A–Z"},
+                {"durasi-pendek", "Durasi terpendek"},
+                {"durasi-panjang", "Durasi terpanjang"},
+        };
+        for (String[] opt : opts) {
+            final String mode = opt[0];
+            final String label = opt[1];
+            panel.addView(SongMenu.divider(this, p));
+            panel.addView(SongMenu.menuRow(this, Ui.IconView.SORT, label,
+                    mode.equals(sortMode), () -> {
+                        sortMode = mode;
+                        displayedSongs = sortedSongs();
+                        renderSongList();
+                        toast(label);
+                    }));
+        }
+        SongMenu.showSheet(this, panel);
+    }
+
+    // ---- data helpers ------------------------------------------------------
+
+    private String kindOf(Api.Detail d) {
+        String k = d == null ? "" : nz(d.kind);
+        return k.isEmpty() ? nz(item.kind) : k;
+    }
+
+    private List<Api.Section> cleanShelves(List<Api.Section> in) {
+        List<Api.Section> out = new ArrayList<>();
+        if (in == null) return out;
+        for (Api.Section s : in) {
+            if (s == null || s.items == null || s.items.isEmpty()) continue;
+            List<Api.Item> items = new ArrayList<>();
+            for (Api.Item i : s.items) if (i != null) items.add(i);
+            if (items.isEmpty()) continue;
+            Api.Section copy = new Api.Section(nz(s.title), nz(s.subtitle),
+                    items);
+            out.add(copy);
+        }
+        return out;
+    }
+
+    private List<Api.Item> validSongs(List<Api.Item> in) {
+        List<Api.Item> out = new ArrayList<>();
+        if (in == null) return out;
+        for (Api.Item i : in) {
+            if (i != null && !nz(i.videoId).isEmpty()) out.add(i);
+        }
+        return out;
+    }
+
+    private boolean isPureSongShelf(Api.Section s) {
+        if (s.items.isEmpty()) return false;
+        for (Api.Item i : s.items) {
+            if (!"song".equals(nz(i.kind)) || nz(i.videoId).isEmpty()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private boolean isDuplicateOfMain(Api.Section s, Set<String> mainIds) {
+        if (!isPureSongShelf(s)) return false;
+        int hit = 0;
+        for (Api.Item i : s.items) if (mainIds.contains(i.videoId)) hit++;
+        return hit * 5 >= s.items.size() * 3; // >= 60% sama
+    }
+
+    private void playItems(List<Api.Item> items, int index) {
+        List<InnerTube.Song> songs = new ArrayList<>();
+        if (items != null) {
+            for (Api.Item i : items) {
+                if (i != null && !nz(i.videoId).isEmpty()) {
+                    songs.add(i.toSong());
+                }
+            }
+        }
+        playSongs(songs, index);
+    }
+
+    // ---- Host --------------------------------------------------------------
+
+    @Override public Context ctx() { return this; }
+
+    @Override public boolean dark() { return darkTheme; }
+
+    @Override public int insetTop() { return insetTopPx; }
+
+    @Override public int insetBottom() { return insetBottomPx; }
+
+    @Override
+    public void playSongs(List<InnerTube.Song> songs, int index) {
+        try {
+            JSONArray q = new JSONArray();
+            int validBefore = 0;
+            int pos = 0;
+            if (songs != null) {
+                for (InnerTube.Song s : songs) {
+                    if (s != null && !nz(s.videoId).isEmpty()) {
+                        q.put(s.toJson());
+                        if (pos < index) validBefore++;
+                    }
+                    pos++;
+                }
+            }
+            if (q.length() == 0) {
+                toast("Tidak ada lagu yang bisa diputar");
+                return;
+            }
+            int idx = Math.max(0, Math.min(validBefore, q.length() - 1));
+            Intent i = new Intent(this, PlayerService.class)
+                    .setAction(PlayerService.ACTION_PLAY_QUEUE)
+                    .putExtra("queue", q.toString())
+                    .putExtra("index", idx);
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(i);
+            else startService(i);
+        } catch (Throwable t) {
+            toast("Gagal memutar lagu");
+        }
+    }
+
+    @Override
+    public void playItem(Api.Item target, List<Api.Item> context) {
+        if (target == null) return;
+        if (!nz(target.videoId).isEmpty()
+                && ("song".equals(nz(target.kind))
+                    || nz(target.kind).isEmpty() || context != null)) {
+            List<Api.Item> list = context == null || context.isEmpty()
+                    ? Collections.singletonList(target) : context;
+            int index = -1;
+            for (int i = 0; i < list.size(); i++) {
+                if (list.get(i) == target) { index = i; break; }
+            }
+            if (index < 0) {
+                for (int i = 0; i < list.size(); i++) {
+                    Api.Item c = list.get(i);
+                    if (c != null && nz(target.videoId).equals(nz(c.videoId))) {
+                        index = i;
+                        break;
+                    }
+                }
+            }
+            if (index < 0) {
+                playItems(Collections.singletonList(target), 0);
+            } else {
+                playItems(list, index);
+            }
+            return;
+        }
+        // Album/playlist/mix/tile: ambil lagunya lalu putar.
+        toast("Memuat " + nz(target.title) + "…");
+        Ui.io(() -> {
+            List<Api.Item> songs = null;
+            try { songs = Api.browseSongs(target); } catch (Throwable ignored) {}
+            final List<Api.Item> result = songs;
+            Ui.main(() -> {
+                if (destroyed) return;
+                if (result == null || result.isEmpty()) {
+                    toast("Tidak ada lagu yang bisa diputar");
+                } else {
+                    playItems(result, 0);
+                }
+            });
+        });
+    }
+
+    @Override
+    public void openItem(Api.Item target) {
+        if (target == null) return;
+        if ("song".equals(nz(target.kind))
+                || (!nz(target.videoId).isEmpty()
+                    && nz(target.browseId).isEmpty()
+                    && nz(target.playlistId).isEmpty())) {
+            playItem(target, null);
+            return;
+        }
+        try {
+            Intent i = new Intent(this, DetailActivity.class);
+            i.putExtra("kind", nz(target.kind));
+            i.putExtra("browseId", nz(target.browseId));
+            i.putExtra("playlistId", nz(target.playlistId));
+            i.putExtra("videoId", nz(target.videoId));
+            i.putExtra("title", nz(target.title));
+            i.putExtra("subtitle", nz(target.subtitle));
+            i.putExtra("thumbnail", nz(target.thumbnail));
+            i.putExtra("artist", nz(target.artist));
+            i.putExtra("artistId", nz(target.artistId));
+            i.putExtra("album", nz(target.album));
+            i.putExtra("albumId", nz(target.albumId));
+            startActivity(i);
+        } catch (Throwable t) {
+            toast("Halaman tidak bisa dibuka");
+        }
+    }
+
+    @Override
+    public void songMenu(InnerTube.Song song) {
+        SongMenu.show(this, song);
+    }
+
+    @Override
+    public void toast(final String msg) {
+        if (msg == null || msg.isEmpty()) return;
+        runOnUiThread(() -> {
+            try {
+                Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
+            } catch (Throwable ignored) {}
+        });
+    }
+
+    @Override public String accountName() { return accountField("name"); }
+
+    @Override public String accountPhoto() { return accountField("photo"); }
+
+    private String accountField(String key) {
+        try {
+            String raw = NativeData.accountJson(this);
+            if (raw == null || raw.isEmpty() || "null".equals(raw)) return "";
+            JSONObject o = new JSONObject(raw);
+            return o.optString(key, "");
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    @Override
+    public void avatarClicked() {
+        Ui.P p = Ui.palette(darkTheme);
+        LinearLayout panel = SongMenu.newPanel(this, p);
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.setPadding(Ui.dp(this, 16), Ui.dp(this, 16),
+                Ui.dp(this, 16), Ui.dp(this, 16));
+        Ui.RoundImage avatar = new Ui.RoundImage(this, 999);
+        avatar.setBackgroundColor(p.surface2);
+        String photo = accountPhoto();
+        if (photo.startsWith("http")) Img.load(avatar, photo, 160);
+        head.addView(avatar, new LinearLayout.LayoutParams(
+                Ui.dp(this, 58), Ui.dp(this, 58)));
+        LinearLayout meta = new LinearLayout(this);
+        meta.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams metaLp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        metaLp.leftMargin = Ui.dp(this, 14);
+        String name = accountName();
+        boolean loggedIn = !name.isEmpty();
+        meta.addView(Ui.oneLine(Ui.text(this,
+                loggedIn ? name : "Belum masuk", 18, true, p.text)));
+        String handle = accountField("handle");
+        TextView sub = Ui.oneLine(Ui.text(this,
+                loggedIn
+                        ? (handle.isEmpty() ? "YouTube Music" : handle)
+                        : "Masuk lewat avatar di Beranda",
+                14, false, p.muted));
+        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        subLp.topMargin = Ui.dp(this, 2);
+        meta.addView(sub, subLp);
+        head.addView(meta, metaLp);
+        panel.addView(head);
+        Dialog dialog = SongMenu.showSheet(this, panel);
+        if (dialog == null) {
+            toast(loggedIn ? "Masuk sebagai " + name
+                    : "Belum masuk ke YouTube Music");
+        }
+    }
+
+    @Override public void registerScroll(View scrollView) {
+        // Detail tanpa dock: tidak ada yang perlu diatur.
+    }
+
+    // ---- misc --------------------------------------------------------------
+
+    private static String nz(String s) { return s == null ? "" : s; }
+
+    private static String firstNonEmpty(String a, String b) {
+        return !nz(a).isEmpty() ? a : nz(b);
+    }
+
+    private static int withAlpha(int color, int alpha) {
+        return (alpha << 24) | (color & 0x00FFFFFF);
+    }
+}

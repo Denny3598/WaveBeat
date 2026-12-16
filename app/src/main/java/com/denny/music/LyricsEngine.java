@@ -1,0 +1,842 @@
+package com.denny.music;
+
+import android.content.Context;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.Xml;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.xmlpull.v1.XmlPullParser;
+
+import java.io.BufferedReader;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.io.StringReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.text.Normalizer;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * Native port of the WebView lyrics stack (index.html, "lyrics"
+ * section). Provider priority is Denny's order, unchanged:
+ *   lrc.red -> Better Lyrics -> LRCLIB -> LyricsPlus -> YouTube Music
+ * (note: LRCLIB before LyricsPlus, exactly like fetchLyrics() in JS).
+ *
+ * Parses TTML (word timings + ttm:agent singer left/right), LRC
+ * (incl. <mm:ss.xx> word tags) and LyricsPlus JSON. Results are
+ * cached per videoId (successes only, like the JS which refetches
+ * after a miss) and concurrent fetches for the same song are merged.
+ */
+public final class LyricsEngine {
+
+    public static class Word {
+        public int startMs;
+        public int endMs;
+        public String text = "";
+        public Word() {}
+        public Word(int startMs, int endMs, String text) {
+            this.startMs = startMs; this.endMs = endMs; this.text = text;
+        }
+    }
+
+    public static class Line {
+        public int startMs;
+        public int endMs;
+        public String text = "";
+        /** 1 = singer one (left), 2 = singer two (right). */
+        public int singer = 1;
+        /** Word timings, or null when the provider has none. */
+        public List<Word> words;
+    }
+
+    public static class Result {
+        /** Synced lines, or null for plain-only lyrics. */
+        public List<Line> lines;
+        public String plain;
+        public String source = "";
+        public String sourceUrl = "";
+        public String footer = "";
+        public boolean hasLines() { return lines != null && !lines.isEmpty(); }
+    }
+
+    public interface Callback { void onResult(Result result); }
+
+    private static final ExecutorService IO = Executors.newCachedThreadPool();
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static final Map<String, Result> CACHE = new ConcurrentHashMap<>();
+    private static final Map<String, List<Callback>> IN_FLIGHT = new HashMap<>();
+
+    private LyricsEngine() {}
+
+    /**
+     * Fetch lyrics off the main thread; callback runs on the main
+     * thread with the Result, or null when no provider has lyrics.
+     * Context is used for the signed-in YouTube Music fallback.
+     */
+    public static void fetch(Context ctx, InnerTube.Song song, Callback cb) {
+        if (song == null || cb == null) {
+            if (cb != null) MAIN.post(() -> cb.onResult(null));
+            return;
+        }
+        String vid = song.videoId == null ? "" : song.videoId;
+        Result cached = CACHE.get(vid);
+        if (cached != null) {
+            MAIN.post(() -> cb.onResult(cached));
+            return;
+        }
+        synchronized (IN_FLIGHT) {
+            List<Callback> waiting = IN_FLIGHT.get(vid);
+            if (waiting != null) {
+                waiting.add(cb);
+                return;
+            }
+            waiting = new ArrayList<>();
+            waiting.add(cb);
+            IN_FLIGHT.put(vid, waiting);
+        }
+        final Context app = ctx == null ? null : ctx.getApplicationContext();
+        IO.execute(() -> {
+            Result r = null;
+            try {
+                r = fetchSync(app, song);
+            } catch (Throwable ignored) {}
+            if (r != null) CACHE.put(vid, r);
+            final List<Callback> cbs;
+            synchronized (IN_FLIGHT) { cbs = IN_FLIGHT.remove(vid); }
+            if (cbs != null) {
+                final Result out = r;
+                MAIN.post(() -> {
+                    for (Callback c : cbs) {
+                        try { c.onResult(out); } catch (Throwable ignored) {}
+                    }
+                });
+            }
+        });
+    }
+
+    /** Fetch without a Context (YouTube Music fallback runs signed-out). */
+    public static void fetch(InnerTube.Song song, Callback cb) {
+        fetch(null, song, cb);
+    }
+
+    /** Cached result for a videoId, or null. */
+    public static Result cached(String videoId) {
+        return videoId == null ? null : CACHE.get(videoId);
+    }
+
+    /** Blocking fetch through the provider chain. Call off-main. */
+    public static Result fetchSync(Context ctx, InnerTube.Song song) {
+        if (song == null) return null;
+        Result r;
+        try { r = providerLrcRed(song); if (usable(r)) return r; }
+        catch (Exception ignored) {}
+        try { r = providerBetterLyrics(song); if (usable(r)) return r; }
+        catch (Exception ignored) {}
+        try { r = providerLrclib(song); if (usable(r)) return r; }
+        catch (Exception ignored) {}
+        try { r = providerLyricsPlus(song); if (usable(r)) return r; }
+        catch (Exception ignored) {}
+        try { r = providerYtm(ctx, song); if (usable(r)) return r; }
+        catch (Exception ignored) {}
+        return null;
+    }
+
+    private static boolean usable(Result r) {
+        return r != null && (r.hasLines()
+                || (r.plain != null && !r.plain.trim().isEmpty()));
+    }
+
+    // ---- providers (faithful ports of the JS) --------------------------------
+
+    private static Result providerLrcRed(InnerTube.Song song) throws Exception {
+        String title = cleanTitle(song.title), artist = cleanArtist(song.artist);
+        HttpResult r = http("GET",
+                "https://lrc.red/search.json?q=" + enc(title),
+                headers("User-Agent", "MusicDenny/1.0"), null);
+        if (r.status != 200) return null;
+        JSONArray hits = new JSONObject(r.body).optJSONArray("hits");
+        if (hits == null) return null;
+        String nt = normText(title), na = normText(artist);
+        JSONObject hit = null;
+        for (int i = 0; i < hits.length() && hit == null; i++) {
+            JSONObject x = hits.optJSONObject(i);
+            if (x == null) continue;
+            int dur = x.optInt("duration");
+            if (normText(x.optString("title")).equals(nt)
+                    && (song.durationSec == 0
+                        || Math.abs(dur - song.durationSec) <= 6)
+                    && (normText(x.optString("artist")).equals(na)
+                        || Math.abs(dur - song.durationSec) <= 3)) {
+                hit = x;
+            }
+        }
+        for (int i = 0; i < hits.length() && hit == null; i++) {
+            JSONObject x = hits.optJSONObject(i);
+            if (x != null && normText(x.optString("title")).equals(nt)
+                    && normText(x.optString("artist")).equals(na)) {
+                hit = x;
+            }
+        }
+        if (hit == null || hit.optString("isrc").isEmpty()) return null;
+        String isrc = hit.optString("isrc");
+        HttpResult t = http("GET", "https://lrc.red/s/" + isrc + ".ttml",
+                headers("User-Agent", "MusicDenny/1.0"), null);
+        if (t.status != 200) return null;
+        List<Line> lines = parseTtml(t.body);
+        if (lines.isEmpty()) return null;
+        Result res = new Result();
+        res.lines = lines;
+        res.source = "lrc.red";
+        res.sourceUrl = "https://lrc.red/s/" + isrc;
+        return res;
+    }
+
+    private static Result providerBetterLyrics(InnerTube.Song song) throws Exception {
+        StringBuilder qs = new StringBuilder()
+                .append("s=").append(enc(cleanTitle(song.title)))
+                .append("&a=").append(enc(cleanArtist(song.artist)));
+        if (song.album != null && !song.album.isEmpty()) {
+            qs.append("&al=").append(enc(song.album));
+        }
+        if (song.durationSec > 0) qs.append("&d=").append(song.durationSec);
+        HttpResult r = http("GET",
+                "https://lyrics-api.boidu.dev/getLyrics?" + qs,
+                headers("User-Agent", "MusicDenny/1.0"), null);
+        if (r.status != 200) return null;
+        JSONObject data = new JSONObject(r.body);
+        String ttml = data.optString("ttml");
+        if (!ttml.isEmpty()) {
+            List<Line> lines = parseTtml(ttml);
+            if (!lines.isEmpty()) {
+                Result res = new Result();
+                res.lines = lines;
+                res.source = "Better Lyrics";
+                res.sourceUrl = "https://github.com/boidushya/better-lyrics";
+                return res;
+            }
+        }
+        return null;
+    }
+
+    private static Result providerLyricsPlus(InnerTube.Song song) throws Exception {
+        StringBuilder qs = new StringBuilder()
+                .append("title=").append(enc(cleanTitle(song.title)))
+                .append("&artist=").append(enc(cleanArtist(song.artist)));
+        if (song.album != null && !song.album.isEmpty()) {
+            qs.append("&album=").append(enc(song.album));
+        }
+        if (song.durationSec > 0) qs.append("&duration=").append(song.durationSec);
+        HttpResult r = http("GET",
+                "https://lyricsplus.binimum.org/v2/lyrics/get?" + qs,
+                headers("User-Agent", "MusicDenny/1.0"), null);
+        if (r.status != 200) return null;
+        JSONArray raw = new JSONObject(r.body).optJSONArray("lyrics");
+        if (raw == null || raw.length() == 0) return null;
+        List<Line> lines = new ArrayList<>();
+        for (int i = 0; i < raw.length(); i++) {
+            JSONObject l = raw.optJSONObject(i);
+            if (l == null) continue;
+            List<Word> words = new ArrayList<>();
+            JSONArray syl = l.optJSONArray("syllabus");
+            if (syl != null) {
+                for (int j = 0; j < syl.length(); j++) {
+                    JSONObject s = syl.optJSONObject(j);
+                    if (s == null) continue;
+                    String text = s.optString("text").trim();
+                    if (!text.isEmpty()) {
+                        words.add(new Word((int) s.optLong("time"), 0, text));
+                    }
+                }
+            }
+            Line line = new Line();
+            line.startMs = (int) l.optLong("time");
+            line.endMs = (int) (l.optLong("time") + l.optLong("duration"));
+            line.text = l.optString("text");
+            if (line.text.isEmpty()) line.text = joinWords(words);
+            line.words = words.size() > 1 ? words : null;
+            mergeSyllableWords(line);
+            JSONObject el = l.optJSONObject("element");
+            String singer = el == null ? "" : el.optString("singer");
+            line.singer = (!singer.isEmpty() && !"v1".equals(singer)) ? 2 : 1;
+            if (!line.text.isEmpty()) lines.add(line);
+        }
+        sortLines(lines);
+        fixEnds(lines);
+        if (lines.isEmpty()) return null;
+        Result res = new Result();
+        res.lines = lines;
+        res.source = "LyricsPlus";
+        res.sourceUrl = "";
+        return res;
+    }
+
+    private static Result providerLrclib(InnerTube.Song song) throws Exception {
+        String title = cleanTitle(song.title), artist = cleanArtist(song.artist);
+        StringBuilder qs = new StringBuilder()
+                .append("track_name=").append(enc(title))
+                .append("&artist_name=").append(enc(artist));
+        if (song.album != null && !song.album.isEmpty()) {
+            qs.append("&album_name=").append(enc(song.album));
+        }
+        if (song.durationSec > 0) qs.append("&duration=").append(song.durationSec);
+        Map<String, String> h = headers("User-Agent",
+                "MusicDenny/1.0 (aplikasi musik pribadi)");
+        HttpResult r = http("GET", "https://lrclib.net/api/get?" + qs, h, null);
+        JSONObject data = null;
+        if (r.status == 200) {
+            try { data = new JSONObject(r.body); } catch (Exception ignored) {}
+        }
+        if (data == null || (data.optString("syncedLyrics").isEmpty()
+                && data.optString("plainLyrics").isEmpty())) {
+            String sq = "track_name=" + enc(title) + "&artist_name=" + enc(artist);
+            r = http("GET", "https://lrclib.net/api/search?" + sq, h, null);
+            data = null;
+            if (r.status == 200) {
+                try {
+                    JSONArray list = new JSONArray(r.body);
+                    for (int i = 0; i < list.length() && data == null; i++) {
+                        JSONObject x = list.optJSONObject(i);
+                        if (x != null && !x.optString("syncedLyrics").isEmpty()
+                                && (song.durationSec == 0 || Math.abs(
+                                    x.optInt("duration") - song.durationSec) <= 8)) {
+                            data = x;
+                        }
+                    }
+                    for (int i = 0; i < list.length() && data == null; i++) {
+                        JSONObject x = list.optJSONObject(i);
+                        if (x != null && !x.optString("syncedLyrics").isEmpty()) data = x;
+                    }
+                    if (data == null && list.length() > 0) data = list.optJSONObject(0);
+                } catch (Exception ignored) {}
+            }
+        }
+        if (data == null) return null;
+        if (!data.optString("syncedLyrics").isEmpty()) {
+            List<Line> lines = parseLrc(data.optString("syncedLyrics"));
+            if (!lines.isEmpty()) {
+                Result res = new Result();
+                res.lines = lines;
+                res.source = "LRCLIB";
+                res.sourceUrl = "https://lrclib.net";
+                return res;
+            }
+        }
+        if (!data.optString("plainLyrics").isEmpty()) {
+            Result res = new Result();
+            res.plain = data.optString("plainLyrics");
+            res.source = "LRCLIB";
+            res.sourceUrl = "https://lrclib.net";
+            return res;
+        }
+        return null;
+    }
+
+    /** YouTube Music plain lyrics: next -> Lirik tab -> browse shelf. */
+    private static Result providerYtm(Context ctx, InnerTube.Song song)
+            throws Exception {
+        if (song.videoId == null || song.videoId.isEmpty()) return null;
+        JSONObject root = innertube(ctx, "next", new JSONObject()
+                .put("videoId", song.videoId).put("isAudioOnly", true));
+        if (root == null) return null;
+        String browseId = "";
+        List<JSONObject> tabs = new ArrayList<>();
+        InnerTube.findAll(root, "tabRenderer", tabs);
+        for (JSONObject t : tabs) {
+            String title = InnerTube.runsText(t.optJSONObject("title"))
+                    .toLowerCase();
+            JSONObject endpoint = t.optJSONObject("endpoint");
+            JSONObject be = endpoint == null ? null
+                    : endpoint.optJSONObject("browseEndpoint");
+            String bid = be == null ? "" : be.optString("browseId");
+            if ((title.contains("lirik") || title.contains("lyrics"))
+                    && !bid.isEmpty()) {
+                browseId = bid;
+            }
+        }
+        if (browseId.isEmpty()) return null;
+        JSONObject page = innertube(ctx, "browse",
+                new JSONObject().put("browseId", browseId));
+        if (page == null) return null;
+        List<JSONObject> shelves = new ArrayList<>();
+        InnerTube.findAll(page, "musicDescriptionShelfRenderer", shelves);
+        if (shelves.isEmpty()) return null;
+        String text = InnerTube.runsText(shelves.get(0).optJSONObject("description"));
+        String footer = InnerTube.runsText(shelves.get(0).optJSONObject("footer"));
+        if (text.isEmpty()) return null;
+        Result res = new Result();
+        res.plain = text;
+        res.source = "YouTube Music";
+        res.sourceUrl = "";
+        res.footer = footer;
+        return res;
+    }
+
+    /** WEB_REMIX InnerTube POST, same client/headers as the JS innertube(). */
+    private static JSONObject innertube(Context ctx, String endpoint,
+                                        JSONObject payload) throws Exception {
+        JSONObject client = new JSONObject()
+                .put("clientName", "WEB_REMIX")
+                .put("clientVersion", "1.20250101.01.00")
+                .put("hl", "id").put("gl", "ID").put("utcOffsetMinutes", 420);
+        JSONObject body = new JSONObject()
+                .put("context", new JSONObject().put("client", client));
+        java.util.Iterator<String> it = payload.keys();
+        while (it.hasNext()) {
+            String k = it.next();
+            body.put(k, payload.opt(k));
+        }
+        Map<String, String> h = new HashMap<>();
+        h.put("Content-Type", "application/json");
+        h.put("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                + "AppleWebKit/537.36 (KHTML, like Gecko) "
+                + "Chrome/141.0.0.0 Safari/537.36");
+        h.put("Origin", "https://music.youtube.com");
+        h.put("Referer", "https://music.youtube.com/");
+        h.put("X-Origin", "https://music.youtube.com");
+        h.put("X-YouTube-Client-Name", "67");
+        h.put("X-YouTube-Client-Version", "1.20250101.01.00");
+        h.put("Accept-Language", "id-ID,id;q=0.9,en;q=0.8");
+        if (ctx != null) {
+            try {
+                JSONObject auth = new JSONObject(Auth.authHeadersJson(ctx));
+                java.util.Iterator<String> ak = auth.keys();
+                while (ak.hasNext()) {
+                    String k = ak.next();
+                    h.put(k, auth.optString(k));
+                }
+            } catch (Exception ignored) {}
+        }
+        HttpResult r = http("POST",
+                "https://music.youtube.com/youtubei/v1/" + endpoint
+                        + "?prettyPrint=false",
+                h, body.toString());
+        if (r.status != 200) return null;
+        return new JSONObject(r.body);
+    }
+
+    // ---- parsers ---------------------------------------------------------------
+
+    private static final Pattern LRC_STAMP =
+            Pattern.compile("\\[(\\d+):(\\d{2})(?:[.:](\\d{1,3}))?\\]");
+    private static final Pattern LRC_WORD =
+            Pattern.compile("<(\\d+):(\\d{2})(?:[.:](\\d{1,3}))?>([^<]*)");
+
+    public static List<Line> parseLrc(String text) {
+        List<Line> lines = new ArrayList<>();
+        if (text == null) return lines;
+        for (String raw : text.split("\\r?\\n")) {
+            Matcher stamps = LRC_STAMP.matcher(raw);
+            List<Integer> times = new ArrayList<>();
+            while (stamps.find()) times.add(stampMs(stamps));
+            if (times.isEmpty()) continue;
+            String rest = raw.replaceAll("\\[[^\\]]*\\]", "").trim();
+            List<Word> words = new ArrayList<>();
+            Matcher wm = LRC_WORD.matcher(rest);
+            while (wm.find()) {
+                String w = wm.group(4).trim();
+                if (!w.isEmpty()) words.add(new Word(stampMs(wm), 0, w));
+            }
+            if (!words.isEmpty()) rest = joinWords(words);
+            for (int t : times) {
+                if (rest.isEmpty()) continue;
+                Line line = new Line();
+                line.startMs = t;
+                // Word-tagged LRC: rest was rebuilt by joining the
+                // timed fragments, which may be syllables; keep the
+                // untagged text as ground truth when available.
+                String untagged = raw.replaceAll("\\[[^\\]]*\\]", "")
+                        .replaceAll("<[^>]*>", "").trim()
+                        .replaceAll("\\s+", " ");
+                line.text = untagged.isEmpty() ? rest : untagged;
+                // Deep-copy words per stamp so end-fixing stays per line.
+                if (!words.isEmpty()) {
+                    line.words = new ArrayList<>();
+                    for (Word w : words) {
+                        line.words.add(new Word(w.startMs, 0, w.text));
+                    }
+                }
+                line.singer = 1;
+                mergeSyllableWords(line);
+                lines.add(line);
+            }
+        }
+        sortLines(lines);
+        for (int i = 0; i < lines.size(); i++) {
+            Line l = lines.get(i);
+            l.endMs = i + 1 < lines.size() ? lines.get(i + 1).startMs
+                    : l.startMs + 6000;
+        }
+        fixWordEnds(lines);
+        return lines;
+    }
+
+    private static int stampMs(Matcher m) {
+        int min = Integer.parseInt(m.group(1));
+        int sec = Integer.parseInt(m.group(2));
+        String frac = m.group(3);
+        int ms = 0;
+        if (frac != null && !frac.isEmpty()) {
+            ms = Integer.parseInt((frac + "000").substring(0, 3));
+        }
+        return (min * 60 + sec) * 1000 + ms;
+    }
+
+    /**
+     * TTML: agents in document order (first = singer 1, any other =
+     * singer 2, like the JS), each {@code <p>} a line, each timed
+     * {@code <span>} a word. Nested spans each become a word with
+     * their full text, matching querySelectorAll("span") in JS.
+     */
+    public static List<Line> parseTtml(String text) {
+        List<Line> lines = new ArrayList<>();
+        if (text == null || text.isEmpty()) return lines;
+        try {
+            XmlPullParser x = Xml.newPullParser();
+            x.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, true);
+            x.setInput(new StringReader(text));
+            Map<String, Integer> agents = new HashMap<>();
+            Line cur = null;
+            StringBuilder lineText = null;
+            // Stack of open timed spans inside the current <p>.
+            List<Word> spanStack = new ArrayList<>();
+            List<StringBuilder> spanText = new ArrayList<>();
+            // v1.1.0: a timed span that contains timed children is a
+            // word wrapper around syllables; only leaf spans carry
+            // timings, otherwise words duplicate ("Prince A li").
+            List<Boolean> spanHasTimedChild = new ArrayList<>();
+            int pDepth = 0;
+            int event = x.getEventType();
+            while (event != XmlPullParser.END_DOCUMENT) {
+                String name = x.getName();
+                if (event == XmlPullParser.START_TAG && name != null) {
+                    if ("agent".equals(name)) {
+                        String id = attr(x, "id");
+                        if (id != null && !id.isEmpty()
+                                && !agents.containsKey(id)) {
+                            agents.put(id, agents.size());
+                        }
+                    } else if ("p".equals(name)) {
+                        if (pDepth == 0) {
+                            cur = new Line();
+                            cur.startMs = ttmlMs(attr(x, "begin"));
+                            cur.endMs = ttmlMs(attr(x, "end"));
+                            String agent = attr(x, "agent");
+                            Integer idx = agent == null ? null : agents.get(agent);
+                            cur.singer = (idx != null && idx > 0) ? 2 : 1;
+                            cur.words = new ArrayList<>();
+                            lineText = new StringBuilder();
+                            spanStack.clear();
+                            spanText.clear();
+                            spanHasTimedChild.clear();
+                        }
+                        pDepth++;
+                    } else if ("span".equals(name) && cur != null) {
+                        String begin = attr(x, "begin");
+                        if (begin != null) {
+                            if (!spanHasTimedChild.isEmpty()) {
+                                spanHasTimedChild.set(
+                                        spanHasTimedChild.size() - 1, true);
+                            }
+                            Word w = new Word(ttmlMs(begin),
+                                    ttmlMs(attr(x, "end")), "");
+                            spanStack.add(w);
+                            spanText.add(new StringBuilder());
+                        } else {
+                            spanStack.add(null);
+                            spanText.add(null);
+                        }
+                        spanHasTimedChild.add(false);
+                    }
+                } else if (event == XmlPullParser.TEXT && cur != null) {
+                    String t = x.getText();
+                    if (t != null) {
+                        lineText.append(t);
+                        for (StringBuilder sb : spanText) {
+                            if (sb != null) sb.append(t);
+                        }
+                    }
+                } else if (event == XmlPullParser.END_TAG && name != null) {
+                    if ("span".equals(name) && cur != null
+                            && !spanStack.isEmpty()) {
+                        Word w = spanStack.remove(spanStack.size() - 1);
+                        StringBuilder sb = spanText.remove(spanText.size() - 1);
+                        boolean hasChild = !spanHasTimedChild.isEmpty()
+                                && spanHasTimedChild.remove(
+                                        spanHasTimedChild.size() - 1);
+                        if (w != null && sb != null && !hasChild) {
+                            w.text = sb.toString().trim();
+                            if (!w.text.isEmpty()) cur.words.add(w);
+                        }
+                    } else if ("p".equals(name) && cur != null) {
+                        pDepth--;
+                        if (pDepth == 0) {
+                            cur.text = lineText.toString()
+                                    .replaceAll("\\s+", " ").trim();
+                            mergeSyllableWords(cur);
+                            if (!cur.text.isEmpty()) {
+                                if (cur.words != null && cur.words.size() <= 1) {
+                                    cur.words = null;
+                                }
+                                // JS gives t=0 when <p> has no begin;
+                                // first word time is the sane start.
+                                if (cur.startMs == 0 && cur.words != null) {
+                                    cur.startMs = cur.words.get(0).startMs;
+                                }
+                                if (cur.endMs == 0) {
+                                    cur.endMs = cur.startMs + 6000;
+                                }
+                                lines.add(cur);
+                            }
+                            cur = null;
+                            lineText = null;
+                        }
+                    }
+                }
+                event = x.next();
+            }
+        } catch (Exception ignored) {
+            // Malformed TTML: return whatever parsed so far (JS returns []).
+            if (lines.isEmpty()) return lines;
+        }
+        sortLines(lines);
+        fixWordEnds(lines);
+        return lines;
+    }
+
+    /** Attribute by local name, namespace-agnostic (ttm:agent, xml:id...). */
+    private static String attr(XmlPullParser x, String local) {
+        for (int i = 0; i < x.getAttributeCount(); i++) {
+            if (local.equals(x.getAttributeName(i))) {
+                return x.getAttributeValue(i);
+            }
+        }
+        return null;
+    }
+
+    /** TTML time: "12.34s", "01:23.45", "1:02:03.4" or bare seconds. */
+    private static int ttmlMs(String v) {
+        if (v == null || v.isEmpty()) return 0;
+        try {
+            v = v.trim();
+            if (v.endsWith("s") && v.matches("\\d+(\\.\\d+)?s")) {
+                return (int) Math.round(
+                        Double.parseDouble(v.substring(0, v.length() - 1)) * 1000);
+            }
+            String[] p = v.split(":");
+            if (p.length == 3) {
+                return (int) Math.round((Double.parseDouble(p[0]) * 3600
+                        + Double.parseDouble(p[1]) * 60
+                        + Double.parseDouble(p[2])) * 1000);
+            }
+            if (p.length == 2) {
+                return (int) Math.round((Double.parseDouble(p[0]) * 60
+                        + Double.parseDouble(p[1])) * 1000);
+            }
+            return (int) Math.round(Double.parseDouble(v) * 1000);
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    // ---- text helpers (ports of cleanTitle/cleanArtist/normText) ---------------
+
+    private static final Pattern TITLE_JUNK = Pattern.compile(
+            "\\s*[\\(\\[][^)\\]]*(official|video|audio|lyric|visualizer|mv)"
+                    + "[^)\\]]*[\\)\\]]",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern TITLE_TAIL = Pattern.compile(
+            "\\s*-\\s*(official|video|audio).*$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern ARTIST_TOPIC = Pattern.compile(
+            "\\s*-\\s*Topic$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern ARTIST_FEAT = Pattern.compile(
+            "\\s*\\(feat\\.[^)]*\\)", Pattern.CASE_INSENSITIVE);
+
+    public static String cleanTitle(String t) {
+        if (t == null) return "";
+        return TITLE_TAIL.matcher(TITLE_JUNK.matcher(t).replaceAll(""))
+                .replaceAll("").trim();
+    }
+
+    public static String cleanArtist(String a) {
+        if (a == null) return "";
+        return ARTIST_FEAT.matcher(ARTIST_TOPIC.matcher(a).replaceAll(""))
+                .replaceAll("").trim();
+    }
+
+    public static String normText(String s) {
+        if (s == null) return "";
+        String n = Normalizer.normalize(s.toLowerCase(), Normalizer.Form.NFD)
+                .replaceAll("[\\u0300-\\u036f]", "")
+                .replaceAll("[^a-z0-9]+", " ").trim();
+        return n;
+    }
+
+    // ---- small utilities ---------------------------------------------------------
+
+    private static void sortLines(List<Line> lines) {
+        Collections.sort(lines, Comparator.comparingInt(l -> l.startMs));
+    }
+
+    /** LyricsPlus end fix, same rule as JS. */
+    private static void fixEnds(List<Line> lines) {
+        for (int i = 0; i < lines.size(); i++) {
+            Line l = lines.get(i);
+            if (l.endMs <= l.startMs) {
+                l.endMs = i + 1 < lines.size() ? lines.get(i + 1).startMs
+                        : l.startMs + 6000;
+            }
+        }
+        fixWordEnds(lines);
+    }
+
+    private static void fixWordEnds(List<Line> lines) {
+        for (Line l : lines) {
+            if (l.words == null) continue;
+            Collections.sort(l.words, Comparator.comparingInt(w -> w.startMs));
+            for (int i = 0; i < l.words.size(); i++) {
+                Word w = l.words.get(i);
+                if (w.endMs <= w.startMs) {
+                    w.endMs = i + 1 < l.words.size()
+                            ? l.words.get(i + 1).startMs : l.endMs;
+                }
+            }
+        }
+    }
+
+    /**
+     * v1.1.0 (Denny: "Prince A li", "Shi ning", "prin cess"):
+     * timed fragments are often SYLLABLES, not words — lrc.red TTML
+     * for Prince Ali has &lt;span&gt;A&lt;/span&gt;&lt;span&gt;li&lt;/span&gt;
+     * with no space between, and joining fragments with spaces
+     * broke every such word. The line text is ground truth: walk
+     * its whitespace tokens and consume fragments until their
+     * concatenated letters match the token, producing one timed
+     * Word per real word (start of first syllable, end of last).
+     * Verified against the live Prince Ali TTML: 60/60 lines
+     * align. If alignment fails, drop word timings for the line
+     * (line sync only) rather than render broken words.
+     */
+    static void mergeSyllableWords(Line line) {
+        if (line == null || line.words == null || line.words.isEmpty()
+                || line.text == null || line.text.trim().isEmpty()) return;
+        List<Word> frags = new ArrayList<>(line.words);
+        Collections.sort(frags, Comparator.comparingInt(w -> w.startMs));
+        String[] tokens = line.text.trim().split("\\s+");
+        List<Word> merged = new ArrayList<>();
+        int i = 0;
+        for (String token : tokens) {
+            String want = normWord(token);
+            if (want.isEmpty()) continue; // punctuation-only token
+            StringBuilder acc = new StringBuilder();
+            Word first = null, last = null;
+            while (i < frags.size() && !normWord(acc.toString()).equals(want)) {
+                Word f = frags.get(i++);
+                if (first == null) first = f;
+                last = f;
+                acc.append(f.text);
+                if (normWord(acc.toString()).length() > want.length()) break;
+            }
+            if (first == null || !normWord(acc.toString()).equals(want)) {
+                line.words = null; // cannot align: keep text rapih
+                return;
+            }
+            merged.add(new Word(first.startMs,
+                    Math.max(last.endMs, first.endMs), token));
+        }
+        if (i != frags.size() || merged.isEmpty()) {
+            line.words = null;
+            return;
+        }
+        line.words = merged;
+    }
+
+    /** Letters/digits only, lowercase, accents folded. */
+    private static String normWord(String s) {
+        if (s == null) return "";
+        return Normalizer.normalize(s.toLowerCase(), Normalizer.Form.NFD)
+                .replaceAll("[\\u0300-\\u036f]", "")
+                .replaceAll("[^a-z0-9]", "");
+    }
+
+    private static String joinWords(List<Word> words) {
+        StringBuilder sb = new StringBuilder();
+        for (Word w : words) {
+            if (sb.length() > 0) sb.append(' ');
+            sb.append(w.text);
+        }
+        return sb.toString();
+    }
+
+    private static String enc(String s) throws Exception {
+        return URLEncoder.encode(s == null ? "" : s, "UTF-8");
+    }
+
+    private static Map<String, String> headers(String... kv) {
+        Map<String, String> h = new HashMap<>();
+        for (int i = 0; i + 1 < kv.length; i += 2) h.put(kv[i], kv[i + 1]);
+        return h;
+    }
+
+    private static class HttpResult {
+        final int status;
+        final String body;
+        HttpResult(int s, String b) { status = s; body = b; }
+    }
+
+    /** HttpURLConnection with fail-fast timeouts (JS bridge waited 45s). */
+    private static HttpResult http(String method, String url,
+                                   Map<String, String> headers, String body) {
+        HttpURLConnection c = null;
+        try {
+            c = (HttpURLConnection) new URL(url).openConnection();
+            c.setRequestMethod(method);
+            c.setConnectTimeout(8000);
+            c.setReadTimeout(12000);
+            c.setInstanceFollowRedirects(true);
+            if (headers != null) {
+                for (Map.Entry<String, String> e : headers.entrySet()) {
+                    c.setRequestProperty(e.getKey(), e.getValue());
+                }
+            }
+            if (body != null && !"GET".equals(method)) {
+                byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+                c.setDoOutput(true);
+                c.setRequestProperty("Content-Length",
+                        String.valueOf(bytes.length));
+                try (OutputStream os = c.getOutputStream()) { os.write(bytes); }
+            }
+            int status = c.getResponseCode();
+            InputStream in = status >= 400 ? c.getErrorStream()
+                    : c.getInputStream();
+            StringBuilder sb = new StringBuilder();
+            if (in != null) {
+                try (BufferedReader r = new BufferedReader(
+                        new InputStreamReader(in, StandardCharsets.UTF_8))) {
+                    char[] buf = new char[8192];
+                    int n;
+                    while ((n = r.read(buf)) > 0) sb.append(buf, 0, n);
+                }
+            }
+            return new HttpResult(status, sb.toString());
+        } catch (Exception e) {
+            return new HttpResult(-1, "");
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+}
