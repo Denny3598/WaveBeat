@@ -1,5 +1,6 @@
 # Signing keys & secrets — NEVER commit these
-keystore/
+keystore/*
+!keystore/release.jks.enc
 *.jks
 *.keystore
 *password*

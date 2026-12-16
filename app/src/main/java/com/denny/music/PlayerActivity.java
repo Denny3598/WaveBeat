@@ -118,6 +118,16 @@ public class PlayerActivity extends Activity {
     private boolean lowerAnimating = false;
     private int lowerFullHeight = 0;
     private ValueAnimator lowerAnimator;
+    // v1.1.1 (D): in cover mode the lower block gets a definite
+    // height (~56.5% of the screen) and weighted spacers inside it
+    // distribute the slack, so seekbar/transport sit raised near
+    // the centre of the lower half on any screen height instead of
+    // bunching at the bottom under fixed huge gaps. In panel mode
+    // it wraps content (spacers collapse) so lyrics/queue get the
+    // full stage. lowerHeightAnimator morphs between the two.
+    private ValueAnimator lowerHeightAnimator;
+    private int savedBigCoverH = 0;
+    private int playMorphToken = 0;
     private final Runnable hideControlsRunnable = this::hideControls;
     private IconView starIcon, panelStarIcon;
     private ScrollView lyricsScroll, queueScroll;
@@ -237,7 +247,20 @@ public class PlayerActivity extends Activity {
             panel.setPadding(dp(26), insetTop + dp(16), dp(26), dp(4));
         }
         if (lower != null) {
-            lower.setPadding(dp(28), 0, dp(28), insetBottom + dp(16));
+            lower.setPadding(dp(28), 0, dp(28), insetBottom + dp(12));
+            if (panelMode == MODE_NONE) {
+                applyLowerNoneHeight();
+            } else if (!lowerHidden && !lowerAnimating
+                    && !panelAnimating) {
+                // Panel mode wraps content; re-wrap after an inset
+                // change so the explicit animated height never goes
+                // stale (weighted spacers collapse to 0 when wrapping).
+                ViewGroup.LayoutParams lp = lower.getLayoutParams();
+                if (lp.height != ViewGroup.LayoutParams.WRAP_CONTENT) {
+                    lp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
+                    lower.setLayoutParams(lp);
+                }
+            }
         }
     }
 
@@ -293,8 +316,16 @@ public class PlayerActivity extends Activity {
 
         buildLower();
         content.addView(lower, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
+                ViewGroup.LayoutParams.MATCH_PARENT, lowerHeightForNone()));
+        // Recompute the cover-mode lower height when the real
+        // content height lands (first layout / resize). Guarded so
+        // it never fights panel or auto-hide animations.
+        content.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, orr, ob) -> {
+            if ((b - t) != (ob - ot) && panelMode == MODE_NONE
+                    && !panelAnimating && !lowerAnimating) {
+                applyLowerNoneHeight();
+            }
+        });
 
         // Grabber pill.
         grabber = new View(this);
@@ -395,7 +426,9 @@ public class PlayerActivity extends Activity {
         interludeRow = new LinearLayout(this);
         interludeRow.setOrientation(LinearLayout.HORIZONTAL);
         interludeRow.setGravity(Gravity.CENTER_VERTICAL);
-        interludeRow.setPadding(dp(2), dp(26), 0, dp(6));
+        // v1.1.1 (B): tightened 26/6 -> 10/4 so the first lyric
+        // starts ~33dp below the dots, not after a huge empty gap.
+        interludeRow.setPadding(dp(2), dp(10), 0, dp(4));
         for (int i = 0; i < 3; i++) {
             View dot = new View(this);
             GradientDrawable dg = new GradientDrawable();
@@ -425,7 +458,7 @@ public class PlayerActivity extends Activity {
         lyricsScroll.setFillViewport(true);
         lyricsBox = new LinearLayout(this);
         lyricsBox.setOrientation(LinearLayout.VERTICAL);
-        lyricsBox.setPadding(dp(2), dp(10), dp(2), dp(14));
+        lyricsBox.setPadding(dp(2), dp(6), dp(2), dp(10));
         lyricsScroll.addView(lyricsBox, new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -533,14 +566,21 @@ public class PlayerActivity extends Activity {
         autoplayLabel.setTextColor(fg);
     }
 
-    // v1.0.10: the whole control block (title -> Denny's Phone) is
-    // stretched upward with roomier row spacing so the player looks
-    // full, instead of bunching at the bottom under a big empty gap
-    // below the cover (Denny's circled screenshot).
+    // v1.1.1 (D): Denny asked for the lyric line, seekbar and
+    // transport to be raised "biar pas tengah2" (screenshot
+    // 19:39 WIB: controls sat low, big empty purple gap between
+    // title/lyric and seekbar). Fixed gaps are compressed
+    // (preview 38->18, transport 42->22, volume 30->16, actions
+    // 26->14, device 18->10) and the remaining slack in cover
+    // mode is shared by weighted flex spacers between the rows
+    // (weights 0.9 / 1.0 / 1.1 / 0.8 / 1.4 below the device
+    // label), so the block rises as one balanced whole on tall
+    // screens and simply tightens on short ones. In panel mode
+    // lower wraps content and every spacer collapses to 0.
     private void buildLower() {
         lower = new LinearLayout(this);
         lower.setOrientation(LinearLayout.VERTICAL);
-        lower.setPadding(dp(28), 0, dp(28), dp(16));
+        lower.setPadding(dp(28), 0, dp(28), dp(12));
 
         metaWrap = new LinearLayout(this);
         metaWrap.setOrientation(LinearLayout.VERTICAL);
@@ -568,7 +608,7 @@ public class PlayerActivity extends Activity {
         dotsLp.leftMargin = dp(10);
         meta.addView(dotsBtn, dotsLp);
         metaWrap.addView(meta, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(62)));
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(58)));
 
         preview = text("Menelusuri buku lagu", 17, false, argb(0.58f));
         preview.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
@@ -578,7 +618,7 @@ public class PlayerActivity extends Activity {
         LinearLayout.LayoutParams prevLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        prevLp.topMargin = dp(38);
+        prevLp.topMargin = dp(18);
         metaWrap.addView(preview, prevLp);
         lower.addView(metaWrap, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -587,10 +627,11 @@ public class PlayerActivity extends Activity {
             if (panelMode == MODE_NONE) metaWrapFullHeight = metaWrap.getHeight();
         });
 
+        lower.addView(flexSpacer(0.9f));
         scrubber = new ScrubberView(this, 5, 0.34f, 0.95f);
         LinearLayout.LayoutParams seekLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(24));
-        seekLp.topMargin = dp(12);
+        seekLp.topMargin = dp(8);
         lower.addView(scrubber, seekLp);
         scrubber.setListener(new ScrubberView.Listener() {
             @Override public void onScrub(float p) {
@@ -616,6 +657,7 @@ public class PlayerActivity extends Activity {
         times.addView(tRem, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         lower.addView(times);
+        lower.addView(flexSpacer(1.0f));
 
         // Transport: wide double triangles + play/pause/spinner.
         LinearLayout transport = new LinearLayout(this);
@@ -624,7 +666,7 @@ public class PlayerActivity extends Activity {
         LinearLayout.LayoutParams trLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        trLp.topMargin = dp(42);
+        trLp.topMargin = dp(22);
         IconView prevIco = new IconView(this, IconView.PREV);
         prevIco.setIconColor(Color.WHITE);
         FrameLayout prevBtn = transportButton(prevIco, dp(47), dp(31),
@@ -638,6 +680,7 @@ public class PlayerActivity extends Activity {
         playBtn.addView(playIcon, centered(dp(40), dp(40)));
         playBtn.addView(spinner, centered(dp(40), dp(40)));
         playBtn.setOnClickListener(v -> togglePlay());
+        addPressAnimation(playBtn);
         LinearLayout.LayoutParams playLp = new LinearLayout.LayoutParams(dp(60), dp(56));
         playLp.leftMargin = dp(44);
         playLp.rightMargin = dp(44);
@@ -648,6 +691,7 @@ public class PlayerActivity extends Activity {
                 v -> next());
         transport.addView(nextBtn, new LinearLayout.LayoutParams(dp(60), dp(56)));
         lower.addView(transport, trLp);
+        lower.addView(flexSpacer(1.1f));
 
         // Volume row controlling real STREAM_MUSIC.
         LinearLayout volRow = new LinearLayout(this);
@@ -656,7 +700,7 @@ public class PlayerActivity extends Activity {
         LinearLayout.LayoutParams volLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        volLp.topMargin = dp(30);
+        volLp.topMargin = dp(16);
         IconView volLo = new IconView(this, IconView.SPEAKER_LO);
         volLo.setIconColor(argb(0.8f));
         volRow.addView(volLo, new LinearLayout.LayoutParams(dp(13), dp(13)));
@@ -686,7 +730,7 @@ public class PlayerActivity extends Activity {
         actions.setPadding(dp(4), 0, dp(4), 0);
         LinearLayout.LayoutParams actLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(52));
-        actLp.topMargin = dp(26);
+        actLp.topMargin = dp(14);
         icoLyrics = actionIcon(IconView.LYRICS);
         actLyrics = actionButton(icoLyrics, v -> {
             if (panelMode == MODE_LYRICS) closePanel();
@@ -725,6 +769,7 @@ public class PlayerActivity extends Activity {
         actions.addView(actShuffle, actionLp(false));
         actions.addView(actRepeat, actionLp(false));
         actions.addView(actQueue, actionLp(false));
+        lower.addView(flexSpacer(0.8f));
         lower.addView(actions, actLp);
 
         TextView device = text("Denny's Phone", 13.5f, false, argb(0.58f));
@@ -732,8 +777,180 @@ public class PlayerActivity extends Activity {
         LinearLayout.LayoutParams devLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        devLp.topMargin = dp(18);
+        devLp.topMargin = dp(10);
         lower.addView(device, devLp);
+        // Largest share below the label: lifts the whole block off
+        // the bottom edge (safe inset padding still applies under
+        // this spacer) instead of cramming "Denny's Phone" there.
+        lower.addView(flexSpacer(1.4f));
+    }
+
+    /** Weighted slack distributor for the lower block (D). */
+    private View flexSpacer(float weight) {
+        View v = new View(this);
+        v.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, weight));
+        return v;
+    }
+
+    /**
+     * Cover-mode height of the lower block: ~56.5% of the screen,
+     * never below the fixed rows + bottom inset (short screens
+     * just tighten the spacers to 0, nothing clips), and never so
+     * tall that the cover stage drops under ~260dp on tall ones.
+     * Fixed rows sum to ~381dp + insetBottom; the 393dp floor
+     * leaves ~12dp of buffer for larger font scales.
+     */
+    private int lowerHeightForNone() {
+        int contentH = content != null ? content.getHeight() : 0;
+        if (contentH <= 0) {
+            contentH = getResources().getDisplayMetrics().heightPixels;
+        }
+        int min = dp(393) + insetBottom;
+        int desired = Math.round(contentH * 0.565f);
+        int h = Math.max(min, desired);
+        int cap = Math.max(min, contentH - dp(260));
+        return Math.min(h, cap);
+    }
+
+    /**
+     * Exact panel-mode lower height: measure lower once with
+     * metaWrap gone (weighted spacers measure 0 under an
+     * unspecified height), so the animated explicit height lands
+     * exactly on the wrap-content height and auto-hide show/hide
+     * never jumps by an estimate error. Falls back to the fixed
+     * rows sum (~270dp + insetBottom, +8dp font-scale buffer).
+     */
+    private int lowerHeightForPanel() {
+        try {
+            int w = lower.getWidth() > 0 ? lower.getWidth()
+                    : content.getWidth();
+            if (w > 0) {
+                int oldVis = metaWrap.getVisibility();
+                metaWrap.setVisibility(View.GONE);
+                lower.measure(
+                        View.MeasureSpec.makeMeasureSpec(w,
+                                View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(0,
+                                View.MeasureSpec.UNSPECIFIED));
+                int h = lower.getMeasuredHeight();
+                metaWrap.setVisibility(oldVis);
+                if (h > 0) return h;
+            }
+        } catch (Throwable ignored) {
+            metaWrap.setVisibility(View.VISIBLE);
+        }
+        return dp(278) + insetBottom;
+    }
+
+    private void applyLowerNoneHeight() {
+        if (lower == null || panelAnimating || lowerAnimating) return;
+        ViewGroup.LayoutParams lp = lower.getLayoutParams();
+        if (lp == null) return;
+        int h = lowerHeightForNone();
+        if (lp.height != h) {
+            lp.height = h;
+            lower.setLayoutParams(lp);
+        }
+    }
+
+    /** Morph lower between cover/panel heights with the panel anim. */
+    private void animateLowerHeight(int from, int to) {
+        if (lowerHeightAnimator != null) lowerHeightAnimator.cancel();
+        if (from <= 0) from = lower.getHeight();
+        lowerHeightAnimator = ValueAnimator.ofInt(from, to);
+        lowerHeightAnimator.setDuration(PANEL_ANIM_MS);
+        lowerHeightAnimator.setInterpolator(
+                new PathInterpolator(0.32f, 0.72f, 0.24f, 1f));
+        lowerHeightAnimator.addUpdateListener(a -> {
+            ViewGroup.LayoutParams lp = lower.getLayoutParams();
+            lp.height = (Integer) a.getAnimatedValue();
+            lower.setLayoutParams(lp);
+        });
+        lowerHeightAnimator.start();
+    }
+
+    /**
+     * v1.1.1 (C): smooth press feel for play/pause, next and
+     * previous. Touch down scales to 0.88 + alpha 0.72 in 110ms;
+     * release/cancel springs back in 260ms with an overshoot
+     * interpolator. Transform/alpha only (hardware-accelerated,
+     * no relayout, no lag). The listener returns false, so the
+     * existing OnClickListener still receives every tap exactly
+     * as before; sliding the finger off the button springs back
+     * early and the click is dropped by the framework as usual.
+     */
+    private void addPressAnimation(final View btn) {
+        final boolean[] pressed = {false};
+        btn.setOnTouchListener((v, e) -> {
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    pressed[0] = true;
+                    v.setPivotX(v.getWidth() / 2f);
+                    v.setPivotY(v.getHeight() / 2f);
+                    v.animate().cancel();
+                    v.animate().scaleX(0.88f).scaleY(0.88f).alpha(0.72f)
+                            .setDuration(110)
+                            .setInterpolator(new DecelerateInterpolator(1.6f))
+                            .start();
+                    break;
+                case MotionEvent.ACTION_MOVE: {
+                    int slop = dp(14);
+                    boolean inside = e.getX() >= -slop
+                            && e.getX() <= v.getWidth() + slop
+                            && e.getY() >= -slop
+                            && e.getY() <= v.getHeight() + slop;
+                    if (pressed[0] && !inside) {
+                        pressed[0] = false;
+                        springBack(v);
+                    }
+                    break;
+                }
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    if (pressed[0]) {
+                        pressed[0] = false;
+                        springBack(v);
+                    }
+                    break;
+                default:
+                    break;
+            }
+            return false; // never consume: click handling unchanged
+        });
+    }
+
+    private void springBack(View v) {
+        v.animate().cancel();
+        v.animate().scaleX(1f).scaleY(1f).alpha(1f)
+                .setDuration(260)
+                .setInterpolator(new OvershootInterpolator(1.8f))
+                .start();
+    }
+
+    /**
+     * Play<->pause icon morph: shrink/fade the old glyph out in
+     * 90ms, swap the type at the smallest point, then spring the
+     * new glyph back in with a slight overshoot. Token-guarded
+     * so a rapid double-toggle can never resurrect a stale glyph.
+     */
+    private void morphPlayIcon(final boolean playing) {
+        if (playIcon == null) return;
+        final int target = playing ? IconView.PAUSE : IconView.PLAY;
+        final int token = ++playMorphToken;
+        playIcon.animate().cancel();
+        playIcon.animate().scaleX(0.68f).scaleY(0.68f).alpha(0.2f)
+                .setDuration(90)
+                .setInterpolator(new DecelerateInterpolator(1.6f))
+                .withEndAction(() -> {
+                    if (token != playMorphToken) return;
+                    playIcon.setType(target);
+                    playIcon.animate().scaleX(1f).scaleY(1f).alpha(1f)
+                            .setDuration(230)
+                            .setInterpolator(new OvershootInterpolator(2.0f))
+                            .start();
+                })
+                .start();
     }
 
     private LinearLayout.LayoutParams actionLp(boolean first) {
@@ -763,6 +980,7 @@ public class PlayerActivity extends Activity {
         FrameLayout b = new FrameLayout(this);
         b.addView(icon, centered(w, h));
         b.setOnClickListener(click);
+        addPressAnimation(b);
         return b;
     }
 
@@ -855,11 +1073,23 @@ public class PlayerActivity extends Activity {
         boolean playing = PlayerService.playing;
         boolean buffering = PlayerService.buffering;
         if (playing != lastPlaying || buffering != lastBuffering) {
+            boolean playingChanged = playing != lastPlaying;
             lastPlaying = playing;
             lastBuffering = buffering;
             spinner.setVisibility(buffering ? View.VISIBLE : View.GONE);
             playIcon.setVisibility(buffering ? View.GONE : View.VISIBLE);
-            playIcon.setType(playing ? IconView.PAUSE : IconView.PLAY);
+            if (buffering || !playingChanged) {
+                // No morph behind the spinner / on buffering-only
+                // changes: swap instantly and reset any morph state.
+                playMorphToken++;
+                playIcon.animate().cancel();
+                playIcon.setScaleX(1f);
+                playIcon.setScaleY(1f);
+                playIcon.setAlpha(1f);
+                playIcon.setType(playing ? IconView.PAUSE : IconView.PLAY);
+            } else {
+                morphPlayIcon(playing);
+            }
         }
         int pos = PlayerService.positionMs();
         int dur = PlayerService.durationMs();
@@ -1093,11 +1323,16 @@ public class PlayerActivity extends Activity {
             return;
         }
         if (lyrics.hasLines()) {
-            // Spacers let the active line sit at ~40% with many lines
-            // visible above/below: panel fills fully, no empty gap.
+            // v1.1.1 (B): small FIXED top spacer (was 0.34x the
+            // viewport, ~150-200dp of empty gap under the interlude
+            // dots). First lyric now begins ~33dp below the dots
+            // (interlude bottom pad 4 + box top pad 6 + spacer 14
+            // + line top pad 9), like the reference. Later lines
+            // still auto-scroll to the ~38% focal point; only the
+            // first few lines sit near the top, as they should.
             View topSpacer = new View(this);
             lyricsBox.addView(topSpacer, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, dp(18)));
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(14)));
             for (int i = 0; i < lyrics.lines.size(); i++) {
                 LyricsEngine.Line line = lyrics.lines.get(i);
                 TextView tv = new TextView(this);
@@ -1108,7 +1343,7 @@ public class PlayerActivity extends Activity {
                 tv.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
                 tv.setLineSpacing(0, 1.28f);
                 tv.setIncludeFontPadding(false);
-                tv.setPadding(0, dp(11), 0, dp(11));
+                tv.setPadding(0, dp(9), 0, dp(9));
                 tv.setTextColor(argb(0.38f));
                 if (line.singer == 2) tv.setGravity(Gravity.END);
                 int[] ranges = null;
@@ -1141,17 +1376,22 @@ public class PlayerActivity extends Activity {
             View bottomSpacer = new View(this);
             lyricsBox.addView(bottomSpacer, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, dp(40)));
-            lyricsScroll.post(() -> {
+            // Bottom spacer stays ~0.55x viewport so the last lines
+            // can still rise to the focal point. Re-measured once
+            // after the panel-open animation, when the stage (and
+            // therefore the viewport) has reached its final height.
+            final Runnable sizeBottomSpacer = () -> {
                 int vh = lyricsScroll.getHeight();
-                if (vh <= 0) return;
-                ViewGroup.LayoutParams tp = topSpacer.getLayoutParams();
-                tp.height = Math.round(vh * 0.34f);
-                topSpacer.setLayoutParams(tp);
+                if (vh <= 0 || bottomSpacer.getParent() != lyricsBox) return;
                 ViewGroup.LayoutParams bp = bottomSpacer.getLayoutParams();
                 bp.height = Math.round(vh * 0.55f);
                 bottomSpacer.setLayoutParams(bp);
+            };
+            lyricsScroll.post(() -> {
+                sizeBottomSpacer.run();
                 updateLyricsProgress(PlayerService.positionMs(), true);
             });
+            handler.postDelayed(sizeBottomSpacer, PANEL_ANIM_MS + 60);
         } else if (lyrics.plain != null) {
             TextView tv = new TextView(this);
             tv.setText(lyrics.plain);
@@ -1159,7 +1399,7 @@ public class PlayerActivity extends Activity {
             tv.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
             tv.setTextColor(argb(0.85f));
             tv.setLineSpacing(0, 1.6f);
-            tv.setPadding(0, dp(18), 0, dp(18));
+            tv.setPadding(0, dp(10), 0, dp(18));
             lyricsBox.addView(tv);
         }
         // Source credit.
@@ -1583,6 +1823,8 @@ public class PlayerActivity extends Activity {
         }
         // Measure the big cover BEFORE anything moves.
         Rect bigRect = rectInRoot(bigCover);
+        savedBigCoverH = bigCover.getHeight();
+        int lowerFrom = lower.getHeight();
         panelMode = mode;
         updateActionStates();
         showPanelContent(mode);
@@ -1610,14 +1852,24 @@ public class PlayerActivity extends Activity {
                 .setInterpolator(new PathInterpolator(0.32f, 0.72f, 0.24f, 1f))
                 .start();
         animateMetaWrap(metaWrapFullHeight, 0);
+        // Cover-mode slack spacers collapse as lower shrinks to
+        // its panel height, giving the lyrics/queue the full
+        // stage (same duration/interpolator: one joined motion).
+        animateLowerHeight(lowerFrom, lowerHeightForPanel());
     }
 
     private void closePanel() {
         if (panelAnimating || panelMode == MODE_NONE) return;
         Rect smallRect = rectInRoot(smallCover);
         int stageH = stage.getHeight();
-        int bigH = Math.min(stage.getWidth(),
-                Math.max(dp(120), stageH - metaWrapFullHeight));
+        // Land exactly on the cover height saved at open time:
+        // with the raised lower block the stage shrinks back as
+        // lower re-expands, so stageH - metaWrap would overshoot.
+        int bigH = savedBigCoverH > 0
+                ? Math.min(stage.getWidth(), savedBigCoverH)
+                : Math.min(stage.getWidth(),
+                        Math.max(dp(120), stageH - metaWrapFullHeight));
+        int lowerFrom = lower.getHeight();
         Rect bigRect = new Rect(0, 0, stage.getWidth(), bigH);
         panelMode = MODE_NONE;
         updateActionStates();
@@ -1635,6 +1887,7 @@ public class PlayerActivity extends Activity {
                 .setInterpolator(new PathInterpolator(0.32f, 0.72f, 0.24f, 1f))
                 .start();
         animateMetaWrap(0, metaWrapFullHeight);
+        animateLowerHeight(lowerFrom, lowerHeightForNone());
     }
 
     private void switchPanel(int mode) {
@@ -1715,6 +1968,7 @@ public class PlayerActivity extends Activity {
     /** Fold/unfold the whole bottom control block; header stays. */
     private void animateLower(boolean show) {
         if (lowerAnimator != null) lowerAnimator.cancel();
+        if (lowerHeightAnimator != null) lowerHeightAnimator.cancel();
         if (lowerFullHeight <= 0) lowerFullHeight = lower.getHeight();
         if (lowerFullHeight <= 0) return;
         lowerHidden = !show;
@@ -1755,6 +2009,7 @@ public class PlayerActivity extends Activity {
     private void resetControls() {
         handler.removeCallbacks(hideControlsRunnable);
         if (lowerAnimator != null) lowerAnimator.cancel();
+        if (lowerHeightAnimator != null) lowerHeightAnimator.cancel();
         lowerHidden = false;
         lowerAnimating = false;
         ViewGroup.LayoutParams lp = lower.getLayoutParams();
@@ -2043,6 +2298,14 @@ public class PlayerActivity extends Activity {
         if (svc != null) svc.toggle();
         else startService(new Intent(this, PlayerService.class)
                 .setAction(PlayerService.ACTION_TOGGLE));
+        // Optimistic morph so the glyph swaps with the press
+        // spring instead of up to 250ms later on the next poll.
+        // refresh() stays authoritative: if the service did not
+        // actually toggle, the next poll morphs it back.
+        if (!lastBuffering) {
+            lastPlaying = !lastPlaying;
+            morphPlayIcon(lastPlaying);
+        }
     }
 
     private void next() {

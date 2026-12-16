@@ -495,8 +495,12 @@ public class MainActivity extends Activity implements Host {
         head.addView(meta, metaLp);
         panel.addView(head);
 
+        // Scrollable so the diagnostics block cannot clip the
+        // sheet on short screens (visual unchanged when it fits).
+        ScrollView sheetScroll = new ScrollView(this);
+        sheetScroll.addView(panel);
         AlertDialog dialog = new AlertDialog.Builder(this)
-                .setView(panel).create();
+                .setView(sheetScroll).create();
         if (dialog.getWindow() != null) {
             dialog.getWindow().setBackgroundDrawable(
                     new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
@@ -553,6 +557,16 @@ public class MainActivity extends Activity implements Host {
                 false, p.muted);
         version.setPadding(Ui.dp(this, 4), Ui.dp(this, 10), 0, Ui.dp(this, 4));
         panel.addView(version);
+        // v1.1.1 diagnostics: compact, secret-free resolve summary
+        // (client names/status/flags/offsets only, never cookies,
+        // tokens or stream URLs) so a mid-song stall can be
+        // screenshotted and diagnosed exactly.
+        TextView diag = Ui.text(this,
+                "Diagnostik putar terakhir:\n" + InnerTube.diagSummary(),
+                11.5f, false, p.muted);
+        diag.setPadding(Ui.dp(this, 4), Ui.dp(this, 6),
+                Ui.dp(this, 4), Ui.dp(this, 4));
+        panel.addView(diag);
         dialog.show();
     }
 

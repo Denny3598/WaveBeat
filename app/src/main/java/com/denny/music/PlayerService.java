@@ -100,8 +100,14 @@ public class PlayerService extends Service {
     private final ExecutorService resolveIo = Executors.newFixedThreadPool(6);
     private final ExecutorService preloadIo = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
-    // Stream URL cache, key "videoId|a" (resolved with cookie) or
-    // "videoId|u" (signed-out). Access-order LRU, guarded by cacheLock.
+    // Stream URL cache, key "videoId|a" ONLY when the pool really
+    // contains an authenticated MUSIC URL, else "videoId|u"
+    // (signed-out-only pool, even if the resolve ran signed-in).
+    // v1.1.1: before, a signed-in resolve whose MUSIC clients were
+    // discarded/refused stored a signed-out-only pool under "|a",
+    // so later plays trusted it as authenticated and walled again
+    // mid-song without ever re-racing MUSIC. Access-order LRU,
+    // guarded by cacheLock.
     private final Map<String, List<InnerTube.Stream>> streamCache =
             new LinkedHashMap<>(64, 0.75f, true);
     private final Object cacheLock = new Object();
@@ -122,6 +128,8 @@ public class PlayerService extends Service {
     // signed-out URLs off part-way: Denny heard every song play
     // about half, then skip to the next as if finished).
     private int midPlayRefreshes = 0;
+    // v1.1.1: HLS manifest tried once as last resort per song.
+    private boolean triedHlsForCurrent = false;
     // Prepare/stall watchdogs: a candidate whose MediaPlayer prepare (or
     // mid-play buffering) hangs must not spin forever at 0:00.
     private Runnable watchdog;
@@ -335,11 +343,28 @@ public class PlayerService extends Service {
         loadAndPlay(target);
     }
 
+    /**
+     * Any usable sign-in session: cookie session or device-code
+     * bearer. v1.1.1: bearer-only login previously resolved as
+     * signed-out, so MUSIC clients never got auth at all.
+     */
+    private boolean hasAuthSession() {
+        try { return Auth.isLoggedIn(this); }
+        catch (Throwable t) {
+            return InnerTube.authCookie != null
+                    && !InnerTube.authCookie.isEmpty();
+        }
+    }
+
     @Override
     public void onCreate() {
         super.onCreate();
         instance = this;
         InnerTube.authCookie = Auth.cookie(this);
+        // v1.1.1: MUSIC URLs that arrive after the resolve race has
+        // closed are injected into the live pool/cache (InnerTube
+        // raceWave) instead of being discarded.
+        InnerTube.lateMusicListener = this::injectLateMusic;
         audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
         createChannel();
         session = new MediaSession(this, "MusicDenny");
@@ -482,6 +507,7 @@ public class PlayerService extends Service {
         lastError = "";
         triedUnauthForCurrent = false;
         triedAuthFreshForCurrent = false;
+        triedHlsForCurrent = false;
         midPlayRefreshes = 0;
         lastKnownPosMs = pendingSeekMs;
         final int gen = ++loadGeneration;
@@ -493,7 +519,7 @@ public class PlayerService extends Service {
         updateSessionAndNotification();
         emit("track");
         emit("state");
-        resolveAndPlay(song, !InnerTube.authCookie.isEmpty(), false);
+        resolveAndPlay(song, hasAuthSession(), false);
         maybeExtendRadio();
     }
 
@@ -541,9 +567,7 @@ public class PlayerService extends Service {
             if (!song.videoId.equals(currentVideoId)) return;
             if (prepared || !buffering) return;
             loadGeneration++; // drop any late resolve result
-            if (!triedUnauthForCurrent
-                    && InnerTube.authCookie != null
-                    && !InnerTube.authCookie.isEmpty()) {
+            if (!triedUnauthForCurrent && hasAuthSession()) {
                 triedUnauthForCurrent = true;
                 armResolveWatchdog(song, loadGeneration);
                 resolveAndPlay(song, false, false);
@@ -602,17 +626,37 @@ public class PlayerService extends Service {
                     streamCache.remove(key);
                     continue;
                 }
-                return new Resolved(hit, key.endsWith("|a"));
+                boolean realAuth = InnerTube.hasAuthenticatedMusic(hit);
+                if (key.endsWith("|a") && !realAuth) {
+                    // Mislabelled signed-out-only pool (pre-v1.1.1
+                    // entries / defensive): relabel as "|u" and keep
+                    // looking, so a signed-in request re-races MUSIC
+                    // instead of trusting it as authenticated.
+                    streamCache.remove(key);
+                    streamCache.put(videoId + "|u", hit);
+                    if (allowCrossAuthCache) {
+                        return new Resolved(hit, false);
+                    }
+                    continue;
+                }
+                return new Resolved(hit, realAuth);
             }
         }
         return null;
     }
 
-    private void putCache(String videoId, boolean fromAuth,
-                          List<InnerTube.Stream> candidates) {
-        if (candidates == null || candidates.isEmpty()) return;
+    /**
+     * Store candidates under the label they earned: "|a" only with
+     * a real authenticated MUSIC URL present, else "|u" even when
+     * the resolve ran signed-in. Returns the effective label.
+     */
+    private boolean putCache(String videoId, boolean fromAuth,
+                             List<InnerTube.Stream> candidates) {
+        boolean realAuth = fromAuth
+                && InnerTube.hasAuthenticatedMusic(candidates);
+        if (candidates == null || candidates.isEmpty()) return realAuth;
         synchronized (cacheLock) {
-            streamCache.put(videoId + (fromAuth ? "|a" : "|u"), candidates);
+            streamCache.put(videoId + (realAuth ? "|a" : "|u"), candidates);
             while (streamCache.size() > STREAM_CACHE_MAX) {
                 Iterator<String> it = streamCache.keySet().iterator();
                 if (!it.hasNext()) break;
@@ -620,6 +664,62 @@ public class PlayerService extends Service {
                 it.remove(); // eldest (access-order LRU)
             }
         }
+        return realAuth;
+    }
+
+    /**
+     * v1.1.1 late MUSIC injection: merge late authenticated MUSIC
+     * URLs into the cache (now honestly "|a") and, when this song
+     * is playing, at the front of its live chunk pool so the next
+     * chunk already uses MUSIC instead of hitting the preview wall.
+     * Returns true if the live pool accepted a URL (same itag and
+     * length); a format mismatch upgrades the cache only.
+     */
+    private boolean injectLateMusic(String videoId,
+                                    List<InnerTube.Stream> late) {
+        if (late == null || late.isEmpty()) return false;
+        List<InnerTube.Stream> merged = new ArrayList<>(late);
+        synchronized (cacheLock) {
+            List<InnerTube.Stream> existing =
+                    streamCache.get(videoId + "|a");
+            if (existing == null) {
+                existing = streamCache.get(videoId + "|u");
+            }
+            if (existing != null) {
+                for (InnerTube.Stream st : existing) {
+                    boolean dup = false;
+                    for (InnerTube.Stream m : merged) {
+                        if (m.url != null && m.url.equals(st.url)) {
+                            dup = true;
+                            break;
+                        }
+                    }
+                    if (!dup) merged.add(st);
+                }
+            }
+        }
+        if (merged.size() > InnerTube.MAX_CANDIDATES) {
+            merged = new ArrayList<>(
+                    merged.subList(0, InnerTube.MAX_CANDIDATES));
+        }
+        putCache(videoId, true, merged);
+        boolean injectedLive = false;
+        ChunkedDataSource ds = currentDataSource;
+        if (ds != null && videoId.equals(currentVideoId)) {
+            for (InnerTube.Stream st : late) {
+                if (ds.injectLate(st)) injectedLive = true;
+            }
+        }
+        if (videoId.equals(currentVideoId)) {
+            final List<InnerTube.Stream> mergedFinal = merged;
+            main.post(() -> {
+                if (videoId.equals(currentVideoId)) {
+                    currentCandidates = mergedFinal;
+                    candidatesUsedAuth = true;
+                }
+            });
+        }
+        return injectedLive;
     }
 
     private void invalidateCache(String videoId, boolean fromAuth) {
@@ -658,18 +758,19 @@ public class PlayerService extends Service {
             }
             List<InnerTube.Stream> joined = task.result;
             if (joined != null && !joined.isEmpty()) {
-                return new Resolved(joined, useAuth);
+                return new Resolved(joined, useAuth
+                        && InnerTube.hasAuthenticatedMusic(joined));
             }
             // Owner found nothing; report empty so the caller's layered
             // fallback (no-login, then alternate) decides what is next.
-            return new Resolved(new ArrayList<>(), useAuth);
+            return new Resolved(new ArrayList<>(), false);
         }
         List<InnerTube.Stream> candidates = new ArrayList<>();
         try {
             candidates = InnerTube.resolveStreamCandidates(videoId, useAuth, quick);
             if (candidates == null) candidates = new ArrayList<>();
-            putCache(videoId, useAuth, candidates);
-            return new Resolved(candidates, useAuth);
+            boolean realAuth = putCache(videoId, useAuth, candidates);
+            return new Resolved(candidates, realAuth);
         } finally {
             synchronized (cacheLock) { resolveInFlight.remove(key); }
             task.result = candidates;
@@ -695,9 +796,12 @@ public class PlayerService extends Service {
         }
         if (nextSong == null || nextSong.videoId.isEmpty()
                 || nextSong.videoId.equals(currentVideoId)) return;
-        boolean useAuth = InnerTube.authCookie != null
-                && !InnerTube.authCookie.isEmpty();
-        if (peekCache(nextSong.videoId, useAuth, true) != null) return;
+        boolean useAuth = hasAuthSession();
+        // v1.1.1 preload labelling: a signed-out-only "|u" pool is
+        // NOT good enough when signed in — keep preloading so the
+        // next song can start from a real MUSIC URL. Only an "|a"
+        // pool (or any pool when signed out) skips the preload.
+        if (peekCache(nextSong.videoId, useAuth, !useAuth) != null) return;
         synchronized (cacheLock) {
             if (resolveInFlight.containsKey(
                     nextSong.videoId + (useAuth ? "|a" : "|u"))) return;
@@ -713,7 +817,7 @@ public class PlayerService extends Service {
                     return;
                 }
             }
-            Resolved r = resolveCached(nextSong.videoId, useAuth, true, true);
+            Resolved r = resolveCached(nextSong.videoId, useAuth, false, true);
             if ((r == null || r.candidates.isEmpty()) && useAuth) {
                 // Signed-in resolve refused: pre-warm the signed-out
                 // URLs too so the next song is still instant.
@@ -747,6 +851,14 @@ public class PlayerService extends Service {
         boolean midSong = pendingSeekMs > 8000;
         if (!midSong && candidateIdx < Math.min(3, currentCandidates.size())) {
             startPlayer(song, currentCandidates.get(candidateIdx));
+        } else if (!triedHlsForCurrent && hlsCandidateIndex() >= 0) {
+            // v1.1.1: HLS manifest as bounded last resort (once per
+            // song, prepare watchdog still applies, seek position
+            // kept) before fresh-URL refresh / alternate / skip.
+            // Not preferred over adaptive audio; see InnerTube.
+            triedHlsForCurrent = true;
+            candidateIdx = hlsCandidateIndex();
+            startPlayer(song, currentCandidates.get(candidateIdx));
         } else {
             invalidateCache(song.videoId, candidatesUsedAuth);
             currentCandidates = new ArrayList<>();
@@ -759,9 +871,7 @@ public class PlayerService extends Service {
                 midPlayRefreshes++;
                 triedUnauthForCurrent = false;
                 triedAuthFreshForCurrent = false;
-                boolean auth = InnerTube.authCookie != null
-                        && !InnerTube.authCookie.isEmpty();
-                resolveAndPlay(song, auth, false);
+                resolveAndPlay(song, hasAuthSession(), false);
             } else if (candidatesUsedAuth && !triedUnauthForCurrent) {
                 // Signed-in streams all failed at playback too: retry
                 // the same song signed-out before swapping versions.
@@ -769,8 +879,7 @@ public class PlayerService extends Service {
                 resolveAndPlay(song, false, false);
             } else if (!candidatesUsedAuth && !triedUnauthForCurrent
                     && !triedAuthFreshForCurrent
-                    && InnerTube.authCookie != null
-                    && !InnerTube.authCookie.isEmpty()) {
+                    && hasAuthSession()) {
                 // These were signed-out cached URLs reused for a
                 // signed-in request and they all failed: one fresh
                 // signed-in resolve (no cross-auth cache) before the
@@ -782,6 +891,15 @@ public class PlayerService extends Service {
                 tryAlternateOrSkip(song);
             }
         }
+    }
+
+    private int hlsCandidateIndex() {
+        for (int i = 0; i < currentCandidates.size(); i++) {
+            InnerTube.Stream st = currentCandidates.get(i);
+            if (st != null && (st.isHls || (st.mime != null
+                    && st.mime.contains("mpegURL")))) return i;
+        }
+        return -1;
     }
 
     /**
@@ -904,18 +1022,27 @@ public class PlayerService extends Service {
                     || stream.userAgent.isEmpty()
                     ? "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L) gzip"
                     : stream.userAgent);
-            if (candidatesUsedAuth && InnerTube.authCookie != null
-                    && !InnerTube.authCookie.isEmpty()) {
-                headers.put("Cookie", InnerTube.authCookie);
+            // Cookie only on authenticated MUSIC URLs (direct/HLS
+            // path); the chunk source gates it per-URL itself, so
+            // it always receives the cookie copy — a late-injected
+            // MUSIC URL must not fetch without it just because the
+            // pool started signed-out (v1.1.1).
+            String cookie = InnerTube.authCookie;
+            if (stream.authenticatedMusic && cookie != null
+                    && !cookie.isEmpty()) {
+                headers.put("Cookie", cookie);
             }
+            InnerTube.notePlaybackStart(song.videoId, stream,
+                    currentCandidates, candidatesUsedAuth);
             if (stream.contentLength > 0 && stream.mime != null
                     && !stream.mime.contains("mpegURL")) {
                 // googlevideo only serves bounded range chunks now;
                 // a raw URL makes MediaPlayer send no-range/open-ended
                 // requests that 403 (VM probe 2026-12-16). Serve the
                 // bytes ourselves in 512KiB ranges instead.
-                currentDataSource = new ChunkedDataSource(stream,
-                        currentCandidates, headers.get("Cookie"),
+                currentDataSource = new ChunkedDataSource(song.videoId,
+                        stream, currentCandidates, cookie,
+                        hasAuthSession(),
                         () -> {
                             // Fresh URLs for the same song, fetched
                             // on MediaPlayer's read thread when every
@@ -923,8 +1050,7 @@ public class PlayerService extends Service {
                             // the data source). Authenticated first.
                             invalidateCache(song.videoId, true);
                             invalidateCache(song.videoId, false);
-                            boolean auth = InnerTube.authCookie != null
-                                    && !InnerTube.authCookie.isEmpty();
+                            boolean auth = hasAuthSession();
                             Resolved r = resolveCached(song.videoId,
                                     auth, false, false);
                             if ((r == null || r.candidates.isEmpty())
@@ -1031,9 +1157,7 @@ public class PlayerService extends Service {
             invalidateCache(cur.videoId, false);
             triedUnauthForCurrent = false;
             triedAuthFreshForCurrent = false;
-            boolean auth = InnerTube.authCookie != null
-                    && !InnerTube.authCookie.isEmpty();
-            resolveAndPlay(cur, auth, false);
+            resolveAndPlay(cur, hasAuthSession(), false);
             return;
         }
         if (repeat == 2) {
@@ -1353,6 +1477,7 @@ public class PlayerService extends Service {
 
     @Override
     public void onDestroy() {
+        InnerTube.lateMusicListener = null;
         releasePlayer();
         io.shutdownNow();
         resolveIo.shutdownNow();
@@ -1434,12 +1559,18 @@ public class PlayerService extends Service {
 
         private final List<InnerTube.Stream> pool = new ArrayList<>();
         private final Set<String> badUrls = new HashSet<>();
+        private final String videoId;
         private final String cookie;
+        private final boolean authAvailable;
         private final Refresher refresher;
         private final long length;
         private final int itag;
         private int goodIdx = 0;
         private int refreshes = 0;
+        // v1.1.1: at most one refresh is spent on the preview wall;
+        // fresh signed-out URLs wall at the same offset, so more
+        // refreshes only lengthen the stall before the skip.
+        private int wallRefreshes = 0;
         private final LinkedHashMap<Long, byte[]> chunks =
                 new LinkedHashMap<>(16, 0.75f, true);
         private volatile boolean closed = false;
@@ -1466,30 +1597,67 @@ public class PlayerService extends Service {
                     : Math.min(1f, maxServedEnd / (float) length);
         }
 
-        ChunkedDataSource(InnerTube.Stream primary,
+        ChunkedDataSource(String videoId, InnerTube.Stream primary,
                           List<InnerTube.Stream> candidates,
-                          String cookie, Refresher refresher) {
+                          String cookie, boolean authAvailable,
+                          Refresher refresher) {
+            this.videoId = videoId == null ? "" : videoId;
             this.cookie = cookie;
+            this.authAvailable = authAvailable;
             this.refresher = refresher;
             this.length = primary.contentLength;
             this.itag = primary.itag;
-            addToPool(primary);
+            addToPool(primary, false);
             if (candidates != null) {
-                for (InnerTube.Stream st : candidates) addToPool(st);
+                for (InnerTube.Stream st : candidates) {
+                    addToPool(st, false);
+                }
             }
         }
 
         /** Same format only: bytes must line up across URLs. */
-        private void addToPool(InnerTube.Stream st) {
-            if (st == null || st.url == null || st.url.isEmpty()) return;
-            if (st.mime != null && st.mime.contains("mpegURL")) return;
-            if (st.itag != itag) return;
-            if (st.contentLength > 0
-                    && Math.abs(st.contentLength - length) > 8192) return;
-            for (InnerTube.Stream existing : pool) {
-                if (existing.url.equals(st.url)) return;
+        private boolean addToPool(InnerTube.Stream st, boolean front) {
+            if (st == null || st.url == null || st.url.isEmpty()) {
+                return false;
             }
-            pool.add(st);
+            if (st.mime != null && st.mime.contains("mpegURL")) {
+                return false;
+            }
+            if (st.itag != itag) return false;
+            if (st.contentLength > 0
+                    && Math.abs(st.contentLength - length) > 8192) {
+                return false;
+            }
+            for (InnerTube.Stream existing : pool) {
+                if (existing.url.equals(st.url)) return false;
+            }
+            if (front) pool.add(0, st);
+            else pool.add(st);
+            return true;
+        }
+
+        /**
+         * v1.1.1 late MUSIC URL into the live pool, at the front
+         * and as the next URL tried, so playback switches to MUSIC
+         * before the signed-out preview wall. Thread-safe against
+         * chunk fetches via fetchLock. False on format mismatch.
+         */
+        boolean injectLate(InnerTube.Stream st) {
+            synchronized (fetchLock) {
+                if (closed) return false;
+                if (!addToPool(st, true)) return false;
+                badUrls.remove(st.url);
+                goodIdx = 0;
+                return true;
+            }
+        }
+
+        private boolean hasUntriedAuthMusic() {
+            for (InnerTube.Stream st : pool) {
+                if (st.authenticatedMusic
+                        && !badUrls.contains(st.url)) return true;
+            }
+            return false;
         }
 
         @Override
@@ -1549,19 +1717,56 @@ public class PlayerService extends Service {
             if (closed) throw new IOException("closed");
             long start = index * CHUNK;
             long end = Math.min(length - 1, start + CHUNK - 1);
+            // v1.1.1 preview-wall fail-fast. Proven 2026-12-16:
+            // signed-out URLs without poToken serve only roughly
+            // the first 30% then 403 (Prince Ali itag140 wall
+            // ~1MiB/~63s), and each 403 took ~6.2s against a 6s
+            // read timeout. Cycling every signed-out pool URL and
+            // several refreshes therefore stalled for tens of
+            // seconds at the same wall. Now: a 403 (or the shorter
+            // wall timeout below) on a chunk starting beyond 25%
+            // from a signed-out, no-pot URL stops signed-out
+            // cycling immediately. An untried authenticated MUSIC
+            // URL is still tried first; otherwise at most ONE
+            // refresh is spent (only when a sign-in session exists
+            // that could yield MUSIC URLs), and the error then
+            // surfaces quickly to handleStreamError/alternate/skip.
+            // URLs with pot= or MUSIC auth are exempt: they may
+            // legitimately serve the full file.
+            boolean wallZone = length > 0 && start > length / 4;
             IOException last = null;
+            boolean wallFail = false;
             for (int round = 0; round < 2; round++) {
-                // Try pooled URLs starting from the last one that
-                // worked; URLs that refused a chunk are skipped.
+                // Try order: authenticated MUSIC first in the wall
+                // zone, otherwise from the last URL that worked.
+                List<Integer> order = new ArrayList<>();
+                for (int k = 0; k < pool.size(); k++) {
+                    order.add((goodIdx + k) % pool.size());
+                }
+                if (wallZone) {
+                    order.sort((a, b) -> Boolean.compare(
+                            pool.get(b).authenticatedMusic,
+                            pool.get(a).authenticatedMusic));
+                }
                 int tries = 0;
-                for (int k = 0; k < pool.size()
-                        && tries < MAX_URL_TRIES_PER_CHUNK; k++) {
-                    int idx = (goodIdx + k) % pool.size();
+                for (int idx : order) {
+                    if (tries >= MAX_URL_TRIES_PER_CHUNK) break;
                     InnerTube.Stream st = pool.get(idx);
                     if (badUrls.contains(st.url)) continue;
+                    boolean wallProne = wallZone
+                            && !st.authenticatedMusic && !st.hasPot;
+                    if (wallFail && wallProne) continue;
                     tries++;
+                    // Shorter read timeout where a slow 403 is the
+                    // expected answer (wall-prone signed-out) and
+                    // for later pool attempts; first/early/auth
+                    // fetches keep 6s for slow 4G. Read timeout is
+                    // inactivity, not total transfer time.
+                    int readTimeoutMs = wallProne ? 3500
+                            : tries > 1 ? 4000 : 6000;
                     try {
-                        byte[] bytes = fetchExact(st, start, end);
+                        byte[] bytes = fetchExact(st, start, end,
+                                readTimeoutMs);
                         goodIdx = idx;
                         chunks.put(index, bytes);
                         while (chunks.size() > 14) {
@@ -1573,20 +1778,52 @@ public class PlayerService extends Service {
                     } catch (IOException e) {
                         last = e;
                         badUrls.add(st.url);
+                        boolean is403 = e.getMessage() != null
+                                && e.getMessage().startsWith("HTTP 403");
+                        boolean isTimeout = e instanceof
+                                java.net.SocketTimeoutException;
+                        if (is403 || (wallProne && isTimeout)) {
+                            InnerTube.noteChunk403(videoId, start,
+                                    length, st.clientName,
+                                    st.authenticatedMusic,
+                                    is403 ? "403" : "timeout dinding");
+                        }
+                        if (wallZone && (is403 || isTimeout)
+                                && (wallProne || st.authenticatedMusic)) {
+                            wallFail = true;
+                            // MUSIC auth walled too, or no MUSIC
+                            // left to try: stop cycling now.
+                            if (st.authenticatedMusic
+                                    || !hasUntriedAuthMusic()) {
+                                break;
+                            }
+                        }
                     }
                 }
-                // Every pooled URL refused: re-resolve fresh URLs
-                // (bounded) and retry this chunk once per refresh.
-                if (round == 0 && refresher != null
-                        && refreshes < MAX_REFRESHES && !closed) {
+                boolean canRefresh = refresher != null && !closed
+                        && (wallFail
+                                ? wallRefreshes < 1 && authAvailable
+                                : refreshes < MAX_REFRESHES);
+                if (round == 0 && canRefresh) {
                     refreshes++;
+                    if (wallFail) wallRefreshes++;
                     List<InnerTube.Stream> fresh = null;
                     try { fresh = refresher.refresh(); }
                     catch (Throwable ignored) {}
                     if (fresh != null && !fresh.isEmpty()) {
                         int before = pool.size();
-                        for (InnerTube.Stream st : fresh) addToPool(st);
-                        if (pool.size() > before) continue;
+                        for (InnerTube.Stream st : fresh) {
+                            addToPool(st, false);
+                        }
+                        if (pool.size() > before) {
+                            // Fresh signed-out URLs wall at the
+                            // same offset: only retry the chunk
+                            // if MUSIC auth actually arrived.
+                            if (wallFail && !hasUntriedAuthMusic()) {
+                                break;
+                            }
+                            continue;
+                        }
                     }
                 }
                 break;
@@ -1600,14 +1837,14 @@ public class PlayerService extends Service {
          * that cannot be completed is an IOException, never a
          * silently truncated chunk.
          */
-        private byte[] fetchExact(InnerTube.Stream st, long start, long end)
-                throws IOException {
+        private byte[] fetchExact(InnerTube.Stream st, long start, long end,
+                                  int readTimeoutMs) throws IOException {
             int want = (int) (end - start + 1);
             ByteArrayOutputStream out = new ByteArrayOutputStream(want);
             long pos = start;
             int stalls = 0;
             while (pos <= end) {
-                byte[] part = fetchRange(st, pos, end);
+                byte[] part = fetchRange(st, pos, end, readTimeoutMs);
                 if (part.length == 0) {
                     if (++stalls > 2) throw new IOException("empty range");
                     continue;
@@ -1624,14 +1861,14 @@ public class PlayerService extends Service {
             return bytes;
         }
 
-        private byte[] fetchRange(InnerTube.Stream st, long start, long end)
-                throws IOException {
+        private byte[] fetchRange(InnerTube.Stream st, long start, long end,
+                                  int readTimeoutMs) throws IOException {
             HttpURLConnection c = null;
             try {
                 c = (HttpURLConnection) new URL(st.url).openConnection();
                 activeConn = c;
                 c.setConnectTimeout(3000);
-                c.setReadTimeout(6000);
+                c.setReadTimeout(readTimeoutMs);
                 String ua = st.userAgent == null || st.userAgent.isEmpty()
                         ? "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L) gzip"
                         : st.userAgent;

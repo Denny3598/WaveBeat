@@ -17,7 +17,6 @@ import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
-import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -207,6 +206,207 @@ public class InnerTube {
         public String clientName = "";
         public String userAgent = "";
         public long contentLength = -1;
+        // v1.1.1 diagnostics / pool policy (never the URL itself):
+        // hasPot = URL carries a poToken (pot=) parameter;
+        // authenticatedMusic = MUSIC-client URL fetched WITH the
+        // sign-in cookie/bearer actually sent; isHls = manifest.
+        public boolean hasPot = false;
+        public boolean authenticatedMusic = false;
+        public boolean isHls = false;
+    }
+
+    static boolean isMusicClient(String name) {
+        return name != null && name.contains("MUSIC");
+    }
+
+    /** True only if a real authenticated MUSIC URL is in the list. */
+    public static boolean hasAuthenticatedMusic(List<Stream> list) {
+        if (list == null) return false;
+        for (Stream st : list) {
+            if (st != null && st.authenticatedMusic
+                    && isMusicClient(st.clientName)) return true;
+        }
+        return false;
+    }
+
+    private static boolean urlHasPot(String url) {
+        return url != null && (url.contains("pot=")
+                || url.contains("pot%3D"));
+    }
+
+    // ---- v1.1.1 resolve diagnostics ------------------------------------
+    // Compact, secret-free summary of the last resolve + first
+    // preview-wall 403, shown in MainActivity's account sheet so
+    // Denny can screenshot exactly what the phone/account did.
+    // Client names, statuses, flags and byte offsets only: never
+    // cookies, tokens or stream URLs.
+    public interface LateMusicListener {
+        /** Returns true if injected into the live chunk pool. */
+        boolean onLateMusic(String videoId, List<Stream> streams);
+    }
+
+    public static volatile LateMusicListener lateMusicListener;
+
+    private static final Object DIAG_LOCK = new Object();
+    private static String diagVideoId = "";
+    private static String diagClients = "belum ada";
+    private static String diagPrimary = "-";
+    private static String diagLate = "";
+    private static String diag403 = "belum ada";
+    private static String diag403VideoId = "";
+    private static boolean diagUseAuth = false;
+    private static boolean diagAuthSent = false;
+    private static boolean diagMusicUrl = false;
+    private static boolean diagHlsMusic = false;
+    private static boolean diagPrimaryPot = false;
+
+    public static String diagSummary() {
+        synchronized (DIAG_LOCK) {
+            if (diagVideoId.isEmpty() && diagPrimary.equals("-")) {
+                return "Belum ada lagu diputar.";
+            }
+            StringBuilder b = new StringBuilder();
+            b.append("Video: ").append(diagVideoId.isEmpty()
+                    ? "-" : diagVideoId).append('\n');
+            b.append("Login dipakai: ").append(diagUseAuth ? "ya" : "tidak")
+                    .append(" | auth terkirim ke MUSIC: ")
+                    .append(diagAuthSent ? "ya" : "tidak").append('\n');
+            b.append("Klien: ").append(diagClients).append('\n');
+            b.append("Utama: ").append(diagPrimary)
+                    .append(" | pot=: ")
+                    .append(diagPrimaryPot ? "ada" : "tidak ada")
+                    .append('\n');
+            b.append("URL MUSIC login: ")
+                    .append(diagMusicUrl ? "ada" : "tidak ada")
+                    .append(" | HLS MUSIC login: ")
+                    .append(diagHlsMusic ? "ada" : "tidak ada");
+            if (!diagLate.isEmpty()) {
+                b.append('\n').append("MUSIC telat: ").append(diagLate);
+            }
+            b.append('\n').append("403 pertama: ").append(diag403);
+            return b.toString();
+        }
+    }
+
+    private static void recordResolve(String videoId, boolean useAuth,
+                                      List<String> attempted,
+                                      List<ClientResult> results,
+                                      List<Stream> merged) {
+        synchronized (DIAG_LOCK) {
+            if (!videoId.equals(diag403VideoId)) {
+                diag403 = "belum ada";
+                diag403VideoId = "";
+            }
+            diagVideoId = videoId;
+            diagUseAuth = useAuth;
+            diagLate = "";
+            diagAuthSent = false;
+            diagHlsMusic = false;
+            StringBuilder b = new StringBuilder();
+            java.util.Set<String> seen = new HashSet<>();
+            for (String name : attempted) {
+                if (!seen.add(name)) continue;
+                ClientResult found = null;
+                for (ClientResult r : results) {
+                    if (r.client != null && name.equals(r.client.name)) {
+                        found = r;
+                        break;
+                    }
+                }
+                if (b.length() > 0) b.append(", ");
+                b.append(name).append('=');
+                if (found == null) {
+                    b.append("telat/tidak menjawab");
+                } else {
+                    b.append(found.statusDetail);
+                    if (found.hlsPresent) b.append("+HLS");
+                }
+            }
+            for (ClientResult r : results) {
+                if (r.authSent) diagAuthSent = true;
+                if (r.authSent && r.hlsPresent
+                        && r.client != null
+                        && isMusicClient(r.client.name)) {
+                    diagHlsMusic = true;
+                }
+            }
+            diagClients = b.length() == 0 ? "belum ada" : b.toString();
+            diagMusicUrl = hasAuthenticatedMusic(merged);
+            if (merged != null && !merged.isEmpty()) {
+                Stream first = merged.get(0);
+                diagPrimary = first.clientName == null
+                        || first.clientName.isEmpty()
+                        ? "-" : first.clientName;
+                diagPrimaryPot = first.hasPot;
+            } else {
+                diagPrimary = "-";
+                diagPrimaryPot = false;
+            }
+        }
+    }
+
+    /** Playback actually started with this stream (cache hits too). */
+    public static void notePlaybackStart(String videoId, Stream stream,
+                                         List<Stream> candidates,
+                                         boolean candidatesUsedAuth) {
+        if (stream == null) return;
+        synchronized (DIAG_LOCK) {
+            if (!videoId.equals(diagVideoId)) {
+                // Started from preload/cache: no fresh client race
+                // to report for this song, say so honestly.
+                diagVideoId = videoId;
+                diagClients = "dari cache/preload";
+                diagUseAuth = candidatesUsedAuth;
+                diagAuthSent = hasAuthenticatedMusic(candidates);
+                diagHlsMusic = false;
+                if (candidates != null) {
+                    for (Stream st : candidates) {
+                        if (st != null && st.isHls
+                                && st.authenticatedMusic) {
+                            diagHlsMusic = true;
+                        }
+                    }
+                }
+                diagLate = "";
+                if (!videoId.equals(diag403VideoId)) {
+                    diag403 = "belum ada";
+                    diag403VideoId = "";
+                }
+            }
+            diagPrimary = stream.clientName == null
+                    || stream.clientName.isEmpty()
+                    ? "-" : stream.clientName;
+            diagPrimaryPot = stream.hasPot;
+            diagMusicUrl = hasAuthenticatedMusic(candidates);
+        }
+    }
+
+    /** First preview-wall refusal for a song; later ones are noise. */
+    public static void noteChunk403(String videoId, long offset,
+                                    long length, String clientName,
+                                    boolean authenticatedMusic,
+                                    String kind) {
+        synchronized (DIAG_LOCK) {
+            if (videoId != null && videoId.equals(diag403VideoId)
+                    && !"belum ada".equals(diag403)) return;
+            diag403VideoId = videoId == null ? "" : videoId;
+            long pct = length > 0 ? offset * 100 / length : -1;
+            diag403 = kind + " di byte " + offset
+                    + (pct >= 0 ? " (" + pct + "%)" : "")
+                    + ", klien " + (clientName == null
+                            || clientName.isEmpty() ? "-" : clientName)
+                    + (authenticatedMusic ? " (MUSIC login)"
+                            : " (tanpa login MUSIC)");
+        }
+    }
+
+    private static void noteLateMusic(String videoId, String detail) {
+        synchronized (DIAG_LOCK) {
+            if (videoId.equals(diagVideoId) || diagVideoId.isEmpty()) {
+                diagLate = detail;
+                if (detail.contains("OK")) diagMusicUrl = true;
+            }
+        }
     }
 
     private static volatile String visitorData = "";
@@ -268,8 +468,21 @@ public class InnerTube {
         return visitorData;
     }
 
-    /** SAPISIDHASH Authorization for the cookie session, or "" if none. */
+    /**
+     * SAPISIDHASH Authorization for the cookie session, or "" if none.
+     * v1.1.1: the hash input origin MUST match the request origin.
+     * Auth.authHeadersJson hashes https://music.youtube.com (the
+     * YouTube Music web session Denny logged into); this helper used
+     * to hash https://www.youtube.com while the player request also
+     * went to www, so MUSIC clients never saw a music-origin
+     * authenticated request. Default is now the music origin, which
+     * is also correct for postYtm's music.youtube.com endpoint.
+     */
     private static String sapisidHashAuth() {
+        return sapisidHashAuth("https://music.youtube.com");
+    }
+
+    private static String sapisidHashAuth(String origin) {
         try {
             if (authCookie == null || authCookie.isEmpty()) return "";
             String sapisid = "", secure3p = "", secure1p = "";
@@ -289,7 +502,7 @@ public class InnerTube {
             if (sid.isEmpty()) return "";
             long ts = System.currentTimeMillis() / 1000;
             MessageDigest md = MessageDigest.getInstance("SHA-1");
-            byte[] digest = md.digest((ts + " " + sid + " https://www.youtube.com")
+            byte[] digest = md.digest((ts + " " + sid + " " + origin)
                     .getBytes(StandardCharsets.UTF_8));
             StringBuilder hex = new StringBuilder();
             for (byte b : digest) hex.append(String.format("%02x", b));
@@ -329,7 +542,12 @@ public class InnerTube {
     private static final int PLAYER_READ_MS = 5000;
     private static final long WAVE_DEADLINE_MS = 4000;
     private static final long SUCCESS_GRACE_MS = 250;
-    /** Max extra wait for MUSIC clients after any success (v1.1.0). */
+    /**
+     * Max extra wait for MUSIC clients after any success before the
+     * race closes (v1.1.0). v1.1.1: MUSIC answers after this cap are
+     * injected into the live pool/cache instead of discarded; see
+     * raceWave for the tradeoff vs waiting for the full deadline.
+     */
     private static final long MUSIC_WAIT_CAP_MS = 1100;
     /** Cap tried candidates: each prepare can hang seconds on 4G. */
     static final int MAX_CANDIDATES = 6;
@@ -347,6 +565,11 @@ public class InnerTube {
         long finishedAtMs;
         final List<Stream> audio = new ArrayList<>(); // best first, max 3
         Stream hls;                     // last-resort manifest, may be null
+        // v1.1.1 diagnostics: statusDetail is e.g. OK, LOGIN_REQUIRED,
+        // HTTP 403, error jaringan. No URLs/tokens ever recorded.
+        String statusDetail = "tidak menjawab";
+        boolean hlsPresent = false;
+        boolean authSent = false;
         boolean ok() { return !audio.isEmpty() || hls != null; }
     }
 
@@ -384,6 +607,7 @@ public class InnerTube {
                                                        boolean useAuth,
                                                        boolean quick) {
         List<Client> all = clients();
+        List<String> attempted = new ArrayList<>();
         String vd = cachedVisitorData(); // never block wave 1 on a browse
         List<Client> wave1 = new ArrayList<>();
         // v1.0.10: when signed in, IOS_MUSIC races in wave 1 too.
@@ -400,7 +624,7 @@ public class InnerTube {
                         "ANDROID_MUSIC"};
         for (String name : wave1Names) {
             Client c = byName(all, name);
-            if (c != null) wave1.add(c);
+            if (c != null) { wave1.add(c); attempted.add(name); }
         }
         List<ClientResult> results = raceWave(wave1, all, videoId, useAuth, vd);
         if (!anyOk(results) && !quick) {
@@ -411,9 +635,12 @@ public class InnerTube {
                     CLIENT_POOL.submit(() -> fetchVisitorData(true));
             List<Client> wave2 = new ArrayList<>();
             Client iosMusic = byName(all, "IOS_MUSIC");
-            if (iosMusic != null) wave2.add(iosMusic);
+            if (iosMusic != null) { wave2.add(iosMusic); attempted.add("IOS_MUSIC"); }
             Client tv = byName(all, "TVHTML5_SIMPLY_EMBEDDED_PLAYER");
-            if (tv != null) wave2.add(tv);
+            if (tv != null) {
+                wave2.add(tv);
+                attempted.add("TVHTML5_SIMPLY_EMBEDDED_PLAYER");
+            }
             results.addAll(raceWave(wave2, all, videoId, useAuth, vd));
             String freshVd = vd;
             if (!anyOk(results)) {
@@ -427,11 +654,20 @@ public class InnerTube {
                 if (vr != null) {
                     List<Client> retry = new ArrayList<>();
                     retry.add(vr);
+                    attempted.add("ANDROID_VR");
                     results.addAll(raceWave(retry, all, videoId, useAuth, freshVd));
                 }
             }
         }
-        return mergeCandidates(results, useAuth);
+        List<Stream> merged = mergeCandidates(results, useAuth);
+        // Preload (quick) resolves the NEXT song in the background;
+        // recording it would overwrite the current song's summary
+        // before Denny can screenshot a stall. notePlaybackStart
+        // covers the cache-hit start instead.
+        if (!quick) {
+            recordResolve(videoId, useAuth, attempted, results, merged);
+        }
+        return merged;
     }
 
     private static Client byName(List<Client> all, String name) {
@@ -448,47 +684,53 @@ public class InnerTube {
      * Race one wave of clients in parallel. Returns as soon as one client
      * succeeded and a short grace window for the others has passed, when
      * every client answered, or at the wave deadline — whichever is first.
-     * Losers still in flight are abandoned (their short read timeout ends
-     * them on pool threads; results are discarded).
+     *
+     * v1.1.1 late-MUSIC injection (chosen over waiting for MUSIC up to
+     * the full wave deadline): waiting would hold every song start at
+     * the spinner for up to WAVE_DEADLINE_MS whenever a MUSIC client
+     * is slow on 4G, which is exactly the "macet-macet" Denny reported
+     * in v1.1.0. Instead playback starts from the first success (MUSIC
+     * still gets MUSIC_WAIT_CAP_MS to win preference), and a MUSIC
+     * client that answers after the race has closed is NOT discarded:
+     * a watcher thread hands its URLs to lateMusicListener, which
+     * injects them at the front of the live chunk pool and into the
+     * cache. The preview wall is ~60s into a song, so a MUSIC answer
+     * a few seconds late still arrives long before it is needed.
+     * Tradeoff: if the MUSIC format's itag/length does not match the
+     * playing pool, injection into the live pool is refused and only
+     * the cache is upgraded (the next resolve/refresh then starts
+     * from MUSIC). Signed-out races never wait for or inject MUSIC,
+     * so signed-out playback speed is unchanged.
      */
     private static List<ClientResult> raceWave(List<Client> wave, List<Client> all,
                                                String videoId, boolean useAuth,
                                                String vd) {
         List<ClientResult> results = new ArrayList<>();
         if (wave.isEmpty()) return results;
-        ExecutorCompletionService<ClientResult> ecs =
-                new ExecutorCompletionService<>(CLIENT_POOL);
+        List<Future<ClientResult>> futures = new ArrayList<>();
         for (Client cl : wave) {
             final int pref = all.indexOf(cl);
-            ecs.submit(() -> resolveOneClient(cl, pref, videoId, useAuth, vd));
+            futures.add(CLIENT_POOL.submit(
+                    () -> resolveOneClient(cl, pref, videoId, useAuth, vd)));
         }
         long start = System.currentTimeMillis();
         long firstSuccessAt = -1;
-        // v1.1.0: v1.0.10 waited for BOTH MUSIC clients before the
-        // grace countdown even started, so one slow/hanging MUSIC
-        // client held every song start (and every skip) at the
-        // spinner until the wave deadline — Denny's "macet-macet"
-        // video. Cap the wait: once ANY client succeeded, MUSIC
-        // clients get at most MUSIC_WAIT_CAP_MS more to answer;
-        // their URLs still win preference when they arrive in time,
-        // and the chunk pool + refresh covers the rest.
         long anySuccessAt = -1;
+        boolean anySuccess = false;
+        boolean[] collected = new boolean[wave.size()];
         int remaining = wave.size();
-        // v1.0.10: signed-in races must not end on the first
-        // signed-out success + grace before the authenticated
-        // MUSIC clients answer — their URLs are the full-length
-        // ones. Grace countdown starts once a MUSIC client has
-        // answered (success or refusal) or all have.
-        int musicRemaining = 0;
-        if (useAuth) {
-            for (Client cl : wave) {
-                if (cl.name != null && cl.name.contains("MUSIC")) {
-                    musicRemaining++;
+        while (remaining > 0) {
+            int musicRemaining = 0;
+            if (useAuth) {
+                for (int i = 0; i < wave.size(); i++) {
+                    if (!collected[i] && isMusicClient(wave.get(i).name)) {
+                        musicRemaining++;
+                    }
                 }
             }
-        }
-        boolean anySuccess = false;
-        while (remaining > 0) {
+            if (firstSuccessAt < 0 && anySuccess && musicRemaining == 0) {
+                firstSuccessAt = System.currentTimeMillis();
+            }
             long limit = start + WAVE_DEADLINE_MS;
             if (anySuccessAt > 0) {
                 limit = Math.min(limit, anySuccessAt + MUSIC_WAIT_CAP_MS);
@@ -496,33 +738,77 @@ public class InnerTube {
             if (firstSuccessAt > 0) {
                 limit = Math.min(limit, firstSuccessAt + SUCCESS_GRACE_MS);
             }
-            long wait = limit - System.currentTimeMillis();
-            if (wait <= 0) break;
-            try {
-                Future<ClientResult> f = ecs.poll(wait, TimeUnit.MILLISECONDS);
-                if (f == null) break;
+            if (System.currentTimeMillis() >= limit) break;
+            boolean progressed = false;
+            for (int i = 0; i < wave.size(); i++) {
+                if (collected[i] || !futures.get(i).isDone()) continue;
+                collected[i] = true;
                 remaining--;
-                ClientResult r = f.get();
-                if (r != null) {
-                    results.add(r);
-                    if (r.ok()) {
-                        anySuccess = true;
-                        if (anySuccessAt < 0) {
-                            anySuccessAt = System.currentTimeMillis();
+                progressed = true;
+                try {
+                    ClientResult r = futures.get(i).get();
+                    if (r != null) {
+                        results.add(r);
+                        if (r.ok()) {
+                            anySuccess = true;
+                            if (anySuccessAt < 0) {
+                                anySuccessAt = System.currentTimeMillis();
+                            }
                         }
                     }
-                    if (r.client != null && r.client.name != null
-                            && r.client.name.contains("MUSIC")
-                            && musicRemaining > 0) {
-                        musicRemaining--;
-                    }
-                    if (firstSuccessAt < 0 && anySuccess
-                            && musicRemaining == 0) {
-                        firstSuccessAt = System.currentTimeMillis();
-                    }
+                } catch (Exception ignored) {}
+            }
+            if (remaining == 0) break;
+            if (!progressed) {
+                try { Thread.sleep(15); }
+                catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
                 }
-            } catch (Exception e) {
-                break;
+            }
+        }
+        // Watch late MUSIC answers instead of discarding them.
+        if (useAuth) {
+            for (int i = 0; i < wave.size(); i++) {
+                if (collected[i] || !isMusicClient(wave.get(i).name)) {
+                    continue;
+                }
+                final Future<ClientResult> late = futures.get(i);
+                final String clientName = wave.get(i).name;
+                CLIENT_POOL.execute(() -> {
+                    try {
+                        // Generous: a bearer-token refresh inside
+                        // Auth can block a MUSIC client well past
+                        // the player timeouts, and a MUSIC answer
+                        // even ~20s late still beats the wall.
+                        ClientResult r = late.get(
+                                PLAYER_CONNECT_MS + PLAYER_READ_MS + 15000,
+                                TimeUnit.MILLISECONDS);
+                        if (r == null) return;
+                        if (!r.ok()) {
+                            noteLateMusic(videoId, clientName + "="
+                                    + r.statusDetail);
+                            return;
+                        }
+                        List<Stream> streams = new ArrayList<>(r.audio);
+                        if (r.hls != null) streams.add(r.hls);
+                        boolean injectedLive = false;
+                        LateMusicListener listener = lateMusicListener;
+                        if (listener != null) {
+                            try {
+                                injectedLive = listener.onLateMusic(
+                                        videoId, streams);
+                            } catch (Throwable ignored) {}
+                        }
+                        noteLateMusic(videoId, clientName + "=OK"
+                                + (injectedLive
+                                        ? ", masuk pool lagu berjalan"
+                                        : ", masuk cache saja"));
+                    } catch (Exception ignored) {
+                        noteLateMusic(videoId,
+                                clientName + "=tidak menjawab");
+                    }
+                });
             }
         }
         return results;
@@ -551,38 +837,88 @@ public class InnerTube {
                             obj("html5Preference", "HTML5_PREF_WANTS")),
                     "racyCheckOk", true,
                     "contentCheckOk", true);
+            // v1.1.1 auth route: MUSIC clients are YouTube Music
+            // clients and Denny's session is a music.youtube.com web
+            // session (Auth.ORIGIN; Auth.authHeadersJson hashes that
+            // origin, verified in Auth.java). Their player request
+            // therefore goes to music.youtube.com with matching
+            // Origin/Referer/X-Origin and SAPISIDHASH for that
+            // origin. Before, it went to www.youtube.com with a www
+            // hash, so the authenticated MUSIC route was never
+            // actually exercised as a Music request. Signed-out
+            // clients (IOS/ANDROID/VR/TV) are unchanged on www.
+            // Scope is player/stream resolve only: browse/search
+            // (postYtm) already used music.youtube.com + Auth helper
+            // and are untouched.
+            boolean musicClient = isMusicClient(cl.name);
+            String origin = musicClient
+                    ? "https://music.youtube.com"
+                    : "https://www.youtube.com";
             JSONObject headers = obj(
                     "Content-Type", "application/json",
                     "User-Agent", cl.ua,
                     "X-YouTube-Client-Name", cl.clientId,
                     "X-YouTube-Client-Version", cl.version,
-                    "Origin", "https://www.youtube.com",
-                    "X-Origin", "https://www.youtube.com");
+                    "Origin", origin,
+                    "Referer", origin + "/",
+                    "X-Origin", origin);
             // Web cookie only to MUSIC clients: sending it to the
             // native IOS/ANDROID/VR clients made them refuse
             // (v1.0.6 album-songs-all-fail pattern). Proven clients
             // resolve signed-out in the same wave, so one wave now
             // yields both paths instead of serial auth->unauth.
-            boolean musicClient = cl.name != null && cl.name.contains("MUSIC");
-            if (useAuth && musicClient
-                    && authCookie != null && !authCookie.isEmpty()) {
-                headers.put("Cookie", authCookie);
-                String auth = sapisidHashAuth();
-                if (!auth.isEmpty()) {
-                    headers.put("Authorization", auth);
-                    headers.put("X-Goog-AuthUser", "0");
+            // Prefer Auth.authHeadersJson (cookie+SAPISIDHASH for
+            // the music origin, or Bearer for device-code login);
+            // fall back to the cookie copy + music-origin hash when
+            // there is no app context.
+            if (useAuth && musicClient) {
+                try {
+                    if (appContext != null) {
+                        JSONObject auth = new JSONObject(
+                                Auth.authHeadersJson(appContext));
+                        Iterator<String> ait = auth.keys();
+                        while (ait.hasNext()) {
+                            String k = ait.next();
+                            headers.put(k, auth.get(k));
+                        }
+                    }
+                } catch (Throwable ignored) {}
+                if (!headers.has("Cookie")
+                        && !headers.has("Authorization")
+                        && authCookie != null && !authCookie.isEmpty()) {
+                    headers.put("Cookie", authCookie);
+                    String auth = sapisidHashAuth(
+                            "https://music.youtube.com");
+                    if (!auth.isEmpty()) {
+                        headers.put("Authorization", auth);
+                        headers.put("X-Goog-AuthUser", "0");
+                    }
                 }
+                out.authSent = headers.has("Cookie")
+                        || headers.has("Authorization");
             }
             HttpResult r = http("POST",
-                    "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+                    origin + "/youtubei/v1/player?prettyPrint=false",
                     headers, payload.toString(),
                     PLAYER_CONNECT_MS, PLAYER_READ_MS);
+            if (r.status != 200) {
+                out.statusDetail = r.status < 0
+                        ? "error jaringan" : "HTTP " + r.status;
+            }
             if (r.status == 200) {
                 JSONObject root = new JSONObject(r.body);
                 JSONObject playability = root.optJSONObject("playabilityStatus");
                 JSONObject sd = root.optJSONObject("streamingData");
+                String playStatus = playability == null ? ""
+                        : playability.optString("status");
+                out.statusDetail = playStatus.isEmpty()
+                        ? "tanpa status" : playStatus;
+                if (sd != null
+                        && !sd.optString("hlsManifestUrl").isEmpty()) {
+                    out.hlsPresent = true;
+                }
                 if (playability != null
-                        && "OK".equals(playability.optString("status"))
+                        && "OK".equals(playStatus)
                         && sd != null) {
                     long expSec = sd.optLong("expiresInSeconds", 18000);
                     long expiresAt = System.currentTimeMillis()
@@ -622,8 +958,22 @@ public class InnerTube {
                         st.clientName = cl.name;
                         st.userAgent = cl.ua;
                         st.expiresAtMs = expiresAt;
+                        st.hasPot = urlHasPot(url);
+                        st.authenticatedMusic = musicClient && out.authSent;
                         out.audio.add(st);
                     }
+                    // v1.1.1 HLS: presence in an authenticated MUSIC
+                    // response is recorded (diagHlsMusic / +HLS in
+                    // the client list) and the manifest is kept as a
+                    // guaranteed last candidate (orderCandidates
+                    // reserves its slot). It is NOT preferred over
+                    // adaptive audio: MediaPlayer HLS would bypass
+                    // the chunk pool/fail-fast, segment requests do
+                    // not carry our cookie headers, and variant
+                    // bandwidth/seek behaviour is unproven on
+                    // Denny's phone. If diagnostics show HLS MUSIC
+                    // login = ada while audio still walls, promoting
+                    // it is the next tested step.
                     String hls = sd.optString("hlsManifestUrl");
                     if (!hls.isEmpty()) {
                         Stream st = new Stream();
@@ -632,11 +982,21 @@ public class InnerTube {
                         st.clientName = cl.name;
                         st.userAgent = cl.ua;
                         st.expiresAtMs = expiresAt;
+                        st.hasPot = urlHasPot(hls);
+                        st.authenticatedMusic = musicClient && out.authSent;
+                        st.isHls = true;
                         out.hls = st;
+                    }
+                    if (out.audio.isEmpty() && out.hls == null) {
+                        out.statusDetail = "OK tapi tanpa format";
                     }
                 }
             }
-        } catch (Exception ignored) {}
+        } catch (Exception e) {
+            if ("tidak menjawab".equals(out.statusDetail)) {
+                out.statusDetail = "error";
+            }
+        }
         out.finishedAtMs = System.currentTimeMillis();
         return out;
     }
@@ -670,6 +1030,9 @@ public class InnerTube {
             perClient.add(r.audio);
             if (r.hls != null) hlsList.add(r.hls);
         }
+        // Authenticated MUSIC manifest before any signed-out one.
+        hlsList.sort(Comparator.comparingInt(
+                (Stream st) -> st.authenticatedMusic ? 0 : 1));
         return orderCandidates(perClient, hlsList);
     }
 
@@ -696,17 +1059,25 @@ public class InnerTube {
                 }
             }
         }
+        Stream bestHls = null;
         if (hlsList != null) {
             for (Stream st : hlsList) {
                 if (st != null && st.url != null && !st.url.isEmpty()
-                        && seen.add(st.url)) {
-                    out.add(st);
+                        && !seen.contains(st.url)) {
+                    bestHls = st;
+                    break;
                 }
             }
         }
-        if (out.size() > MAX_CANDIDATES) {
-            return new ArrayList<>(out.subList(0, MAX_CANDIDATES));
+        // v1.1.1: reserve the last slot for the best HLS manifest.
+        // Before, six audio candidates truncated it away entirely,
+        // so the last-resort manifest was often unreachable.
+        int audioCap = bestHls == null
+                ? MAX_CANDIDATES : MAX_CANDIDATES - 1;
+        if (out.size() > audioCap) {
+            out = new ArrayList<>(out.subList(0, audioCap));
         }
+        if (bestHls != null) out.add(bestHls);
         return out;
     }
 
