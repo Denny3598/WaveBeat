@@ -2,12 +2,24 @@ package com.denny.music;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.app.ProgressDialog;
+import android.app.Dialog;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
+import android.graphics.Color;
+import android.graphics.drawable.ClipDrawable;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.ScrollView;
+import android.widget.TextView;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -83,37 +95,195 @@ public final class Updater {
         }, "wavebeat-updater").start();
     }
 
+    /**
+     * Rounded update dialog (Denny, 2026-12-17): "WaveBeat" title
+     * on top, version below it, a thin divider, the download
+     * progress bar, then the changelog. The same dialog stays
+     * open while downloading and its progress bar fills up.
+     */
     private static void showUpdateDialog(Activity activity, String current,
                                          String latest, String notes,
                                          String apkUrl, String apkName) {
-        StringBuilder msg = new StringBuilder();
-        msg.append("WaveBeat versi ").append(latest)
-                .append(" sudah tersedia!\n")
-                .append("Versi kamu sekarang: ").append(current).append("\n");
-        if (!notes.isEmpty()) {
-            String trimmed = notes.length() > 600
-                    ? notes.substring(0, 600) + "…" : notes;
-            msg.append("\n").append(trimmed).append("\n");
+        boolean dark = "dark".equals(NativeData.theme(activity));
+        Ui.P pal = Ui.palette(dark);
+
+        LinearLayout card = new LinearLayout(activity);
+        card.setOrientation(LinearLayout.VERTICAL);
+        int pad = Ui.dp(activity, 24);
+        card.setPadding(pad, Ui.dp(activity, 22), pad, Ui.dp(activity, 20));
+        GradientDrawable cardBg = new GradientDrawable();
+        cardBg.setColor(dark ? 0xF21C1C1E : 0xF7FFFFFF);
+        cardBg.setCornerRadius(Ui.dp(activity, 32));
+        cardBg.setStroke(Math.max(1, Ui.dp(activity, 1)), pal.line);
+        card.setBackground(cardBg);
+
+        // Title: WaveBeat, with the brand gradient on the text.
+        TextView title = Ui.text(activity, "🎵 WaveBeat", 26, true, pal.text);
+        title.setGravity(Gravity.CENTER);
+        card.addView(title, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        // Version right below the title.
+        TextView version = Ui.text(activity,
+                "Versi " + latest + " sudah tersedia  •  versi kamu " + current,
+                14, false, pal.muted);
+        version.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        vlp.topMargin = Ui.dp(activity, 4);
+        card.addView(version, vlp);
+
+        // Thin divider.
+        View divider = new View(activity);
+        divider.setBackgroundColor(dark ? 0x33FFFFFF : 0x1F000000);
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                Math.max(1, Ui.dp(activity, 1)));
+        dlp.topMargin = Ui.dp(activity, 16);
+        dlp.bottomMargin = Ui.dp(activity, 16);
+        card.addView(divider, dlp);
+
+        // Download progress bar (rounded, brand gradient) + label.
+        ProgressBar bar = new ProgressBar(activity, null,
+                android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(100);
+        bar.setProgress(0);
+        GradientDrawable track = new GradientDrawable();
+        track.setColor(dark ? 0xFF2A2A2E : 0xFFE9E9EE);
+        track.setCornerRadius(Ui.dp(activity, 6));
+        GradientDrawable fillShape = new GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[]{0xFFFF9500, 0xFFFA2D55, 0xFFAF52DE});
+        fillShape.setCornerRadius(Ui.dp(activity, 6));
+        ClipDrawable fill = new ClipDrawable(fillShape, Gravity.LEFT,
+                ClipDrawable.HORIZONTAL);
+        LayerDrawable layers = new LayerDrawable(
+                new android.graphics.drawable.Drawable[]{track, fill});
+        layers.setId(0, android.R.id.background);
+        layers.setId(1, android.R.id.progress);
+        bar.setProgressDrawable(layers);
+        card.addView(bar, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(activity, 10)));
+        TextView progressLabel = Ui.text(activity,
+                "Siap diunduh 🎧", 13, false, pal.muted);
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        plp.topMargin = Ui.dp(activity, 8);
+        card.addView(progressLabel, plp);
+
+        // Thin divider below the progress bar (Denny, 2026-12-17).
+        View divider2 = new View(activity);
+        divider2.setBackgroundColor(dark ? 0x33FFFFFF : 0x1F000000);
+        LinearLayout.LayoutParams d2lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                Math.max(1, Ui.dp(activity, 1)));
+        d2lp.topMargin = Ui.dp(activity, 16);
+        card.addView(divider2, d2lp);
+
+        // Changelog below the divider, scrollable when long.
+        TextView logTitle = Ui.text(activity, "Yang baru", 15, true, pal.text);
+        LinearLayout.LayoutParams ltlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        ltlp.topMargin = Ui.dp(activity, 14);
+        card.addView(logTitle, ltlp);
+        String log = notes == null || notes.trim().isEmpty()
+                ? "Perbaikan dan peningkatan untuk WaveBeat."
+                : notes.trim();
+        TextView logText = Ui.text(activity, log, 14, false, pal.muted);
+        logText.setLineSpacing(0, 1.25f);
+        ScrollView scroll = new ScrollView(activity);
+        scroll.setVerticalScrollBarEnabled(true);
+        scroll.addView(logText, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        slp.topMargin = Ui.dp(activity, 6);
+        scroll.setLayoutParams(slp);
+        // Cap the changelog height; longer notes scroll inside.
+        scroll.post(() -> {
+            int max = Ui.dp(activity, 180);
+            if (scroll.getHeight() > max) {
+                scroll.getLayoutParams().height = max;
+                scroll.requestLayout();
+            }
+        });
+        card.addView(scroll);
+
+        // Buttons: Nanti saja (soft pill) + Update sekarang (gradient).
+        LinearLayout row = new LinearLayout(activity);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.END);
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        rlp.topMargin = Ui.dp(activity, 20);
+        TextView later = pillButton(activity, "Nanti saja", pal.text,
+                Ui.rounded(pal.surface2, Ui.dp(activity, 999)));
+        TextView update = pillButton(activity, "Update sekarang", Color.WHITE,
+                gradientPill(activity));
+        LinearLayout.LayoutParams ulp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        ulp.leftMargin = Ui.dp(activity, 10);
+        row.addView(later);
+        row.addView(update, ulp);
+        card.addView(row, rlp);
+
+        Dialog dialog = new Dialog(activity);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        dialog.setContentView(card);
+        dialog.setCancelable(true);
+        Window win = dialog.getWindow();
+        if (win != null) {
+            win.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(
+                    Color.TRANSPARENT));
+            int w = (int) (activity.getResources().getDisplayMetrics().widthPixels
+                    * 0.88f);
+            win.setLayout(w, ViewGroup.LayoutParams.WRAP_CONTENT);
         }
-        msg.append("\nUnduh dan pasang sekarang?");
-        new AlertDialog.Builder(activity)
-                .setTitle("🎵 Ada update WaveBeat!")
-                .setMessage(msg.toString())
-                .setPositiveButton("Update sekarang",
-                        (d, w) -> downloadAndInstall(activity, apkUrl, apkName))
-                .setNegativeButton("Nanti saja", null)
-                .show();
+        later.setOnClickListener(v -> dialog.dismiss());
+        update.setOnClickListener(v -> {
+            update.setEnabled(false);
+            later.setEnabled(false);
+            update.setAlpha(0.6f);
+            later.setAlpha(0.6f);
+            dialog.setCancelable(false);
+            progressLabel.setText("Mengunduh update… 0%");
+            downloadAndInstall(activity, apkUrl, apkName, dialog, bar,
+                    progressLabel);
+        });
+        dialog.show();
+    }
+
+    private static TextView pillButton(Activity activity, String label,
+                                       int textColor,
+                                       android.graphics.drawable.Drawable bg) {
+        TextView b = Ui.text(activity, label, 15, true, textColor);
+        b.setGravity(Gravity.CENTER);
+        b.setPadding(Ui.dp(activity, 20), Ui.dp(activity, 12),
+                Ui.dp(activity, 20), Ui.dp(activity, 12));
+        b.setBackground(bg);
+        b.setClickable(true);
+        return b;
+    }
+
+    private static GradientDrawable gradientPill(Activity activity) {
+        GradientDrawable g = new GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[]{0xFFFF9500, 0xFFFA2D55, 0xFFAF52DE});
+        g.setCornerRadius(Ui.dp(activity, 999));
+        return g;
     }
 
     private static void downloadAndInstall(Activity activity, String apkUrl,
-                                           String apkName) {
-        ProgressDialog progress = new ProgressDialog(activity);
-        progress.setTitle("Mengunduh update…");
-        progress.setMessage("WaveBeat sedang diunduh, tunggu sebentar ya 🎧");
-        progress.setProgressStyle(ProgressDialog.STYLE_HORIZONTAL);
-        progress.setMax(100);
-        progress.setCancelable(false);
-        progress.show();
+                                           String apkName, Dialog dialog,
+                                           ProgressBar bar,
+                                           TextView progressLabel) {
         new Thread(() -> {
             File out = null;
             try {
@@ -127,23 +297,33 @@ public final class Updater {
                     byte[] buf = new byte[64 * 1024];
                     long done = 0;
                     int n;
+                    int lastPct = -1;
                     while ((n = in.read(buf)) > 0) {
                         fos.write(buf, 0, n);
                         done += n;
                         if (total > 0) {
                             int pct = (int) (done * 100 / total);
-                            activity.runOnUiThread(() -> progress.setProgress(pct));
+                            if (pct != lastPct) {
+                                lastPct = pct;
+                                activity.runOnUiThread(() -> {
+                                    bar.setProgress(pct);
+                                    progressLabel.setText(
+                                            "Mengunduh update… " + pct + "%");
+                                });
+                            }
                         }
                     }
                 }
                 final File apk = out;
                 activity.runOnUiThread(() -> {
-                    progress.dismiss();
+                    bar.setProgress(100);
+                    progressLabel.setText("Selesai diunduh, memasang… 🎉");
+                    dialog.dismiss();
                     install(activity, apk);
                 });
             } catch (Throwable t) {
                 activity.runOnUiThread(() -> {
-                    progress.dismiss();
+                    dialog.dismiss();
                     new AlertDialog.Builder(activity)
                             .setTitle("Update gagal diunduh")
                             .setMessage("Coba lagi nanti ya, Denny. "
