@@ -46,6 +46,9 @@ public final class Updater {
     private static final String LATEST_URL =
             "https://api.github.com/repos/Denny3598/WaveBeat/releases/latest";
     private static boolean checkedThisLaunch = false;
+    private static volatile long lastCheckMs = 0;
+    private static volatile boolean dialogShowing = false;
+    private static volatile String dismissedVersion = "";
 
     private Updater() {
     }
@@ -53,6 +56,25 @@ public final class Updater {
     public static void checkOnce(Activity activity) {
         if (checkedThisLaunch || activity == null) return;
         checkedThisLaunch = true;
+        check(activity);
+    }
+
+    /**
+     * v1.1.9: re-check whenever the app returns to foreground,
+     * even if a queue/song still exists (Denny: dialog only
+     * appeared after the queue was cleared, because the process
+     * stayed alive and checkOnce never ran again). Throttled;
+     * a version dismissed with "Nanti saja" is not reshown in
+     * this process.
+     */
+    public static void checkOnResume(Activity activity) {
+        if (activity == null || dialogShowing) return;
+        if (System.currentTimeMillis() - lastCheckMs < 60_000) return;
+        check(activity);
+    }
+
+    private static void check(Activity activity) {
+        lastCheckMs = System.currentTimeMillis();
         new Thread(() -> {
             try {
                 JSONObject rel = fetchJson(LATEST_URL);
@@ -60,7 +82,8 @@ public final class Updater {
                 String tag = rel.optString("tag_name", "").trim();
                 String latest = tag.startsWith("v") ? tag.substring(1) : tag;
                 String current = currentVersion(activity);
-                if (latest.isEmpty() || compareVersions(latest, current) <= 0) {
+                if (latest.isEmpty() || compareVersions(latest, current) <= 0
+                        || latest.equals(dismissedVersion)) {
                     return;
                 }
                 String notes = rel.optString("body", "").trim();
@@ -246,7 +269,7 @@ public final class Updater {
                     * 0.88f);
             win.setLayout(w, ViewGroup.LayoutParams.WRAP_CONTENT);
         }
-        later.setOnClickListener(v -> dialog.dismiss());
+        later.setOnClickListener(v -> { dismissedVersion = latest; dialog.dismiss(); });
         update.setOnClickListener(v -> {
             update.setEnabled(false);
             later.setEnabled(false);
@@ -257,6 +280,8 @@ public final class Updater {
             downloadAndInstall(activity, apkUrl, apkName, dialog, bar,
                     progressLabel);
         });
+        dialog.setOnDismissListener(d -> dialogShowing = false);
+        dialogShowing = true;
         dialog.show();
     }
 

@@ -260,7 +260,8 @@ public class MainActivity extends Activity implements Host {
         loadAccountCache();
         setupWindow();
         buildShell();
-        selectTab(TAB_HOME, false);
+        selectTab(Math.max(0, Math.min(4,
+                getIntent().getIntExtra("tab", TAB_HOME))), false);
         if (savedInstanceState == null) showSplash();
         else Updater.checkOnce(this);
         runOneShotExport();
@@ -309,8 +310,20 @@ public class MainActivity extends Activity implements Host {
     }
 
     @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (intent != null && intent.hasExtra("tab")) {
+            selectTab(Math.max(0, Math.min(4,
+                    intent.getIntExtra("tab", TAB_HOME))), true);
+        }
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
+        // v1.1.9: update dialog must appear even with a queue.
+        Updater.checkOnResume(this);
         main.removeCallbacks(poll);
         main.post(poll);
         try {

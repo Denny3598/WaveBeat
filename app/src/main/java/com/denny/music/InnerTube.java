@@ -315,6 +315,7 @@ public class InnerTube {
     private static boolean diagPrimaryPot = false;
     private static boolean diagBearer = false;
     private static volatile String currentPot = "";
+    private static volatile String currentPotGvs = "";
 
     public static String diagSummary() {
         synchronized (DIAG_LOCK) {
@@ -754,8 +755,16 @@ public class InnerTube {
         // v1.1.6: mint BotGuard poToken bound to videoId (cached
         // minter in hidden WebView; first mint slower). Bounded.
         currentPot = "";
+        currentPotGvs = "";
         if (!quick && appContext != null) {
-            currentPot = PoToken.mint(appContext, videoId, 9000);
+            // Player token is content-bound (videoId); the GVS
+            // token appended to stream URLs is session-bound
+            // (visitorData). Minter is cached, second mint fast.
+            currentPot = PoToken.mint(appContext, videoId, 12000);
+            if (!currentPot.isEmpty() && !vd.isEmpty()) {
+                currentPotGvs = PoToken.mint(appContext, vd, 4000);
+            }
+            if (currentPotGvs.isEmpty()) currentPotGvs = currentPot;
         }
         List<Client> wave1 = new ArrayList<>();
         // v1.0.10: when signed in, IOS_MUSIC races in wave 1 too.
@@ -1289,10 +1298,10 @@ public class InnerTube {
                         if (out.audio.size() >= 3) break; // best few per client
                         String url = f.optString("url");
                         if (url.isEmpty()) continue;
-                        if (potVariant && !currentPot.isEmpty()
+                        if (potVariant && !currentPotGvs.isEmpty()
                                 && !url.contains("pot=")) {
                             url += (url.contains("?") ? "&" : "?")
-                                    + "pot=" + currentPot;
+                                    + "pot=" + currentPotGvs;
                         }
                         Stream st = new Stream();
                         st.url = url;

@@ -46,8 +46,8 @@ import java.util.regex.Pattern;
  * (antrean mengikuti sortir), rak-rak di bawah dengan
  * "Rilis untuk Anda" paling akhir. Artis: foto besar + nama di
  * atas foto, pendengar bulanan, lagu teratas, rak album/single,
- * artis serupa bulat. Tanpa dock/mini — lagu diputar lewat
- * PlayerService, mini ada di shell.
+ * artis serupa bulat. v1.1.9: dock + mini bar juga tampil di
+ * halaman detail (permintaan Denny, semua halaman).
  */
 public class DetailActivity extends Activity implements Host {
 
@@ -72,6 +72,21 @@ public class DetailActivity extends Activity implements Host {
     private FrameLayout backBtn;
     private FrameLayout sortBtn;
     private LinearLayout songListBox;
+    private LinearLayout bottomBar;
+    private FrameLayout detailMini;
+    private TextView miniTitle, miniArtist;
+    private Ui.IconView miniPlayIcon;
+    private Ui.RoundImage miniCover;
+    private String miniForVid = "";
+    private int dynamicText = 0, dynamicMuted = 0;
+    private final android.os.Handler mainHandler =
+            new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable miniPoll = new Runnable() {
+        @Override public void run() {
+            refreshDetailMini();
+            if (!destroyed) mainHandler.postDelayed(this, 700);
+        }
+    };
 
     private List<Api.Item> originalSongs = new ArrayList<>();
     private List<Api.Item> displayedSongs = new ArrayList<>();
@@ -91,11 +106,20 @@ public class DetailActivity extends Activity implements Host {
         buildShell();
         render(null, true);
         load();
+        mainHandler.post(miniPoll);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        refreshDetailMini();
+        Updater.checkOnResume(this);
     }
 
     @Override
     protected void onDestroy() {
         destroyed = true;
+        mainHandler.removeCallbacks(miniPoll);
         loadGen++;
         super.onDestroy();
     }
@@ -213,6 +237,7 @@ public class DetailActivity extends Activity implements Host {
         sortBtn.setVisibility(View.GONE);
         root.addView(sortBtn, sortLp);
 
+        buildBottomBar(p);
         setContentView(root);
         applyInsets();
         Ui.pullRefresh(this, scroll, this::load);
@@ -232,7 +257,7 @@ public class DetailActivity extends Activity implements Host {
             sortBtn.setLayoutParams(lp);
         }
         if (content != null) {
-            content.setPadding(0, 0, 0, insetBottomPx + Ui.dp(this, 36));
+            content.setPadding(0, 0, 0, insetBottomPx + Ui.dp(this, 170));
         }
     }
 
@@ -267,6 +292,7 @@ public class DetailActivity extends Activity implements Host {
                 detail = result;
                 int y = scroll == null ? 0 : scroll.getScrollY();
                 render(result, false);
+                recolorContent(content);
                 if (y > 0 && scroll != null) {
                     scroll.post(() -> scroll.scrollTo(0, y));
                 }
@@ -446,6 +472,7 @@ public class DetailActivity extends Activity implements Host {
             name.setGravity(Gravity.CENTER);
             name.setShadowLayer(Ui.dp(this, 9), 0, Ui.dp(this, 2),
                     0x8C000000);
+            name.setTag("keepWhite");
             name.setPadding(Ui.dp(this, 20), 0, Ui.dp(this, 20), 0);
             FrameLayout.LayoutParams nameLp = new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -474,6 +501,7 @@ public class DetailActivity extends Activity implements Host {
                         hero.setImageBitmap(faded);
                     }
                     if (blurred != null) {
+                        applyDynamicContrast(bmp);
                         bgBlur.setImageBitmap(blurred);
                         bgBlur.animate().alpha(1f)
                                 .setDuration(350).start();
@@ -666,6 +694,198 @@ public class DetailActivity extends Activity implements Host {
                     }));
         }
         SongMenu.showSheet(this, panel);
+    }
+
+
+    // ---- v1.1.9 dock + mini on detail pages -------------------------
+
+    private void buildBottomBar(Ui.P p) {
+        bottomBar = new LinearLayout(this);
+        bottomBar.setOrientation(LinearLayout.VERTICAL);
+        // Mini bar
+        detailMini = new FrameLayout(this);
+        GradientDrawable miniBg = new GradientDrawable();
+        miniBg.setCornerRadius(Ui.dp(this, 999));
+        miniBg.setColor(p.dockBg);
+        miniBg.setStroke(Math.max(1, Ui.dp(this, 1)), p.line);
+        detailMini.setBackground(miniBg);
+        detailMini.setElevation(Ui.dp(this, 10));
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(Ui.dp(this, 8), Ui.dp(this, 6),
+                Ui.dp(this, 14), Ui.dp(this, 6));
+        miniCover = new Ui.RoundImage(this, 10);
+        miniCover.setBackgroundColor(p.surface2);
+        row.addView(miniCover, new LinearLayout.LayoutParams(
+                Ui.dp(this, 44), Ui.dp(this, 44)));
+        LinearLayout meta = new LinearLayout(this);
+        meta.setOrientation(LinearLayout.VERTICAL);
+        meta.setPadding(Ui.dp(this, 10), 0, Ui.dp(this, 8), 0);
+        miniTitle = Ui.oneLine(Ui.text(this, "", 15, true, p.text));
+        miniArtist = Ui.oneLine(Ui.text(this, "", 13, false, p.muted));
+        meta.addView(miniTitle);
+        meta.addView(miniArtist);
+        row.addView(meta, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        miniPlayIcon = new Ui.IconView(this, Ui.IconView.PLAY);
+        miniPlayIcon.setIconColor(p.text);
+        FrameLayout playBtn = new FrameLayout(this);
+        playBtn.addView(miniPlayIcon, Ui.centered(Ui.dp(this, 27),
+                Ui.dp(this, 27)));
+        playBtn.setOnClickListener(v -> {
+            startService(new Intent(this, PlayerService.class)
+                    .setAction(PlayerService.ACTION_TOGGLE));
+            mainHandler.postDelayed(this::refreshDetailMini, 250);
+        });
+        row.addView(playBtn, new LinearLayout.LayoutParams(
+                Ui.dp(this, 44), Ui.dp(this, 44)));
+        Ui.IconView nextIcon = new Ui.IconView(this, Ui.IconView.NEXT);
+        nextIcon.setIconColor(p.text);
+        FrameLayout nextBtn = new FrameLayout(this);
+        nextBtn.addView(nextIcon, Ui.centered(Ui.dp(this, 27),
+                Ui.dp(this, 27)));
+        nextBtn.setOnClickListener(v -> {
+            startService(new Intent(this, PlayerService.class)
+                    .setAction(PlayerService.ACTION_NEXT));
+            mainHandler.postDelayed(this::refreshDetailMini, 350);
+        });
+        row.addView(nextBtn, new LinearLayout.LayoutParams(
+                Ui.dp(this, 44), Ui.dp(this, 44)));
+        detailMini.addView(row, Ui.matchParent());
+        detailMini.setOnClickListener(v -> startActivity(
+                new Intent(this, PlayerActivity.class)));
+        detailMini.setVisibility(View.GONE);
+        LinearLayout.LayoutParams miniLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 56));
+        miniLp.leftMargin = Ui.dp(this, 16);
+        miniLp.rightMargin = Ui.dp(this, 16);
+        miniLp.bottomMargin = Ui.dp(this, 8);
+        bottomBar.addView(detailMini, miniLp);
+        // Dock (5 tabs, same labels/icons as shell)
+        LinearLayout dock = new LinearLayout(this);
+        dock.setOrientation(LinearLayout.HORIZONTAL);
+        dock.setGravity(Gravity.CENTER_VERTICAL);
+        dock.setPadding(Ui.dp(this, 8), Ui.dp(this, 6),
+                Ui.dp(this, 8), Ui.dp(this, 6));
+        GradientDrawable dockBg = new GradientDrawable();
+        dockBg.setCornerRadius(Ui.dp(this, 999));
+        dockBg.setColor(p.dockBg);
+        dockBg.setStroke(Math.max(1, Ui.dp(this, 1)), p.line);
+        dock.setBackground(dockBg);
+        dock.setElevation(Ui.dp(this, 10));
+        String[] labels = {"Beranda", "Jelajahi", "Radio",
+                "Perpustakaan", "Cari"};
+        int[] icons = {Ui.IconView.HOME, Ui.IconView.EXPLORE,
+                Ui.IconView.RADIO, Ui.IconView.LIBRARY,
+                Ui.IconView.SEARCH};
+        for (int i = 0; i < 5; i++) {
+            final int tab = i;
+            LinearLayout item = new LinearLayout(this);
+            item.setOrientation(LinearLayout.VERTICAL);
+            item.setGravity(Gravity.CENTER);
+            Ui.IconView icon = new Ui.IconView(this, icons[i]);
+            icon.setStrokeUnits(1.8f);
+            icon.setIconColor(p.muted);
+            item.addView(icon, new LinearLayout.LayoutParams(
+                    Ui.dp(this, 24), Ui.dp(this, 24)));
+            TextView label = Ui.oneLine(Ui.text(this, labels[i],
+                    10.5f, false, p.muted));
+            label.setGravity(Gravity.CENTER);
+            item.addView(label);
+            item.setOnClickListener(v -> {
+                Intent in = new Intent(this, MainActivity.class);
+                in.putExtra("tab", tab);
+                in.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP
+                        | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                startActivity(in);
+                finish();
+            });
+            dock.addView(item, new LinearLayout.LayoutParams(0,
+                    Ui.dp(this, 52), 1f));
+        }
+        LinearLayout.LayoutParams dockLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 64));
+        dockLp.leftMargin = Ui.dp(this, 16);
+        dockLp.rightMargin = Ui.dp(this, 16);
+        dockLp.bottomMargin = Ui.dp(this, 10);
+        bottomBar.addView(dock, dockLp);
+        FrameLayout.LayoutParams barLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        barLp.gravity = Gravity.BOTTOM;
+        root.addView(bottomBar, barLp);
+    }
+
+    private void refreshDetailMini() {
+        if (detailMini == null || destroyed) return;
+        InnerTube.Song song = PlayerService.currentSong();
+        if (song == null) {
+            detailMini.setVisibility(View.GONE);
+            miniForVid = "";
+            return;
+        }
+        detailMini.setVisibility(View.VISIBLE);
+        if (!song.videoId.equals(miniForVid)) {
+            miniForVid = song.videoId;
+            miniTitle.setText(song.title == null ? "" : song.title);
+            miniArtist.setText(song.artist == null ? "" : song.artist);
+            Img.load(miniCover, song.thumbnail, 120);
+        }
+        miniPlayIcon.setType(PlayerService.isPlaying()
+                ? Ui.IconView.PAUSE : Ui.IconView.PLAY);
+    }
+
+    // ---- v1.1.9 dynamic-background text contrast --------------------
+    // Song/title text follows the cover-colour background: sample
+    // the cover average, blend with the theme fade overlay, then
+    // pick white or near-black text (and a muted variant) with
+    // real contrast instead of theme colours that camouflage.
+    private void applyDynamicContrast(Bitmap bmp) {
+        try {
+            Bitmap small = Bitmap.createScaledBitmap(bmp, 24, 24, true);
+            long r = 0, g = 0, b = 0;
+            int n = 0;
+            for (int y = 8; y < 24; y++) {
+                for (int x = 0; x < 24; x++) {
+                    int c = small.getPixel(x, y);
+                    r += Color.red(c); g += Color.green(c);
+                    b += Color.blue(c); n++;
+                }
+            }
+            r /= n; g /= n; b /= n;
+            // Blend with fade overlay (theme bg, ~55% at song list).
+            Ui.P p = Ui.palette(darkTheme);
+            float a = 0.55f;
+            r = Math.round(r * (1 - a) + Color.red(p.bg) * a);
+            g = Math.round(g * (1 - a) + Color.green(p.bg) * a);
+            b = Math.round(b * (1 - a) + Color.blue(p.bg) * a);
+            double lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0;
+            boolean lightBg = lum > 0.52;
+            dynamicText = lightBg ? 0xFF1D1D1F : 0xFFF5F5F7;
+            dynamicMuted = lightBg ? 0xFF5A5A5E : 0xFFC7C7CC;
+            recolorContent(content);
+        } catch (Throwable ignored) {}
+    }
+
+    private void recolorContent(View v) {
+        if (v == null || dynamicText == 0) return;
+        if (v instanceof TextView) {
+            TextView t = (TextView) v;
+            // Keep accent (Acak) and hero artist name (white+shadow).
+            int cur = t.getCurrentTextColor();
+            if (cur != Ui.ACCENT && !"keepWhite".equals(t.getTag())) {
+                boolean muted = (cur & 0xFFFFFF) == 0x98989F
+                        || (cur & 0xFFFFFF) == 0x86868B;
+                t.setTextColor(muted ? dynamicMuted : dynamicText);
+            }
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                recolorContent(g.getChildAt(i));
+            }
+        }
     }
 
     // ---- data helpers ------------------------------------------------------
