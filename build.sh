@@ -3,8 +3,9 @@
 # zipalign + apksigner. Used locally and by GitHub Actions.
 #
 # Required environment:
-#   ANDROID_HOME        Android SDK root (platforms/android-34,
-#                       build-tools/34.0.0)
+#   ANDROID_HOME        Android SDK root (prefers platforms/android-34
+#                       + build-tools/34.0.0, falls back to the newest
+#                       platform/build-tools actually installed)
 #   KEYSTORE_PATH       path to the release keystore (.jks)
 #   KEYSTORE_PASSWORD   keystore password
 #   KEY_ALIAS           signing key alias (default: music)
@@ -20,16 +21,59 @@ BUILD="$PWD/build"
 mkdir -p "$BUILD/gen" "$BUILD/classes" "$BUILD/dex" "$(dirname "$OUT")"
 
 SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
-if [ -z "$SDK" ]; then echo "ANDROID_HOME is not set"; exit 1; fi
-AAPT2="$(find "$SDK/build-tools" -name aapt2 -type f | sort | tail -1)"
-D8="$(find "$SDK/build-tools" -name d8 -type f | sort | tail -1)"
-ZIPALIGN="$(find "$SDK/build-tools" -name zipalign -type f | sort | tail -1)"
-APKSIGNER="$(find "$SDK/build-tools" -name apksigner -type f | sort | tail -1)"
-ANDROID_JAR="$SDK/platforms/android-34/android.jar"
-for v in AAPT2 D8 ZIPALIGN APKSIGNER; do
-  if [ -z "${!v}" ]; then echo "MISSING: $v"; exit 1; fi
-done
-[ -f "$ANDROID_JAR" ] || { echo "MISSING: $ANDROID_JAR"; exit 1; }
+if [ -z "$SDK" ] || [ ! -d "$SDK" ]; then
+  for candidate in /usr/local/lib/android/sdk "$HOME/Android/Sdk"; do
+    if [ -d "$candidate" ]; then SDK="$candidate"; break; fi
+  done
+fi
+if [ -z "$SDK" ] || [ ! -d "$SDK" ]; then
+  echo "Android SDK not found (ANDROID_HOME='${ANDROID_HOME:-}' ANDROID_SDK_ROOT='${ANDROID_SDK_ROOT:-}')"
+  exit 1
+fi
+echo "Using Android SDK: $SDK"
+
+# Platform: prefer android-34, else newest android-<n> with android.jar.
+ANDROID_JAR=""
+if [ -f "$SDK/platforms/android-34/android.jar" ]; then
+  ANDROID_JAR="$SDK/platforms/android-34/android.jar"
+else
+  for d in "$SDK"/platforms/android-*; do
+    [ -f "$d/android.jar" ] || continue
+    n="${d##*android-}"; case "$n" in *[!0-9]*|'') continue;; esac
+    if [ -z "$ANDROID_JAR" ] || [ "$n" -gt "${ANDROID_JAR_N:-0}" ]; then
+      ANDROID_JAR="$d/android.jar"; ANDROID_JAR_N="$n"
+    fi
+  done
+fi
+
+# Build-tools: prefer 34.0.0, else newest version dir that has ALL
+# of aapt2, d8, zipalign, apksigner (version-sorted, not lexical).
+BT_DIR=""
+if [ -x "$SDK/build-tools/34.0.0/aapt2" ] && [ -x "$SDK/build-tools/34.0.0/d8" ] \
+   && [ -x "$SDK/build-tools/34.0.0/zipalign" ] && [ -x "$SDK/build-tools/34.0.0/apksigner" ]; then
+  BT_DIR="$SDK/build-tools/34.0.0"
+else
+  for d in $(ls -d "$SDK"/build-tools/*/ 2>/dev/null | sort -V); do
+    d="${d%/}"
+    if [ -x "$d/aapt2" ] && [ -x "$d/d8" ] && [ -x "$d/zipalign" ] && [ -x "$d/apksigner" ]; then
+      BT_DIR="$d"
+    fi
+  done
+fi
+if [ -z "$ANDROID_JAR" ] || [ ! -f "$ANDROID_JAR" ]; then
+  echo "MISSING: no platforms/android-*/android.jar under $SDK"
+  ls "$SDK/platforms" 2>/dev/null || true
+  exit 1
+fi
+if [ -z "$BT_DIR" ]; then
+  echo "MISSING: no build-tools dir with aapt2+d8+zipalign+apksigner under $SDK"
+  ls "$SDK/build-tools" 2>/dev/null || true
+  exit 1
+fi
+AAPT2="$BT_DIR/aapt2"; D8="$BT_DIR/d8"
+ZIPALIGN="$BT_DIR/zipalign"; APKSIGNER="$BT_DIR/apksigner"
+echo "Using platform jar: $ANDROID_JAR"
+echo "Using build-tools:  $BT_DIR"
 : "${KEYSTORE_PATH:?KEYSTORE_PATH is not set}"
 : "${KEYSTORE_PASSWORD:?KEYSTORE_PASSWORD is not set}"
 KEY_ALIAS="${KEY_ALIAS:-music}"
