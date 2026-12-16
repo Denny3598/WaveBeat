@@ -266,7 +266,9 @@ public class InnerTube {
 
     /** Authenticated candidate worth waiting/injecting late. */
     private static boolean isAuthVariant(Client c) {
-        return c != null && (isMusicClient(c.name)
+        return c != null && ((c.variant != null
+                        && c.variant.contains("pot"))
+                || isMusicClient(c.name)
                 || "WEB_REMIX".equals(c.name)
                 || c.name.startsWith("TVHTML5"));
     }
@@ -312,6 +314,7 @@ public class InnerTube {
     private static boolean diagHlsMusic = false;
     private static boolean diagPrimaryPot = false;
     private static boolean diagBearer = false;
+    private static volatile String currentPot = "";
 
     public static String diagSummary() {
         synchronized (DIAG_LOCK) {
@@ -324,6 +327,10 @@ public class InnerTube {
             b.append("Login dipakai: ").append(diagUseAuth ? "ya" : "tidak")
                     .append(" | auth terkirim ke MUSIC: ")
                     .append(diagAuthSent ? "ya" : "tidak").append('\n');
+            b.append("poToken: ").append(PoToken.lastStatus)
+                    .append('\n');
+            b.append("Cookie ada: ").append(cookieNamesPresent())
+                    .append('\n');
             b.append("Klien: ").append(diagClients).append('\n');
             b.append("Utama: ").append(diagPrimary)
                     .append(" | pot=: ")
@@ -575,6 +582,37 @@ public class InnerTube {
         return "";
     }
 
+    /** v1.1.6: modern combined header, all available schemes. */
+    private static String combinedHashAuth(String cookie, String origin) {
+        StringBuilder b = new StringBuilder();
+        String[][] schemes = {{"SAPISID","SAPISIDHASH"},
+            {"__Secure-1PAPISID","SAPISID1PHASH"},
+            {"__Secure-3PAPISID","SAPISID3PHASH"}};
+        for (String[] sc : schemes) {
+            String h = hashAuth(cookie, sc[0], sc[1], origin);
+            if (!h.isEmpty()) {
+                if (b.length() > 0) b.append(' ');
+                b.append(h);
+            }
+        }
+        return b.toString();
+    }
+
+    private static String cookieNamesPresent() {
+        if (authCookie == null || authCookie.isEmpty()) return "tidak ada";
+        String[] want = {"SAPISID","__Secure-1PAPISID",
+            "__Secure-3PAPISID","SID","HSID","SSID","APISID",
+            "__Secure-1PSID","__Secure-3PSID"};
+        StringBuilder b = new StringBuilder();
+        for (String w : want) {
+            if (authCookie.contains(w + "=")) {
+                if (b.length() > 0) b.append(',');
+                b.append(w);
+            }
+        }
+        return b.length() == 0 ? "tidak ada yg dikenal" : b.toString();
+    }
+
     private static String sapisidHashAuth() {
         return sapisidHashAuth("https://music.youtube.com");
     }
@@ -713,6 +751,12 @@ public class InnerTube {
             // start; this bounded fetch only runs when that missed.
             vd = fetchVisitorData(false);
         }
+        // v1.1.6: mint BotGuard poToken bound to videoId (cached
+        // minter in hidden WebView; first mint slower). Bounded.
+        currentPot = "";
+        if (!quick && appContext != null) {
+            currentPot = PoToken.mint(appContext, videoId, 9000);
+        }
         List<Client> wave1 = new ArrayList<>();
         // v1.0.10: when signed in, IOS_MUSIC races in wave 1 too.
         // Before, it only ran in wave 2 if every wave-1 client
@@ -743,14 +787,20 @@ public class InnerTube {
             //  cookie-min   minimal context, no playback/utc/extra
             //  cookie-3p    SAPISID3PHASH (__Secure-3PAPISID)
             //  bearer-novis bearer without visitorData
+            // v1.1.6: SAPISIDHASH alone = 400 on MUSIC, 3P alone
+            // = LOGIN_REQUIRED (shape accepted, auth unrecognized);
+            // try combined 1P+3P(+SAPISIDHASH) modern header.
             String[][] spec = {
+                    {"ANDROID_VR", "pot"},
+                    {"IOS", "pot"},
+                    {"WEB_REMIX", "cookie-web-pot"},
+                    {"ANDROID_MUSIC", "cookie-combined"},
+                    {"IOS_MUSIC", "cookie-combined"},
+                    {"WEB_REMIX", "cookie-combined"},
                     {"WEB_REMIX", "cookie-web"},
-                    {"ANDROID_MUSIC", "cookie-novis"},
-                    {"ANDROID_MUSIC", "cookie-min"},
+                    {"WEB_REMIX", "cookie-3p"},
                     {"ANDROID_MUSIC", "cookie-3p"},
-                    {"IOS_MUSIC", "cookie-novis"},
-                    {"WEB_REMIX", "bearer-novis"},
-                    {"ANDROID_MUSIC", "bearer-novis"},
+                    {"ANDROID_MUSIC", "cookie-1p"},
                     {"TVHTML5", "bearer"},
                     {"ANDROID_VR", ""},
                     {"IOS", ""},
@@ -763,10 +813,14 @@ public class InnerTube {
                 attempted.add(c.label());
             }
         } else {
-            for (String name : new String[]{"ANDROID_VR", "IOS",
-                    "ANDROID", "ANDROID_MUSIC"}) {
-                Client c = byName(all, name);
-                if (c != null) { wave1.add(c); attempted.add(name); }
+            String[][] spec2 = {{"ANDROID_VR","pot"},{"IOS","pot"},
+                    {"ANDROID_VR",""},{"IOS",""},{"ANDROID",""},
+                    {"ANDROID_MUSIC",""}};
+            for (String[] sp : spec2) {
+                Client base = byName(all, sp[0]);
+                if (base == null) continue;
+                Client c = sp[1].isEmpty() ? base : base.variantOf(sp[1]);
+                wave1.add(c); attempted.add(c.label());
             }
         }
         List<ClientResult> results = raceWave(wave1, all, videoId, useAuth, vd);
@@ -972,9 +1026,13 @@ public class InnerTube {
         try {
             String var = cl.variant == null ? "" : cl.variant;
             boolean noVis = var.contains("novis") || var.contains("min")
-                    || var.contains("web") || var.contains("3p");
+                    || var.contains("web") || var.contains("3p")
+                    || var.contains("combined") || var.contains("1p");
+            boolean potVariant = var.contains("pot");
             boolean minimal = var.contains("min");
-            boolean webShape = var.contains("web");
+            boolean webShape = var.contains("web")
+                    || ("WEB_REMIX".equals(cl.name)
+                        && var.startsWith("cookie"));
             JSONObject client = minimal
                     ? obj("clientName", cl.name,
                             "clientVersion", cl.version,
@@ -1001,6 +1059,10 @@ public class InnerTube {
                     "videoId", videoId,
                     "racyCheckOk", true,
                     "contentCheckOk", true);
+            if (potVariant && !currentPot.isEmpty()) {
+                payload.put("serviceIntegrityDimensions",
+                        obj("poToken", currentPot));
+            }
             if (!minimal && !webShape) {
                 payload.put("playbackContext",
                         obj("contentPlaybackContext",
@@ -1027,6 +1089,8 @@ public class InnerTube {
             boolean bearerVariant = var.startsWith("bearer");
             boolean cookieVariant = var.startsWith("cookie");
             boolean hash3p = var.contains("3p");
+            boolean hash1p = var.contains("1p");
+            boolean hashCombined = var.contains("combined");
             // Clean-bearer native/TV goes to www without web
             // Origin headers (yt-dlp OAuth shape); bearer
             // WEB_REMIX stays on music origin (ytmusicapi).
@@ -1080,6 +1144,19 @@ public class InnerTube {
                         }
                         out.bearerSent = headers.has("Authorization");
                     }
+                    if ((hashCombined || hash1p) && authCookie != null
+                            && !authCookie.isEmpty()) {
+                        String h = hashCombined
+                                ? combinedHashAuth(authCookie, origin)
+                                : hashAuth(authCookie,
+                                    "__Secure-1PAPISID",
+                                    "SAPISID1PHASH", origin);
+                        if (!h.isEmpty()) {
+                            headers.put("Cookie", authCookie);
+                            headers.put("Authorization", h);
+                            headers.put("X-Goog-AuthUser", "0");
+                        }
+                    }
                     if (hash3p && authCookie != null
                             && !authCookie.isEmpty()) {
                         // SAPISID3PHASH scheme for the
@@ -1087,12 +1164,11 @@ public class InnerTube {
                         // browser auth requires 3PAPISID).
                         String h = hashAuth(authCookie,
                                 "__Secure-3PAPISID", "SAPISID3PHASH",
-                                "https://music.youtube.com");
+                                origin);
                         if (h.isEmpty()) {
                             h = hashAuth(authCookie,
                                     "__Secure-1PAPISID",
-                                    "SAPISID1PHASH",
-                                    "https://music.youtube.com");
+                                    "SAPISID1PHASH", origin);
                         }
                         if (!h.isEmpty()) {
                             headers.put("Cookie", authCookie);
@@ -1102,6 +1178,7 @@ public class InnerTube {
                     }
                     if (appContext != null && !out.bearerSent
                             && !bearerVariant && !hash3p
+                            && !hash1p && !hashCombined
                             && (musicClient || webRemix)) {
                         JSONObject auth = new JSONObject(
                                 Auth.authHeadersJson(appContext));
@@ -1164,6 +1241,20 @@ public class InnerTube {
                         : playability.optString("status");
                 out.statusDetail = playStatus.isEmpty()
                         ? "tanpa status" : playStatus;
+                if (playability != null && !"OK".equals(playStatus)) {
+                    String reason = playability.optString("reason");
+                    if (reason.isEmpty()) {
+                        JSONObject es = playability.optJSONObject(
+                                "errorScreen");
+                        if (es != null) reason = es.toString();
+                    }
+                    if (!reason.isEmpty()) {
+                        if (reason.length() > 80) {
+                            reason = reason.substring(0, 80);
+                        }
+                        out.statusDetail += ": " + reason;
+                    }
+                }
                 if (sd != null
                         && !sd.optString("hlsManifestUrl").isEmpty()) {
                     out.hlsPresent = true;
@@ -1198,6 +1289,11 @@ public class InnerTube {
                         if (out.audio.size() >= 3) break; // best few per client
                         String url = f.optString("url");
                         if (url.isEmpty()) continue;
+                        if (potVariant && !currentPot.isEmpty()
+                                && !url.contains("pot=")) {
+                            url += (url.contains("?") ? "&" : "?")
+                                    + "pot=" + currentPot;
+                        }
                         Stream st = new Stream();
                         st.url = url;
                         st.mime = f.optString("mimeType");
@@ -1211,8 +1307,9 @@ public class InnerTube {
                         st.userAgent = cl.ua;
                         st.expiresAtMs = expiresAt;
                         st.hasPot = urlHasPot(url);
-                        st.authenticatedMusic = (musicClient || tvClient
-                                || webRemix) && out.authSent;
+                        st.authenticatedMusic = ((musicClient || tvClient
+                                || webRemix) && out.authSent)
+                                || (potVariant && !currentPot.isEmpty());
                         st.bearerAuth = out.bearerSent;
                         out.audio.add(st);
                     }
