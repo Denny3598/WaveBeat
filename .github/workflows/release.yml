@@ -1,0 +1,158 @@
+name: 🎵 Build & Release WaveBeat 🌊
+
+# Push a tag like v1.1.1 (or run manually) to build the APK in
+# the cloud and publish it as a GitHub Release. The app's
+# in-app updater reads the latest Release from this repo.
+#
+# 🔐 Signing key — fully automatic, ONE secret only:
+#   Settings → Secrets and variables → Actions →
+#   New repository secret:
+#     Name:  KEYSTORE_PASSWORD
+#     Value: a LONG password you invent yourself (16+ characters,
+#            e.g. four random words + numbers). Never share it.
+#
+# On the first run this workflow generates a brand-new signing
+# key, encrypts it with KEYSTORE_PASSWORD (AES-256 + PBKDF2)
+# and commits the encrypted file as keystore/release.jks.enc.
+# Later runs decrypt and reuse that same key, so every Release
+# APK installs over the previous one.
+#
+# ⚠️ WARNING: never change or delete the KEYSTORE_PASSWORD
+# secret after the first run — the encrypted key in this repo
+# can only be opened with the original password. If the
+# password is lost/changed, no future APK can update the app
+# and users would have to uninstall/reinstall again.
+# The encrypted key file is public (this repo is public), so
+# the password MUST be long and hard to guess.
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version name, e.g. 1.1.1"
+        required: true
+      version_code:
+        description: "Version code, e.g. 13"
+        required: true
+
+permissions:
+  contents: write
+
+# Never run two releases at once (protects the key commit).
+concurrency:
+  group: wavebeat-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      KEY_ALIAS: wavebeat
+    steps:
+      - name: 📥 Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: ☕ Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: 🤖 Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: 📦 Install Android platform & build-tools
+        run: |
+          sdkmanager "platforms;android-34" "build-tools;34.0.0"
+
+      - name: 🔢 Resolve version
+        id: ver
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "name=${{ inputs.version }}" >> "$GITHUB_OUTPUT"
+            echo "code=${{ inputs.version_code }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "name=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+            # versionCode from the manifest in the repo
+            CODE=$(grep -o 'android:versionCode="[0-9]*"' app/src/main/AndroidManifest.xml | grep -o '[0-9]*')
+            echo "code=$CODE" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 🔐 Prepare signing key (generate once, then reuse)
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${KEYSTORE_PASSWORD:-}" ]; then
+            echo "::error::Secret KEYSTORE_PASSWORD is missing or empty. Add it in Settings > Secrets and variables > Actions > New repository secret, then run again."
+            exit 1
+          fi
+          if [ "${#KEYSTORE_PASSWORD}" -lt 16 ]; then
+            echo "::error::KEYSTORE_PASSWORD is too short (minimum 16 characters). The encrypted key file is public, so please use a long password, e.g. four random words + numbers."
+            exit 1
+          fi
+          ENC="keystore/release.jks.enc"
+          KS="$RUNNER_TEMP/release.jks"
+          if [ -f "$ENC" ]; then
+            echo "Encrypted key found in repo — decrypting and reusing it."
+            if ! openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 \
+                -in "$ENC" -out "$KS" -pass env:KEYSTORE_PASSWORD; then
+              echo "::error::Could not decrypt $ENC. The KEYSTORE_PASSWORD secret was probably changed after the first run. Restore the original password — do not delete the encrypted key file."
+              exit 1
+            fi
+          else
+            echo "No encrypted key yet — generating a new signing key."
+            keytool -genkeypair -v \
+              -keystore "$KS" -storetype JKS \
+              -alias "$KEY_ALIAS" -keyalg RSA -keysize 2048 \
+              -validity 10000 \
+              -storepass "$KEYSTORE_PASSWORD" \
+              -keypass "$KEYSTORE_PASSWORD" \
+              -dname "CN=WaveBeat, O=Denny3598"
+            mkdir -p keystore
+            openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt \
+              -in "$KS" -out "$ENC" -pass env:KEYSTORE_PASSWORD
+            # Persist the encrypted key BEFORE building/publishing:
+            # never publish an APK signed with a key that was not saved.
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -f "$ENC"
+            git commit -m "🔐 Add encrypted WaveBeat signing key (auto-generated)"
+            if ! git push origin HEAD:main; then
+              echo "Push rejected (main moved?) — rebasing once and retrying."
+              git pull --rebase origin main
+              if ! git push origin HEAD:main; then
+                echo "::error::Could not save the encrypted signing key to main. Stopping before build so no APK is published with an unsaved key. Please run the workflow again."
+                exit 1
+              fi
+            fi
+            echo "Encrypted key committed to main. Future runs will reuse it."
+          fi
+          # Sanity check: key opens with the password and alias exists.
+          keytool -list -keystore "$KS" -alias "$KEY_ALIAS" \
+            -storepass "$KEYSTORE_PASSWORD" > /dev/null
+
+      - name: 🛠️ Build APK
+        env:
+          KEYSTORE_PATH: ${{ runner.temp }}/release.jks
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          VERSION_NAME: ${{ steps.ver.outputs.name }}
+          VERSION_CODE: ${{ steps.ver.outputs.code }}
+          OUT: ${{ github.workspace }}/WaveBeat-v${{ steps.ver.outputs.name }}.apk
+        run: |
+          chmod +x build.sh
+          ./build.sh
+
+      - name: 🚀 Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.ver.outputs.name }}
+          name: 🎵 WaveBeat v${{ steps.ver.outputs.name }} 🌊
+          generate_release_notes: true
+          files: WaveBeat-v${{ steps.ver.outputs.name }}.apk
