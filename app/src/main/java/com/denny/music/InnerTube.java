@@ -226,6 +226,32 @@ public class InnerTube {
                         + "Chrome/141.0.0.0 Safari/537.36",
                 "67",
                 obj()));
+        // v1.2.2: VISIONOS (yt-dlp/NewPipe) direct URLs, no
+        // po_token; VM probe 2026-12-17: MAe325dOhlo OK and
+        // range 50%/90% = 206 signed-out (ANDROID_VR walled
+        // 403 at 36% on Denny's phone even with pot=, because a
+        // WEB BotGuard token never crosses to DroidGuard).
+        list.add(new Client("VISIONOS", "1.02",
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) "
+                        + "AppleWebKit/605.1.15 (KHTML, like Gecko) "
+                        + "Version/26.0 Safari/605.1.15",
+                "101",
+                obj("deviceMake", "Apple",
+                    "deviceModel", "RealityDevice17,1",
+                    "osName", "visionOS",
+                    "osVersion", "26.5.23O471")));
+        // v1.2.2: WEB/MWEB honour the WEB BotGuard GVS token.
+        list.add(new Client("WEB", "2.20250101.01.00",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                        + "AppleWebKit/537.36 (KHTML, like Gecko) "
+                        + "Chrome/141.0.0.0 Safari/537.36",
+                "1", obj()));
+        list.add(new Client("MWEB", "2.20250101.01.00",
+                "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like "
+                        + "Mac OS X) AppleWebKit/605.1.15 "
+                        + "(KHTML, like Gecko) Version/17.0 "
+                        + "Mobile/15E148 Safari/604.1",
+                "2", obj()));
         list.add(new Client("TVHTML5", "7.20250101.00.00",
                 "Mozilla/5.0 (SMART-TV; Linux; Tizen 6.0) "
                         + "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -316,6 +342,9 @@ public class InnerTube {
     private static boolean diagBearer = false;
     private static volatile String currentPot = "";
     private static volatile String currentPotGvs = "";
+    private static volatile int diagPotPlayerLen = 0;
+    private static volatile int diagPotGvsLen = 0;
+    private static volatile String diagPotBinding = "-";
 
     public static String diagSummary() {
         synchronized (DIAG_LOCK) {
@@ -329,6 +358,10 @@ public class InnerTube {
                     .append(" | auth terkirim ke MUSIC: ")
                     .append(diagAuthSent ? "ya" : "tidak").append('\n');
             b.append("poToken: ").append(PoToken.lastStatus)
+                    .append(" | player(videoId)=")
+                    .append(diagPotPlayerLen)
+                    .append(" gvs(").append(diagPotBinding)
+                    .append(")=").append(diagPotGvsLen)
                     .append('\n');
             b.append("Cookie ada: ").append(cookieNamesPresent())
                     .append('\n');
@@ -761,10 +794,21 @@ public class InnerTube {
             // token appended to stream URLs is session-bound
             // (visitorData). Minter is cached, second mint fast.
             currentPot = PoToken.mint(appContext, videoId, 12000);
+            // v1.2.2 audit: GVS token binds to the 11-char
+            // visitor ID inside visitorData (yt-dlp
+            // bind_to_visitor_id), NOT the full blob we minted
+            // against before; and a WEB token is only honoured
+            // by WEB-family clients (never ANDROID_VR/IOS).
+            String visitorId = visitorIdOf(vd);
+            diagPotBinding = visitorId.isEmpty()
+                    ? "visitorData" : "visitorId";
             if (!currentPot.isEmpty() && !vd.isEmpty()) {
-                currentPotGvs = PoToken.mint(appContext, vd, 4000);
+                currentPotGvs = PoToken.mint(appContext,
+                        visitorId.isEmpty() ? vd : visitorId, 4000);
             }
             if (currentPotGvs.isEmpty()) currentPotGvs = currentPot;
+            diagPotPlayerLen = currentPot.length();
+            diagPotGvsLen = currentPotGvs.length();
         }
         List<Client> wave1 = new ArrayList<>();
         // v1.0.10: when signed in, IOS_MUSIC races in wave 1 too.
@@ -800,9 +844,12 @@ public class InnerTube {
             // = LOGIN_REQUIRED (shape accepted, auth unrecognized);
             // try combined 1P+3P(+SAPISIDHASH) modern header.
             String[][] spec = {
-                    {"ANDROID_VR", "pot"},
-                    {"IOS", "pot"},
+                    {"VISIONOS", ""},
                     {"WEB_REMIX", "cookie-web-pot"},
+                    {"WEB", "cookie-pot"},
+                    {"MWEB", "pot"},
+                    {"IOS", "pot"},
+                    {"ANDROID_VR", "pot"},
                     {"ANDROID_MUSIC", "cookie-combined"},
                     {"IOS_MUSIC", "cookie-combined"},
                     {"WEB_REMIX", "cookie-combined"},
@@ -822,7 +869,10 @@ public class InnerTube {
                 attempted.add(c.label());
             }
         } else {
-            String[][] spec2 = {{"ANDROID_VR","pot"},{"IOS","pot"},
+            String[][] spec2 = {{"VISIONOS",""},
+                    {"WEB_REMIX","cookie-web-pot"},
+                    {"WEB","cookie-pot"},{"MWEB","pot"},
+                    {"IOS","pot"},{"ANDROID_VR","pot"},
                     {"ANDROID_VR",""},{"IOS",""},{"ANDROID",""},
                     {"ANDROID_MUSIC",""}};
             for (String[] sp : spec2) {
@@ -1038,9 +1088,12 @@ public class InnerTube {
                     || var.contains("web") || var.contains("3p")
                     || var.contains("combined") || var.contains("1p");
             boolean potVariant = var.contains("pot");
+            if (potVariant) noVis = false;
             boolean minimal = var.contains("min");
             boolean webShape = var.contains("web")
-                    || ("WEB_REMIX".equals(cl.name)
+                    || (("WEB_REMIX".equals(cl.name)
+                        || "WEB".equals(cl.name)
+                        || "MWEB".equals(cl.name))
                         && var.startsWith("cookie"));
             JSONObject client = minimal
                     ? obj("clientName", cl.name,
@@ -1092,7 +1145,9 @@ public class InnerTube {
             // (postYtm) already used music.youtube.com + Auth helper
             // and are untouched.
             boolean musicClient = isMusicClient(cl.name);
-            boolean webRemix = "WEB_REMIX".equals(cl.name);
+            boolean webRemix = "WEB_REMIX".equals(cl.name)
+                    || "WEB".equals(cl.name)
+                    || "MWEB".equals(cl.name);
             boolean tvClient = cl.name != null
                     && cl.name.startsWith("TVHTML5");
             boolean bearerVariant = var.startsWith("bearer");
@@ -1103,7 +1158,8 @@ public class InnerTube {
             // Clean-bearer native/TV goes to www without web
             // Origin headers (yt-dlp OAuth shape); bearer
             // WEB_REMIX stays on music origin (ytmusicapi).
-            String origin = (musicClient || webRemix)
+            String origin = (musicClient
+                    || "WEB_REMIX".equals(cl.name))
                     && !(bearerVariant && musicClient)
                     ? "https://music.youtube.com"
                     : "https://www.youtube.com";
@@ -1298,8 +1354,8 @@ public class InnerTube {
                         if (out.audio.size() >= 3) break; // best few per client
                         String url = f.optString("url");
                         if (url.isEmpty()) continue;
-                        if (potVariant && !currentPotGvs.isEmpty()
-                                && !url.contains("pot=")) {
+                        if (potVariant && !currentPotGvs.isEmpty()) {
+                            url = stripQueryParam(url, "pot");
                             url += (url.contains("?") ? "&" : "?")
                                     + "pot=" + currentPotGvs;
                         }
@@ -1364,6 +1420,39 @@ public class InnerTube {
         return out;
     }
 
+    /** 11-char visitor ID = first protobuf field of visitorData. */
+    static String visitorIdOf(String vd) {
+        try {
+            if (vd == null || vd.isEmpty()) return "";
+            String u = java.net.URLDecoder.decode(vd, "UTF-8");
+            byte[] raw = android.util.Base64.decode(u,
+                    android.util.Base64.URL_SAFE
+                            | android.util.Base64.NO_WRAP);
+            if (raw.length > 2 && raw[0] == 0x0A) {
+                int len = raw[1] & 0xFF;
+                if (len > 0 && 2 + len <= raw.length) {
+                    return new String(raw, 2, len,
+                            StandardCharsets.UTF_8);
+                }
+            }
+        } catch (Throwable ignored) {}
+        return "";
+    }
+
+    static String stripQueryParam(String url, String key) {
+        int q = url.indexOf('?');
+        if (q < 0) return url;
+        String base = url.substring(0, q);
+        StringBuilder out = new StringBuilder(base);
+        boolean first = true;
+        for (String part : url.substring(q + 1).split("&")) {
+            if (part.startsWith(key + "=") || part.equals(key)) continue;
+            out.append(first ? '?' : '&').append(part);
+            first = false;
+        }
+        return out.toString();
+    }
+
     private static List<Stream> mergeCandidates(List<ClientResult> results,
                                                 boolean preferMusic) {
         List<ClientResult> ok = new ArrayList<>();
@@ -1388,16 +1477,21 @@ public class InnerTube {
             boolean auth = false;
             for (Stream st : r.audio) if (st.authenticatedMusic) auth = true;
             if (r.hls != null && r.hls.authenticatedMusic) auth = true;
-            if (auth && isMusicClient(n)) return 0;
+            boolean pot = false;
+            for (Stream st : r.audio) if (st.hasPot) pot = true;
+            if ("VISIONOS".equals(n)) return 0;
+            if (auth && isMusicClient(n)) return 1;
+            if (pot && ("WEB_REMIX".equals(n) || "WEB".equals(n)
+                    || "MWEB".equals(n))) return 2;
             if (auth && ("WEB_REMIX".equals(n)
-                    || (n != null && n.startsWith("TVHTML5")))) return 1;
-            if ("ANDROID_VR".equals(n)) return 2;
-            if ("IOS".equals(n)) return 3;
-            if ("ANDROID".equals(n)) return 4;
-            if (isMusicClient(n)) return 5;
-            if ("WEB_REMIX".equals(n)) return 6;
-            if (n != null && n.startsWith("TVHTML5")) return 7;
-            return 8 + r.preference;
+                    || (n != null && n.startsWith("TVHTML5")))) return 3;
+            if ("IOS".equals(n)) return 4;
+            if ("ANDROID_VR".equals(n)) return 5;
+            if ("ANDROID".equals(n)) return 6;
+            if (isMusicClient(n)) return 7;
+            if ("WEB_REMIX".equals(n)) return 8;
+            if (n != null && n.startsWith("TVHTML5")) return 9;
+            return 10 + r.preference;
         }));
         List<List<Stream>> perClient = new ArrayList<>();
         List<Stream> hlsList = new ArrayList<>();

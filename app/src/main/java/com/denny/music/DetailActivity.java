@@ -11,12 +11,14 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
+import android.animation.ValueAnimator;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
+import android.view.animation.DecelerateInterpolator;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -74,6 +76,11 @@ public class DetailActivity extends Activity implements Host {
     private LinearLayout songListBox;
     private LinearLayout bottomBar;
     private FrameLayout detailMini;
+    private FrameLayout detailDockHolder;
+    private FrameLayout compactActiveCircle, compactSearchCircle;
+    private float compactProgress = 0f;
+    private ValueAnimator compactAnim;
+    private Runnable compactSnap;
     private TextView miniTitle, miniArtist;
     private Ui.IconView miniPlayIcon;
     private Ui.RoundImage miniCover;
@@ -826,6 +833,7 @@ public class DetailActivity extends Activity implements Host {
         // dock pill, indikator tab aktif pill di slot tab asal,
         // letak sama persis shell utama. Animasi tidak diubah.
         FrameLayout dockHolder = new FrameLayout(this);
+        detailDockHolder = dockHolder;
         View pill = new View(this);
         GradientDrawable pillBg = new GradientDrawable();
         pillBg.setCornerRadius(Ui.dp(this, 999));
@@ -856,6 +864,143 @@ public class DetailActivity extends Activity implements Host {
         // v1.2.1: letak persis shell utama (inset bawah sama).
         barLp.bottomMargin = insetBottomPx;
         root.addView(bottomBar, barLp);
+        // v1.2.2: same scroll morph as home (Denny: bottom/mini
+        // bar di halaman lain juga menyusut pas scroll ke bawah
+        // seperti Beranda). Home animation itself unchanged;
+        // detail mirrors its exact progress math.
+        int[] tabIcons = {Ui.IconView.HOME, Ui.IconView.EXPLORE,
+                Ui.IconView.RADIO, Ui.IconView.LIBRARY,
+                Ui.IconView.SEARCH};
+        compactActiveCircle = buildCompactCircle(p,
+                tabIcons[originTab]);
+        compactActiveCircle.setOnClickListener(v -> setCompact(false));
+        FrameLayout.LayoutParams cacLp = new FrameLayout.LayoutParams(
+                Ui.dp(this, 58), Ui.dp(this, 58));
+        cacLp.gravity = Gravity.BOTTOM | Gravity.START;
+        cacLp.leftMargin = Ui.dp(this, 16);
+        cacLp.bottomMargin = insetBottomPx + Ui.dp(this, 14);
+        compactActiveCircle.setVisibility(View.GONE);
+        root.addView(compactActiveCircle, cacLp);
+        compactSearchCircle = buildCompactCircle(p,
+                Ui.IconView.SEARCH);
+        compactSearchCircle.setOnClickListener(v -> {
+            Intent in = new Intent(this, MainActivity.class);
+            in.putExtra("tab", 4);
+            in.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            startActivity(in);
+            finish();
+        });
+        FrameLayout.LayoutParams cscLp = new FrameLayout.LayoutParams(
+                Ui.dp(this, 58), Ui.dp(this, 58));
+        cscLp.gravity = Gravity.BOTTOM | Gravity.END;
+        cscLp.rightMargin = Ui.dp(this, 16);
+        cscLp.bottomMargin = insetBottomPx + Ui.dp(this, 14);
+        compactSearchCircle.setVisibility(View.GONE);
+        root.addView(compactSearchCircle, cscLp);
+        if (scroll != null) {
+            scroll.setOnScrollChangeListener((v, x, y, ox, oy) -> {
+                int dy = y - oy;
+                if (PlayerService.currentSong() == null) {
+                    if (compactProgress != 0f) setCompact(false);
+                    return;
+                }
+                if (y <= Ui.dp(this, 8)) {
+                    setCompact(false);
+                    return;
+                }
+                if (compactAnim != null) compactAnim.cancel();
+                float next = compactProgress
+                        + dy / (float) Ui.dp(this, 140);
+                next = Math.max(0f, Math.min(1f, next));
+                if (next != compactProgress) {
+                    applyCompactProgress(next);
+                }
+                if (compactSnap != null) {
+                    mainHandler.removeCallbacks(compactSnap);
+                }
+                compactSnap = () -> {
+                    if (compactProgress > 0f
+                            && compactProgress < 1f) {
+                        setCompact(compactProgress >= 0.5f);
+                    }
+                };
+                mainHandler.postDelayed(compactSnap, 160);
+            });
+        }
+    }
+
+    private FrameLayout buildCompactCircle(Ui.P p, int iconType) {
+        FrameLayout circle = new FrameLayout(this);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setShape(GradientDrawable.OVAL);
+        bg.setColor(p.dockBg);
+        bg.setStroke(Math.max(1, Ui.dp(this, 1)), p.line);
+        circle.setBackground(bg);
+        circle.setElevation(Ui.dp(this, 10));
+        Ui.IconView icon = new Ui.IconView(this, iconType);
+        icon.setIconColor(Ui.ACCENT);
+        icon.setStrokeUnits(1.9f);
+        circle.addView(icon, Ui.centered(Ui.dp(this, 25),
+                Ui.dp(this, 25)));
+        return circle;
+    }
+
+    private void setCompact(boolean want) {
+        if (want && PlayerService.currentSong() == null) want = false;
+        float target = want ? 1f : 0f;
+        if (compactAnim != null) compactAnim.cancel();
+        if (compactProgress == target) {
+            applyCompactProgress(target);
+            return;
+        }
+        compactAnim = ValueAnimator.ofFloat(compactProgress, target);
+        compactAnim.setDuration(300);
+        compactAnim.setInterpolator(new DecelerateInterpolator(1.5f));
+        compactAnim.addUpdateListener(a ->
+                applyCompactProgress((Float) a.getAnimatedValue()));
+        compactAnim.start();
+    }
+
+    private void applyCompactProgress(float f) {
+        compactProgress = Math.max(0f, Math.min(1f, f));
+        if (detailDockHolder != null) {
+            detailDockHolder.setVisibility(compactProgress >= 1f
+                    ? View.GONE : View.VISIBLE);
+            detailDockHolder.setTranslationY(
+                    Ui.dp(this, 110) * compactProgress);
+            detailDockHolder.setAlpha(1f - compactProgress);
+        }
+        for (FrameLayout c : new FrameLayout[]{
+                compactActiveCircle, compactSearchCircle}) {
+            if (c == null) continue;
+            c.setVisibility(compactProgress <= 0f
+                    ? View.GONE : View.VISIBLE);
+            c.setAlpha(compactProgress);
+            float scale = 0.7f + 0.3f * compactProgress;
+            c.setScaleX(scale);
+            c.setScaleY(scale);
+        }
+        if (detailMini != null) {
+            int screenW = getResources().getDisplayMetrics()
+                    .widthPixels;
+            LinearLayout.LayoutParams lp =
+                    (LinearLayout.LayoutParams)
+                            detailMini.getLayoutParams();
+            int fullW = screenW - Ui.dp(this, 32);
+            int pillW = screenW - Ui.dp(this, 180);
+            lp.width = Math.round(fullW
+                    + (pillW - fullW) * compactProgress);
+            lp.leftMargin = Math.round(Ui.dp(this, 16)
+                    + (Ui.dp(this, 90) - Ui.dp(this, 16))
+                    * compactProgress);
+            lp.rightMargin = Ui.dp(this, 16);
+            detailMini.setLayoutParams(lp);
+            // Dock (64) + gaps (10+8) collapse: mini drops to
+            // inset+14 like home compact pill.
+            detailMini.setTranslationY(
+                    Ui.dp(this, 68) * compactProgress);
+        }
     }
 
     private void refreshDetailMini() {
