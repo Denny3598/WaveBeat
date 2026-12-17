@@ -958,7 +958,7 @@ public class PlayerActivity extends Activity {
 
     private IconView actionIcon(int type) {
         IconView iv = new IconView(this, type);
-        iv.setStrokeWidthUnits(2.05f);
+        iv.setStrokeWidthUnits(1.65f); // v1.4.3 lebih halus
         iv.setIconColor(argb(0.92f));
         return iv;
     }
@@ -3291,22 +3291,22 @@ public class PlayerActivity extends Activity {
             p.cubicTo(14.3f, 7.9f, 15.4f, 6, 17, 6);
             p.lineTo(20, 6);
             p.moveTo(17.5f, 3.5f);
-            p.lineTo(20.2f, 6);
-            p.lineTo(17.5f, 8.5f);
+            p.quadTo(19.6f, 5.2f, 20.2f, 6);
+            p.quadTo(19.6f, 6.8f, 17.5f, 8.5f);
             p.moveTo(17.5f, 15.5f);
-            p.lineTo(20.2f, 18);
-            p.lineTo(17.5f, 20.5f);
+            p.quadTo(19.6f, 17.2f, 20.2f, 18);
+            p.quadTo(19.6f, 18.8f, 17.5f, 20.5f);
             canvas.drawPath(p, stroke);
         }
 
         private void drawRepeat(Canvas canvas) {
             Path p = new Path();
             p.moveTo(17, 3.5f);
-            p.lineTo(20.5f, 7);
-            p.lineTo(17, 10.5f);
+            p.quadTo(19.8f, 5.8f, 20.5f, 7);
+            p.quadTo(19.8f, 8.2f, 17, 10.5f);
             p.moveTo(7, 20.5f);
-            p.lineTo(3.5f, 17);
-            p.lineTo(7, 13.5f);
+            p.quadTo(4.2f, 18.2f, 3.5f, 17);
+            p.quadTo(4.2f, 15.8f, 7, 13.5f);
             canvas.drawPath(p, stroke);
             Path top = new Path();
             top.moveTo(20.5f, 7);
@@ -3328,7 +3328,7 @@ public class PlayerActivity extends Activity {
             for (float y : new float[]{6.2f, 12f, 17.8f}) {
                 p.moveTo(9, y);
                 p.lineTo(20.5f, y);
-                canvas.drawCircle(4.7f, y, 1.5f, fill);
+                canvas.drawCircle(4.7f, y, 1.25f, fill);
             }
             canvas.drawPath(p, stroke);
         }
