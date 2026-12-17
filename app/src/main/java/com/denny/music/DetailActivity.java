@@ -826,12 +826,12 @@ public class DetailActivity extends Activity implements Host {
             item.setGravity(Gravity.CENTER);
             Ui.IconView icon = new Ui.IconView(this, icons[i]);
             icon.setStrokeUnits(1.8f);
-            icon.setIconColor(i == originTab ? Ui.ACCENT : p.muted);
+            icon.setIconColor(i == originTab ? Ui.ACCENT : (darkTheme ? 0xFFD1D1D6 : 0xFF3A3A3C));
             item.addView(icon, new LinearLayout.LayoutParams(
                     Ui.dp(this, 24), Ui.dp(this, 24)));
             TextView label = Ui.oneLine(Ui.text(this, labels[i],
                     10.5f, i == originTab,
-                    i == originTab ? Ui.ACCENT : p.muted));
+                    i == originTab ? Ui.ACCENT : (darkTheme ? 0xFFD1D1D6 : 0xFF3A3A3C)));
             label.setGravity(Gravity.CENTER);
             item.addView(label);
             item.setOnClickListener(v -> {
@@ -863,9 +863,9 @@ public class DetailActivity extends Activity implements Host {
         GradientDrawable pillBg = new GradientDrawable();
         pillBg.setCornerRadius(Ui.dp(this, 999));
         // v1.3.3: stronger oval contrast, both themes.
-        pillBg.setColor(darkTheme ? 0x59FFFFFF : 0x2E000000);
+        pillBg.setColor(darkTheme ? 0x33FFFFFF : 0x1F000000);
         pillBg.setStroke(Math.max(2, Ui.dp(this, 1)),
-                darkTheme ? 0x66FFFFFF : 0x40000000);
+                darkTheme ? 0x8CFFFFFF : 0x73000000);
         pill.setBackground(pillBg);
         FrameLayout.LayoutParams pillLp = new FrameLayout.LayoutParams(
                 Ui.dp(this, 62), Ui.dp(this, 52));

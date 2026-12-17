@@ -904,6 +904,52 @@ public class InnerTube {
             }
         }
         List<ClientResult> results = raceWave(wave1, all, videoId, useAuth, vd);
+        // v1.3.4 HLS hunt: Denny v1.3.3 Prince Ali
+        // (toMGNHMrP94) VISIONOS UNPLAYABLE, IOS(pot)=OK
+        // WITHOUT +HLS, pool IOS/140,139,251 walled 403 at
+        // 30%. Same song in v1.2.7 IOS(pot)=OK+HLS and HLS
+        // downloaded 41/41. VM probe 2026-12-17: IOS plain,
+        // IOS+visitorData, ANDROID, WEB, MWEB all answer
+        // without hlsManifestUrl for this song right now, so
+        // manifest presence is server-side intermittent
+        // (poToken/session dependent), not a parsing bug:
+        // hlsPresent is set straight from streamingData.
+        // When wave 1 yields only walled progressive (no
+        // HLS anywhere), hunt the manifest on other clients
+        // + one IOS(pot) retry BEFORE playing progressive.
+        // All hunt results are collected (no early race
+        // close), and mergeCandidates already puts any HLS
+        // first / HLS-only, so a found manifest can never
+        // be buried behind progressive again.
+        if (anyOk(results) && !anyHls(results)) {
+            String[][] hunt = {
+                    {"IOS", "plain"},
+                    {"IOS", "pot"},
+                    {"IOS_MUSIC", "plain"},
+                    {"ANDROID", "plain"},
+                    {"TVHTML5", "plain"}};
+            List<Future<ClientResult>> huntFutures =
+                    new ArrayList<>();
+            final String huntVd = vd;
+            for (String[] sp : hunt) {
+                Client base = byName(all, sp[0]);
+                if (base == null) continue;
+                final Client c = base.variantOf(sp[1]);
+                attempted.add(c.label() + "-hls");
+                final int pref = all.indexOf(base);
+                huntFutures.add(CLIENT_POOL.submit(() ->
+                        resolveOneClient(c, pref, videoId,
+                                useAuth, huntVd)));
+            }
+            for (Future<ClientResult> f : huntFutures) {
+                try {
+                    ClientResult r = f.get(
+                            PLAYER_CONNECT_MS + PLAYER_READ_MS + 4000,
+                            TimeUnit.MILLISECONDS);
+                    if (r != null) results.add(r);
+                } catch (Exception ignored) {}
+            }
+        }
         if (!anyOk(results) && !quick) {
             // Slow path only now: fresh visitorData can unlock ANDROID_VR
             // when the plain clients are refused (bot check / gate).
@@ -954,6 +1000,11 @@ public class InnerTube {
 
     private static boolean anyOk(List<ClientResult> results) {
         for (ClientResult r : results) if (r.ok()) return true;
+        return false;
+    }
+
+    private static boolean anyHls(List<ClientResult> results) {
+        for (ClientResult r : results) if (r.hls != null) return true;
         return false;
     }
 

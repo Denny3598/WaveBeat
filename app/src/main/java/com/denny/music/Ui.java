@@ -53,7 +53,7 @@ public final class Ui {
                 muted = 0xFF98989F;
                 line = 0x24FFFFFF;
                 glass = 0x2EFFFFFF;
-                dockBg = 0xE61C1C1E;
+                dockBg = 0xF72C2C2E;
             } else {
                 bg = 0xFFFFFFFF;
                 surface = 0xFFF5F5F7;
@@ -62,7 +62,7 @@ public final class Ui {
                 muted = 0xFF86868B;
                 line = 0x1A000000;
                 glass = 0x14FFFFFF;
-                dockBg = 0xE6F5F5F7;
+                dockBg = 0xF7E9E9EF;
             }
         }
     }

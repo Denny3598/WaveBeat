@@ -784,9 +784,9 @@ public class MainActivity extends Activity implements Host {
         dockPill = new View(this);
         GradientDrawable pillBg = new GradientDrawable();
         pillBg.setCornerRadius(Ui.dp(this, 999));
-        pillBg.setColor(dark ? 0x59FFFFFF : 0x2E000000);
+        pillBg.setColor(dark ? 0x33FFFFFF : 0x1F000000);
         pillBg.setStroke(Math.max(2, Ui.dp(this, 1)),
-                dark ? 0x66FFFFFF : 0x40000000);
+                dark ? 0x8CFFFFFF : 0x73000000);
         dockPill.setBackground(pillBg);
         FrameLayout.LayoutParams pillLp = new FrameLayout.LayoutParams(
                 Ui.dp(this, 62), Ui.dp(this, 52));
@@ -808,7 +808,7 @@ public class MainActivity extends Activity implements Host {
             item.addView(icon, new LinearLayout.LayoutParams(
                     Ui.dp(this, 24), Ui.dp(this, 24)));
             TextView label = Ui.oneLine(Ui.text(this, TAB_LABELS[i], 10.5f,
-                    false, p.muted));
+                    false, dark ? 0xFFD1D1D6 : 0xFF3A3A3C));
             label.setGravity(Gravity.CENTER);
             item.addView(label);
             item.setOnClickListener(v -> selectTab(tab, true));
@@ -1071,8 +1071,9 @@ public class MainActivity extends Activity implements Host {
         Ui.P p = Ui.palette(dark);
         for (int i = 0; i < 5; i++) {
             boolean active = i == tab;
-            dockIcons[i].setIconColor(active ? Ui.ACCENT : p.muted);
-            dockLabels[i].setTextColor(active ? Ui.ACCENT : p.muted);
+            int inactive = dark ? 0xFFD1D1D6 : 0xFF3A3A3C;
+            dockIcons[i].setIconColor(active ? Ui.ACCENT : inactive);
+            dockLabels[i].setTextColor(active ? Ui.ACCENT : inactive);
         }
         if (compactActiveIcon != null) {
             compactActiveIcon.setType(TAB_ICONS[tab]);
