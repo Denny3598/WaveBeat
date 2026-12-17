@@ -145,11 +145,6 @@ public class PlayerService extends Service {
     // v1.1.1: HLS manifest tried once as last resort per song.
     private boolean triedHlsForCurrent = false;
     private boolean triedHlsRefresh = false;
-    // v1.3.1: local cache file failed in MediaPlayer once;
-    // delete it and re-download fresh instead of cycling
-    // candidates that all return the same bad file.
-    private boolean triedCacheRefresh = false;
-    private File currentLocalFile = null;
     // Prepare/stall watchdogs: a candidate whose MediaPlayer prepare (or
     // mid-play buffering) hangs must not spin forever at 0:00.
     private Runnable watchdog;
@@ -529,8 +524,6 @@ public class PlayerService extends Service {
         triedAuthFreshForCurrent = false;
         triedHlsForCurrent = false;
         triedHlsRefresh = false;
-        triedCacheRefresh = false;
-        currentLocalFile = null;
         midPlayRefreshes = 0;
         lastKnownPosMs = pendingSeekMs;
         final int gen = ++loadGeneration;
@@ -873,34 +866,6 @@ public class PlayerService extends Service {
     private void handleStreamError(InnerTube.Song song) {
         if (!song.videoId.equals(currentVideoId)) return;
         cancelWatchdog();
-        // v1.3.1 (Denny rlYOsUfpi3M, what=-38 dari cache):
-        // a corrupt local cache was never invalidated, so every
-        // candidate (HLS, VISIONOS/140/139/251) returned the
-        // same bad file and the song errored forever, across
-        // versions. Delete it and re-download fresh once.
-        if (currentLocalFile != null && !triedCacheRefresh) {
-            triedCacheRefresh = true;
-            File bad = currentLocalFile;
-            currentLocalFile = null;
-            //noinspection ResultOfMethodCallIgnored
-            bad.delete();
-            InnerTube.noteHlsDownload(
-                    "cache rusak dibuang, unduh ulang");
-            if (prepared) {
-                int pos = positionMs();
-                if (pos <= 0) pos = lastKnownPosMs;
-                if (pos > 0) pendingSeekMs = pos;
-            }
-            buffering = true;
-            emit("state");
-            invalidateCache(song.videoId, candidatesUsedAuth);
-            currentCandidates = new ArrayList<>();
-            candidateIdx = 0;
-            triedHlsForCurrent = false;
-            triedHlsRefresh = false;
-            resolveAndPlay(song, hasAuthSession(), false);
-            return;
-        }
         if (prepared) {
             int pos = positionMs();
             if (pos <= 0) pos = lastKnownPosMs;
@@ -1145,25 +1110,10 @@ public class PlayerService extends Service {
     private File downloadProgressiveFile(String videoId,
                                          InnerTube.Stream stream) {
         File out = hlsCacheFile(videoId);
-        if (validCacheFile(out)) return out;
-        // v1.3.1: same per-song lock as HLS + unique .part name.
-        // Before, prefetch (HLS) and progressive fallback could
-        // write the same .part concurrently and rename a
-        // corrupt interleaved file into the cache.
-        Object lock;
-        synchronized (hlsLocks) {
-            lock = hlsLocks.get(videoId);
-            if (lock == null) {
-                lock = new Object();
-                hlsLocks.put(videoId, lock);
-            }
-        }
-        synchronized (lock) {
-        if (validCacheFile(out)) return out;
+        if (out.isFile() && out.length() > 200000) return out;
         try {
             File tmp = new File(out.getParentFile(),
-                    out.getName() + "." + System.nanoTime()
-                            + ".part");
+                    out.getName() + ".part");
             long pos = 0;
             try (FileOutputStream fos = new FileOutputStream(tmp)) {
                 while (true) {
@@ -1205,11 +1155,6 @@ public class PlayerService extends Service {
                     && pos < stream.contentLength)) {
                 tmp.delete(); return null;
             }
-            if (!validCacheFile(tmp)) {
-                InnerTube.noteHlsDownload(
-                        "unduh file tidak valid, dibuang");
-                tmp.delete(); return null;
-            }
             out.delete();
             if (!tmp.renameTo(out)) return null;
             pruneHlsCache(out);
@@ -1218,7 +1163,6 @@ public class PlayerService extends Service {
             InnerTube.noteHlsDownload("unduh file gagal: " + e);
             return null;
         }
-        }
     }
 
     private File hlsCacheFile(String videoId) {
@@ -1226,10 +1170,9 @@ public class PlayerService extends Service {
         //noinspection ResultOfMethodCallIgnored
         dir.mkdirs();
         String safe = videoId.replaceAll("[^A-Za-z0-9_-]", "_");
-        // v1.3.1: "_v3" drops caches written before validation
-        // existed (Denny rlYOsUfpi3M: cache 3.390.992 byte,
-        // player what=-38, song errored on every play).
-        return new File(dir, safe + "_v3.aac");
+        // v1.2.8: "_v2" invalidates pre-fix concat caches
+        // (ID3 tags between segments, plays ~6s only).
+        return new File(dir, safe + "_v2.aac");
     }
 
     /**
@@ -1241,7 +1184,7 @@ public class PlayerService extends Service {
                                  InnerTube.Stream stream,
                                  boolean reportDiag) {
         File out = hlsCacheFile(videoId);
-        if (validCacheFile(out)) {
+        if (out.isFile() && out.length() > 200000) {
             if (reportDiag) InnerTube.noteHlsDownload(
                     "dari cache, " + out.length() + " byte");
             return out;
@@ -1255,7 +1198,7 @@ public class PlayerService extends Service {
             }
         }
         synchronized (lock) {
-            if (validCacheFile(out)) return out;
+            if (out.isFile() && out.length() > 200000) return out;
             try {
                 List<String> segments = hlsSegments(stream);
                 if (segments.isEmpty()) {
@@ -1276,8 +1219,7 @@ public class PlayerService extends Service {
                 }
                 pool.shutdown();
                 File tmp = new File(out.getParentFile(),
-                        out.getName() + "." + System.nanoTime()
-                                + ".part");
+                        out.getName() + ".part");
                 long bytes = 0;
                 int done = 0;
                 try (FileOutputStream fos =
@@ -1320,13 +1262,6 @@ public class PlayerService extends Service {
                             "terlalu kecil: " + bytes + " byte");
                     return null;
                 }
-                if (!validCacheFile(tmp)) {
-                    //noinspection ResultOfMethodCallIgnored
-                    tmp.delete();
-                    if (reportDiag) InnerTube.noteHlsDownload(
-                            "hasil unduh tidak valid, dibuang");
-                    return null;
-                }
                 //noinspection ResultOfMethodCallIgnored
                 out.delete();
                 if (!tmp.renameTo(out)) {
@@ -1345,87 +1280,6 @@ public class PlayerService extends Service {
                 return null;
             }
         }
-    }
-
-    /**
-     * v1.3.1: a cache file is only trusted after sniffing it.
-     * ADTS (HLS concat): walk every frame; sync must hold to
-     * EOF and no ID3 tag may sit between segments. MP4/M4A
-     * (progressive): ftyp box + a moov/mdat box must exist.
-     * Anything else is deleted so it can never poison plays.
-     */
-    static boolean validCacheFile(File f) {
-        try {
-            if (f == null || !f.isFile() || f.length() <= 200000) {
-                return false;
-            }
-            byte[] data = java.nio.file.Files.readAllBytes(
-                    f.toPath());
-            boolean ok = isValidAdts(data) || isValidMp4(data)
-                    || isValidWebm(data);
-            if (!ok && f.getName().endsWith(".aac")) {
-                //noinspection ResultOfMethodCallIgnored
-                f.delete();
-            }
-            return ok;
-        } catch (Throwable e) {
-            return false;
-        }
-    }
-
-    static boolean isValidAdts(byte[] b) {
-        if (b.length < 200000) return false;
-        int pos = 0;
-        int frames = 0;
-        while (pos + 7 <= b.length) {
-            if ((b[pos] & 0xFF) != 0xFF
-                    || (b[pos + 1] & 0xF0) != 0xF0) {
-                return false; // sync lost (e.g. ID3 mid-file)
-            }
-            int fl = ((b[pos + 3] & 3) << 11)
-                    | ((b[pos + 4] & 0xFF) << 3)
-                    | ((b[pos + 5] & 0xFF) >> 5);
-            if (fl < 7 || pos + fl > b.length) return false;
-            pos += fl;
-            frames++;
-        }
-        return frames > 1000 && b.length - pos < 7;
-    }
-
-    static boolean isValidMp4(byte[] b) {
-        if (b.length < 200000) return false;
-        boolean ftyp = false, moov = false, mdat = false;
-        long pos = 0;
-        while (pos + 8 <= b.length) {
-            long size = ((long) (b[(int) pos] & 0xFF) << 24)
-                    | ((b[(int) pos + 1] & 0xFF) << 16)
-                    | ((b[(int) pos + 2] & 0xFF) << 8)
-                    | (b[(int) pos + 3] & 0xFF);
-            String type = new String(b, (int) pos + 4, 4,
-                    java.nio.charset.StandardCharsets.US_ASCII);
-            if ("ftyp".equals(type)) ftyp = true;
-            if ("moov".equals(type)) moov = true;
-            if ("mdat".equals(type)) mdat = true;
-            if (size == 1 && pos + 16 <= b.length) {
-                size = 0;
-                for (int i = 0; i < 8; i++) {
-                    size = (size << 8)
-                            | (b[(int) pos + 8 + i] & 0xFF);
-                }
-            } else if (size == 0) {
-                size = b.length - pos;
-            }
-            if (size < 8 || pos + size > b.length + 8) break;
-            pos += size;
-        }
-        return ftyp && moov && mdat;
-    }
-
-    /** WebM/Opus progressive (itag 251): EBML header magic. */
-    static boolean isValidWebm(byte[] b) {
-        return b.length > 200000
-                && (b[0] & 0xFF) == 0x1A && (b[1] & 0xFF) == 0x45
-                && (b[2] & 0xFF) == 0xDF && (b[3] & 0xFF) == 0xA3;
     }
 
         /** ID3v2 tag length at start of a segment, else 0. */
@@ -1643,7 +1497,6 @@ public class PlayerService extends Service {
             }
             InnerTube.notePlaybackStart(song.videoId, stream,
                     currentCandidates, candidatesUsedAuth);
-            currentLocalFile = localFile;
             if (localFile != null) {
                 mp.setDataSource(localFile.getAbsolutePath());
             } else if (stream.contentLength > 0 && stream.mime != null
