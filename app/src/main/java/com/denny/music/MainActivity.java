@@ -1163,6 +1163,12 @@ public class MainActivity extends Activity implements Host {
             dockHolder.setTranslationY(Ui.dp(this, 110) * compactProgress);
             dockHolder.setAlpha(1f - compactProgress);
         }
+        // v1.2.3 ref YT Music (Denny): shrunk mini is slim
+        // (58->44dp) centred, side circles same height (44dp)
+        // and same baseline as the slim mini.
+        int slimH = Math.round(Ui.dp(this, 58)
+                + (Ui.dp(this, 44) - Ui.dp(this, 58))
+                * compactProgress);
         for (FrameLayout c : new FrameLayout[]{
                 compactActiveCircle, compactSearchCircle}) {
             if (c == null) continue;
@@ -1172,6 +1178,12 @@ public class MainActivity extends Activity implements Host {
             float scale = 0.7f + 0.3f * compactProgress;
             c.setScaleX(scale);
             c.setScaleY(scale);
+            FrameLayout.LayoutParams clp =
+                    (FrameLayout.LayoutParams) c.getLayoutParams();
+            clp.width = slimH;
+            clp.height = slimH;
+            clp.bottomMargin = insetBottom + Ui.dp(this, 14);
+            c.setLayoutParams(clp);
         }
         if (mini != null) {
             int screenW = getResources().getDisplayMetrics().widthPixels;
@@ -1180,12 +1192,17 @@ public class MainActivity extends Activity implements Host {
             int fullW = screenW - Ui.dp(this, 32);
             int pillW = screenW - Ui.dp(this, 180);
             lp.width = Math.round(fullW + (pillW - fullW) * compactProgress);
+            lp.height = slimH;
             lp.leftMargin = Math.round(Ui.dp(this, 16)
                     + (Ui.dp(this, 90) - Ui.dp(this, 16)) * compactProgress);
             lp.rightMargin = Ui.dp(this, 16);
             lp.bottomMargin = insetBottom + Math.round(Ui.dp(this, 82)
                     + (Ui.dp(this, 14) - Ui.dp(this, 82)) * compactProgress);
             mini.setLayoutParams(lp);
+            if (mini.getChildCount() > 0) {
+                View row = mini.getChildAt(0);
+                row.setScaleY(1f - 0.24f * compactProgress);
+            }
         }
     }
 

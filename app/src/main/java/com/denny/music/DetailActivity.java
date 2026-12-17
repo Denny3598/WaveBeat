@@ -971,6 +971,9 @@ public class DetailActivity extends Activity implements Host {
                     Ui.dp(this, 110) * compactProgress);
             detailDockHolder.setAlpha(1f - compactProgress);
         }
+        int slimH = Math.round(Ui.dp(this, 58)
+                + (Ui.dp(this, 44) - Ui.dp(this, 58))
+                * compactProgress);
         for (FrameLayout c : new FrameLayout[]{
                 compactActiveCircle, compactSearchCircle}) {
             if (c == null) continue;
@@ -980,6 +983,12 @@ public class DetailActivity extends Activity implements Host {
             float scale = 0.7f + 0.3f * compactProgress;
             c.setScaleX(scale);
             c.setScaleY(scale);
+            FrameLayout.LayoutParams clp =
+                    (FrameLayout.LayoutParams) c.getLayoutParams();
+            clp.width = slimH;
+            clp.height = slimH;
+            clp.bottomMargin = insetBottomPx + Ui.dp(this, 14);
+            c.setLayoutParams(clp);
         }
         if (detailMini != null) {
             int screenW = getResources().getDisplayMetrics()
@@ -995,7 +1004,12 @@ public class DetailActivity extends Activity implements Host {
                     + (Ui.dp(this, 90) - Ui.dp(this, 16))
                     * compactProgress);
             lp.rightMargin = Ui.dp(this, 16);
+            lp.height = slimH;
             detailMini.setLayoutParams(lp);
+            if (detailMini.getChildCount() > 0) {
+                detailMini.getChildAt(0).setScaleY(
+                        1f - 0.24f * compactProgress);
+            }
             // Dock (64) + gaps (10+8) collapse: mini drops to
             // inset+14 like home compact pill.
             detailMini.setTranslationY(
