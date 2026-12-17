@@ -203,18 +203,30 @@ public class PlayerActivity extends Activity {
         onSongChanged(song, true);
         refresh();
         // Entry: rise + fade (the WebView player morphs up from the mini).
-        sheet.setTranslationY(dp(56));
-        sheet.setAlpha(0f);
-        sheet.animate().translationY(0).alpha(1f).setDuration(400)
-                .setInterpolator(new PathInterpolator(0.22f, 1f, 0.36f, 1f))
+        // v1.3.0 (Denny video): mini grows into the full
+        // player - sheet rises from the mini-bar position at
+        // the bottom, scaling up from a pill-like width,
+        // rounded corners flattening as it lands.
+        int sh = getResources().getDisplayMetrics().heightPixels;
+        sheet.setPivotX(getResources().getDisplayMetrics().widthPixels / 2f);
+        sheet.setPivotY(sh);
+        sheet.setTranslationY(sh * 0.62f);
+        sheet.setScaleX(0.86f);
+        sheet.setScaleY(0.86f);
+        sheet.setAlpha(0.6f);
+        sheet.animate().translationY(0).scaleX(1f).scaleY(1f).alpha(1f)
+                .setDuration(460)
+                .setInterpolator(new PathInterpolator(0.32f, 0.72f, 0.24f, 1f))
                 .start();
-        overridePendingTransition(android.R.anim.fade_in, 0);
+        overridePendingTransition(0, 0);
     }
 
     private void setupWindow() {
         Window w = getWindow();
         w.setBackgroundDrawable(new ColorDrawable(0xFF111111));
         w.setStatusBarColor(Color.TRANSPARENT);
+        // v1.3.0 (Denny): player screen always on.
+        w.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         w.setNavigationBarColor(Color.TRANSPARENT);
         if (android.os.Build.VERSION.SDK_INT >= 30) {
             w.setDecorFitsSystemWindows(false);
@@ -1032,8 +1044,24 @@ public class PlayerActivity extends Activity {
     private void closeToPrevious() {
         if (finishing) return;
         finishing = true;
-        finish();
-        overridePendingTransition(0, android.R.anim.fade_out);
+        // v1.3.0 (Denny video): shrink back into the mini bar
+        // instead of fading out.
+        if (sheet == null || PlayerService.currentSong() == null) {
+            finish();
+            overridePendingTransition(0, 0);
+            return;
+        }
+        sheet.setPivotX(sheet.getWidth() / 2f);
+        sheet.setPivotY(sheet.getHeight());
+        sheet.animate().translationY(sheet.getHeight() * 0.72f)
+                .scaleX(0.86f).scaleY(0.86f).alpha(0.4f)
+                .setDuration(340)
+                .setInterpolator(new PathInterpolator(
+                        0.32f, 0.72f, 0.24f, 1f))
+                .withEndAction(() -> {
+                    finish();
+                    overridePendingTransition(0, 0);
+                }).start();
     }
 
     private void refresh() {
@@ -1508,9 +1536,16 @@ public class PlayerActivity extends Activity {
             float backingTarget = line.hasBacking()
                     && pos >= line.backingStartMs - 250
                     && pos <= line.backingEndMs + 200 ? 1f : 0f;
-            lineViews.get(i).ease(active ? 1f : 0f,
-                    active ? 1f : past ? 0.45f : 0f,
-                    backingTarget, pos, past);
+            // v1.3.0: only the active line carries the white
+            // sweep layer. Past lines used to keep it at 45%,
+            // which made every line look equally bright
+            // (Denny screenshot). Far lines are not invalidated
+            // per frame (panel animation smoothness).
+            if (Math.abs(i - idx) <= 7 || active) {
+                lineViews.get(i).ease(active ? 1f : 0f,
+                        active ? 1f : 0f,
+                        backingTarget, pos, past);
+            }
         }
         // Critically damped auto-scroll toward the active line
         // (or the inline dots during an interlude), ~38% focal
@@ -1585,13 +1620,14 @@ public class PlayerActivity extends Activity {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(0, dp(7), 0, dp(7));
+        row.setPadding(0, dp(6), 0, dp(6));
         row.setTag(index);
         RoundedImageView cover = new RoundedImageView(this);
         cover.setRadius(dp(8));
         cover.setScaleType(ImageView.ScaleType.CENTER_CROP);
         cover.setBackgroundColor(0xFF2A2A2C);
-        row.addView(cover, new LinearLayout.LayoutParams(dp(50), dp(50)));
+        // v1.3.0 (Denny): queue cover/title/artist smaller.
+        row.addView(cover, new LinearLayout.LayoutParams(dp(44), dp(44)));
         String url = thumbUrl(s.thumbnail, 120);
         if (!url.isEmpty()) {
             ImageLoader.load(url, 120, bmp -> {
@@ -1603,12 +1639,12 @@ public class PlayerActivity extends Activity {
         LinearLayout.LayoutParams metaLp = new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         metaLp.leftMargin = dp(12);
-        TextView t = text(s.title, 15.5f, false,
+        TextView t = text(s.title, 14.5f, false,
                 current ? ACCENT : Color.WHITE);
         t.setTypeface(Ui.font(this, 700));
         t.setSingleLine(true);
         t.setEllipsize(TextUtils.TruncateAt.END);
-        TextView a = text(s.artist == null ? "" : s.artist, 13.5f, false,
+        TextView a = text(s.artist == null ? "" : s.artist, 12.5f, false,
                 argb(0.55f));
         a.setSingleLine(true);
         a.setEllipsize(TextUtils.TruncateAt.END);
@@ -1752,7 +1788,7 @@ public class PlayerActivity extends Activity {
         updateActionStates();
         showPanelContent(mode);
         if (mode == MODE_QUEUE) buildQueue(true);
-        else renderLyrics();
+        else if (lineViews.isEmpty()) renderLyrics();
         panel.setVisibility(View.VISIBLE);
         panel.setAlpha(0f);
         panel.setTranslationY(dp(24));
@@ -1847,6 +1883,12 @@ public class PlayerActivity extends Activity {
         flyCover.setScaleX(1f);
         flyCover.setScaleY(1f);
         flyCover.setVisibility(View.VISIBLE);
+        // v1.3.0: hardware layers during the morph so the
+        // per-frame height changes composite instead of
+        // repainting lyrics/cover every frame (patah-patah).
+        sheet.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        panel.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        lower.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         panelAnimator = ValueAnimator.ofFloat(0f, 1f);
         panelAnimator.setDuration(PANEL_ANIM_MS);
         panelAnimator.setInterpolator(
@@ -1896,6 +1938,9 @@ public class PlayerActivity extends Activity {
         panelAnimator.addListener(new AnimatorListenerAdapter() {
             @Override public void onAnimationEnd(Animator animation) {
                 if (token != panelAnimToken) return;
+                sheet.setLayerType(View.LAYER_TYPE_NONE, null);
+                panel.setLayerType(View.LAYER_TYPE_NONE, null);
+                lower.setLayerType(View.LAYER_TYPE_NONE, null);
                 flyCover.setVisibility(View.GONE);
                 flyCover.setScaleX(1f);
                 flyCover.setScaleY(1f);
@@ -2162,15 +2207,19 @@ public class PlayerActivity extends Activity {
                 float velocity = swipeDy / dt * 1000f; // px per second
                 if (swipeDy > dp(110) || velocity > dp(900)) {
                     finishing = true;
+                    // v1.3.0: shrink back toward the mini bar.
+                    sheet.setPivotX(sheet.getWidth() / 2f);
+                    sheet.setPivotY(sheet.getHeight());
                     sheet.animate()
-                            .translationY(sheet.getHeight())
-                            .alpha(0.55f)
-                            .setDuration(320)
-                            .setInterpolator(new DecelerateInterpolator())
+                            .translationY(sheet.getHeight() * 0.72f)
+                            .scaleX(0.86f).scaleY(0.86f)
+                            .alpha(0.4f)
+                            .setDuration(340)
+                            .setInterpolator(new PathInterpolator(
+                                    0.32f, 0.72f, 0.24f, 1f))
                             .withEndAction(() -> {
                                 finish();
-                                overridePendingTransition(0,
-                                        android.R.anim.fade_out);
+                                overridePendingTransition(0, 0);
                             })
                             .start();
                 } else {
@@ -2461,9 +2510,10 @@ public class PlayerActivity extends Activity {
             this.line = line;
             float sp = getResources().getDisplayMetrics().scaledDensity;
             mainPaint.setTypeface(Ui.font(getContext(), 800));
-            mainPaint.setTextSize(30f * sp);
+            // v1.3.0 (Denny): smaller, words were clipped.
+            mainPaint.setTextSize(26f * sp);
             backingPaint.setTypeface(Ui.font(getContext(), 700));
-            backingPaint.setTextSize(17f * sp);
+            backingPaint.setTextSize(15f * sp);
             setOnClickListener(v -> seekToMs(line.startMs));
         }
 
@@ -2475,8 +2525,8 @@ public class PlayerActivity extends Activity {
             return StaticLayout.Builder
                     .obtain(text, 0, text.length(), paint, Math.max(1, width))
                     .setAlignment(align)
-                    .setLineSpacing(0f, 1.28f)
-                    .setIncludePad(false)
+                    .setLineSpacing(0f, 1.22f)
+                    .setIncludePad(true)
                     .build();
         }
 
@@ -2524,8 +2574,10 @@ public class PlayerActivity extends Activity {
                         - dp(56);
             }
             ensureLayouts(width);
-            int h = dp(9) + mainLayout.getHeight()
-                    + Math.round(backingHeight() * backingF) + dp(9);
+            // v1.3.0: roomy gap between lyric lines; backing
+            // vocal stays tight under its main line.
+            int h = dp(14) + mainLayout.getHeight()
+                    + Math.round(backingHeight() * backingF) + dp(14);
             setMeasuredDimension(width, h);
         }
 
@@ -2550,7 +2602,7 @@ public class PlayerActivity extends Activity {
             activeF = cur[0];
             whiteF = cur[1];
             backingF = cur[2];
-            float scale = 1f + 0.045f * activeF;
+            float scale = 1f + 0.03f * activeF;
             setPivotX(line.singer == 2 ? getWidth() : 0f);
             setPivotY(getHeight() / 2f);
             setScaleX(scale);
@@ -2566,16 +2618,16 @@ public class PlayerActivity extends Activity {
             if (mainLayout == null) ensureLayouts(getWidth());
             if (mainLayout == null) return;
             canvas.save();
-            canvas.translate(0, dp(9));
+            canvas.translate(0, dp(14));
             // Dim base, softly blurred while inactive (shadow of
             // the same colour = cheap blur, no layer repaint).
-            float blur = (1f - activeF) * dp(2.6f);
+            float blur = (1f - activeF) * dp(3.2f);
             int dimAlpha = Math.round(255f
-                    * (past ? 0.50f : 0.38f + 0.10f * activeF));
+                    * (past ? 0.34f : 0.30f + 0.12f * activeF));
             mainPaint.setColor(Color.argb(dimAlpha, 255, 255, 255));
             if (blur > 0.4f) {
                 mainPaint.setShadowLayer(blur, 0, 0,
-                        Color.argb(Math.round(dimAlpha * 0.85f),
+                        Color.argb(Math.round(dimAlpha * 0.55f),
                                 255, 255, 255));
             } else {
                 mainPaint.clearShadowLayer();
@@ -2593,7 +2645,7 @@ public class PlayerActivity extends Activity {
             // rising + fading in, folding away when done.
             if (backingLayout != null && backingF > 0.01f) {
                 canvas.save();
-                canvas.translate(0, dp(9) + mainLayout.getHeight()
+                canvas.translate(0, dp(14) + mainLayout.getHeight()
                         + dp(5) + (1f - backingF) * dp(7));
                 int bAlpha = Math.round(255f * 0.62f * backingF);
                 backingPaint.setColor(Color.argb(bAlpha, 255, 255, 255));

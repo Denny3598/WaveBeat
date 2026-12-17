@@ -167,9 +167,14 @@ public final class Img {
             Paint p = new Paint();
             p.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_IN));
             p.setShader(new LinearGradient(0, 0, 0, src.getHeight(),
-                    new int[]{Color.BLACK, Color.BLACK, 0xB3000000,
-                            0x66000000, 0x26000000, Color.TRANSPARENT},
-                    new float[]{0f, 0.52f, 0.72f, 0.86f, 0.95f, 1f},
+                    // v1.3.0 (Denny): longer, smoother melt so
+                    // the cover edge blends into the background
+                    // with no visible step (masih kasar).
+                    new int[]{Color.BLACK, Color.BLACK, 0xE6000000,
+                            0xB3000000, 0x80000000, 0x4D000000,
+                            0x26000000, 0x0D000000, Color.TRANSPARENT},
+                    new float[]{0f, 0.38f, 0.55f, 0.68f, 0.78f,
+                            0.86f, 0.92f, 0.97f, 1f},
                     Shader.TileMode.CLAMP));
             c.drawRect(0, 0, src.getWidth(), src.getHeight(), p);
             return out;

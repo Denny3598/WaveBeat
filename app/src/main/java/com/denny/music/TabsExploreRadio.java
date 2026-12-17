@@ -832,6 +832,10 @@ public final class TabsExploreRadio {
 
             // tiles play their songs; mixes (below) open
             tile.setOnClickListener(v -> host.playItem(item, null));
+            tile.setOnLongClickListener(v -> {
+                host.songMenu(item.toSong());
+                return true;
+            });
             return tile;
         }
 

@@ -71,6 +71,7 @@ public class MainActivity extends Activity implements Host {
     private FrameLayout mini;
     private Ui.RoundImage miniCover;
     private TextView miniTitle, miniArtist;
+    private LinearLayout miniMeta;
     private Ui.IconView miniPlayIcon;
     private FrameLayout miniNextBtn;
     private Ui.Spinner miniSpinner;
@@ -769,7 +770,11 @@ public class MainActivity extends Activity implements Host {
         dockPill = new View(this);
         GradientDrawable pillBg = new GradientDrawable();
         pillBg.setCornerRadius(Ui.dp(this, 999));
-        pillBg.setColor(dark ? 0x2EFFFFFF : 0x14000000);
+        // v1.3.0 (Denny video): clear oval indicator around
+        // the active tab, sliding between tabs.
+        pillBg.setColor(dark ? 0x3DFFFFFF : 0x1F000000);
+        pillBg.setStroke(Math.max(1, Ui.dp(this, 1)),
+                dark ? 0x33FFFFFF : 0x1A000000);
         dockPill.setBackground(pillBg);
         dockHolder.addView(dockPill, new FrameLayout.LayoutParams(
                 Ui.dp(this, 62), Ui.dp(this, 52)));
@@ -883,7 +888,9 @@ public class MainActivity extends Activity implements Host {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(Ui.dp(this, 8), Ui.dp(this, 6),
+        // v1.3.0 (Denny): expanded cover+title/artist shifted
+        // slightly right, sizes unchanged (sudah pas).
+        row.setPadding(Ui.dp(this, 14), Ui.dp(this, 6),
                 Ui.dp(this, 10), Ui.dp(this, 6));
         // v1.2.8 (Denny): mini cover smaller expanded too
         // (42->36dp, radius 8); morphs to a 24dp circle shrunk.
@@ -892,6 +899,7 @@ public class MainActivity extends Activity implements Host {
         row.addView(miniCover, new LinearLayout.LayoutParams(
                 Ui.dp(this, 36), Ui.dp(this, 36)));
         LinearLayout meta = new LinearLayout(this);
+        miniMeta = meta;
         meta.setOrientation(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams metaLp = new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
@@ -981,8 +989,8 @@ public class MainActivity extends Activity implements Host {
         if (PlayerService.currentSong() == null) return;
         try {
             startActivity(new Intent(this, PlayerActivity.class));
-            overridePendingTransition(android.R.anim.fade_in,
-                    android.R.anim.fade_out);
+            // Player morphs up from the mini itself (v1.3.0).
+            overridePendingTransition(0, 0);
         } catch (Throwable t) {
             toast("Pemutar gagal dibuka");
         }
@@ -1186,10 +1194,12 @@ public class MainActivity extends Activity implements Host {
             // and back while expanding.
             // v1.2.9: shrunk cover slightly bigger (24->28dp,
             // radius 8->14 = cover/2, round morph kept).
+            // v1.3.0 (Denny): shrunk cover slightly bigger
+            // again (28->32dp, radius to 16 = round).
             int cover = Math.round(Ui.dp(this, 36)
-                    + (Ui.dp(this, 28) - Ui.dp(this, 36))
+                    + (Ui.dp(this, 32) - Ui.dp(this, 36))
                     * compactProgress);
-            miniCover.setRadiusDp(8f + 6f * compactProgress);
+            miniCover.setRadiusDp(8f + 8f * compactProgress);
             android.view.ViewGroup.LayoutParams cl =
                     miniCover.getLayoutParams();
             cl.width = cover; cl.height = cover;
@@ -1199,6 +1209,11 @@ public class MainActivity extends Activity implements Host {
                 15f + (13.5f - 15f) * compactProgress);
         if (miniArtist != null) miniArtist.setTextSize(
                 13f + (11.5f - 13f) * compactProgress);
+        // v1.3.0 (Denny): shrunk title/artist shifted toward
+        // the centre of the pill.
+        if (miniMeta != null) miniMeta.setPadding(
+                Math.round(Ui.dp(this, 20) * compactProgress),
+                0, 0, 0);
         // v1.2.5 (Denny ref): shrunk mini has no next button,
         // play/pause only, so the pill fits like the reference.
         if (miniNextBtn != null) {

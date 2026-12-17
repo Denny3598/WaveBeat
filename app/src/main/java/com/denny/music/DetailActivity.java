@@ -82,6 +82,7 @@ public class DetailActivity extends Activity implements Host {
     private ValueAnimator compactAnim;
     private Runnable compactSnap;
     private TextView miniTitle, miniArtist;
+    private LinearLayout miniMeta;
     private Ui.IconView miniPlayIcon;
     private FrameLayout miniNextBtn;
     private Ui.RoundImage miniCover;
@@ -748,7 +749,9 @@ public class DetailActivity extends Activity implements Host {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(Ui.dp(this, 8), Ui.dp(this, 6),
+        // v1.3.0 (Denny): expanded cover+title/artist shifted
+        // slightly right, sizes unchanged.
+        row.setPadding(Ui.dp(this, 14), Ui.dp(this, 6),
                 Ui.dp(this, 14), Ui.dp(this, 6));
         // v1.2.8 (Denny): mini cover smaller expanded too
         // (42->36dp, radius 8); morphs to a 24dp circle shrunk.
@@ -757,6 +760,7 @@ public class DetailActivity extends Activity implements Host {
         row.addView(miniCover, new LinearLayout.LayoutParams(
                 Ui.dp(this, 36), Ui.dp(this, 36)));
         LinearLayout meta = new LinearLayout(this);
+        miniMeta = meta;
         meta.setOrientation(LinearLayout.VERTICAL);
         meta.setPadding(Ui.dp(this, 10), 0, Ui.dp(this, 8), 0);
         miniTitle = Ui.oneLine(Ui.text(this, "", 15, true, p.text));
@@ -791,8 +795,10 @@ public class DetailActivity extends Activity implements Host {
         row.addView(nextBtn, new LinearLayout.LayoutParams(
                 Ui.dp(this, 44), Ui.dp(this, 44)));
         detailMini.addView(row, Ui.matchParent());
-        detailMini.setOnClickListener(v -> startActivity(
-                new Intent(this, PlayerActivity.class)));
+        detailMini.setOnClickListener(v -> {
+            startActivity(new Intent(this, PlayerActivity.class));
+            overridePendingTransition(0, 0);
+        });
         detailMini.setVisibility(View.GONE);
         LinearLayout.LayoutParams miniLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 58));
@@ -851,7 +857,10 @@ public class DetailActivity extends Activity implements Host {
         View pill = new View(this);
         GradientDrawable pillBg = new GradientDrawable();
         pillBg.setCornerRadius(Ui.dp(this, 999));
-        pillBg.setColor(darkTheme ? 0x2EFFFFFF : 0x14000000);
+        // v1.3.0: clear oval indicator on the active tab.
+        pillBg.setColor(darkTheme ? 0x3DFFFFFF : 0x1F000000);
+        pillBg.setStroke(Math.max(1, Ui.dp(this, 1)),
+                darkTheme ? 0x33FFFFFF : 0x1A000000);
         pill.setBackground(pillBg);
         FrameLayout.LayoutParams pillLp = new FrameLayout.LayoutParams(
                 Ui.dp(this, 62), Ui.dp(this, 52));
@@ -1001,10 +1010,12 @@ public class DetailActivity extends Activity implements Host {
             // and back while expanding.
             // v1.2.9: shrunk cover slightly bigger (24->28dp,
             // radius 8->14 = cover/2, round morph kept).
+            // v1.3.0 (Denny): shrunk cover slightly bigger
+            // again (28->32dp, radius to 16 = round).
             int cover = Math.round(Ui.dp(this, 36)
-                    + (Ui.dp(this, 28) - Ui.dp(this, 36))
+                    + (Ui.dp(this, 32) - Ui.dp(this, 36))
                     * compactProgress);
-            miniCover.setRadiusDp(8f + 6f * compactProgress);
+            miniCover.setRadiusDp(8f + 8f * compactProgress);
             android.view.ViewGroup.LayoutParams cl =
                     miniCover.getLayoutParams();
             cl.width = cover; cl.height = cover;
@@ -1014,6 +1025,11 @@ public class DetailActivity extends Activity implements Host {
                 15f + (13.5f - 15f) * compactProgress);
         if (miniArtist != null) miniArtist.setTextSize(
                 13f + (11.5f - 13f) * compactProgress);
+        // v1.3.0 (Denny): shrunk title/artist shifted toward
+        // the centre of the pill.
+        if (miniMeta != null) miniMeta.setPadding(
+                Ui.dp(this, 10) + Math.round(Ui.dp(this, 20) * compactProgress),
+                0, 0, 0);
         // v1.2.5 (Denny ref): shrunk mini play/pause only.
         if (miniNextBtn != null) {
             miniNextBtn.setVisibility(compactProgress >= 0.5f

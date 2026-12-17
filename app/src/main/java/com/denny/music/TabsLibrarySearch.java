@@ -683,6 +683,11 @@ public final class TabsLibrarySearch {
             cell.addView(cap, lp(w, ViewGroup.LayoutParams.WRAP_CONTENT));
             cell.setLayoutParams(lp(w, ViewGroup.LayoutParams.WRAP_CONTENT));
             cell.setOnClickListener(v -> host.openItem(item));
+            // v1.3.0: long-press pop-up on cards too.
+            cell.setOnLongClickListener(v -> {
+                host.songMenu(item.toSong());
+                return true;
+            });
             return cell;
         }
 

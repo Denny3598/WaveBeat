@@ -447,6 +447,12 @@ public final class SongMenu {
                         ViewGroup.LayoutParams.MATCH_PARENT);
                 w.setDimAmount(0.42f);
                 w.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+                // v1.3.0 (Denny): top must be transparent, not
+                // a black bar over the page behind the pop-up.
+                w.setStatusBarColor(Color.TRANSPARENT);
+                w.setNavigationBarColor(Color.TRANSPARENT);
+                w.addFlags(WindowManager.LayoutParams
+                        .FLAG_LAYOUT_NO_LIMITS);
                 if (Build.VERSION.SDK_INT >= 30) {
                     w.setDecorFitsSystemWindows(false);
                 }
