@@ -1973,28 +1973,57 @@ public class InnerTube {
             List<JSONObject> items = new ArrayList<>();
             findAll(root, "musicResponsiveListItemRenderer", items);
             String nt = norm(cleanTitle), na = norm(cleanArtist);
+            // v1.4.6: alt ymE2GgbOIsk entered for Prince Ali with
+            // same title+artist but a DIFFERENT recording (Denny).
+            // Strict gate, no score: exact title, exact artist
+            // (Topic stripped), duration known and within 2s,
+            // official audio only (ATV / "- Topic" channel), album
+            // present, and no live/cover/remix/etc variant unless
+            // the original itself is that variant. Unsure = no alt.
+            if (nt.isEmpty() || na.isEmpty() || durationSec <= 0) {
+                return new ArrayList<>();
+            }
+            String[] variantWords = {"live", "cover", "remix",
+                    "reprise", "karaoke", "instrumental", "acoustic",
+                    "unplugged", "demo", "sped", "slowed", "nightcore",
+                    "remaster", "version", "edit", "tribute", "parody"};
             List<Song> scored = new ArrayList<>();
             List<Integer> scores = new ArrayList<>();
             for (JSONObject it : items) {
                 Song s = parseSearchSong(it);
                 if (s == null || s.videoId.isEmpty()
                         || s.videoId.equals(excludeVideoId)) continue;
-                String st2 = norm(s.title), sa = norm(s.artist);
-                int score = 0;
-                if (st2.equals(nt)) score += 100;
-                else if (st2.contains(nt) || nt.contains(st2)) score += 55;
-                else continue;
-                if (!na.isEmpty() && (sa.equals(na) || sa.contains(na)
-                        || na.contains(sa))) score += 60;
-                else if (!na.isEmpty() && !sa.isEmpty()) score -= 20; // v1.4.4 was -50, rejected Prince Ali (90<100)
-                if (durationSec > 0 && s.durationSec > 0) {
-                    int diff = Math.abs(s.durationSec - durationSec);
-                    if (diff <= 3) score += 40;
-                    else if (diff <= 8) score += 25;
-                    else if (diff <= 20) score += 8;
-                    else score -= 30;
+                String st2 = norm(s.title.replaceAll(
+                        "(?i)\\s*[\\(\\[][^\\)\\]]*(official|video|audio|lyric|visualizer|mv)[^\\)\\]]*[\\)\\]]",
+                        ""));
+                String sa = norm(s.artist);
+                boolean topic = sa.endsWith(" topic");
+                String saClean = topic
+                        ? sa.substring(0, sa.length() - 6).trim() : sa;
+                if (!st2.equals(nt)) continue;
+                if (!saClean.equals(na)) continue;
+                if (s.durationSec <= 0
+                        || Math.abs(s.durationSec - durationSec) > 2) {
+                    continue;
                 }
-                if (score >= 80) { scored.add(s); scores.add(score); }
+                boolean atv = "MUSIC_VIDEO_TYPE_ATV"
+                        .equals(s.musicVideoType);
+                if (!atv && !topic) continue;
+                if (s.album == null || s.album.trim().isEmpty()) continue;
+                String hay = " " + norm(s.title) + " "
+                        + norm(s.album) + " ";
+                String orig = " " + nt + " ";
+                boolean variant = false;
+                for (String w : variantWords) {
+                    if (hay.contains(" " + w + " ")
+                            && !orig.contains(" " + w + " ")) {
+                        variant = true; break;
+                    }
+                }
+                if (variant) continue;
+                int score = 100 - Math.abs(s.durationSec - durationSec)
+                        + (atv ? 10 : 0) + (topic ? 5 : 0);
+                scored.add(s); scores.add(score);
             }
             List<Song> out = new ArrayList<>();
             while (!scored.isEmpty() && out.size() < 3) {

@@ -1559,7 +1559,7 @@ public class PlayerActivity extends Activity {
         int idx;
         if (lyrics != null && lyrics.hasLines()) {
             List<LyricsEngine.Line> lines = lyrics.lines;
-            idx = activeLine;
+            idx = activeIndexAt(posMs); // v1.4.6 live: from pos, not stale activeLine
             if (idx < 0) {
                 idx = 0;
             } else if (posMs >= lines.get(idx).effectiveEndMs()
@@ -1591,20 +1591,17 @@ public class PlayerActivity extends Activity {
             preview.setTranslationY(0f);
             return;
         }
-        final String nextText = next;
+        // v1.4.6 live update: swap text NOW (was blank 160ms
+        // fade-out first, so line lagged the song), slide/fade in.
         preview.animate().cancel();
-        preview.animate().alpha(0f).translationY(-dp(6))
-                .setDuration(160)
-                .setInterpolator(new DecelerateInterpolator())
-                .withEndAction(() -> {
-                    preview.setText(nextText);
-                    preview.setTranslationY(dp(8));
-                    preview.animate().alpha(1f).translationY(0f)
-                            .setDuration(240)
-                            .setInterpolator(new PathInterpolator(
-                                    0.32f, 0.72f, 0.24f, 1f))
-                            .start();
-                }).start();
+        preview.setText(next);
+        preview.setAlpha(0.25f);
+        preview.setTranslationY(dp(8));
+        preview.animate().alpha(1f).translationY(0f)
+                .setDuration(220)
+                .setInterpolator(new PathInterpolator(
+                        0.32f, 0.72f, 0.24f, 1f))
+                .start();
     }
 
     private int activeIndexAt(int posMs) {
@@ -1662,8 +1659,8 @@ public class PlayerActivity extends Activity {
         if (lyrics == null || !lyrics.hasLines()) return;
         // v1.3.1: no per-line ease/invalidate (shadow-blur text)
         // while the panel morph runs; it resumes on land.
-        if (panelAnimating) return;
         int pos = lyricClockPos();
+        if (panelAnimating) { updatePreview(pos); return; }
         int idx = activeIndexAt(pos);
         if (idx != activeLine) {
             activeLine = idx;
