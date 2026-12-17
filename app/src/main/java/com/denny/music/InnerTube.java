@@ -206,8 +206,8 @@ public class InnerTube {
                 "28",
                 obj("deviceMake", "Oculus", "deviceModel", "Quest 3",
                     "osName", "Android", "osVersion", "12L", "androidSdkVersion", 32)));
-        list.add(new Client("ANDROID_MUSIC", "7.27.52",
-                "com.google.android.apps.youtube.music/7.27.52 (Linux; U; Android 14) gzip",
+        list.add(new Client("ANDROID_MUSIC", "8.39.42",
+                "com.google.android.apps.youtube.music/8.39.42 (Linux; U; Android 14) gzip",
                 "21",
                 obj("osName", "Android", "osVersion", "14", "androidSdkVersion", 34)));
         list.add(new Client("IOS_MUSIC", "7.27.52",
@@ -292,7 +292,11 @@ public class InnerTube {
 
     /** Authenticated candidate worth waiting/injecting late. */
     private static boolean isAuthVariant(Client c) {
-        return c != null && ((c.variant != null
+        // v1.2.6: VISIONOS is the proven full-length path; the
+        // race must wait for it instead of closing on fast IOS
+        // (Denny v1.2.5: VISIONOS telat, fallback IOS 403 byte0).
+        return c != null && ("VISIONOS".equals(c.name)
+                || (c.variant != null
                         && c.variant.contains("pot"))
                 || isMusicClient(c.name)
                 || "WEB_REMIX".equals(c.name)
@@ -870,23 +874,16 @@ public class InnerTube {
             // = LOGIN_REQUIRED (shape accepted, auth unrecognized);
             // try combined 1P+3P(+SAPISIDHASH) modern header.
             String[][] spec = {
+                    // v1.2.6 (BitChord/ByteBeat research): few
+                    // proven clients, not 17 parallel on 4G.
+                    // ANDROID_MUSIC 8.39.42 plain = BitChord's
+                    // first client, bypasses po_token wall.
                     {"VISIONOS", ""},
-                    {"WEB_REMIX", "cookie-web-pot"},
-                    {"WEB", "cookie-pot"},
-                    {"MWEB", "pot"},
-                    {"IOS", "pot"},
-                    {"ANDROID_VR", "pot"},
+                    {"ANDROID_MUSIC", "plain"},
                     {"ANDROID_MUSIC", "cookie-combined"},
-                    {"IOS_MUSIC", "cookie-combined"},
-                    {"WEB_REMIX", "cookie-combined"},
-                    {"WEB_REMIX", "cookie-web"},
-                    {"WEB_REMIX", "cookie-3p"},
-                    {"ANDROID_MUSIC", "cookie-3p"},
-                    {"ANDROID_MUSIC", "cookie-1p"},
-                    {"TVHTML5", "bearer"},
+                    {"WEB_REMIX", "cookie-web-pot"},
                     {"ANDROID_VR", ""},
-                    {"IOS", ""},
-                    {"ANDROID", ""}};
+                    {"IOS", "pot"}};
             for (String[] sp : spec) {
                 Client base = byName(all, sp[0]);
                 if (base == null) continue;
@@ -896,11 +893,9 @@ public class InnerTube {
             }
         } else {
             String[][] spec2 = {{"VISIONOS",""},
+                    {"ANDROID_MUSIC","plain"},
                     {"WEB_REMIX","cookie-web-pot"},
-                    {"WEB","cookie-pot"},{"MWEB","pot"},
-                    {"IOS","pot"},{"ANDROID_VR","pot"},
-                    {"ANDROID_VR",""},{"IOS",""},{"ANDROID",""},
-                    {"ANDROID_MUSIC",""}};
+                    {"ANDROID_VR",""},{"IOS","pot"}};
             for (String[] sp : spec2) {
                 Client base = byName(all, sp[0]);
                 if (base == null) continue;
@@ -1211,7 +1206,7 @@ public class InnerTube {
             // the music origin, or Bearer for device-code login);
             // fall back to the cookie copy + music-origin hash when
             // there is no app context.
-            if (useAuth && (musicClient || webRemix || tvClient)) {
+            if (useAuth && !"plain".equals(var) && (musicClient || webRemix || tvClient)) {
                 // v1.1.2: native MUSIC/TV clients authenticate with
                 // the OAuth bearer token (device-code login) when
                 // Denny has one — SAPISIDHASH cookie auth is a web
@@ -1573,6 +1568,11 @@ public class InnerTube {
             }
         }
         List<List<Stream>> perClient = new ArrayList<>();
+        // v1.2.6: any HLS present -> pool HLS only, never fall
+        // back to walled IOS/VR progressive in same pool.
+        List<Stream> hlsOnly = new ArrayList<>();
+        for (ClientResult r : ordered) if (r.hls != null) hlsOnly.add(r.hls);
+        if (!hlsOnly.isEmpty()) return hlsOnly;
         List<Stream> hlsList = new ArrayList<>();
         for (ClientResult r : ordered) {
             perClient.add(r.audio);

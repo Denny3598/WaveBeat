@@ -144,6 +144,7 @@ public class PlayerService extends Service {
     private int midPlayRefreshes = 0;
     // v1.1.1: HLS manifest tried once as last resort per song.
     private boolean triedHlsForCurrent = false;
+    private boolean triedHlsRefresh = false;
     // Prepare/stall watchdogs: a candidate whose MediaPlayer prepare (or
     // mid-play buffering) hangs must not spin forever at 0:00.
     private Runnable watchdog;
@@ -522,6 +523,7 @@ public class PlayerService extends Service {
         triedUnauthForCurrent = false;
         triedAuthFreshForCurrent = false;
         triedHlsForCurrent = false;
+        triedHlsRefresh = false;
         midPlayRefreshes = 0;
         lastKnownPosMs = pendingSeekMs;
         final int gen = ++loadGeneration;
@@ -1082,7 +1084,16 @@ public class PlayerService extends Service {
                     main.removeCallbacks(hlsWatchdog);
                     hlsWatchdog = null;
                 }
-                if (f == null) {
+                if (f == null && !triedHlsRefresh) {
+                    // v1.2.6: HLS 404 = stale playlist URL;
+                    // re-resolve fresh once instead of falling
+                    // to walled IOS/VR progressive.
+                    triedHlsRefresh = true;
+                    invalidateCache(song.videoId, candidatesUsedAuth);
+                    currentCandidates = new ArrayList<>();
+                    candidateIdx = 0;
+                    resolveAndPlay(song, hasAuthSession(), false);
+                } else if (f == null) {
                     triedHlsForCurrent = true;
                     handleStreamError(song);
                 } else {

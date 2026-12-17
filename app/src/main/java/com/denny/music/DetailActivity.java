@@ -753,7 +753,7 @@ public class DetailActivity extends Activity implements Host {
         miniCover = new Ui.RoundImage(this, 10);
         miniCover.setBackgroundColor(p.surface2);
         row.addView(miniCover, new LinearLayout.LayoutParams(
-                Ui.dp(this, 46), Ui.dp(this, 46)));
+                Ui.dp(this, 42), Ui.dp(this, 42)));
         LinearLayout meta = new LinearLayout(this);
         meta.setOrientation(LinearLayout.VERTICAL);
         meta.setPadding(Ui.dp(this, 10), 0, Ui.dp(this, 8), 0);
@@ -990,8 +990,8 @@ public class DetailActivity extends Activity implements Host {
         // title/artist shrunk like Denny's YT Music reference,
         // nothing clipped.
         if (miniCover != null) {
-            int cover = Math.round(Ui.dp(this, 46)
-                    + (Ui.dp(this, 36) - Ui.dp(this, 46)) * compactProgress);
+            int cover = Math.round(Ui.dp(this, 42)
+                    + (Ui.dp(this, 30) - Ui.dp(this, 42)) * compactProgress);
             android.view.ViewGroup.LayoutParams cl =
                     miniCover.getLayoutParams();
             cl.width = cover; cl.height = cover;
