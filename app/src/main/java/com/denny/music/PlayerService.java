@@ -1073,10 +1073,25 @@ public class PlayerService extends Service {
     }
 
     private void startPlayer(InnerTube.Song song, InnerTube.Stream stream) {
-        // v1.5.1: SEMUA progressive diunduh per-chunk 512KB ke
-        // file lokal (bukan streaming chunk pool yang mentok
-        // dinding 1MiB Prince Ali); tiap chunk 403 di-re-resolve
-        // URL segar IOS(pot) lalu chunk diulang.
+        // v1.5.2: progressive TIDAK menunggu download penuh
+        // (v1.5.1 Prince Ali tidak bunyi sama sekali: chunk
+        // gagal di dinding 1MiB -> file null -> tidak play).
+        // Play stream langsung seperti sebelumnya (chunk pool
+        // re-resolve sendiri), download per-chunk jalan di
+        // latar hanya untuk cache; gagal download tidak
+        // menghentikan bunyi. Cache valid -> play file.
+        if (!stream.isHls) {
+            File cache = progCacheFile(song.videoId);
+            if (validCacheFile(cache, false, song.durationSec)) {
+                startPlayerInternal(song, stream, cache);
+                return;
+            }
+            startPlayerInternal(song, stream, null);
+            hlsIo.execute(() ->
+                downloadProgressiveFile(song.videoId, stream,
+                        song.durationSec));
+            return;
+        }
         startHlsDownload(song, stream);
     }
 
