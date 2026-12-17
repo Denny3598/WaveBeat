@@ -263,7 +263,7 @@ public class PlayerActivity extends Activity {
             panel.setPadding(dp(26), insetTop + dp(16), dp(26), dp(4));
         }
         if (lower != null) {
-            lower.setPadding(dp(28), 0, dp(28), insetBottom + dp(12));
+            lower.setPadding(dp(28), 0, dp(28), insetBottom + dp(34)); // v1.4.7 raise bottom block, 4 icons cut off in lyrics/queue
             if (panelMode == MODE_NONE) {
                 applyLowerNoneHeight();
             } else if (!lowerHidden && !lowerAnimating
@@ -573,7 +573,7 @@ public class PlayerActivity extends Activity {
     private void buildLower() {
         lower = new LinearLayout(this);
         lower.setOrientation(LinearLayout.VERTICAL);
-        lower.setPadding(dp(28), 0, dp(28), dp(12));
+        lower.setPadding(dp(28), 0, dp(28), dp(34)); // v1.4.7
 
         metaWrap = new LinearLayout(this);
         metaWrap.setOrientation(LinearLayout.VERTICAL);
@@ -846,34 +846,12 @@ public class PlayerActivity extends Activity {
     private int cachedPanelLowerKey = -1;
 
     private int lowerHeightForPanel() {
-        int key = insetBottom * 100000
-                + (lower != null ? lower.getWidth() : 0);
-        if (cachedPanelLowerH > 0 && key == cachedPanelLowerKey) {
-            return cachedPanelLowerH;
-        }
-        try {
-            int w = lower.getWidth() > 0 ? lower.getWidth()
-                    : content.getWidth();
-            if (w > 0) {
-                int oldVis = metaWrap.getVisibility();
-                metaWrap.setVisibility(View.GONE);
-                lower.measure(
-                        View.MeasureSpec.makeMeasureSpec(w,
-                                View.MeasureSpec.EXACTLY),
-                        View.MeasureSpec.makeMeasureSpec(0,
-                                View.MeasureSpec.UNSPECIFIED));
-                int h = lower.getMeasuredHeight();
-                metaWrap.setVisibility(oldVis);
-                if (h > 0) {
-                    cachedPanelLowerH = h;
-                    cachedPanelLowerKey = key;
-                    return h;
-                }
-            }
-        } catch (Throwable ignored) {
-            metaWrap.setVisibility(View.VISIBLE);
-        }
-        return dp(282) + insetBottom;
+        // v1.4.7 (Denny): naikkan semua pemutarnya biar tidak
+        // kepotong, tinggi+letak sama seperti sebelum lirik
+        // diklik. Panel-mode lower keeps the cover-mode height,
+        // so seekbar/transport/4 ikon bawah stay exactly where
+        // they were; lyrics/queue take the stage above it.
+        return lowerHeightForNone();
     }
 
     private void applyLowerNoneHeight() {
