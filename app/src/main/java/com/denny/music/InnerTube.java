@@ -295,6 +295,11 @@ public class InnerTube {
         // v1.2.6: VISIONOS is the proven full-length path; the
         // race must wait for it instead of closing on fast IOS
         // (Denny v1.2.5: VISIONOS telat, fallback IOS 403 byte0).
+        // v1.5.0: alternate resolve waits for EVERY wave-1
+        // client (incl. ANDROID_VR), not just auth variants:
+        // Denny v1.4.10 Prince Ali alt BEHX72PKmkk found but
+        // tanpaHLS, pool IOS progressive walled 403 at 30%.
+        if (resolvingAlternate && c != null) return true;
         return c != null && ("VISIONOS".equals(c.name)
                 || (c.variant != null
                         && c.variant.contains("pot"))
@@ -928,12 +933,26 @@ public class InnerTube {
         // first / HLS-only, so a found manifest can never
         // be buried behind progressive again.
         if (anyOk(results) && !anyHls(results)) {
+            // v1.5.0: hunt covers ALL clients, incl. VISIONOS,
+            // ANDROID_MUSIC and WEB_REMIX(pot) which wave 1 may
+            // have closed before hearing from. VM probe
+            // 2026-12-17 BEHX72PKmkk + toMGNHMrP94: no client
+            // returns hlsManifestUrl signed-out right now
+            // (VISIONOS/VR/WEB/MWEB/WEB_REMIX UNPLAYABLE,
+            // IOS/ANDROID OK progressive only, MUSIC/TV
+            // LOGIN_REQUIRED, TV embedded 403) — manifest
+            // presence is server-intermittent, so for the
+            // alternate we also retry IOS(pot)/IOS(plain)
+            // once more below before giving up on HLS.
             String[][] hunt = {
+                    {"VISIONOS", "plain-hls"},
                     {"IOS", "plain-hls"},
                     {"IOS", "pot-hls"},
                     {"IOS_MUSIC", "plain-hls"},
+                    {"ANDROID_MUSIC", "plain-hls"},
                     {"ANDROID", "plain-hls"},
                     {"ANDROID_VR", "plain-hls"},
+                    {"WEB_REMIX", "cookie-web-pot-hls"},
                     {"TVHTML5", "plain-hls"},
                     {"TVHTML5_SIMPLY_EMBEDDED_PLAYER", "plain-hls"},
                     {"WEB", "plain-hls"},
@@ -958,6 +977,40 @@ public class InnerTube {
                             TimeUnit.MILLISECONDS);
                     if (r != null) results.add(r);
                 } catch (Exception ignored) {}
+            }
+            // v1.5.0 alternate-only second hunt round: IOS is
+            // the client that has actually returned +HLS for
+            // Prince Ali on Denny's phone (v1.2.7, 41/41
+            // segments) and manifest presence flips between
+            // requests, so retry IOS(pot)+IOS(plain)+VISIONOS
+            // once before accepting walled progressive.
+            if (resolvingAlternate && !anyHls(results)) {
+                String[][] retry = {
+                        {"IOS", "pot-hls2"},
+                        {"IOS", "plain-hls2"},
+                        {"VISIONOS", "plain-hls2"},
+                        {"ANDROID_VR", "plain-hls2"}};
+                List<Future<ClientResult>> retryFutures =
+                        new ArrayList<>();
+                for (String[] sp : retry) {
+                    Client base = byName(all, sp[0]);
+                    if (base == null) continue;
+                    final Client c = base.variantOf(sp[1]);
+                    attempted.add(c.label());
+                    final int pref = all.indexOf(base);
+                    retryFutures.add(CLIENT_POOL.submit(() ->
+                            resolveOneClient(c, pref, videoId,
+                                    useAuth, huntVd)));
+                }
+                for (Future<ClientResult> f : retryFutures) {
+                    try {
+                        ClientResult r = f.get(
+                                PLAYER_CONNECT_MS + PLAYER_READ_MS
+                                        + 4000,
+                                TimeUnit.MILLISECONDS);
+                        if (r != null) results.add(r);
+                    } catch (Exception ignored) {}
+                }
             }
         }
         if (!anyOk(results) && !quick) {

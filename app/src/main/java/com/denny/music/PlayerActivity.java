@@ -625,8 +625,10 @@ public class PlayerActivity extends Activity {
             if (panelMode == MODE_NONE) metaWrapFullHeight = metaWrap.getHeight();
         });
 
-        // v1.1.4: tighter lyric->seekbar gap (0.9 -> 0.55).
-        lower.addView(flexSpacer(0.55f));
+        // v1.5.0 (Denny): seekbar naik lagi, tempel lirik di
+        // atasnya; yang di bawah ikut naik. Sama full/lirik/
+        // antrean (satu buildLower). Flex 0.55 -> 0.08.
+        lower.addView(flexSpacer(0.08f));
         // v1.4.5 (Denny): chip sumber lirik di atas seekbar,
         // hanya di mode lirik; tap = ganti sumber langsung.
         // v1.4.8 (Denny foto): "Lirik oleh X" bergaris bawah di
@@ -634,7 +636,7 @@ public class PlayerActivity extends Activity {
         lyricsSourceChip = text("Lirik oleh \u2026", 15, false,
                 argb(0.75f));
         lyricsSourceChip.setGravity(Gravity.START);
-        lyricsSourceChip.setPadding(0, dp(6), dp(14), dp(6));
+        lyricsSourceChip.setPadding(0, dp(2), dp(14), dp(2)); // v1.5.0 tempel seekbar
         lyricsSourceChip.setPaintFlags(
                 lyricsSourceChip.getPaintFlags() | Paint.UNDERLINE_TEXT_FLAG);
         lyricsSourceChip.setVisibility(View.INVISIBLE); // v1.4.9 reserve height, letak sama
@@ -644,7 +646,7 @@ public class PlayerActivity extends Activity {
         LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        chipLp.bottomMargin = dp(4);
+        chipLp.bottomMargin = dp(0); // v1.5.0
         chipRow.addView(lyricsSourceChip, chipLp);
         lower.addView(chipRow);
         scrubber = new ScrubberView(this, 5, 0.34f, 0.95f);
