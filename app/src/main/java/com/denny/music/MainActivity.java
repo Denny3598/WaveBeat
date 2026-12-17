@@ -778,7 +778,10 @@ public class MainActivity extends Activity implements Host {
         dockBg.setColor(p.dockBg);
         dockBg.setStroke(Math.max(1, Ui.dp(this, 1)), p.line);
         dockBgView.setBackground(dockBg);
-        dockBgView.setElevation(Ui.dp(this, 10));
+        // v1.3.6: NO elevation here -- elevated bg draws
+        // above pill/icons (Z-order), washing the whole
+        // dock white (Denny: bottom bar pudar putih).
+        // Shadow lives on dockHolder instead.
         dockHolder.addView(dockBgView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 64)));
         dockPill = new View(this);
@@ -827,6 +830,7 @@ public class MainActivity extends Activity implements Host {
         dockLp.rightMargin = Ui.dp(this, 16);
         dockLp.bottomMargin = Ui.dp(this, 10);
         dockHolder.setLayoutParams(dockLp);
+        dockHolder.setElevation(Ui.dp(this, 10));
         dockHolder.setTag("dockHolder");
         dockWrap.addView(dockHolder);
 

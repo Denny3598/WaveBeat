@@ -16,6 +16,7 @@ import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.media.MediaMetadata;
 import android.media.MediaDataSource;
+import android.media.MediaMetadataRetriever;
 import android.media.MediaPlayer;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
@@ -145,6 +146,8 @@ public class PlayerService extends Service {
     // v1.1.1: HLS manifest tried once as last resort per song.
     private boolean triedHlsForCurrent = false;
     private boolean triedHlsRefresh = false;
+    private boolean triedCacheRedownload = false;
+    private File currentLocalFile = null;
     // Prepare/stall watchdogs: a candidate whose MediaPlayer prepare (or
     // mid-play buffering) hangs must not spin forever at 0:00.
     private Runnable watchdog;
@@ -524,6 +527,7 @@ public class PlayerService extends Service {
         triedAuthFreshForCurrent = false;
         triedHlsForCurrent = false;
         triedHlsRefresh = false;
+        triedCacheRedownload = false;
         midPlayRefreshes = 0;
         lastKnownPosMs = pendingSeekMs;
         final int gen = ++loadGeneration;
@@ -825,7 +829,7 @@ public class PlayerService extends Service {
                     && peeked.candidates.get(0).isHls) {
                 final InnerTube.Stream hls = peeked.candidates.get(0);
                 preloadIo.execute(() -> downloadHlsFile(
-                        nextSong.videoId, hls, false));
+                        nextSong.videoId, hls, false, nextSong.durationSec));
             }
             return;
         }
@@ -848,7 +852,7 @@ public class PlayerService extends Service {
             if (r != null && !r.candidates.isEmpty()
                     && r.candidates.get(0).isHls) {
                 downloadHlsFile(nextSong.videoId,
-                        r.candidates.get(0), false);
+                        r.candidates.get(0), false, nextSong.durationSec);
             }
             if ((r == null || r.candidates.isEmpty()) && useAuth) {
                 // Signed-in resolve refused: pre-warm the signed-out
@@ -1077,8 +1081,8 @@ public class PlayerService extends Service {
         };
         main.postDelayed(hlsWatchdog, 60000);
         hlsIo.execute(() -> {
-            File f = stream.isHls ? downloadHlsFile(song.videoId, stream, true)
-                    : downloadProgressiveFile(song.videoId, stream);
+            File f = stream.isHls ? downloadHlsFile(song.videoId, stream, true, song.durationSec)
+                    : downloadProgressiveFile(song.videoId, stream, song.durationSec);
             main.post(() -> {
                 if (token != startToken) return;
                 if (!song.videoId.equals(currentVideoId)) return;
@@ -1108,12 +1112,14 @@ public class PlayerService extends Service {
     /** v1.2.7: full progressive download to cache (range
      * chunks, verify vs contentLength); play local file. */
     private File downloadProgressiveFile(String videoId,
-                                         InnerTube.Stream stream) {
-        File out = hlsCacheFile(videoId);
-        if (out.isFile() && out.length() > 200000) return out;
+                                         InnerTube.Stream stream,
+                                         int durationSec) {
+        File out = progCacheFile(videoId);
+        if (validCacheFile(out, false, durationSec)) return out;
+        out.delete();
         try {
             File tmp = new File(out.getParentFile(),
-                    out.getName() + ".part");
+                    out.getName() + "." + System.nanoTime() + ".part");
             long pos = 0;
             try (FileOutputStream fos = new FileOutputStream(tmp)) {
                 while (true) {
@@ -1155,6 +1161,9 @@ public class PlayerService extends Service {
                     && pos < stream.contentLength)) {
                 tmp.delete(); return null;
             }
+            if (!validCacheFile(tmp, false, durationSec)) {
+                tmp.delete(); return null;
+            }
             out.delete();
             if (!tmp.renameTo(out)) return null;
             pruneHlsCache(out);
@@ -1165,14 +1174,75 @@ public class PlayerService extends Service {
         }
     }
 
-    private File hlsCacheFile(String videoId) {
+    private File cacheDirV4() {
         File dir = new File(getCacheDir(), "hls");
         //noinspection ResultOfMethodCallIgnored
         dir.mkdirs();
+        // v1.3.6: drop every pre-v4 cache file. Progressive MP4
+        // downloads used to share the HLS "_v2.aac" filename, so
+        // one format could be handed to the player as the other.
+        File[] old = dir.listFiles((d, n) ->
+                !n.contains("_v4."));
+        if (old != null) for (File f : old) f.delete();
+        return dir;
+    }
+
+    private File hlsCacheFile(String videoId) {
         String safe = videoId.replaceAll("[^A-Za-z0-9_-]", "_");
-        // v1.2.8: "_v2" invalidates pre-fix concat caches
-        // (ID3 tags between segments, plays ~6s only).
-        return new File(dir, safe + "_v2.aac");
+        return new File(cacheDirV4(), safe + "_v4.aac");
+    }
+
+    private File progCacheFile(String videoId) {
+        String safe = videoId.replaceAll("[^A-Za-z0-9_-]", "_");
+        return new File(cacheDirV4(), safe + "_v4.prog");
+    }
+
+    /** v1.3.6: a cache file is only reused after its container
+     *  and duration check out against the song. */
+    private boolean validCacheFile(File f, boolean adts,
+                                   int durationSec) {
+        try {
+            if (f == null || !f.isFile() || f.length() <= 200000)
+                return false;
+            byte[] head = new byte[12];
+            try (java.io.FileInputStream in =
+                         new java.io.FileInputStream(f)) {
+                if (in.read(head) < 12) return false;
+            }
+            if (adts) {
+                if ((head[0] & 0xff) != 0xff
+                        || (head[1] & 0xf6) != 0xf0) return false;
+            } else {
+                boolean mp4 = head[4] == 'f' && head[5] == 't'
+                        && head[6] == 'y' && head[7] == 'p';
+                boolean webm = (head[0] & 0xff) == 0x1a
+                        && (head[1] & 0xff) == 0x45;
+                if (!mp4 && !webm) return false;
+            }
+            if (durationSec > 20) {
+                MediaMetadataRetriever r =
+                        new MediaMetadataRetriever();
+                try {
+                    r.setDataSource(f.getAbsolutePath());
+                    String d = r.extractMetadata(
+                            MediaMetadataRetriever
+                                    .METADATA_KEY_DURATION);
+                    if (d == null) return true;
+                    long fileSec = Long.parseLong(d) / 1000;
+                    if (fileSec <= 0) return true;
+                    if (Math.abs(fileSec - durationSec) > 12
+                            && Math.abs(fileSec - durationSec)
+                                    > durationSec / 6) return false;
+                } catch (Exception ignored) {
+                    return true;
+                } finally {
+                    try { r.release(); } catch (Exception ignored) {}
+                }
+            }
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     /**
@@ -1182,9 +1252,10 @@ public class PlayerService extends Service {
      */
     private File downloadHlsFile(String videoId,
                                  InnerTube.Stream stream,
-                                 boolean reportDiag) {
+                                 boolean reportDiag,
+                                 int durationSec) {
         File out = hlsCacheFile(videoId);
-        if (out.isFile() && out.length() > 200000) {
+        if (validCacheFile(out, true, durationSec)) {
             if (reportDiag) InnerTube.noteHlsDownload(
                     "dari cache, " + out.length() + " byte");
             return out;
@@ -1198,7 +1269,8 @@ public class PlayerService extends Service {
             }
         }
         synchronized (lock) {
-            if (out.isFile() && out.length() > 200000) return out;
+            if (validCacheFile(out, true, durationSec)) return out;
+            out.delete();
             try {
                 List<String> segments = hlsSegments(stream);
                 if (segments.isEmpty()) {
@@ -1219,7 +1291,8 @@ public class PlayerService extends Service {
                 }
                 pool.shutdown();
                 File tmp = new File(out.getParentFile(),
-                        out.getName() + ".part");
+                        out.getName() + "." + System.nanoTime()
+                                + ".part");
                 long bytes = 0;
                 int done = 0;
                 try (FileOutputStream fos =
@@ -1262,6 +1335,12 @@ public class PlayerService extends Service {
                             "terlalu kecil: " + bytes + " byte");
                     return null;
                 }
+                if (!validCacheFile(tmp, true, durationSec)) {
+                    tmp.delete();
+                    if (reportDiag) InnerTube.noteHlsDownload(
+                            "file tidak valid, dibuang");
+                    return null;
+                }
                 //noinspection ResultOfMethodCallIgnored
                 out.delete();
                 if (!tmp.renameTo(out)) {
@@ -1296,7 +1375,7 @@ public class PlayerService extends Service {
     private void pruneHlsCache(File keep) {
         try {
             File[] files = keep.getParentFile().listFiles(
-                    (d, name) -> name.endsWith(".aac"));
+                    (d, name) -> name.contains("_v4."));
             if (files == null || files.length <= 12) return;
             java.util.Arrays.sort(files, (a, b) -> Long.compare(
                     b.lastModified(), a.lastModified()));
@@ -1469,6 +1548,7 @@ public class PlayerService extends Service {
                                      InnerTube.Stream stream,
                                      File localFile) {
         releasePlayer();
+        currentLocalFile = localFile;
         prepared = false;
         buffering = true;
         player = new MediaPlayer();
@@ -1559,6 +1639,16 @@ public class PlayerService extends Service {
         mp.setOnErrorListener((p, what, extra) -> {
             if (p != player) return true;
             InnerTube.notePlayerError(what, extra);
+            if (currentLocalFile != null
+                    && !triedCacheRedownload) {
+                // v1.3.6: local file refused -> delete it and
+                // re-download fresh once, same candidate.
+                triedCacheRedownload = true;
+                currentLocalFile.delete();
+                currentLocalFile = null;
+                startPlayer(song, stream);
+                return true;
+            }
             handleStreamError(song);
             return true;
         });

@@ -407,6 +407,8 @@ public class InnerTube {
             }
             diagVideoId = videoId;
             diagUseAuth = useAuth;
+            diagHlsDl = "belum ada";
+            diagPlayerErr = "belum ada";
             diagLate = "";
             diagAuthSent = false;
             diagHlsMusic = false;
@@ -477,6 +479,8 @@ public class InnerTube {
                 // Started from preload/cache: no fresh client race
                 // to report for this song, say so honestly.
                 diagVideoId = videoId;
+                diagHlsDl = "belum ada";
+                diagPlayerErr = "belum ada";
                 diagClients = "dari cache/preload";
                 diagUseAuth = candidatesUsedAuth;
                 diagAuthSent = hasAuthenticatedMusic(candidates);

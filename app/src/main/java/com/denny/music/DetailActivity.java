@@ -850,13 +850,17 @@ public class DetailActivity extends Activity implements Host {
         // letak sama persis shell utama. Animasi tidak diubah.
         FrameLayout dockHolder = new FrameLayout(this);
         detailDockHolder = dockHolder;
+        dockHolder.setElevation(Ui.dp(this, 10));
         View dockBgView = new View(this);
         GradientDrawable dockBg = new GradientDrawable();
         dockBg.setCornerRadius(Ui.dp(this, 999));
         dockBg.setColor(p.dockBg);
         dockBg.setStroke(Math.max(1, Ui.dp(this, 1)), p.line);
         dockBgView.setBackground(dockBg);
-        dockBgView.setElevation(Ui.dp(this, 10));
+        // v1.3.6: NO elevation here -- elevated bg draws
+        // above pill/icons (Z-order), washing the whole
+        // dock white (Denny: bottom bar pudar putih).
+        // Shadow lives on dockHolder instead.
         dockHolder.addView(dockBgView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 64)));
         View pill = new View(this);
