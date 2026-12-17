@@ -163,6 +163,7 @@ public class MainActivity extends Activity implements Host {
         }
         try {
             Intent i = new Intent(this, DetailActivity.class);
+            i.putExtra("tab", activeTab);
             i.putExtra("kind", item.kind);
             i.putExtra("browseId", item.browseId);
             i.putExtra("playlistId", item.playlistId);
@@ -692,11 +693,14 @@ public class MainActivity extends Activity implements Host {
             tabContainer.setAlpha(0f);
             tabContainer.setScaleX(0.965f);
             tabContainer.setScaleY(0.965f);
-            // v1.2.0: dock+mini diam, tidak ikut animasi masuk.
-            dockWrap.setAlpha(1f);
-            dockWrap.setTranslationY(0f);
+            dockWrap.setAlpha(0f);
+            dockWrap.setTranslationY(Ui.dp(this, 26));
             main.postDelayed(() -> {
                 tabContainer.animate().alpha(1f).scaleX(1f).scaleY(1f)
+                        .setDuration(820)
+                        .setInterpolator(new DecelerateInterpolator(1.6f))
+                        .start();
+                dockWrap.animate().alpha(1f).translationY(0f)
                         .setDuration(820)
                         .setInterpolator(new DecelerateInterpolator(1.6f))
                         .start();

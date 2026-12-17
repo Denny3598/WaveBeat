@@ -78,6 +78,7 @@ public class DetailActivity extends Activity implements Host {
     private Ui.IconView miniPlayIcon;
     private Ui.RoundImage miniCover;
     private String miniForVid = "";
+    private int originTab = 0;
     private int dynamicText = 0, dynamicMuted = 0;
     private final android.os.Handler mainHandler =
             new android.os.Handler(android.os.Looper.getMainLooper());
@@ -101,6 +102,9 @@ public class DetailActivity extends Activity implements Host {
             darkTheme = "dark".equals(NativeData.theme(this));
         } catch (Throwable ignored) {}
         item = itemFromIntent(getIntent());
+        originTab = getIntent() == null ? 0
+                : Math.max(0, Math.min(4,
+                        getIntent().getIntExtra("tab", 0)));
         insetTopPx = statusBarHeight();
         setupWindow();
         buildShell();
@@ -265,6 +269,12 @@ public class DetailActivity extends Activity implements Host {
         }
         if (content != null) {
             content.setPadding(0, 0, 0, insetBottomPx + Ui.dp(this, 170));
+        }
+        if (bottomBar != null) {
+            FrameLayout.LayoutParams lp =
+                    (FrameLayout.LayoutParams) bottomBar.getLayoutParams();
+            lp.bottomMargin = insetBottomPx;
+            bottomBar.setLayoutParams(lp);
         }
     }
 
@@ -764,7 +774,7 @@ public class DetailActivity extends Activity implements Host {
                 new Intent(this, PlayerActivity.class)));
         detailMini.setVisibility(View.GONE);
         LinearLayout.LayoutParams miniLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 56));
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 58));
         miniLp.leftMargin = Ui.dp(this, 16);
         miniLp.rightMargin = Ui.dp(this, 16);
         miniLp.bottomMargin = Ui.dp(this, 8);
@@ -793,11 +803,12 @@ public class DetailActivity extends Activity implements Host {
             item.setGravity(Gravity.CENTER);
             Ui.IconView icon = new Ui.IconView(this, icons[i]);
             icon.setStrokeUnits(1.8f);
-            icon.setIconColor(p.muted);
+            icon.setIconColor(i == originTab ? Ui.ACCENT : p.muted);
             item.addView(icon, new LinearLayout.LayoutParams(
                     Ui.dp(this, 24), Ui.dp(this, 24)));
             TextView label = Ui.oneLine(Ui.text(this, labels[i],
-                    10.5f, false, p.muted));
+                    10.5f, i == originTab,
+                    i == originTab ? Ui.ACCENT : p.muted));
             label.setGravity(Gravity.CENTER);
             item.addView(label);
             item.setOnClickListener(v -> {
@@ -811,16 +822,39 @@ public class DetailActivity extends Activity implements Host {
             dock.addView(item, new LinearLayout.LayoutParams(0,
                     Ui.dp(this, 52), 1f));
         }
+        // v1.2.1 ref Denny: mini pill melayang tepat di atas
+        // dock pill, indikator tab aktif pill di slot tab asal,
+        // letak sama persis shell utama. Animasi tidak diubah.
+        FrameLayout dockHolder = new FrameLayout(this);
+        View pill = new View(this);
+        GradientDrawable pillBg = new GradientDrawable();
+        pillBg.setCornerRadius(Ui.dp(this, 999));
+        pillBg.setColor(darkTheme ? 0x2EFFFFFF : 0x14000000);
+        pill.setBackground(pillBg);
+        FrameLayout.LayoutParams pillLp = new FrameLayout.LayoutParams(
+                Ui.dp(this, 62), Ui.dp(this, 52));
+        pillLp.gravity = Gravity.CENTER_VERTICAL;
+        dockHolder.addView(pill, pillLp);
+        dockHolder.addView(dock, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 64)));
+        dockHolder.post(() -> {
+            int slotW = (dockHolder.getWidth() - Ui.dp(this, 16)) / 5;
+            pill.setTranslationX(Ui.dp(this, 8)
+                    + slotW * originTab
+                    + (slotW - Ui.dp(this, 62)) / 2f);
+        });
         LinearLayout.LayoutParams dockLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 64));
         dockLp.leftMargin = Ui.dp(this, 16);
         dockLp.rightMargin = Ui.dp(this, 16);
         dockLp.bottomMargin = Ui.dp(this, 10);
-        bottomBar.addView(dock, dockLp);
+        bottomBar.addView(dockHolder, dockLp);
         FrameLayout.LayoutParams barLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         barLp.gravity = Gravity.BOTTOM;
+        // v1.2.1: letak persis shell utama (inset bawah sama).
+        barLp.bottomMargin = insetBottomPx;
         root.addView(bottomBar, barLp);
     }
 
@@ -1053,6 +1087,7 @@ public class DetailActivity extends Activity implements Host {
         }
         try {
             Intent i = new Intent(this, DetailActivity.class);
+            i.putExtra("tab", originTab);
             i.putExtra("kind", nz(target.kind));
             i.putExtra("browseId", nz(target.browseId));
             i.putExtra("playlistId", nz(target.playlistId));
