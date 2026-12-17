@@ -160,45 +160,33 @@ public final class Img {
     public static Bitmap fadeBottom(Bitmap src) {
         if (src == null || src.isRecycled()) return src;
         try {
-            Bitmap out = Bitmap.createBitmap(src.getWidth(), src.getHeight(),
+            // v1.4.10 (Denny koreksi): yang pudar HANYA bawah.
+            // Kiri/kanan/atas tegas penuh sampai tepi (feather
+            // sisi/atas v1.4.2-v1.4.4 dibuang). Pinggiran hitam
+            // dihilangkan dengan memotong border tipis cover
+            // (2% tiap sisi) lalu diskala penuh, jadi tidak ada
+            // garis hitam bawaan gambar di tepi.
+            int w = src.getWidth(), h = src.getHeight();
+            int cx = Math.max(1, Math.round(w * 0.02f));
+            int cy = Math.max(1, Math.round(h * 0.02f));
+            Bitmap inner = Bitmap.createBitmap(src, cx, cy,
+                    w - 2 * cx, h - 2 * cy);
+            Bitmap out = Bitmap.createBitmap(w, h,
                     Bitmap.Config.ARGB_8888);
             Canvas c = new Canvas(out);
-            c.drawBitmap(src, 0, 0, null);
+            c.drawBitmap(inner, null,
+                    new android.graphics.Rect(0, 0, w, h), null);
+            if (inner != src) inner.recycle();
             Paint p = new Paint();
             p.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_IN));
-            p.setShader(new LinearGradient(0, 0, 0, src.getHeight(),
-                    // v1.3.0 (Denny): longer, smoother melt so
-                    // the cover edge blends into the background
-                    // with no visible step (masih kasar).
+            p.setShader(new LinearGradient(0, 0, 0, h,
                     new int[]{Color.BLACK, Color.BLACK, 0xE6000000,
                             0xB3000000, 0x80000000, 0x4D000000,
                             0x26000000, 0x0D000000, Color.TRANSPARENT},
                     new float[]{0f, 0.30f, 0.48f, 0.62f, 0.74f,
                             0.86f, 0.92f, 0.97f, 1f},
                     Shader.TileMode.CLAMP));
-            c.drawRect(0, 0, src.getWidth(), src.getHeight(), p);
-            // v1.4.4 (Denny): pinggiran hitam masih kelihatan,
-            // feather jauh lebih lebar (30% sisi, 26% atas).
-            // v1.4.2: pinggiran hitam cover tidak
-            // kelihatan — feather kiri/kanan/atas juga,
-            // panjang dan multi-stop, supaya semua tepi
-            // meleleh ke latar blur.
-            Paint e = new Paint();
-            e.setXfermode(new PorterDuffXfermode(
-                    PorterDuff.Mode.DST_OUT));
-            int w = src.getWidth(), h = src.getHeight();
-            int[] stops = {0xFF000000, 0xB3000000, 0x66000000,
-                    0x26000000, 0x00000000};
-            float[] pos = {0f, 0.35f, 0.65f, 0.88f, 1f};
-            e.setShader(new LinearGradient(0, 0, w * 0.30f, 0,
-                    stops, pos, Shader.TileMode.CLAMP));
-            c.drawRect(0, 0, w * 0.30f, h, e);
-            e.setShader(new LinearGradient(w, 0, w * 0.70f, 0,
-                    stops, pos, Shader.TileMode.CLAMP));
-            c.drawRect(w * 0.70f, 0, w, h, e);
-            e.setShader(new LinearGradient(0, 0, 0, h * 0.26f,
-                    stops, pos, Shader.TileMode.CLAMP));
-            c.drawRect(0, 0, w, h * 0.26f, e);
+            c.drawRect(0, 0, w, h, p);
             return out;
         } catch (Throwable t) {
             return src;

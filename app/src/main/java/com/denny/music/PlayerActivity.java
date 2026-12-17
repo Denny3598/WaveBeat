@@ -1328,32 +1328,11 @@ public class PlayerActivity extends Activity {
         if (featheredCover != null && featheredFor == rawCover) {
             return featheredCover;
         }
-        Bitmap src = rawCover;
-        Bitmap out = Bitmap.createBitmap(src.getWidth(),
-                src.getHeight(), Bitmap.Config.ARGB_8888);
-        Canvas c = new Canvas(out);
-        c.drawBitmap(src, 0, 0, null);
-        Paint erase = new Paint();
-        erase.setXfermode(new PorterDuffXfermode(
-                PorterDuff.Mode.DST_OUT));
-        int w = src.getWidth(), h = src.getHeight();
-        // Bottom: long melt (matches bigCover fade).
-        erase.setShader(new LinearGradient(0, h * 0.50f, 0, h,
-                0x00000000, 0xFF000000, Shader.TileMode.CLAMP));
-        c.drawRect(0, h * 0.50f, w, h, erase);
-        // Left / right / top: shorter feather.
-        erase.setShader(new LinearGradient(0, 0, w * 0.30f, 0,
-                0xFF000000, 0x00000000, Shader.TileMode.CLAMP));
-        c.drawRect(0, 0, w * 0.30f, h, erase);
-        erase.setShader(new LinearGradient(w, 0, w * 0.70f, 0,
-                0xFF000000, 0x00000000, Shader.TileMode.CLAMP));
-        c.drawRect(w * 0.70f, 0, w, h, erase);
-        erase.setShader(new LinearGradient(0, 0, 0, h * 0.26f,
-                0xFF000000, 0x00000000, Shader.TileMode.CLAMP));
-        c.drawRect(0, 0, w, h * 0.26f, erase);
-        featheredCover = out;
-        featheredFor = src;
-        return out;
+        // v1.4.10: morph cover sama seperti full pemutar --
+        // pudar hanya bawah, sisi/atas tegas, tanpa hitam tepi.
+        featheredCover = Img.fadeBottom(rawCover);
+        featheredFor = rawCover;
+        return featheredCover;
     }
 
     /** Downscale + box blur, rendered once; never repainted per frame. */
