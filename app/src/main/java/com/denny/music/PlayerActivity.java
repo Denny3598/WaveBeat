@@ -1284,6 +1284,10 @@ public class PlayerActivity extends Activity {
             smallCover.setImageBitmap(rawCover);
             featheredCover = null;
             featheredFor = null;
+            // v1.3.9: bake the feathered morph cover now, at
+            // cover load -- baking an 800px bitmap on the tap
+            // frame dropped the first animation frames.
+            featheredCover();
             crossfadeBg(blurredBg(bmp));
         });
     }
@@ -2049,6 +2053,35 @@ public class PlayerActivity extends Activity {
         flyCover.invalidateOutline();
     }
 
+    // v1.3.9: freeze the stage at an explicit height during
+    // panel/lower morphs. Lower height changes used to resize
+    // the weighted stage every frame, so the whole lyrics/
+    // queue panel remeasured/redrew per frame -- the kasar
+    // buka-tutup Denny keeps seeing. With the stage frozen,
+    // only the small lower subtree relayouts; lower is
+    // translated by the height delta so its bottom stays
+    // anchored, and unfreezing at the end lands on exactly
+    // the same visual geometry (no end jump).
+    private int frozenStageH = -1;
+    private void freezeStage() {
+        if (frozenStageH >= 0 || stage.getHeight() <= 0) return;
+        frozenStageH = stage.getHeight();
+        LinearLayout.LayoutParams lp =
+                (LinearLayout.LayoutParams) stage.getLayoutParams();
+        lp.height = frozenStageH;
+        lp.weight = 0f;
+        stage.setLayoutParams(lp);
+    }
+    private void unfreezeStage() {
+        if (frozenStageH < 0) return;
+        frozenStageH = -1;
+        LinearLayout.LayoutParams lp =
+                (LinearLayout.LayoutParams) stage.getLayoutParams();
+        lp.height = 0;
+        lp.weight = 1f;
+        stage.setLayoutParams(lp);
+    }
+
     private void animatePanel(boolean opening, Rect from, Rect to,
                               float radiusFrom, float radiusTo,
                               Bitmap bmpFrom, Bitmap bmpTo,
@@ -2104,10 +2137,12 @@ public class PlayerActivity extends Activity {
         // v1.3.0: hardware layers during the morph so the
         // per-frame height changes composite instead of
         // repainting lyrics/cover every frame (patah-patah).
-        sheet.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        // v1.3.9: no hardware layer on the whole sheet (a
+        // full-screen layer repaint); panel/lower/fly only.
         panel.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         lower.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         freezePanelContent();
+        freezeStage();
         panelAnimator = ValueAnimator.ofFloat(0f, 1f);
         panelAnimator.setDuration(PANEL_ANIM_MS);
         panelAnimator.setInterpolator(
@@ -2150,13 +2185,22 @@ public class PlayerActivity extends Activity {
             metaWrap.setAlpha(opening
                     ? Math.max(0f, 1f - f / 0.35f)
                     : Math.max(0f, Math.min(1f, (f - 0.6f) / 0.4f)));
-            // Lower height moves only while the panel is
-            // invisible (open: first phase, close: last
+            // Lower + meta heights move only while the panel
+            // is invisible (open: first phase, close: last
             // phase), so controls never slide under lyrics.
+            // Stage is frozen (v1.3.9), so these small-subtree
+            // relayouts do not resize the lyrics/queue panel;
+            // lower translation keeps its bottom anchored.
             float hf = opening
                     ? Math.min(1f, f / 0.45f)
                     : Math.max(0f, (f - 0.45f) / 0.55f);
             hf = hf * hf * (3f - 2f * hf);
+            ViewGroup.LayoutParams mlp2 = metaWrap.getLayoutParams();
+            int mh = Math.round(metaFrom + (metaTo - metaFrom) * hf);
+            if (mlp2.height != mh) {
+                mlp2.height = mh;
+                metaWrap.setLayoutParams(mlp2);
+            }
             ViewGroup.LayoutParams llp = lower.getLayoutParams();
             int lh = Math.round(
                     lowerFrom + (lowerTo - lowerFrom) * hf);
@@ -2164,17 +2208,19 @@ public class PlayerActivity extends Activity {
                 llp.height = lh;
                 lower.setLayoutParams(llp);
             }
+            lower.setTranslationY(-(lh - lowerFrom));
         });
         panelAnimator.addListener(new AnimatorListenerAdapter() {
             @Override public void onAnimationEnd(Animator animation) {
                 if (token != panelAnimToken) return;
-                sheet.setLayerType(View.LAYER_TYPE_NONE, null);
                 panel.setLayerType(View.LAYER_TYPE_NONE, null);
                 lower.setLayerType(View.LAYER_TYPE_NONE, null);
                 unfreezePanelContent();
                 ViewGroup.LayoutParams llp = lower.getLayoutParams();
                 llp.height = lowerTo;
                 lower.setLayoutParams(llp);
+                lower.setTranslationY(0f);
+                unfreezeStage();
                 if (onLand != null) onLand.run();
                 // v1.3.5: crossfade the fly cover out over the
                 // landed cover instead of a same-frame swap pop.
@@ -2291,6 +2337,7 @@ public class PlayerActivity extends Activity {
         int from = lower.getHeight();
         int to = show ? lowerFullHeight : 0;
         freezePanelContent();
+        freezeStage();
         lower.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         panel.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         lowerAnimator = ValueAnimator.ofInt(from, to);
@@ -2299,8 +2346,11 @@ public class PlayerActivity extends Activity {
                 new PathInterpolator(0.32f, 0.72f, 0.24f, 1f));
         lowerAnimator.addUpdateListener(a -> {
             ViewGroup.LayoutParams lp = lower.getLayoutParams();
-            lp.height = (Integer) a.getAnimatedValue();
+            int h = (Integer) a.getAnimatedValue();
+            lp.height = h;
             lower.setLayoutParams(lp);
+            // Bottom anchored while stage is frozen (v1.3.9).
+            lower.setTranslationY(-(h - from));
             float f = a.getAnimatedFraction();
             lower.setAlpha(show ? f : 1f - f);
         });
@@ -2308,6 +2358,8 @@ public class PlayerActivity extends Activity {
             @Override public void onAnimationEnd(Animator animation) {
                 if (token != lowerAnimToken) return; // superseded
                 unfreezePanelContent();
+                lower.setTranslationY(0f);
+                unfreezeStage();
                 lower.setLayerType(View.LAYER_TYPE_NONE, null);
                 panel.setLayerType(View.LAYER_TYPE_NONE, null);
                 lowerAnimating = false;
