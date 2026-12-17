@@ -1170,7 +1170,9 @@ public class PlayerService extends Service {
         //noinspection ResultOfMethodCallIgnored
         dir.mkdirs();
         String safe = videoId.replaceAll("[^A-Za-z0-9_-]", "_");
-        return new File(dir, safe + ".aac");
+        // v1.2.8: "_v2" invalidates pre-fix concat caches
+        // (ID3 tags between segments, plays ~6s only).
+        return new File(dir, safe + "_v2.aac");
     }
 
     /**
@@ -1227,8 +1229,18 @@ public class PlayerService extends Service {
                         if (part == null || part.length == 0) {
                             throw new IOException("segmen kosong");
                         }
-                        fos.write(part);
-                        bytes += part.length;
+                        // v1.2.8: each HLS audio segment is
+                        // ID3(PRIV com.apple.streaming)+ADTS AAC.
+                        // Raw concat plays only the first
+                        // segment (~6s, Denny v1.2.7, error
+                        // what=-38): Android's AAC extractor
+                        // stops at the next segment's ID3 tag.
+                        // Strip ID3 per segment -> one pure
+                        // ADTS stream (VM: 35 tags stripped,
+                        // 7561 frames, 175.6s, decode OK).
+                        int off = id3Length(part);
+                        fos.write(part, off, part.length - off);
+                        bytes += part.length - off;
                         done++;
                         if (reportDiag) InnerTube.noteHlsDownload(
                                 done + "/" + total + " segmen, "
@@ -1268,6 +1280,16 @@ public class PlayerService extends Service {
                 return null;
             }
         }
+    }
+
+        /** ID3v2 tag length at start of a segment, else 0. */
+    private static int id3Length(byte[] b) {
+        if (b.length < 10 || b[0] != 'I' || b[1] != 'D'
+                || b[2] != '3') return 0;
+        int size = ((b[6] & 0x7f) << 21) | ((b[7] & 0x7f) << 14)
+                | ((b[8] & 0x7f) << 7) | (b[9] & 0x7f);
+        int total = 10 + size + ((b[5] & 0x10) != 0 ? 10 : 0);
+        return total > 10 && total < b.length ? total : 0;
     }
 
     /** Keep the newest 12 cached songs (~35MB). */

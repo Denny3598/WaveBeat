@@ -885,10 +885,12 @@ public class MainActivity extends Activity implements Host {
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(Ui.dp(this, 8), Ui.dp(this, 6),
                 Ui.dp(this, 10), Ui.dp(this, 6));
-        miniCover = new Ui.RoundImage(this, 10);
+        // v1.2.8 (Denny): mini cover smaller expanded too
+        // (42->36dp, radius 8); morphs to a 24dp circle shrunk.
+        miniCover = new Ui.RoundImage(this, 8);
         miniCover.setBackgroundColor(p.surface2);
         row.addView(miniCover, new LinearLayout.LayoutParams(
-                Ui.dp(this, 42), Ui.dp(this, 42)));
+                Ui.dp(this, 36), Ui.dp(this, 36)));
         LinearLayout meta = new LinearLayout(this);
         meta.setOrientation(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams metaLp = new LinearLayout.LayoutParams(0,
@@ -1175,8 +1177,14 @@ public class MainActivity extends Activity implements Host {
         // title/artist shrunk like Denny's YT Music reference,
         // nothing clipped.
         if (miniCover != null) {
-            int cover = Math.round(Ui.dp(this, 42)
-                    + (Ui.dp(this, 30) - Ui.dp(this, 42)) * compactProgress);
+            // v1.2.8 (Denny): cover 36->24dp and radius
+            // 8->12dp (= cover/2) so it morphs smoothly from
+            // rounded square to a full circle while shrinking,
+            // and back while expanding.
+            int cover = Math.round(Ui.dp(this, 36)
+                    + (Ui.dp(this, 24) - Ui.dp(this, 36))
+                    * compactProgress);
+            miniCover.setRadiusDp(8f + 4f * compactProgress);
             android.view.ViewGroup.LayoutParams cl =
                     miniCover.getLayoutParams();
             cl.width = cover; cl.height = cover;
@@ -1225,7 +1233,8 @@ public class MainActivity extends Activity implements Host {
             mini.setLayoutParams(lp);
             if (mini.getChildCount() > 0) {
                 View row = mini.getChildAt(0);
-                row.setScaleY(1f - 0.24f * compactProgress);
+                // v1.2.8: no row scaleY (would squash the
+                // circular cover into an ellipse).
             }
         }
     }
