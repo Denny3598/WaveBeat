@@ -765,31 +765,39 @@ public class MainActivity extends Activity implements Host {
         compactSearchCircle.setVisibility(View.GONE);
         dockWrap.addView(compactSearchCircle, cscLp);
 
-        // Dock bar with sliding pill
+        // Dock bar with sliding pill. v1.3.3: pill was added
+        // BEFORE dockBar, whose opaque background covered it
+        // completely (Denny: oval tidak kelihatan). Layer
+        // order is now dock background, oval pill, then the
+        // transparent tab row on top, with stronger contrast
+        // in both themes like the YT Music reference.
         FrameLayout dockHolder = new FrameLayout(this);
+        View dockBgView = new View(this);
+        GradientDrawable dockBg = new GradientDrawable();
+        dockBg.setCornerRadius(Ui.dp(this, 999));
+        dockBg.setColor(p.dockBg);
+        dockBg.setStroke(Math.max(1, Ui.dp(this, 1)), p.line);
+        dockBgView.setBackground(dockBg);
+        dockBgView.setElevation(Ui.dp(this, 10));
+        dockHolder.addView(dockBgView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 64)));
         dockPill = new View(this);
         GradientDrawable pillBg = new GradientDrawable();
         pillBg.setCornerRadius(Ui.dp(this, 999));
-        // v1.3.0 (Denny video): clear oval indicator around
-        // the active tab, sliding between tabs.
-        pillBg.setColor(dark ? 0x3DFFFFFF : 0x1F000000);
-        pillBg.setStroke(Math.max(1, Ui.dp(this, 1)),
-                dark ? 0x33FFFFFF : 0x1A000000);
+        pillBg.setColor(dark ? 0x59FFFFFF : 0x2E000000);
+        pillBg.setStroke(Math.max(2, Ui.dp(this, 1)),
+                dark ? 0x66FFFFFF : 0x40000000);
         dockPill.setBackground(pillBg);
-        dockHolder.addView(dockPill, new FrameLayout.LayoutParams(
-                Ui.dp(this, 62), Ui.dp(this, 52)));
+        FrameLayout.LayoutParams pillLp = new FrameLayout.LayoutParams(
+                Ui.dp(this, 62), Ui.dp(this, 52));
+        pillLp.gravity = Gravity.CENTER_VERTICAL;
+        dockHolder.addView(dockPill, pillLp);
 
         dockBar = new LinearLayout(this);
         dockBar.setOrientation(LinearLayout.HORIZONTAL);
         dockBar.setGravity(Gravity.CENTER_VERTICAL);
         dockBar.setPadding(Ui.dp(this, 8), Ui.dp(this, 6),
                 Ui.dp(this, 8), Ui.dp(this, 6));
-        GradientDrawable dockBg = new GradientDrawable();
-        dockBg.setCornerRadius(Ui.dp(this, 999));
-        dockBg.setColor(p.dockBg);
-        dockBg.setStroke(Math.max(1, Ui.dp(this, 1)), p.line);
-        dockBar.setBackground(dockBg);
-        dockBar.setElevation(Ui.dp(this, 10));
         for (int i = 0; i < 5; i++) {
             final int tab = i;
             LinearLayout item = new LinearLayout(this);
@@ -1120,6 +1128,7 @@ public class MainActivity extends Activity implements Host {
                         (FrameLayout.LayoutParams) dockPill.getLayoutParams();
                 lp.width = pillW;
                 lp.height = Ui.dp(this, 52);
+                lp.gravity = Gravity.TOP;
                 lp.topMargin = Ui.dp(this, 6);
                 dockPill.setLayoutParams(lp);
                 float targetX = item.getLeft()

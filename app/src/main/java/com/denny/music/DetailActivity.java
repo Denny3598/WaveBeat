@@ -812,12 +812,8 @@ public class DetailActivity extends Activity implements Host {
         dock.setGravity(Gravity.CENTER_VERTICAL);
         dock.setPadding(Ui.dp(this, 8), Ui.dp(this, 6),
                 Ui.dp(this, 8), Ui.dp(this, 6));
-        GradientDrawable dockBg = new GradientDrawable();
-        dockBg.setCornerRadius(Ui.dp(this, 999));
-        dockBg.setColor(p.dockBg);
-        dockBg.setStroke(Math.max(1, Ui.dp(this, 1)), p.line);
-        dock.setBackground(dockBg);
-        dock.setElevation(Ui.dp(this, 10));
+        // v1.3.3: dock background is its own bottom layer so
+        // the oval pill above it stays visible (see Main).
         String[] labels = {"Beranda", "Jelajahi", "Radio",
                 "Perpustakaan", "Cari"};
         int[] icons = {Ui.IconView.HOME, Ui.IconView.EXPLORE,
@@ -854,13 +850,22 @@ public class DetailActivity extends Activity implements Host {
         // letak sama persis shell utama. Animasi tidak diubah.
         FrameLayout dockHolder = new FrameLayout(this);
         detailDockHolder = dockHolder;
+        View dockBgView = new View(this);
+        GradientDrawable dockBg = new GradientDrawable();
+        dockBg.setCornerRadius(Ui.dp(this, 999));
+        dockBg.setColor(p.dockBg);
+        dockBg.setStroke(Math.max(1, Ui.dp(this, 1)), p.line);
+        dockBgView.setBackground(dockBg);
+        dockBgView.setElevation(Ui.dp(this, 10));
+        dockHolder.addView(dockBgView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 64)));
         View pill = new View(this);
         GradientDrawable pillBg = new GradientDrawable();
         pillBg.setCornerRadius(Ui.dp(this, 999));
-        // v1.3.0: clear oval indicator on the active tab.
-        pillBg.setColor(darkTheme ? 0x3DFFFFFF : 0x1F000000);
-        pillBg.setStroke(Math.max(1, Ui.dp(this, 1)),
-                darkTheme ? 0x33FFFFFF : 0x1A000000);
+        // v1.3.3: stronger oval contrast, both themes.
+        pillBg.setColor(darkTheme ? 0x59FFFFFF : 0x2E000000);
+        pillBg.setStroke(Math.max(2, Ui.dp(this, 1)),
+                darkTheme ? 0x66FFFFFF : 0x40000000);
         pill.setBackground(pillBg);
         FrameLayout.LayoutParams pillLp = new FrameLayout.LayoutParams(
                 Ui.dp(this, 62), Ui.dp(this, 52));

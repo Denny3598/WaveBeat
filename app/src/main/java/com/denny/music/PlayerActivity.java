@@ -107,6 +107,10 @@ public class PlayerActivity extends Activity {
     private FrameLayout starBtn, dotsBtn, panelStarBtn, panelDotsBtn,
             panelShareBtn;
     private ValueAnimator panelAnimator;
+    // v1.3.3: mini-bar <-> full-player bounds morph.
+    private ValueAnimator sheetAnimator;
+    private boolean sheetMorphing = false;
+    private float sheetRadius = 0f;
     // v1.3.1: frozen explicit heights during morphs (see
     // freezePanelContent) so lyrics/queue never remeasure
     // ~100 line views per animation frame (patah-patah).
@@ -154,6 +158,11 @@ public class PlayerActivity extends Activity {
     private boolean panelAnimating = false;
     private int metaWrapFullHeight = 0;
     private Bitmap rawCover, fadedCover;
+    // v1.3.3: feathered-edge cover for the panel morph,
+    // baked once per song (edges melt into the background
+    // during the morph, Denny: tepi jangan patah kasar).
+    private Bitmap featheredCover, featheredFor;
+    private float flyRadiusPx = 0f;
     private String coverForVid = "";
     private LyricsEngine.Result lyrics;
     private String lyricsForVid = "";
@@ -207,28 +216,21 @@ public class PlayerActivity extends Activity {
         song = PlayerService.currentSong();
         onSongChanged(song, true);
         refresh();
-        // Entry: rise + fade (the WebView player morphs up from the mini).
-        // v1.3.0 (Denny video): mini grows into the full
-        // player - sheet rises from the mini-bar position at
-        // the bottom, scaling up from a pill-like width,
-        // rounded corners flattening as it lands.
-        int sh = getResources().getDisplayMetrics().heightPixels;
-        sheet.setPivotX(getResources().getDisplayMetrics().widthPixels / 2f);
-        sheet.setPivotY(sh);
-        sheet.setTranslationY(sh * 0.62f);
-        sheet.setScaleX(0.86f);
-        sheet.setScaleY(0.86f);
-        sheet.setAlpha(0.6f);
-        sheet.animate().translationY(0).scaleX(1f).scaleY(1f).alpha(1f)
-                .setDuration(460)
-                .setInterpolator(new PathInterpolator(0.32f, 0.72f, 0.24f, 1f))
-                .start();
+        // v1.3.3 (Denny video): the mini bar itself grows
+        // into the full player. The sheet starts exactly at
+        // the mini-bar bounds (58dp pill, 16dp side margins,
+        // above the dock, pill radius) over the translucent
+        // window so the real mini underneath lines up, then
+        // its bounds expand to full screen: cover/title/
+        // controls are revealed in place, no slide, no fade,
+        // no jump. Close runs the same morph in reverse.
+        morphSheet(true, null);
         overridePendingTransition(0, 0);
     }
 
     private void setupWindow() {
         Window w = getWindow();
-        w.setBackgroundDrawable(new ColorDrawable(0xFF111111));
+        w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         w.setStatusBarColor(Color.TRANSPARENT);
         // v1.3.0 (Denny): player screen always on.
         w.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -281,7 +283,7 @@ public class PlayerActivity extends Activity {
 
     private void buildUi() {
         root = new FrameLayout(this);
-        root.setBackgroundColor(0xFF111111);
+        root.setBackgroundColor(Color.TRANSPARENT);
 
         sheet = new FrameLayout(this);
         root.addView(sheet, matchParent());
@@ -315,7 +317,7 @@ public class PlayerActivity extends Activity {
         stage.addView(bigCover, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(300), Gravity.TOP));
         stage.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, orr, ob) -> {
-            if (panelAnimating) return;
+            if (panelAnimating || sheetMorphing) return;
             int w = r - l, h = b - t;
             int coverH = Math.min(w, h);
             ViewGroup.LayoutParams lp = bigCover.getLayoutParams();
@@ -1046,6 +1048,92 @@ public class PlayerActivity extends Activity {
         else closeToPrevious();
     }
 
+    /**
+     * v1.3.3 bounds morph between mini-bar and full player.
+     * Fraction 0 = mini pill bounds, 1 = full screen. The
+     * content keeps its full-screen height anchored to the
+     * sheet top, so the cover rises with the sheet top and
+     * title/controls are revealed as the bounds grow --
+     * exactly the reference video, in both directions.
+     */
+    private void morphSheet(boolean open, Runnable end) {
+        if (sheetAnimator != null) sheetAnimator.cancel();
+        final int screenH =
+                getResources().getDisplayMetrics().heightPixels;
+        // Content fixed at full height during the morph so
+        // nothing remeasures/reflows per frame.
+        FrameLayout.LayoutParams clp =
+                (FrameLayout.LayoutParams) content.getLayoutParams();
+        clp.height = screenH;
+        clp.gravity = Gravity.TOP;
+        content.setLayoutParams(clp);
+        sheet.setClipToOutline(true);
+        sheet.setOutlineProvider(new android.view.ViewOutlineProvider() {
+            @Override public void getOutline(View v,
+                    android.graphics.Outline o) {
+                o.setRoundRect(0, 0, v.getWidth(), v.getHeight(),
+                        sheetRadius);
+            }
+        });
+        sheetMorphing = true;
+        final float from = open ? 0f : 1f;
+        final float to = open ? 1f : 0f;
+        applySheetFraction(from, screenH);
+        sheetAnimator = ValueAnimator.ofFloat(from, to);
+        sheetAnimator.setDuration(open ? 480 : 400);
+        sheetAnimator.setInterpolator(
+                new PathInterpolator(0.32f, 0.72f, 0.24f, 1f));
+        sheetAnimator.addUpdateListener(a ->
+                applySheetFraction(
+                        (Float) a.getAnimatedValue(), screenH));
+        sheetAnimator.addListener(new AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(Animator a) {
+                sheetMorphing = false;
+                if (open) {
+                    FrameLayout.LayoutParams lp =
+                            (FrameLayout.LayoutParams)
+                                    sheet.getLayoutParams();
+                    lp.width = ViewGroup.LayoutParams.MATCH_PARENT;
+                    lp.height = ViewGroup.LayoutParams.MATCH_PARENT;
+                    lp.leftMargin = 0;
+                    lp.rightMargin = 0;
+                    lp.bottomMargin = 0;
+                    lp.gravity = Gravity.TOP;
+                    sheet.setLayoutParams(lp);
+                    FrameLayout.LayoutParams c =
+                            (FrameLayout.LayoutParams)
+                                    content.getLayoutParams();
+                    c.height = ViewGroup.LayoutParams.MATCH_PARENT;
+                    content.setLayoutParams(c);
+                    sheetRadius = 0f;
+                    sheet.invalidateOutline();
+                    if (grabber != null) grabber.setAlpha(1f);
+                }
+                if (end != null) end.run();
+            }
+        });
+        sheetAnimator.start();
+    }
+
+    private void applySheetFraction(float f, int screenH) {
+        float e = f;
+        FrameLayout.LayoutParams lp =
+                (FrameLayout.LayoutParams) sheet.getLayoutParams();
+        lp.width = ViewGroup.LayoutParams.MATCH_PARENT;
+        lp.height = Math.round(dp(58) + (screenH - dp(58)) * e);
+        lp.leftMargin = Math.round(dp(16) * (1f - e));
+        lp.rightMargin = Math.round(dp(16) * (1f - e));
+        lp.bottomMargin = Math.round(dp(78) * (1f - e));
+        lp.gravity = Gravity.BOTTOM;
+        sheet.setLayoutParams(lp);
+        sheetRadius = dp(29) * (1f - e);
+        sheet.invalidateOutline();
+        if (grabber != null) {
+            grabber.setAlpha(Math.max(0f,
+                    Math.min(1f, (e - 0.65f) / 0.35f)));
+        }
+    }
+
     private void closeToPrevious() {
         if (finishing) return;
         finishing = true;
@@ -1056,17 +1144,10 @@ public class PlayerActivity extends Activity {
             overridePendingTransition(0, 0);
             return;
         }
-        sheet.setPivotX(sheet.getWidth() / 2f);
-        sheet.setPivotY(sheet.getHeight());
-        sheet.animate().translationY(sheet.getHeight() * 0.72f)
-                .scaleX(0.86f).scaleY(0.86f).alpha(0.4f)
-                .setDuration(340)
-                .setInterpolator(new PathInterpolator(
-                        0.32f, 0.72f, 0.24f, 1f))
-                .withEndAction(() -> {
-                    finish();
-                    overridePendingTransition(0, 0);
-                }).start();
+        morphSheet(false, () -> {
+            finish();
+            overridePendingTransition(0, 0);
+        });
     }
 
     private void refresh() {
@@ -1201,9 +1282,8 @@ public class PlayerActivity extends Activity {
             fadedCover = fadeBottom(bmp);
             bigCover.setImageBitmap(fadedCover);
             smallCover.setImageBitmap(rawCover);
-            if (flyCover.getVisibility() == View.VISIBLE) {
-                flyCover.setBlendBitmaps(fadedCover, rawCover);
-            }
+            featheredCover = null;
+            featheredFor = null;
             crossfadeBg(blurredBg(bmp));
         });
     }
@@ -1228,6 +1308,47 @@ public class PlayerActivity extends Activity {
      */
     private Bitmap fadeBottom(Bitmap src) {
         return Img.fadeBottom(src);
+    }
+
+    /**
+     * Cover with all four edges feathered to transparent
+     * (bottom longest, like fadeBottom; sides/top shorter),
+     * baked once. Used only by the flying morph cover so
+     * its boundary melts into the blurred background for
+     * the whole animation instead of a hard patah edge,
+     * with zero per-frame bitmap redraw.
+     */
+    private Bitmap featheredCover() {
+        if (rawCover == null) return null;
+        if (featheredCover != null && featheredFor == rawCover) {
+            return featheredCover;
+        }
+        Bitmap src = rawCover;
+        Bitmap out = Bitmap.createBitmap(src.getWidth(),
+                src.getHeight(), Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(out);
+        c.drawBitmap(src, 0, 0, null);
+        Paint erase = new Paint();
+        erase.setXfermode(new PorterDuffXfermode(
+                PorterDuff.Mode.DST_OUT));
+        int w = src.getWidth(), h = src.getHeight();
+        // Bottom: long melt (matches bigCover fade).
+        erase.setShader(new LinearGradient(0, h * 0.62f, 0, h,
+                0x00000000, 0xFF000000, Shader.TileMode.CLAMP));
+        c.drawRect(0, h * 0.62f, w, h, erase);
+        // Left / right / top: shorter feather.
+        erase.setShader(new LinearGradient(0, 0, w * 0.10f, 0,
+                0xFF000000, 0x00000000, Shader.TileMode.CLAMP));
+        c.drawRect(0, 0, w * 0.10f, h, erase);
+        erase.setShader(new LinearGradient(w, 0, w * 0.90f, 0,
+                0xFF000000, 0x00000000, Shader.TileMode.CLAMP));
+        c.drawRect(w * 0.90f, 0, w, h, erase);
+        erase.setShader(new LinearGradient(0, 0, 0, h * 0.08f,
+                0xFF000000, 0x00000000, Shader.TileMode.CLAMP));
+        c.drawRect(0, 0, w, h * 0.08f, erase);
+        featheredCover = out;
+        featheredFor = src;
+        return out;
     }
 
     /** Downscale + box blur, rendered once; never repainted per frame. */
@@ -1919,23 +2040,42 @@ public class PlayerActivity extends Activity {
         final int token = ++panelAnimToken;
         final int metaFrom = opening ? metaWrapFullHeight : 0;
         final int metaTo = opening ? 0 : metaWrapFullHeight;
-        // Fly cover: fixed layout rect, transform-only motion.
-        flyCover.setBlendBitmaps(bmpFrom, bmpTo);
-        flyCover.setBlend(0f);
-        flyCover.setBackgroundColor(0xFF2A2A2C);
+        // Fly cover v1.3.3: laid out at the BIG rect and
+        // scaled down by transform, feathered-edge bitmap
+        // baked once, outline clip for the corner radius,
+        // hardware layer. Per frame only transforms change:
+        // no bitmap redraw, no clipPath, no relayout -- the
+        // old 52dp layout scaled 7x with blend+clip redraw
+        // every frame was the kasar/patah morph Denny saw.
+        final int layoutW = Math.max(from.width(), to.width());
+        final int layoutH = Math.max(from.height(), to.height());
+        final int layoutLeft = Math.min(from.left, to.left);
+        final int layoutTop = Math.min(from.top, to.top);
+        flyCover.setBlendBitmaps(null, null);
+        Bitmap feathered = featheredCover();
+        flyCover.setImageBitmap(feathered != null
+                ? feathered : bmpFrom);
+        flyCover.setBackgroundColor(Color.TRANSPARENT);
+        flyCover.setRadius(0f);
+        flyCover.setClipToOutline(true);
+        flyCover.setOutlineProvider(
+                new android.view.ViewOutlineProvider() {
+            @Override public void getOutline(View v,
+                    android.graphics.Outline o) {
+                o.setRoundRect(0, 0, v.getWidth(),
+                        v.getHeight(), flyRadiusPx);
+            }
+        });
+        flyCover.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         FrameLayout.LayoutParams flp =
                 (FrameLayout.LayoutParams) flyCover.getLayoutParams();
-        flp.leftMargin = from.left;
-        flp.topMargin = from.top;
-        flp.width = Math.max(1, from.width());
-        flp.height = Math.max(1, from.height());
+        flp.leftMargin = layoutLeft;
+        flp.topMargin = layoutTop;
+        flp.width = Math.max(1, layoutW);
+        flp.height = Math.max(1, layoutH);
         flyCover.setLayoutParams(flp);
         flyCover.setPivotX(0f);
         flyCover.setPivotY(0f);
-        flyCover.setTranslationX(0f);
-        flyCover.setTranslationY(0f);
-        flyCover.setScaleX(1f);
-        flyCover.setScaleY(1f);
         flyCover.setVisibility(View.VISIBLE);
         // v1.3.0: hardware layers during the morph so the
         // per-frame height changes composite instead of
@@ -1954,18 +2094,20 @@ public class PlayerActivity extends Activity {
             // Cover morph by transform (no relayout per frame).
             float w = from.width() + (to.width() - from.width()) * f;
             float h = from.height() + (to.height() - from.height()) * f;
-            float sx = w / Math.max(1, from.width());
-            float sy = h / Math.max(1, from.height());
+            float sx = w / Math.max(1, layoutW);
+            float sy = h / Math.max(1, layoutH);
             flyCover.setScaleX(sx);
             flyCover.setScaleY(sy);
             flyCover.setTranslationX(
-                    (from.left + (to.left - from.left) * f) - from.left);
+                    (from.left + (to.left - from.left) * f)
+                            - layoutLeft);
             flyCover.setTranslationY(
-                    (from.top + (to.top - from.top) * f) - from.top);
+                    (from.top + (to.top - from.top) * f)
+                            - layoutTop);
             float avgScale = Math.max(0.05f, (sx + sy) / 2f);
-            flyCover.setRadius(
-                    (radiusFrom + (radiusTo - radiusFrom) * f) / avgScale);
-            flyCover.setBlend(f);
+            flyRadiusPx = (radiusFrom
+                    + (radiusTo - radiusFrom) * f) / avgScale;
+            flyCover.invalidateOutline();
             // Panel: on open it arrives under the shrinking
             // cover; on close it is gone by 55% so the growing
             // cover never overlaps visible lyrics/queue/title.
@@ -1980,15 +2122,22 @@ public class PlayerActivity extends Activity {
             // open; on close returns only in the last half,
             // after the cover has passed above it.
             ViewGroup.LayoutParams mlp = metaWrap.getLayoutParams();
-            mlp.height = Math.round(metaFrom + (metaTo - metaFrom) * f);
-            metaWrap.setLayoutParams(mlp);
+            int mh = Math.round(metaFrom + (metaTo - metaFrom) * f);
+            if (mlp.height != mh) {
+                mlp.height = mh;
+                metaWrap.setLayoutParams(mlp);
+            }
             metaWrap.setAlpha(opening
                     ? Math.max(0f, 1f - f / 0.6f)
                     : Math.max(0f, Math.min(1f, (f - 0.45f) / 0.55f)));
             // Lower block height, same fraction.
             ViewGroup.LayoutParams llp = lower.getLayoutParams();
-            llp.height = Math.round(lowerFrom + (lowerTo - lowerFrom) * f);
-            lower.setLayoutParams(llp);
+            int lh = Math.round(
+                    lowerFrom + (lowerTo - lowerFrom) * f);
+            if (llp.height != lh) {
+                llp.height = lh;
+                lower.setLayoutParams(llp);
+            }
         });
         panelAnimator.addListener(new AnimatorListenerAdapter() {
             @Override public void onAnimationEnd(Animator animation) {
@@ -1997,6 +2146,7 @@ public class PlayerActivity extends Activity {
                 panel.setLayerType(View.LAYER_TYPE_NONE, null);
                 lower.setLayerType(View.LAYER_TYPE_NONE, null);
                 unfreezePanelContent();
+                flyCover.setLayerType(View.LAYER_TYPE_NONE, null);
                 flyCover.setVisibility(View.GONE);
                 flyCover.setScaleX(1f);
                 flyCover.setScaleY(1f);
