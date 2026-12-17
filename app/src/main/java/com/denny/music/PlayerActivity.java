@@ -107,6 +107,11 @@ public class PlayerActivity extends Activity {
     private FrameLayout starBtn, dotsBtn, panelStarBtn, panelDotsBtn,
             panelShareBtn;
     private ValueAnimator panelAnimator;
+    // v1.3.1: frozen explicit heights during morphs (see
+    // freezePanelContent) so lyrics/queue never remeasure
+    // ~100 line views per animation frame (patah-patah).
+    private int frozenContentH = -1, frozenLyricsH = -1,
+            frozenQueueH = -1;
     private int panelAnimToken = 0;
     // v1.1.0 auto-hide: in lyrics mode the bottom control block
     // folds away after ~5s idle (header stays), scroll/touch
@@ -1507,6 +1512,9 @@ public class PlayerActivity extends Activity {
 
     private void lyricFrame() {
         if (lyrics == null || !lyrics.hasLines()) return;
+        // v1.3.1: no per-line ease/invalidate (shadow-blur text)
+        // while the panel morph runs; it resumes on land.
+        if (panelAnimating) return;
         int pos = lyricClockPos();
         int idx = activeIndexAt(pos);
         if (idx != activeLine) {
@@ -1541,7 +1549,7 @@ public class PlayerActivity extends Activity {
             // which made every line look equally bright
             // (Denny screenshot). Far lines are not invalidated
             // per frame (panel animation smoothness).
-            if (Math.abs(i - idx) <= 7 || active) {
+            if (Math.abs(i - idx) <= 3 || active) {
                 lineViews.get(i).ease(active ? 1f : 0f,
                         active ? 1f : 0f,
                         backingTarget, pos, past);
@@ -1856,6 +1864,52 @@ public class PlayerActivity extends Activity {
      * The single joined panel animation. f is the eased
      * fraction; every moving piece derives from it.
      */
+    /**
+     * v1.3.1: per-frame meta/lower height changes relayout the
+     * whole sheet; ScrollView then remeasures every lyric line
+     * each frame despite the hardware layer (layout invalidates
+     * it). Freeze panelContent + scroll children at explicit
+     * heights for the morph; visuals unchanged, measure trivial.
+     */
+    private void freezePanelContent() {
+        if (frozenContentH >= 0) return;
+        frozenContentH = panelContent.getHeight();
+        frozenLyricsH = lyricsBox.getHeight();
+        frozenQueueH = queueRows.getHeight();
+        if (frozenContentH > 0) {
+            ViewGroup.LayoutParams lp = panelContent.getLayoutParams();
+            lp.height = frozenContentH;
+            panelContent.setLayoutParams(lp);
+        }
+        if (frozenLyricsH > 0) {
+            ViewGroup.LayoutParams lp = lyricsBox.getLayoutParams();
+            lp.height = frozenLyricsH;
+            lyricsBox.setLayoutParams(lp);
+        }
+        if (frozenQueueH > 0) {
+            ViewGroup.LayoutParams lp = queueRows.getLayoutParams();
+            lp.height = frozenQueueH;
+            queueRows.setLayoutParams(lp);
+        }
+    }
+
+    private void unfreezePanelContent() {
+        if (frozenContentH < 0) return;
+        frozenContentH = frozenLyricsH = frozenQueueH = -1;
+        ViewGroup.LayoutParams lp = panelContent.getLayoutParams();
+        lp.height = 0;
+        if (lp instanceof LinearLayout.LayoutParams) {
+            ((LinearLayout.LayoutParams) lp).weight = 1f;
+        }
+        panelContent.setLayoutParams(lp);
+        lp = lyricsBox.getLayoutParams();
+        lp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
+        lyricsBox.setLayoutParams(lp);
+        lp = queueRows.getLayoutParams();
+        lp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
+        queueRows.setLayoutParams(lp);
+    }
+
     private void animatePanel(boolean opening, Rect from, Rect to,
                               float radiusFrom, float radiusTo,
                               Bitmap bmpFrom, Bitmap bmpTo,
@@ -1889,6 +1943,7 @@ public class PlayerActivity extends Activity {
         sheet.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         panel.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         lower.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        freezePanelContent();
         panelAnimator = ValueAnimator.ofFloat(0f, 1f);
         panelAnimator.setDuration(PANEL_ANIM_MS);
         panelAnimator.setInterpolator(
@@ -1941,6 +1996,7 @@ public class PlayerActivity extends Activity {
                 sheet.setLayerType(View.LAYER_TYPE_NONE, null);
                 panel.setLayerType(View.LAYER_TYPE_NONE, null);
                 lower.setLayerType(View.LAYER_TYPE_NONE, null);
+                unfreezePanelContent();
                 flyCover.setVisibility(View.GONE);
                 flyCover.setScaleX(1f);
                 flyCover.setScaleY(1f);
@@ -2051,6 +2107,9 @@ public class PlayerActivity extends Activity {
         if (show) lower.setVisibility(View.VISIBLE);
         int from = lower.getHeight();
         int to = show ? lowerFullHeight : 0;
+        freezePanelContent();
+        lower.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        panel.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         lowerAnimator = ValueAnimator.ofInt(from, to);
         lowerAnimator.setDuration(420);
         lowerAnimator.setInterpolator(
@@ -2065,6 +2124,9 @@ public class PlayerActivity extends Activity {
         lowerAnimator.addListener(new AnimatorListenerAdapter() {
             @Override public void onAnimationEnd(Animator animation) {
                 if (token != lowerAnimToken) return; // superseded
+                unfreezePanelContent();
+                lower.setLayerType(View.LAYER_TYPE_NONE, null);
+                panel.setLayerType(View.LAYER_TYPE_NONE, null);
                 lowerAnimating = false;
                 ViewGroup.LayoutParams lp = lower.getLayoutParams();
                 // Explicit height, never WRAP_CONTENT (see above).

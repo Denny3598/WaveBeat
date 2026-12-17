@@ -1026,9 +1026,10 @@ public class DetailActivity extends Activity implements Host {
         if (miniArtist != null) miniArtist.setTextSize(
                 13f + (11.5f - 13f) * compactProgress);
         // v1.3.0 (Denny): shrunk title/artist shifted toward
-        // the centre of the pill.
+        // the centre of the pill; v1.3.1: too central, back
+        // left a bit (20->12dp).
         if (miniMeta != null) miniMeta.setPadding(
-                Ui.dp(this, 10) + Math.round(Ui.dp(this, 20) * compactProgress),
+                Ui.dp(this, 10) + Math.round(Ui.dp(this, 12) * compactProgress),
                 0, 0, 0);
         // v1.2.5 (Denny ref): shrunk mini play/pause only.
         if (miniNextBtn != null) {
