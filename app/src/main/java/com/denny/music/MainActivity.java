@@ -792,7 +792,7 @@ public class MainActivity extends Activity implements Host {
                 dark ? 0x8CFFFFFF : 0x73000000);
         dockPill.setBackground(pillBg);
         FrameLayout.LayoutParams pillLp = new FrameLayout.LayoutParams(
-                Ui.dp(this, 62), Ui.dp(this, 52));
+                Ui.dp(this, 74), Ui.dp(this, 52));
         pillLp.gravity = Gravity.CENTER_VERTICAL;
         dockHolder.addView(dockPill, pillLp);
 
@@ -810,7 +810,10 @@ public class MainActivity extends Activity implements Host {
             icon.setStrokeUnits(1.8f);
             item.addView(icon, new LinearLayout.LayoutParams(
                     Ui.dp(this, 24), Ui.dp(this, 24)));
-            TextView label = Ui.oneLine(Ui.text(this, TAB_LABELS[i], 10.5f,
+            // v1.3.8: long label (Perpustakaan) slightly
+            // smaller so it fits its column/oval.
+            TextView label = Ui.oneLine(Ui.text(this, TAB_LABELS[i],
+                    TAB_LABELS[i].length() > 9 ? 9.5f : 10.5f,
                     false, dark ? 0xFFD1D1D6 : 0xFF3A3A3C));
             label.setGravity(Gravity.CENTER);
             item.addView(label);
@@ -1128,7 +1131,9 @@ public class MainActivity extends Activity implements Host {
                 View item = dockItems[tab];
                 int itemW = item.getWidth();
                 if (itemW <= 0) return;
-                int pillW = Math.min(itemW - Ui.dp(this, 4), Ui.dp(this, 72));
+                // v1.3.8: oval a bit wider than the slot so
+                // the label (Perpustakaan) sits inside it.
+                int pillW = itemW + Ui.dp(this, 12);
                 FrameLayout.LayoutParams lp =
                         (FrameLayout.LayoutParams) dockPill.getLayoutParams();
                 lp.width = pillW;

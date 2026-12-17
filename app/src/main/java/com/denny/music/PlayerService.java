@@ -143,6 +143,14 @@ public class PlayerService extends Service {
     // signed-out URLs off part-way: Denny heard every song play
     // about half, then skip to the next as if finished).
     private int midPlayRefreshes = 0;
+    // v1.3.8: early-completion resume retries (local ADTS file
+    // "finishing" after a few seconds, Denny: bunyi cuma
+    // sebentar lalu ganti lagu, no player error).
+    private int completionRetries = 0;
+    private int lastCompletionRetryPosMs = -1;
+    private InnerTube.Stream currentStream = null;
+    private boolean waitingSeekStart = false;
+    private boolean posTickerRunning = false;
     // v1.1.1: HLS manifest tried once as last resort per song.
     private boolean triedHlsForCurrent = false;
     private boolean triedHlsRefresh = false;
@@ -220,15 +228,37 @@ public class PlayerService extends Service {
         return 0;
     }
 
-    public static int durationMs() {
-        PlayerService s = instance;
-        if (s != null && s.player != null && s.prepared) {
-            try { return Math.max(0, s.player.getDuration()); } catch (Exception ignored) {}
-        }
+    /** Expected duration from song metadata. v1.3.8: for a
+     *  local ADTS (.aac) file MediaPlayer's own duration is an
+     *  estimate that can read far short of the real song, which
+     *  made the seekbar wrong and let an early completion look
+     *  like a finished song. Metadata wins there, and whenever
+     *  the player duration disagrees wildly with it. */
+    public static int expectedDurationMs() {
         synchronized (queue) {
-            if (index >= 0 && index < queue.size()) return queue.get(index).durationSec * 1000;
+            if (index >= 0 && index < queue.size())
+                return Math.max(0, queue.get(index).durationSec * 1000);
         }
         return 0;
+    }
+
+    public static int durationMs() {
+        int expected = expectedDurationMs();
+        PlayerService s = instance;
+        if (s != null && s.player != null && s.prepared) {
+            try {
+                int playerDur = Math.max(0, s.player.getDuration());
+                boolean localAdts = s.currentLocalFile != null
+                        && s.currentLocalFile.getName().endsWith(".aac");
+                if (expected > 0 && (localAdts || playerDur <= 0
+                        || playerDur < expected / 2
+                        || Math.abs(playerDur - expected) > 30000)) {
+                    return expected;
+                }
+                if (playerDur > 0) return playerDur;
+            } catch (Exception ignored) {}
+        }
+        return expected;
     }
 
     public static InnerTube.Song currentSong() {
@@ -529,6 +559,8 @@ public class PlayerService extends Service {
         triedHlsRefresh = false;
         triedCacheRedownload = false;
         midPlayRefreshes = 0;
+        completionRetries = 0;
+        lastCompletionRetryPosMs = -1;
         lastKnownPosMs = pendingSeekMs;
         final int gen = ++loadGeneration;
         armResolveWatchdog(song, gen);
@@ -1549,6 +1581,7 @@ public class PlayerService extends Service {
                                      File localFile) {
         releasePlayer();
         currentLocalFile = localFile;
+        currentStream = stream;
         prepared = false;
         buffering = true;
         player = new MediaPlayer();
@@ -1620,11 +1653,27 @@ public class PlayerService extends Service {
             stallRearms = 0;
             prepared = true;
             buffering = false;
+            startPosTicker();
             if (pendingSeekMs > 0) {
+                // v1.3.8: start only after the seek lands, so a
+                // resume does not blip from 0 / re-complete at
+                // the wrong place. Fallback timer in case the
+                // seek-complete callback never arrives.
+                waitingSeekStart = true;
                 try { p.seekTo(pendingSeekMs); } catch (Exception ignored) {}
                 pendingSeekMs = 0;
-            }
-            if (wantPlay && requestFocus()) {
+                playing = false;
+                main.postDelayed(() -> {
+                    if (p == player && waitingSeekStart) {
+                        waitingSeekStart = false;
+                        if (wantPlay && requestFocus()) {
+                            try { p.start(); } catch (Exception ignored) {}
+                            playing = true;
+                        }
+                        emit("state");
+                    }
+                }, 2000);
+            } else if (wantPlay && requestFocus()) {
                 p.start();
                 playing = true;
             } else {
@@ -1634,6 +1683,16 @@ public class PlayerService extends Service {
             emit("state");
             // Current song is sounding: pre-resolve the next one now.
             preloadNext();
+        });
+        mp.setOnSeekCompleteListener(p -> {
+            if (p != player || !waitingSeekStart) return;
+            waitingSeekStart = false;
+            if (wantPlay && requestFocus()) {
+                try { p.start(); } catch (Exception ignored) {}
+                playing = true;
+            }
+            updateSessionAndNotification();
+            emit("state");
         });
         mp.setOnCompletionListener(p -> { if (p == player) onTrackEnded(); });
         mp.setOnErrorListener((p, what, extra) -> {
@@ -1687,26 +1746,78 @@ public class PlayerService extends Service {
     }
 
     private void onTrackEnded() {
-        // Completion guard: a "completion" far from the real
-        // duration is a truncated stream, not a finished song.
-        // Resume from the same position with fresh URLs (bounded)
-        // instead of skipping to the next song. v1.1.0: position
-        // after completion often reads as the full duration, so
-        // trust lastKnownPosMs (polled while playing) and the
-        // data source's served-byte fraction instead — Denny's
-        // Prince Ali "finished" at 0:59 and jumped to the next
-        // song, then bounced back loading.
-        int pos = Math.max(positionMs(), lastKnownPosMs);
-        int dur = durationMs();
+        // Completion guard. v1.3.8 (Denny: bunyi cuma sebentar
+        // lalu ganti lagu, diagnostics no player error, cache
+        // HLS): a local ADTS file can fire onCompletion far
+        // before the song is over, and MediaPlayer's own
+        // duration for ADTS can read short too, so the old
+        // guard (dur > 20s from the player, pos > 3s) never
+        // fired and the queue advanced. Judge completion
+        // against the EXPECTED duration from song metadata:
+        // if we stopped more than 3s short of it, this is not
+        // a finished song -- re-prepare the SAME local file at
+        // the same position and keep playing, never advance.
+        // Bounded: max 6 resume retries, and a retry that made
+        // no progress (<2s further than the last one) counts
+        // double, so a truly broken file cannot loop forever;
+        // after that, one fresh re-download, then advance.
         InnerTube.Song cur = currentSong();
+        int expected = expectedDurationMs();
+        int known = lastKnownPosMs;
+        int reported = 0;
+        try {
+            if (player != null) reported = player.getCurrentPosition();
+        } catch (Exception ignored) {}
+        // lastKnownPosMs is polled while playing (UI + ticker);
+        // the position read after completion often just echoes
+        // the (possibly short) player duration, so prefer the
+        // polled value when we have one.
+        int pos = known > 0 ? known : reported;
         float served = currentDataSource == null ? 1f
                 : currentDataSource.servedFraction();
-        boolean truncated = dur > 20000 && pos > 3000
-                && (pos < dur - 5000 || served < 0.96f);
-        if (cur != null && truncated && midPlayRefreshes < 2) {
+        boolean early = expected > 20000
+                && pos < expected - 3000;
+        if (cur != null && early && currentLocalFile != null
+                && currentStream != null
+                && completionRetries < 6) {
+            if (lastCompletionRetryPosMs >= 0
+                    && pos < lastCompletionRetryPosMs + 2000) {
+                completionRetries++; // no progress: burn faster
+            }
+            completionRetries++;
+            lastCompletionRetryPosMs = pos;
+            pendingSeekMs = Math.max(0, pos);
+            buffering = true;
+            emit("state");
+            startPlayerInternal(cur, currentStream, currentLocalFile);
+            return;
+        }
+        if (cur != null && early && currentLocalFile != null
+                && currentStream != null
+                && !triedCacheRedownload) {
+            // Resumes exhausted: file itself is suspect.
+            // Delete and re-download fresh once, same song,
+            // resume at the same position; do not advance yet.
+            triedCacheRedownload = true;
+            completionRetries = 0;
+            lastCompletionRetryPosMs = -1;
+            pendingSeekMs = Math.max(0, pos);
+            currentLocalFile.delete();
+            currentLocalFile = null;
+            buffering = true;
+            emit("state");
+            startPlayer(cur, currentStream);
+            return;
+        }
+        // Non-local (chunked/streamed) truncation: previous
+        // behaviour, judged against expected duration too.
+        boolean truncated = expected > 20000 && pos > 3000
+                && (pos < expected - 5000 || served < 0.96f);
+        if (cur != null && truncated && currentLocalFile == null
+                && midPlayRefreshes < 2) {
             midPlayRefreshes++;
-            pendingSeekMs = pos < dur - 3000 ? pos
-                    : Math.max(3000, Math.round(dur * served) - 2000);
+            pendingSeekMs = pos < expected - 3000 ? pos
+                    : Math.max(3000, Math.round(expected * served) - 2000);
             buffering = true;
             emit("state");
             invalidateCache(cur.videoId, true);
@@ -1717,6 +1828,8 @@ public class PlayerService extends Service {
             return;
         }
         if (repeat == 2) {
+            completionRetries = 0;
+            lastCompletionRetryPosMs = -1;
             seekTo(0);
             play();
             return;
@@ -1838,7 +1951,31 @@ public class PlayerService extends Service {
         stopSelf();
     }
 
+    /** Keep lastKnownPosMs fresh even when no UI is polling
+     *  (screen locked / player closed), so the completion
+     *  guard knows where the song really stopped. */
+    private void startPosTicker() {
+        if (posTickerRunning) return;
+        posTickerRunning = true;
+        main.postDelayed(new Runnable() {
+            @Override public void run() {
+                if (player == null || !prepared) {
+                    posTickerRunning = false;
+                    return;
+                }
+                try {
+                    if (player.isPlaying()) {
+                        int pos = player.getCurrentPosition();
+                        if (pos > 0) lastKnownPosMs = pos;
+                    }
+                } catch (Exception ignored) {}
+                main.postDelayed(this, 500);
+            }
+        }, 500);
+    }
+
     private void releasePlayer() {
+        waitingSeekStart = false;
         if (hlsWatchdog != null) {
             main.removeCallbacks(hlsWatchdog);
             hlsWatchdog = null;

@@ -1183,7 +1183,7 @@ public class PlayerActivity extends Activity {
         int pos = PlayerService.positionMs();
         int dur = PlayerService.durationMs();
         if (!scrubbing) {
-            scrubber.setProgress(dur > 0 ? (float) pos / dur : 0f);
+            scrubber.setProgress(dur > 0 ? Math.min(1f, (float) pos / dur) : 0f);
             tCur.setText(fmt(pos / 1000));
             tRem.setText("-" + fmt(Math.max(0, dur - pos) / 1000));
         }

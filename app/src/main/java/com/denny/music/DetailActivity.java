@@ -830,7 +830,7 @@ public class DetailActivity extends Activity implements Host {
             item.addView(icon, new LinearLayout.LayoutParams(
                     Ui.dp(this, 24), Ui.dp(this, 24)));
             TextView label = Ui.oneLine(Ui.text(this, labels[i],
-                    10.5f, i == originTab,
+                    labels[i].length() > 9 ? 9.5f : 10.5f, i == originTab,
                     i == originTab ? Ui.ACCENT : (darkTheme ? 0xFFD1D1D6 : 0xFF3A3A3C)));
             label.setGravity(Gravity.CENTER);
             item.addView(label);
@@ -872,16 +872,23 @@ public class DetailActivity extends Activity implements Host {
                 darkTheme ? 0x8CFFFFFF : 0x73000000);
         pill.setBackground(pillBg);
         FrameLayout.LayoutParams pillLp = new FrameLayout.LayoutParams(
-                Ui.dp(this, 62), Ui.dp(this, 52));
+                Ui.dp(this, 74), Ui.dp(this, 52));
         pillLp.gravity = Gravity.CENTER_VERTICAL;
         dockHolder.addView(pill, pillLp);
         dockHolder.addView(dock, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 64)));
         dockHolder.post(() -> {
             int slotW = (dockHolder.getWidth() - Ui.dp(this, 16)) / 5;
+            // v1.3.8: oval a bit wider than the slot so the
+            // label (Perpustakaan) sits inside it (see Main).
+            int pillW = slotW + Ui.dp(this, 12);
+            FrameLayout.LayoutParams lp =
+                    (FrameLayout.LayoutParams) pill.getLayoutParams();
+            lp.width = pillW;
+            pill.setLayoutParams(lp);
             pill.setTranslationX(Ui.dp(this, 8)
                     + slotW * originTab
-                    + (slotW - Ui.dp(this, 62)) / 2f);
+                    + (slotW - pillW) / 2f);
         });
         LinearLayout.LayoutParams dockLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 64));
