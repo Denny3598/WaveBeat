@@ -1037,7 +1037,8 @@ public class PlayerService extends Service {
     }
 
     private void startPlayer(InnerTube.Song song, InnerTube.Stream stream) {
-        if (stream.isHls) {
+        if (stream.isHls || "VISIONOS".equals(stream.clientName)
+                || "ANDROID_MUSIC".equals(stream.clientName)) {
             startHlsDownload(song, stream);
             return;
         }
@@ -1076,7 +1077,8 @@ public class PlayerService extends Service {
         };
         main.postDelayed(hlsWatchdog, 60000);
         hlsIo.execute(() -> {
-            File f = downloadHlsFile(song.videoId, stream, true);
+            File f = stream.isHls ? downloadHlsFile(song.videoId, stream, true)
+                    : downloadProgressiveFile(song.videoId, stream);
             main.post(() -> {
                 if (token != startToken) return;
                 if (!song.videoId.equals(currentVideoId)) return;
@@ -1101,6 +1103,66 @@ public class PlayerService extends Service {
                 }
             });
         });
+    }
+
+    /** v1.2.7: full progressive download to cache (range
+     * chunks, verify vs contentLength); play local file. */
+    private File downloadProgressiveFile(String videoId,
+                                         InnerTube.Stream stream) {
+        File out = hlsCacheFile(videoId);
+        if (out.isFile() && out.length() > 200000) return out;
+        try {
+            File tmp = new File(out.getParentFile(),
+                    out.getName() + ".part");
+            long pos = 0;
+            try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                while (true) {
+                    HttpURLConnection c = (HttpURLConnection)
+                            new URL(stream.url).openConnection();
+                    c.setConnectTimeout(5000);
+                    c.setReadTimeout(20000);
+                    c.setRequestProperty("User-Agent",
+                            stream.userAgent);
+                    c.setRequestProperty("Range",
+                            "bytes=" + pos + "-" + (pos + 1048575));
+                    int code = c.getResponseCode();
+                    if (code != 200 && code != 206) {
+                        InnerTube.noteHlsDownload(
+                                "unduh file gagal HTTP " + code
+                                + " di byte " + pos);
+                        tmp.delete();
+                        return null;
+                    }
+                    long n = 0;
+                    try (java.io.InputStream in =
+                            c.getInputStream()) {
+                        byte[] buf = new byte[65536];
+                        int r;
+                        while ((r = in.read(buf)) > 0) {
+                            fos.write(buf, 0, r); n += r;
+                        }
+                    }
+                    c.disconnect();
+                    pos += n;
+                    InnerTube.noteHlsDownload("unduh file "
+                            + pos + " byte");
+                    if (stream.contentLength > 0
+                            && pos >= stream.contentLength) break;
+                    if (n < 1048576) break;
+                }
+            }
+            if (pos < 200000 || (stream.contentLength > 0
+                    && pos < stream.contentLength)) {
+                tmp.delete(); return null;
+            }
+            out.delete();
+            if (!tmp.renameTo(out)) return null;
+            pruneHlsCache(out);
+            return out;
+        } catch (Exception e) {
+            InnerTube.noteHlsDownload("unduh file gagal: " + e);
+            return null;
+        }
     }
 
     private File hlsCacheFile(String videoId) {

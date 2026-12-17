@@ -1562,8 +1562,14 @@ public class InnerTube {
                 // the pool (they wall; mixing them back in was
                 // the mid-song stall). Segments are downloaded
                 // by PlayerService and played from a local file.
+                // v1.2.7: VM proof vOfyxPRunFM HLS playlists
+                // 404 (both 233/234) but VISIONOS progressive
+                // downloaded COMPLETE 2.644.674 byte. So HLS
+                // first, VISIONOS progressive as download-to-
+                // file fallback (never streamed/pooled).
                 List<Stream> only = new ArrayList<>();
                 only.add(r.hls);
+                only.addAll(r.audio);
                 return only;
             }
         }
@@ -1572,7 +1578,14 @@ public class InnerTube {
         // back to walled IOS/VR progressive in same pool.
         List<Stream> hlsOnly = new ArrayList<>();
         for (ClientResult r : ordered) if (r.hls != null) hlsOnly.add(r.hls);
-        if (!hlsOnly.isEmpty()) return hlsOnly;
+        if (!hlsOnly.isEmpty()) {
+            for (ClientResult r : ordered) {
+                String n = r.client == null ? "" : r.client.name;
+                if ("VISIONOS".equals(n) || "ANDROID_MUSIC".equals(n))
+                    hlsOnly.addAll(r.audio);
+            }
+            return hlsOnly;
+        }
         List<Stream> hlsList = new ArrayList<>();
         for (ClientResult r : ordered) {
             perClient.add(r.audio);
