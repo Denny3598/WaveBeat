@@ -616,7 +616,7 @@ public class PlayerActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         // v1.1.4: active lyric line lowered toward the seekbar.
-        prevLp.topMargin = dp(12); // v1.5.1 seekbar tempel lirik
+        prevLp.topMargin = dp(4); // v1.5.3 seekbar tempel lagi
         metaWrap.addView(preview, prevLp);
         lower.addView(metaWrap, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -636,7 +636,7 @@ public class PlayerActivity extends Activity {
         lyricsSourceChip = text("Lirik oleh \u2026", 15, false,
                 argb(0.75f));
         lyricsSourceChip.setGravity(Gravity.START);
-        lyricsSourceChip.setPadding(0, dp(2), dp(14), dp(2)); // v1.5.0 tempel seekbar
+        lyricsSourceChip.setPadding(0, 0, dp(14), 0); // v1.5.3 tempel seekbar
         lyricsSourceChip.setPaintFlags(
                 lyricsSourceChip.getPaintFlags() | Paint.UNDERLINE_TEXT_FLAG);
         lyricsSourceChip.setVisibility(View.INVISIBLE); // v1.4.9 reserve height, letak sama
@@ -652,7 +652,7 @@ public class PlayerActivity extends Activity {
         scrubber = new ScrubberView(this, 5, 0.34f, 0.95f);
         LinearLayout.LayoutParams seekLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(24));
-        seekLp.topMargin = dp(1); // v1.1.7 lyric stuck to seekbar
+        seekLp.topMargin = dp(-6); // v1.5.3 seekbar nempel lirik
         lower.addView(scrubber, seekLp);
         scrubber.setListener(new ScrubberView.Listener() {
             @Override public void onScrub(float p) {
