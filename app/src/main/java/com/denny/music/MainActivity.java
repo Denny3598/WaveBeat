@@ -48,7 +48,7 @@ public class MainActivity extends Activity implements Host {
     private static final int TAB_HOME = 0, TAB_EXPLORE = 1, TAB_RADIO = 2,
             TAB_LIBRARY = 3, TAB_SEARCH = 4;
     private static final String[] TAB_LABELS =
-            {"Beranda", "Jelajahi", "Radio", "Perpustakaan", "Cari"};
+            {"Beranda", "Jelajahi", "Radio", "Perpus", "Cari"};
     private static final int[] TAB_ICONS = {Ui.IconView.HOME,
             Ui.IconView.EXPLORE, Ui.IconView.RADIO, Ui.IconView.LIBRARY,
             Ui.IconView.SEARCH};
@@ -1133,7 +1133,7 @@ public class MainActivity extends Activity implements Host {
                 if (itemW <= 0) return;
                 // v1.3.8: oval a bit wider than the slot so
                 // the label (Perpustakaan) sits inside it.
-                int pillW = itemW + Ui.dp(this, 12);
+                int pillW = itemW + Ui.dp(this, 4); // v1.4.1 oval dikecilin dikit
                 FrameLayout.LayoutParams lp =
                         (FrameLayout.LayoutParams) dockPill.getLayoutParams();
                 lp.width = pillW;

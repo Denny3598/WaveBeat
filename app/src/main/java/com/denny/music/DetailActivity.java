@@ -815,7 +815,7 @@ public class DetailActivity extends Activity implements Host {
         // v1.3.3: dock background is its own bottom layer so
         // the oval pill above it stays visible (see Main).
         String[] labels = {"Beranda", "Jelajahi", "Radio",
-                "Perpustakaan", "Cari"};
+                "Perpus", "Cari"};
         int[] icons = {Ui.IconView.HOME, Ui.IconView.EXPLORE,
                 Ui.IconView.RADIO, Ui.IconView.LIBRARY,
                 Ui.IconView.SEARCH};
@@ -881,7 +881,7 @@ public class DetailActivity extends Activity implements Host {
             int slotW = (dockHolder.getWidth() - Ui.dp(this, 16)) / 5;
             // v1.3.8: oval a bit wider than the slot so the
             // label (Perpustakaan) sits inside it (see Main).
-            int pillW = slotW + Ui.dp(this, 12);
+            int pillW = slotW + Ui.dp(this, 4); // v1.4.1 oval dikecilin dikit
             FrameLayout.LayoutParams lp =
                     (FrameLayout.LayoutParams) pill.getLayoutParams();
             lp.width = pillW;
