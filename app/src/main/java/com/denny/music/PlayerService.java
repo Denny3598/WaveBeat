@@ -1073,12 +1073,11 @@ public class PlayerService extends Service {
     }
 
     private void startPlayer(InnerTube.Song song, InnerTube.Stream stream) {
-        if (stream.isHls || "VISIONOS".equals(stream.clientName)
-                || "ANDROID_MUSIC".equals(stream.clientName)) {
-            startHlsDownload(song, stream);
-            return;
-        }
-        startPlayerInternal(song, stream, null);
+        // v1.5.1: SEMUA progressive diunduh per-chunk 512KB ke
+        // file lokal (bukan streaming chunk pool yang mentok
+        // dinding 1MiB Prince Ali); tiap chunk 403 di-re-resolve
+        // URL segar IOS(pot) lalu chunk diulang.
+        startHlsDownload(song, stream);
     }
 
     /**
@@ -1153,6 +1152,7 @@ public class PlayerService extends Service {
             File tmp = new File(out.getParentFile(),
                     out.getName() + "." + System.nanoTime() + ".part");
             long pos = 0;
+            int chunkRetries = 0;
             try (FileOutputStream fos = new FileOutputStream(tmp)) {
                 while (true) {
                     HttpURLConnection c = (HttpURLConnection)
@@ -1162,15 +1162,34 @@ public class PlayerService extends Service {
                     c.setRequestProperty("User-Agent",
                             stream.userAgent);
                     c.setRequestProperty("Range",
-                            "bytes=" + pos + "-" + (pos + 1048575));
+                            "bytes=" + pos + "-" + (pos + 524287));
                     int code = c.getResponseCode();
                     if (code != 200 && code != 206) {
+                        // v1.5.1: chunk kena dinding (403 di
+                        // 1MiB Prince Ali) -> re-resolve URL
+                        // segar (pot baru) dan ulang chunk ini,
+                        // maks 3x per posisi.
+                        c.disconnect();
+                        if (chunkRetries < 3) {
+                            chunkRetries++;
+                            InnerTube.Stream fresh =
+                                freshChunkStream(videoId, stream);
+                            if (fresh != null) {
+                                stream = fresh;
+                                InnerTube.noteHlsDownload(
+                                    "chunk " + pos + " HTTP " + code
+                                    + " re-resolve " + fresh.clientLabel
+                                    + " pot=" + fresh.hasPot);
+                                continue;
+                            }
+                        }
                         InnerTube.noteHlsDownload(
                                 "unduh file gagal HTTP " + code
                                 + " di byte " + pos);
                         tmp.delete();
                         return null;
                     }
+                    chunkRetries = 0;
                     long n = 0;
                     try (java.io.InputStream in =
                             c.getInputStream()) {
@@ -1186,7 +1205,7 @@ public class PlayerService extends Service {
                             + pos + " byte");
                     if (stream.contentLength > 0
                             && pos >= stream.contentLength) break;
-                    if (n < 1048576) break;
+                    if (n < 524288) break;
                 }
             }
             if (pos < 200000 || (stream.contentLength > 0
@@ -1204,6 +1223,30 @@ public class PlayerService extends Service {
             InnerTube.noteHlsDownload("unduh file gagal: " + e);
             return null;
         }
+    }
+
+    /** v1.5.1: fresh URL for a walled chunk: full re-resolve
+     *  (new poToken mint), prefer same itag with pot=. VM probe
+     *  2026-12-17 Prince Ali: same-URL and fresh-URL chunks both
+     *  403 at exactly 1048576 without pot; on Denny's phone the
+     *  pot mint exists, so each retry carries a fresh pot=. */
+    private InnerTube.Stream freshChunkStream(String videoId,
+                                              InnerTube.Stream cur) {
+        try {
+            String vid = cur.videoId != null && !cur.videoId.isEmpty()
+                    ? cur.videoId : videoId;
+            java.util.List<InnerTube.Stream> cands =
+                InnerTube.resolveStreamCandidates(vid,
+                        hasAuthSession(), false);
+            InnerTube.Stream best = null;
+            for (InnerTube.Stream st : cands) {
+                if (st.isHls) continue;
+                if (st.itag == cur.itag && st.hasPot) return st;
+                if (best == null && st.hasPot) best = st;
+                if (best == null && st.itag == cur.itag) best = st;
+            }
+            return best;
+        } catch (Exception e) { return null; }
     }
 
     private File cacheDirV4() {

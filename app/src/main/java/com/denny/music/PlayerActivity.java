@@ -616,7 +616,7 @@ public class PlayerActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         // v1.1.4: active lyric line lowered toward the seekbar.
-        prevLp.topMargin = dp(32); // v1.1.7 lyric down
+        prevLp.topMargin = dp(12); // v1.5.1 seekbar tempel lirik
         metaWrap.addView(preview, prevLp);
         lower.addView(metaWrap, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -628,7 +628,7 @@ public class PlayerActivity extends Activity {
         // v1.5.0 (Denny): seekbar naik lagi, tempel lirik di
         // atasnya; yang di bawah ikut naik. Sama full/lirik/
         // antrean (satu buildLower). Flex 0.55 -> 0.08.
-        lower.addView(flexSpacer(0.08f));
+        lower.addView(flexSpacer(0f)); // v1.5.1 tempel lagi
         // v1.4.5 (Denny): chip sumber lirik di atas seekbar,
         // hanya di mode lirik; tap = ganti sumber langsung.
         // v1.4.8 (Denny foto): "Lirik oleh X" bergaris bawah di

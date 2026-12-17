@@ -284,6 +284,7 @@ public class InnerTube {
         // v1.1.2: fetched with the device-code OAuth bearer token
         // (native MUSIC/TV auth) rather than the web cookie.
         public boolean bearerAuth = false;
+        public String videoId = ""; // v1.5.1 chunk re-resolve
     }
 
     static boolean isMusicClient(String name) {
@@ -1554,6 +1555,7 @@ public class InnerTube {
                             st.contentLength = Long.parseLong(
                                     f.optString("contentLength", "-1"));
                         } catch (Exception ignored) {}
+                        st.videoId = videoId;
                         st.clientName = cl.name;
                         st.clientLabel = cl.label();
                         st.userAgent = cl.ua;
@@ -1582,6 +1584,7 @@ public class InnerTube {
                         Stream st = new Stream();
                         st.url = hls;
                         st.mime = "application/x-mpegURL";
+                        st.videoId = videoId;
                         st.clientName = cl.name;
                         st.clientLabel = cl.label();
                         st.userAgent = cl.ua;
