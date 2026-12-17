@@ -2124,12 +2124,21 @@ public class PlayerActivity extends Activity {
             // Panel: on open it arrives under the shrinking
             // cover; on close it is gone by 55% so the growing
             // cover never overlaps visible lyrics/queue/title.
+            // v1.3.7 (Denny video): phases are sequential so
+            // nothing doubles up -- meta title and panel
+            // header title never fade at the same time, lyrics
+            // only arrive after meta is gone and the lower
+            // height has settled, and on close the panel is
+            // fully gone before meta/controls return.
             if (opening) {
-                panel.setAlpha(Math.min(1f, f / 0.75f));
-                panel.setTranslationY(dp(24) * (1f - f));
+                float pf = Math.max(0f, Math.min(1f,
+                        (f - 0.45f) / 0.45f));
+                panel.setAlpha(pf * pf * (3f - 2f * pf));
+                panel.setTranslationY(dp(10) * (1f - pf));
             } else {
-                panel.setAlpha(Math.max(0f, 1f - f / 0.55f));
-                panel.setTranslationY(dp(24) * f);
+                float pf = Math.max(0f, Math.min(1f, f / 0.4f));
+                panel.setAlpha(1f - pf * pf * (3f - 2f * pf));
+                panel.setTranslationY(dp(10) * pf);
             }
             // Title/preview block: collapses with the cover on
             // open; on close returns only in the last half,
@@ -2139,12 +2148,18 @@ public class PlayerActivity extends Activity {
             // lyrics panel every frame); alpha only here,
             // final height is set in onLand.
             metaWrap.setAlpha(opening
-                    ? Math.max(0f, 1f - f / 0.6f)
-                    : Math.max(0f, Math.min(1f, (f - 0.45f) / 0.55f)));
-            // Lower block height, same fraction.
+                    ? Math.max(0f, 1f - f / 0.35f)
+                    : Math.max(0f, Math.min(1f, (f - 0.6f) / 0.4f)));
+            // Lower height moves only while the panel is
+            // invisible (open: first phase, close: last
+            // phase), so controls never slide under lyrics.
+            float hf = opening
+                    ? Math.min(1f, f / 0.45f)
+                    : Math.max(0f, (f - 0.45f) / 0.55f);
+            hf = hf * hf * (3f - 2f * hf);
             ViewGroup.LayoutParams llp = lower.getLayoutParams();
             int lh = Math.round(
-                    lowerFrom + (lowerTo - lowerFrom) * f);
+                    lowerFrom + (lowerTo - lowerFrom) * hf);
             if (llp.height != lh) {
                 llp.height = lh;
                 lower.setLayoutParams(llp);
