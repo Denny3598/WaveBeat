@@ -177,6 +177,26 @@ public final class Img {
                             0.86f, 0.92f, 0.97f, 1f},
                     Shader.TileMode.CLAMP));
             c.drawRect(0, 0, src.getWidth(), src.getHeight(), p);
+            // v1.4.2 (Denny): pinggiran hitam cover tidak
+            // kelihatan — feather kiri/kanan/atas juga,
+            // panjang dan multi-stop, supaya semua tepi
+            // meleleh ke latar blur.
+            Paint e = new Paint();
+            e.setXfermode(new PorterDuffXfermode(
+                    PorterDuff.Mode.DST_OUT));
+            int w = src.getWidth(), h = src.getHeight();
+            int[] stops = {0xFF000000, 0xB3000000, 0x66000000,
+                    0x26000000, 0x00000000};
+            float[] pos = {0f, 0.35f, 0.65f, 0.88f, 1f};
+            e.setShader(new LinearGradient(0, 0, w * 0.16f, 0,
+                    stops, pos, Shader.TileMode.CLAMP));
+            c.drawRect(0, 0, w * 0.16f, h, e);
+            e.setShader(new LinearGradient(w, 0, w * 0.84f, 0,
+                    stops, pos, Shader.TileMode.CLAMP));
+            c.drawRect(w * 0.84f, 0, w, h, e);
+            e.setShader(new LinearGradient(0, 0, 0, h * 0.14f,
+                    stops, pos, Shader.TileMode.CLAMP));
+            c.drawRect(0, 0, w, h * 0.14f, e);
             return out;
         } catch (Throwable t) {
             return src;

@@ -1341,15 +1341,15 @@ public class PlayerActivity extends Activity {
                 0x00000000, 0xFF000000, Shader.TileMode.CLAMP));
         c.drawRect(0, h * 0.62f, w, h, erase);
         // Left / right / top: shorter feather.
-        erase.setShader(new LinearGradient(0, 0, w * 0.10f, 0,
+        erase.setShader(new LinearGradient(0, 0, w * 0.16f, 0,
                 0xFF000000, 0x00000000, Shader.TileMode.CLAMP));
-        c.drawRect(0, 0, w * 0.10f, h, erase);
-        erase.setShader(new LinearGradient(w, 0, w * 0.90f, 0,
+        c.drawRect(0, 0, w * 0.16f, h, erase);
+        erase.setShader(new LinearGradient(w, 0, w * 0.84f, 0,
                 0xFF000000, 0x00000000, Shader.TileMode.CLAMP));
-        c.drawRect(w * 0.90f, 0, w, h, erase);
-        erase.setShader(new LinearGradient(0, 0, 0, h * 0.08f,
+        c.drawRect(w * 0.84f, 0, w, h, erase);
+        erase.setShader(new LinearGradient(0, 0, 0, h * 0.14f,
                 0xFF000000, 0x00000000, Shader.TileMode.CLAMP));
-        c.drawRect(0, 0, w, h * 0.08f, erase);
+        c.drawRect(0, 0, w, h * 0.14f, erase);
         featheredCover = out;
         featheredFor = src;
         return out;
