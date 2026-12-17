@@ -143,6 +143,7 @@ public class PlayerActivity extends Activity {
     private IconView autoplayIcon;
     private TextView autoplayLabel;
     private ScrubberView scrubber, volumeSlider;
+    private TextView lyricsSourceChip;
     private TextView tCur, tRem;
     private FrameLayout playBtn;
     private IconView playIcon;
@@ -625,6 +626,27 @@ public class PlayerActivity extends Activity {
 
         // v1.1.4: tighter lyric->seekbar gap (0.9 -> 0.55).
         lower.addView(flexSpacer(0.55f));
+        // v1.4.5 (Denny): chip sumber lirik di atas seekbar,
+        // hanya di mode lirik; tap = ganti sumber langsung.
+        lyricsSourceChip = text("Sumber lirik \u25be", 12.5f, true,
+                argb(0.92f));
+        lyricsSourceChip.setGravity(Gravity.CENTER);
+        lyricsSourceChip.setPadding(dp(14), dp(6), dp(14), dp(6));
+        GradientDrawable chipBg = new GradientDrawable();
+        chipBg.setCornerRadius(dp(999));
+        chipBg.setColor(0x2EFFFFFF);
+        chipBg.setStroke(dp(1), 0x33FFFFFF);
+        lyricsSourceChip.setBackground(chipBg);
+        lyricsSourceChip.setVisibility(View.GONE);
+        lyricsSourceChip.setOnClickListener(v -> showLyricsSourcePicker());
+        LinearLayout chipRow = new LinearLayout(this);
+        chipRow.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        chipLp.bottomMargin = dp(4);
+        chipRow.addView(lyricsSourceChip, chipLp);
+        lower.addView(chipRow);
         scrubber = new ScrubberView(this, 5, 0.34f, 0.95f);
         LinearLayout.LayoutParams seekLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(24));
@@ -1256,6 +1278,7 @@ public class PlayerActivity extends Activity {
                 }
                 updatePreview(PlayerService.positionMs());
                 updateLyricsProgress(PlayerService.positionMs(), true);
+                updateLyricsSourceChip();
             });
         }
         if (panelMode == MODE_QUEUE) buildQueue(true);
@@ -1958,6 +1981,8 @@ public class PlayerActivity extends Activity {
         int lowerTo = lowerHeightForNone();
         Rect bigRect = new Rect(0, 0, stage.getWidth(), bigH);
         panelMode = MODE_NONE;
+        if (lyricsSourceChip != null)
+            lyricsSourceChip.setVisibility(View.GONE);
         updateActionStates();
         handler.removeCallbacks(hideControlsRunnable);
         lowerHidden = false;
@@ -2267,6 +2292,11 @@ public class PlayerActivity extends Activity {
                 mode == MODE_LYRICS ? View.VISIBLE : View.GONE);
         panelDotsBtn.setVisibility(
                 mode == MODE_QUEUE ? View.VISIBLE : View.GONE);
+        if (lyricsSourceChip != null) {
+            lyricsSourceChip.setVisibility(
+                    mode == MODE_LYRICS ? View.VISIBLE : View.GONE);
+            updateLyricsSourceChip();
+        }
     }
 
     private void shareCurrent() {
@@ -2598,6 +2628,107 @@ public class PlayerActivity extends Activity {
             NativeData.setPendingWebAction(action.toString());
         } catch (Exception ignored) {}
         toast(fav ? "Ditambah ke favorit" : "Dihapus dari favorit");
+    }
+
+    private void updateLyricsSourceChip() {
+        if (lyricsSourceChip == null) return;
+        String src = lyrics != null && lyrics.source != null
+                && !lyrics.source.isEmpty() ? lyrics.source : "otomatis";
+        lyricsSourceChip.setText("Sumber: " + src + " \u25be");
+    }
+
+    /** v1.4.5: pilih sumber lirik, ganti langsung tanpa restart. */
+    private void showLyricsSourcePicker() {
+        final InnerTube.Song cur = PlayerService.currentSong();
+        if (cur == null) return;
+        boolean dark = "dark".equals(NativeData.theme(this));
+        int panelColor = dark ? 0xFF1C1C1E : 0xFFF5F5F7;
+        int textColor = dark ? 0xFFF5F5F7 : 0xFF1D1D1F;
+        int mutedColor = dark ? 0xFF98989F : 0xFF86868B;
+        Dialog dialog = new Dialog(this,
+                android.R.style.Theme_Translucent_NoTitleBar);
+        LinearLayout panelView = new LinearLayout(this);
+        panelView.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(panelColor);
+        bg.setCornerRadius(dp(20));
+        panelView.setBackground(bg);
+        panelView.setPadding(dp(8), dp(8), dp(8), dp(8));
+        TextView head = text("Sumber lirik", 16.5f, true, textColor);
+        head.setPadding(dp(16), dp(14), dp(16), dp(4));
+        panelView.addView(head);
+        TextView sub = text("Memeriksa sumber yang tersedia\u2026",
+                13f, false, mutedColor);
+        sub.setPadding(dp(16), 0, dp(16), dp(10));
+        panelView.addView(sub);
+        LinearLayout rows = new LinearLayout(this);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        panelView.addView(rows);
+        String active = lyrics == null ? "" : lyrics.source;
+        for (String src : LyricsEngine.SOURCES) {
+            TextView row = text((src.equals(active) ? "\u2713  " : "     ")
+                    + src, 15.5f, src.equals(active), mutedColor);
+            row.setPadding(dp(16), dp(13), dp(16), dp(13));
+            rows.addView(row);
+        }
+        FrameLayout wrap = new FrameLayout(this);
+        FrameLayout.LayoutParams wrapLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        wrapLp.gravity = Gravity.BOTTOM;
+        wrapLp.leftMargin = dp(12); wrapLp.rightMargin = dp(12);
+        wrapLp.bottomMargin = dp(12);
+        wrap.addView(panelView, wrapLp);
+        wrap.setOnClickListener(v -> dialog.dismiss());
+        panelView.setOnClickListener(v -> {});
+        dialog.setContentView(wrap, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().setBackgroundDrawable(
+                    new android.graphics.drawable.ColorDrawable(
+                            Color.TRANSPARENT));
+            dialog.getWindow().setDimAmount(0.42f);
+            dialog.getWindow().addFlags(
+                    android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+        }
+        dialog.show();
+        panelView.setTranslationY(dp(30)); panelView.setAlpha(0f);
+        panelView.animate().translationY(0).alpha(1f).setDuration(280)
+                .start();
+        final String vid = cur.videoId;
+        LyricsEngine.fetchAllSources(this, cur, available -> {
+            if (finishing || !vid.equals(songVid)) return;
+            sub.setText(available.isEmpty()
+                    ? "Tidak ada sumber lain untuk lagu ini"
+                    : "Ketuk untuk ganti, lagu tetap jalan");
+            rows.removeAllViews();
+            for (String src : LyricsEngine.SOURCES) {
+                boolean ok = available.containsKey(src);
+                boolean isActive = src.equals(active);
+                TextView row = text((isActive ? "\u2713  " : "     ") + src
+                        + (ok ? "" : "  \u00b7  tidak tersedia"),
+                        15.5f, isActive, ok ? textColor : mutedColor);
+                row.setPadding(dp(16), dp(13), dp(16), dp(13));
+                if (ok) {
+                    final LyricsEngine.Result r = available.get(src);
+                    row.setOnClickListener(v -> {
+                        dialog.dismiss();
+                        if (!vid.equals(songVid)) return;
+                        lyrics = r;
+                        lyricsLoading = false;
+                        activeLine = -1; previewIdx = -2;
+                        renderLyrics();
+                        updatePreview(PlayerService.positionMs());
+                        updateLyricsProgress(
+                                PlayerService.positionMs(), true);
+                        updateLyricsSourceChip();
+                        toast("Lirik: " + src);
+                    });
+                }
+                rows.addView(row);
+            }
+        });
     }
 
     /** Three-dot bottom sheet; no Putar berikutnya/Tambah ke antrean. */

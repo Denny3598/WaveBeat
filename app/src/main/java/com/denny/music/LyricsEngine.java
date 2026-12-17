@@ -176,6 +176,61 @@ public final class LyricsEngine {
         return null;
     }
 
+    public static final String[] SOURCES = {"lrc.red", "Better Lyrics",
+            "LRCLIB", "LyricsPlus", "YouTube Music"};
+    private static final Map<String, Result> SOURCE_CACHE =
+            new ConcurrentHashMap<>();
+
+    public interface SourcesCallback {
+        void onSources(java.util.Map<String, Result> available);
+    }
+
+    /** Probe every provider in parallel (v1.4.5 source picker). */
+    public static void fetchAllSources(Context ctx, InnerTube.Song song,
+                                       SourcesCallback cb) {
+        final Context app = ctx == null ? null : ctx.getApplicationContext();
+        IO.execute(() -> {
+            java.util.Map<String, Result> out =
+                    new java.util.LinkedHashMap<>();
+            java.util.List<java.util.concurrent.Future<?>> fs =
+                    new ArrayList<>();
+            for (String src : SOURCES) {
+                fs.add(IO.submit(() -> {
+                    Result r = fetchSourceSync(app, song, src);
+                    if (usable(r)) synchronized (out) { out.put(src, r); }
+                }));
+            }
+            for (java.util.concurrent.Future<?> f : fs) {
+                try { f.get(20, java.util.concurrent.TimeUnit.SECONDS); }
+                catch (Exception ignored) {}
+            }
+            java.util.Map<String, Result> ordered =
+                    new java.util.LinkedHashMap<>();
+            for (String src : SOURCES)
+                if (out.containsKey(src)) ordered.put(src, out.get(src));
+            MAIN.post(() -> cb.onSources(ordered));
+        });
+    }
+
+    public static Result fetchSourceSync(Context ctx, InnerTube.Song song,
+                                         String source) {
+        String key = (song == null ? "" : song.videoId) + "|" + source;
+        Result c = SOURCE_CACHE.get(key);
+        if (c != null) return c;
+        Result r = null;
+        try {
+            switch (source) {
+                case "lrc.red": r = providerLrcRed(song); break;
+                case "Better Lyrics": r = providerBetterLyrics(song); break;
+                case "LRCLIB": r = providerLrclib(song); break;
+                case "LyricsPlus": r = providerLyricsPlus(song); break;
+                default: r = providerYtm(ctx, song); break;
+            }
+        } catch (Exception ignored) {}
+        if (usable(r)) SOURCE_CACHE.put(key, r);
+        return r;
+    }
+
     private static boolean usable(Result r) {
         return r != null && (r.hasLines()
                 || (r.plain != null && !r.plain.trim().isEmpty()));
