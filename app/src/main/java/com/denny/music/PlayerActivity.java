@@ -628,19 +628,18 @@ public class PlayerActivity extends Activity {
         lower.addView(flexSpacer(0.55f));
         // v1.4.5 (Denny): chip sumber lirik di atas seekbar,
         // hanya di mode lirik; tap = ganti sumber langsung.
-        lyricsSourceChip = text("Sumber lirik \u25be", 12.5f, true,
-                argb(0.92f));
-        lyricsSourceChip.setGravity(Gravity.CENTER);
-        lyricsSourceChip.setPadding(dp(14), dp(6), dp(14), dp(6));
-        GradientDrawable chipBg = new GradientDrawable();
-        chipBg.setCornerRadius(dp(999));
-        chipBg.setColor(0x2EFFFFFF);
-        chipBg.setStroke(dp(1), 0x33FFFFFF);
-        lyricsSourceChip.setBackground(chipBg);
+        // v1.4.8 (Denny foto): "Lirik oleh X" bergaris bawah di
+        // kiri atas seekbar, tanpa buletan/pill; tap = pilihan.
+        lyricsSourceChip = text("Lirik oleh \u2026", 15, false,
+                argb(0.75f));
+        lyricsSourceChip.setGravity(Gravity.START);
+        lyricsSourceChip.setPadding(0, dp(6), dp(14), dp(6));
+        lyricsSourceChip.setPaintFlags(
+                lyricsSourceChip.getPaintFlags() | Paint.UNDERLINE_TEXT_FLAG);
         lyricsSourceChip.setVisibility(View.GONE);
         lyricsSourceChip.setOnClickListener(v -> showLyricsSourcePicker());
         LinearLayout chipRow = new LinearLayout(this);
-        chipRow.setGravity(Gravity.CENTER);
+        chipRow.setGravity(Gravity.START);
         LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -2609,7 +2608,7 @@ public class PlayerActivity extends Activity {
         if (lyricsSourceChip == null) return;
         String src = lyrics != null && lyrics.source != null
                 && !lyrics.source.isEmpty() ? lyrics.source : "otomatis";
-        lyricsSourceChip.setText("Sumber: " + src + " \u25be");
+        lyricsSourceChip.setText("Lirik oleh " + src);
     }
 
     /** v1.4.5: pilih sumber lirik, ganti langsung tanpa restart. */
