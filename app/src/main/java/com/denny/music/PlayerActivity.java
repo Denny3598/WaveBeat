@@ -89,7 +89,7 @@ public class PlayerActivity extends Activity {
 
     private static final int MODE_NONE = 0, MODE_LYRICS = 1, MODE_QUEUE = 2;
     private static final int ACCENT = 0xFFFA2D55;
-    private static final long PANEL_ANIM_MS = 480;
+    private static final long PANEL_ANIM_MS = 560;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private AudioManager audioManager;
@@ -2031,6 +2031,24 @@ public class PlayerActivity extends Activity {
         queueRows.setLayoutParams(lp);
     }
 
+    /** Uniform-scale cover morph transform at fraction f. */
+    private void applyFlyTransform(Rect from, Rect to,
+                                   int layoutLeft, int layoutTop,
+                                   int layoutW, int layoutH, float f,
+                                   float radiusFrom, float radiusTo) {
+        float w = from.width() + (to.width() - from.width()) * f;
+        float scale = w / Math.max(1, layoutW);
+        float cx = from.centerX() + (to.centerX() - from.centerX()) * f;
+        float cy = from.centerY() + (to.centerY() - from.centerY()) * f;
+        flyCover.setScaleX(scale);
+        flyCover.setScaleY(scale);
+        flyCover.setTranslationX(cx - layoutW * scale / 2f - layoutLeft);
+        flyCover.setTranslationY(cy - layoutH * scale / 2f - layoutTop);
+        flyRadiusPx = (radiusFrom + (radiusTo - radiusFrom) * f)
+                / Math.max(0.05f, scale);
+        flyCover.invalidateOutline();
+    }
+
     private void animatePanel(boolean opening, Rect from, Rect to,
                               float radiusFrom, float radiusTo,
                               Bitmap bmpFrom, Bitmap bmpTo,
@@ -2076,6 +2094,12 @@ public class PlayerActivity extends Activity {
         flyCover.setLayoutParams(flp);
         flyCover.setPivotX(0f);
         flyCover.setPivotY(0f);
+        // v1.3.5: apply the f=0 transform BEFORE showing, so
+        // the first frame is already exactly on the source
+        // cover (previously one frame at layout size = jump).
+        applyFlyTransform(from, to, layoutLeft, layoutTop,
+                layoutW, layoutH, 0f, radiusFrom, radiusTo);
+        flyCover.setAlpha(1f);
         flyCover.setVisibility(View.VISIBLE);
         // v1.3.0: hardware layers during the morph so the
         // per-frame height changes composite instead of
@@ -2091,23 +2115,12 @@ public class PlayerActivity extends Activity {
         panelAnimator.addUpdateListener(a -> {
             if (token != panelAnimToken) return;
             float f = (Float) a.getAnimatedValue();
-            // Cover morph by transform (no relayout per frame).
-            float w = from.width() + (to.width() - from.width()) * f;
-            float h = from.height() + (to.height() - from.height()) * f;
-            float sx = w / Math.max(1, layoutW);
-            float sy = h / Math.max(1, layoutH);
-            flyCover.setScaleX(sx);
-            flyCover.setScaleY(sy);
-            flyCover.setTranslationX(
-                    (from.left + (to.left - from.left) * f)
-                            - layoutLeft);
-            flyCover.setTranslationY(
-                    (from.top + (to.top - from.top) * f)
-                            - layoutTop);
-            float avgScale = Math.max(0.05f, (sx + sy) / 2f);
-            flyRadiusPx = (radiusFrom
-                    + (radiusTo - radiusFrom) * f) / avgScale;
-            flyCover.invalidateOutline();
+            // Cover morph by transform (no relayout per frame),
+            // uniform scale + centre interpolation both ways
+            // (v1.3.5: non-uniform sx/sy distorted the cover
+            // mid-morph, visible as patah/lompat).
+            applyFlyTransform(from, to, layoutLeft, layoutTop,
+                    layoutW, layoutH, f, radiusFrom, radiusTo);
             // Panel: on open it arrives under the shrinking
             // cover; on close it is gone by 55% so the growing
             // cover never overlaps visible lyrics/queue/title.
@@ -2121,12 +2134,10 @@ public class PlayerActivity extends Activity {
             // Title/preview block: collapses with the cover on
             // open; on close returns only in the last half,
             // after the cover has passed above it.
-            ViewGroup.LayoutParams mlp = metaWrap.getLayoutParams();
-            int mh = Math.round(metaFrom + (metaTo - metaFrom) * f);
-            if (mlp.height != mh) {
-                mlp.height = mh;
-                metaWrap.setLayoutParams(mlp);
-            }
+            // v1.3.5: meta height no longer changes per frame
+            // (it resized the stage and remeasured the whole
+            // lyrics panel every frame); alpha only here,
+            // final height is set in onLand.
             metaWrap.setAlpha(opening
                     ? Math.max(0f, 1f - f / 0.6f)
                     : Math.max(0f, Math.min(1f, (f - 0.45f) / 0.55f)));
@@ -2146,16 +2157,23 @@ public class PlayerActivity extends Activity {
                 panel.setLayerType(View.LAYER_TYPE_NONE, null);
                 lower.setLayerType(View.LAYER_TYPE_NONE, null);
                 unfreezePanelContent();
-                flyCover.setLayerType(View.LAYER_TYPE_NONE, null);
-                flyCover.setVisibility(View.GONE);
-                flyCover.setScaleX(1f);
-                flyCover.setScaleY(1f);
-                flyCover.setTranslationX(0f);
-                flyCover.setTranslationY(0f);
                 ViewGroup.LayoutParams llp = lower.getLayoutParams();
                 llp.height = lowerTo;
                 lower.setLayoutParams(llp);
                 if (onLand != null) onLand.run();
+                // v1.3.5: crossfade the fly cover out over the
+                // landed cover instead of a same-frame swap pop.
+                flyCover.animate().alpha(0f).setDuration(90)
+                        .withEndAction(() -> {
+                            flyCover.setLayerType(
+                                    View.LAYER_TYPE_NONE, null);
+                            flyCover.setVisibility(View.GONE);
+                            flyCover.setAlpha(1f);
+                            flyCover.setScaleX(1f);
+                            flyCover.setScaleY(1f);
+                            flyCover.setTranslationX(0f);
+                            flyCover.setTranslationY(0f);
+                        }).start();
             }
         });
         panelAnimator.start();
