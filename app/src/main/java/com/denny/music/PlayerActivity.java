@@ -272,8 +272,9 @@ public class PlayerActivity extends Activity {
                 // change so the explicit animated height never goes
                 // stale (weighted spacers collapse to 0 when wrapping).
                 ViewGroup.LayoutParams lp = lower.getLayoutParams();
-                if (lp.height != ViewGroup.LayoutParams.WRAP_CONTENT) {
-                    lp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
+                int h = lowerHeightForPanel();
+                if (lp.height != h) {
+                    lp.height = h;
                     lower.setLayoutParams(lp);
                 }
             }
@@ -636,7 +637,7 @@ public class PlayerActivity extends Activity {
         lyricsSourceChip.setPadding(0, dp(6), dp(14), dp(6));
         lyricsSourceChip.setPaintFlags(
                 lyricsSourceChip.getPaintFlags() | Paint.UNDERLINE_TEXT_FLAG);
-        lyricsSourceChip.setVisibility(View.GONE);
+        lyricsSourceChip.setVisibility(View.INVISIBLE); // v1.4.9 reserve height, letak sama
         lyricsSourceChip.setOnClickListener(v -> showLyricsSourcePicker());
         LinearLayout chipRow = new LinearLayout(this);
         chipRow.setGravity(Gravity.START);
@@ -1932,10 +1933,10 @@ public class PlayerActivity extends Activity {
                     smallCover.setAlpha(1f);
                     panel.setAlpha(1f);
                     panel.setTranslationY(0f);
-                    metaWrap.setVisibility(View.GONE);
+                    metaWrap.setVisibility(View.INVISIBLE);
                     metaWrap.setAlpha(0f);
                     ViewGroup.LayoutParams mlp = metaWrap.getLayoutParams();
-                    mlp.height = 0;
+                    mlp.height = metaWrapFullHeight;
                     metaWrap.setLayoutParams(mlp);
                     panelAnimating = false;
                     lyricScrollPos = -1f;
@@ -1956,7 +1957,7 @@ public class PlayerActivity extends Activity {
         Rect bigRect = new Rect(0, 0, stage.getWidth(), bigH);
         panelMode = MODE_NONE;
         if (lyricsSourceChip != null)
-            lyricsSourceChip.setVisibility(View.GONE);
+            lyricsSourceChip.setVisibility(View.INVISIBLE);
         updateActionStates();
         handler.removeCallbacks(hideControlsRunnable);
         lowerHidden = false;
@@ -2088,8 +2089,12 @@ public class PlayerActivity extends Activity {
                               Runnable onLand) {
         if (panelAnimator != null) panelAnimator.cancel();
         final int token = ++panelAnimToken;
-        final int metaFrom = opening ? metaWrapFullHeight : 0;
-        final int metaTo = opening ? 0 : metaWrapFullHeight;
+        // v1.4.9 (Denny video): ketinggian blok pemutar beda
+        // full vs lirik. Meta height stays FULL in both modes
+        // (alpha only), so seekbar/transport/ikon letaknya
+        // persis sama; morph tanpa lompat/dobel.
+        final int metaFrom = metaWrapFullHeight;
+        final int metaTo = metaWrapFullHeight;
         // Fly cover v1.3.3: laid out at the BIG rect and
         // scaled down by transform, feathered-edge bitmap
         // baked once, outline clip for the corner radius,
@@ -2260,15 +2265,15 @@ public class PlayerActivity extends Activity {
     }
 
     private void showPanelContent(int mode) {
-        lyricsScroll.setVisibility(mode == MODE_LYRICS ? View.VISIBLE : View.GONE);
+        lyricsScroll.setVisibility(mode == MODE_LYRICS ? View.VISIBLE : View.INVISIBLE);
         queueBox.setVisibility(mode == MODE_QUEUE ? View.VISIBLE : View.GONE);
         panelShareBtn.setVisibility(
-                mode == MODE_LYRICS ? View.VISIBLE : View.GONE);
+                mode == MODE_LYRICS ? View.VISIBLE : View.INVISIBLE);
         panelDotsBtn.setVisibility(
                 mode == MODE_QUEUE ? View.VISIBLE : View.GONE);
         if (lyricsSourceChip != null) {
             lyricsSourceChip.setVisibility(
-                    mode == MODE_LYRICS ? View.VISIBLE : View.GONE);
+                    mode == MODE_LYRICS ? View.VISIBLE : View.INVISIBLE);
             updateLyricsSourceChip();
         }
     }
@@ -2323,13 +2328,12 @@ public class PlayerActivity extends Activity {
 
     /** Fold/unfold the whole bottom control block; header stays. */
     private void animateLower(boolean show) {
-        // v1.1.3 (Denny screenshot): after hide->show the header
-        // and lyrics vanished and lower filled the screen.
-        // Cause: show-end set lp.height=WRAP_CONTENT; lower's
-        // weighted spacers then measured huge, stage collapsed
-        // to 0 and panel (header+lyrics) was squeezed out.
-        // Fix: always land on the explicit panel-mode height,
-        // recompute it fresh, and restore panel state.
+        // v1.4.9 (Denny): kontrol hilang/muncul masih kasar.
+        // Cause: animating layout height relayouts lower+stage
+        // every frame. Now transform only: height stays the
+        // full panel height (letak sama seperti full pemutar),
+        // block slides down + fades, hardware layer, one
+        // animator; reverse mid-flight from current values.
         final int token = ++lowerAnimToken;
         if (lowerAnimator != null) lowerAnimator.cancel();
         lowerFullHeight = lowerHeightForPanel();
@@ -2337,48 +2341,37 @@ public class PlayerActivity extends Activity {
         if (show) restorePanelState();
         lowerHidden = !show;
         lowerAnimating = true;
-        if (show) lower.setVisibility(View.VISIBLE);
-        int from = lower.getHeight();
-        int to = show ? lowerFullHeight : 0;
-        freezePanelContent();
-        freezeStage();
+        ViewGroup.LayoutParams lp = lower.getLayoutParams();
+        if (lp.height != lowerFullHeight) {
+            lp.height = lowerFullHeight;
+            lower.setLayoutParams(lp);
+        }
+        lower.setVisibility(View.VISIBLE);
         lower.setLayerType(View.LAYER_TYPE_HARDWARE, null);
-        panel.setLayerType(View.LAYER_TYPE_HARDWARE, null);
-        lowerAnimator = ValueAnimator.ofInt(from, to);
-        lowerAnimator.setDuration(420);
+        final float fromTy = lower.getTranslationY();
+        final float fromA = lower.getAlpha();
+        final float toTy = show ? 0f : lowerFullHeight * 0.55f;
+        final float toA = show ? 1f : 0f;
+        lowerAnimator = ValueAnimator.ofFloat(0f, 1f);
+        lowerAnimator.setDuration(480);
         lowerAnimator.setInterpolator(
                 new PathInterpolator(0.32f, 0.72f, 0.24f, 1f));
         lowerAnimator.addUpdateListener(a -> {
-            ViewGroup.LayoutParams lp = lower.getLayoutParams();
-            int h = (Integer) a.getAnimatedValue();
-            lp.height = h;
-            lower.setLayoutParams(lp);
-            // Bottom anchored while stage is frozen (v1.3.9).
-            lower.setTranslationY(-(h - from));
-            float f = a.getAnimatedFraction();
-            lower.setAlpha(show ? f : 1f - f);
+            if (token != lowerAnimToken) return;
+            float f = (Float) a.getAnimatedValue();
+            lower.setTranslationY(fromTy + (toTy - fromTy) * f);
+            lower.setAlpha(fromA + (toA - fromA) * f);
         });
         lowerAnimator.addListener(new AnimatorListenerAdapter() {
             @Override public void onAnimationEnd(Animator animation) {
-                if (token != lowerAnimToken) return; // superseded
-                unfreezePanelContent();
-                lower.setTranslationY(0f);
-                unfreezeStage();
+                if (token != lowerAnimToken) return;
                 lower.setLayerType(View.LAYER_TYPE_NONE, null);
-                panel.setLayerType(View.LAYER_TYPE_NONE, null);
                 lowerAnimating = false;
-                ViewGroup.LayoutParams lp = lower.getLayoutParams();
-                // Explicit height, never WRAP_CONTENT (see above).
-                lp.height = show ? lowerHeightForPanel() : 0;
-                lower.setLayoutParams(lp);
                 lower.setAlpha(show ? 1f : 0f);
-                lower.setTranslationY(0f);
-                lower.setVisibility(show ? View.VISIBLE : View.GONE);
+                lower.setTranslationY(show ? 0f : toTy);
+                lower.setVisibility(show
+                        ? View.VISIBLE : View.INVISIBLE);
                 if (show) restorePanelState();
-            }
-            @Override public void onAnimationCancel(Animator animation) {
-                // End listener still fires after cancel; token
-                // guard above makes a superseded one a no-op.
             }
         });
         lowerAnimator.start();

@@ -1953,9 +1953,6 @@ public class InnerTube {
             JSONObject client = obj("clientName", "WEB_REMIX",
                     "clientVersion", "1.20250101.01.00", "hl", "id", "gl", "ID",
                     "utcOffsetMinutes", 420);
-            JSONObject payload = obj("context", obj("client", client),
-                    "query", query,
-                    "params", "EgWKAQIIAWoMEA4QChADEAQQCRAF"); // songs filter
             JSONObject headers = obj("Content-Type", "application/json",
                     "User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                             + "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -1965,13 +1962,28 @@ public class InnerTube {
             if (useAuth && authCookie != null && !authCookie.isEmpty()) {
                 headers.put("Cookie", authCookie);
             }
-            HttpResult r = http("POST",
-                    "https://music.youtube.com/youtubei/v1/search?prettyPrint=false",
-                    headers, payload.toString(), 4000, 7000);
-            if (r.status != 200) return new ArrayList<>();
-            JSONObject root = new JSONObject(r.body);
+            // v1.4.9: Prince Ali (toMGNHMrP94, 3:30) has NO other
+            // ATV -- songs-filter search returns only itself, so
+            // ALT:tidak-ketemu. The same recording exists as the
+            // official OMV "Will Smith - Prince Ali (From
+            // \"Aladdin\"/Audio Only)" (BEHX72PKmkk, 3:31,
+            // DisneyMusicVEVO), visible only in unfiltered search.
+            // Search both: songs filter + unfiltered.
             List<JSONObject> items = new ArrayList<>();
-            findAll(root, "musicResponsiveListItemRenderer", items);
+            String[] paramsList = {
+                    "EgWKAQIIAWoMEA4QChADEAQQCRAF", ""};
+            for (String params : paramsList) {
+                JSONObject payload = obj("context",
+                        obj("client", client), "query", query);
+                if (!params.isEmpty()) payload.put("params", params);
+                HttpResult r = http("POST",
+                        "https://music.youtube.com/youtubei/v1/search?prettyPrint=false",
+                        headers, payload.toString(), 4000, 7000);
+                if (r.status != 200) continue;
+                findAll(new JSONObject(r.body),
+                        "musicResponsiveListItemRenderer", items);
+            }
+            if (items.isEmpty()) return new ArrayList<>();
             String nt = norm(cleanTitle), na = norm(cleanArtist);
             // v1.4.6: alt ymE2GgbOIsk entered for Prince Ali with
             // same title+artist but a DIFFERENT recording (Denny).
@@ -2000,16 +2012,25 @@ public class InnerTube {
                 boolean topic = sa.endsWith(" topic");
                 String saClean = topic
                         ? sa.substring(0, sa.length() - 6).trim() : sa;
-                if (!st2.equals(nt)) continue;
+                boolean atv = "MUSIC_VIDEO_TYPE_ATV"
+                        .equals(s.musicVideoType);
+                // Official OMV audio-only upload of the same
+                // recording: "<Artist> - <Title> (From .../Audio
+                // Only)", artist field exact, duration +-2s.
+                boolean omvAudio = "MUSIC_VIDEO_TYPE_OMV"
+                        .equals(s.musicVideoType)
+                        && norm(s.title).contains(" audio only")
+                        && (st2.equals(nt)
+                            || st2.equals(na + " " + nt));
+                if (!st2.equals(nt) && !omvAudio) continue;
                 if (!saClean.equals(na)) continue;
                 if (s.durationSec <= 0
                         || Math.abs(s.durationSec - durationSec) > 2) {
                     continue;
                 }
-                boolean atv = "MUSIC_VIDEO_TYPE_ATV"
-                        .equals(s.musicVideoType);
-                if (!atv && !topic) continue;
-                if (s.album == null || s.album.trim().isEmpty()) continue;
+                if (!atv && !topic && !omvAudio) continue;
+                if (!omvAudio && (s.album == null
+                        || s.album.trim().isEmpty())) continue;
                 String hay = " " + norm(s.title) + " "
                         + norm(s.album) + " ";
                 String orig = " " + nt + " ";
