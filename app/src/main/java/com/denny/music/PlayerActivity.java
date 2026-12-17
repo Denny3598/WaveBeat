@@ -27,10 +27,10 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
-import android.text.SpannableString;
-import android.text.Spanned;
+import android.text.Layout;
+import android.text.StaticLayout;
+import android.text.TextPaint;
 import android.text.TextUtils;
-import android.text.style.ForegroundColorSpan;
 import android.util.TypedValue;
 import android.view.Choreographer;
 import android.view.Gravity;
@@ -106,11 +106,8 @@ public class PlayerActivity extends Activity {
     private TextView titleView, artistView, panelTitle, panelArtist, preview;
     private FrameLayout starBtn, dotsBtn, panelStarBtn, panelDotsBtn,
             panelShareBtn;
-    private LinearLayout interludeRow;
-    private final View[] interludeDots = new View[3];
-    private boolean interludeShown = false;
-    private int interludeFullHeight = 0;
-    private ValueAnimator interludeAnimator;
+    private ValueAnimator panelAnimator;
+    private int panelAnimToken = 0;
     // v1.1.0 auto-hide: in lyrics mode the bottom control block
     // folds away after ~5s idle (header stays), scroll/touch
     // brings it back and restarts the count, like the Music space.
@@ -125,8 +122,7 @@ public class PlayerActivity extends Activity {
     // the centre of the lower half on any screen height instead of
     // bunching at the bottom under fixed huge gaps. In panel mode
     // it wraps content (spacers collapse) so lyrics/queue get the
-    // full stage. lowerHeightAnimator morphs between the two.
-    private ValueAnimator lowerHeightAnimator;
+    // full stage. The single panel animator morphs between the two.
     private int savedBigCoverH = 0;
     private int playMorphToken = 0;
     private final Runnable hideControlsRunnable = this::hideControls;
@@ -158,9 +154,9 @@ public class PlayerActivity extends Activity {
     private String lyricsForVid = "";
     private boolean lyricsLoading = false;
     private int activeLine = -1;
-    private final List<TextView> lineViews = new ArrayList<>();
-    private final List<int[]> lineWordRanges = new ArrayList<>(); // per line, flattened [s,e,s,e..] or null
-    private int lastSungCount = -1;
+    private final List<LyricLineView> lineViews = new ArrayList<>();
+    private final List<InterludeDotsView> dotsViews = new ArrayList<>();
+    private int previewIdx = -2;
     private long lyricsUserScrollAt = 0;
     // v1.0.10 smooth lyrics (like the Music space, was "kaku banget"):
     // a per-frame Choreographer loop drives an interpolated sync
@@ -171,7 +167,6 @@ public class PlayerActivity extends Activity {
     private int lyricClockBasePos = 0;
     private long lyricClockBaseAt = 0;
     private float lyricScrollPos = -1f;
-    private int lastFeatherBucket = -1;
     private int lastQueueVersion = -1, lastQueueIndex = -1;
     private boolean queueBuiltForOpen = false;
     private boolean scrubbing = false, volumeDragging = false;
@@ -303,6 +298,7 @@ public class PlayerActivity extends Activity {
         stage.addView(bigCover, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(300), Gravity.TOP));
         stage.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, orr, ob) -> {
+            if (panelAnimating) return;
             int w = r - l, h = b - t;
             int coverH = Math.min(w, h);
             ViewGroup.LayoutParams lp = bigCover.getLayoutParams();
@@ -422,32 +418,8 @@ public class PlayerActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // Interlude three dots (reference photo): shown only
-        // during instrumental gaps, folds away when lyrics resume.
-        interludeRow = new LinearLayout(this);
-        interludeRow.setOrientation(LinearLayout.HORIZONTAL);
-        interludeRow.setGravity(Gravity.CENTER_VERTICAL);
-        // v1.1.1 (B): tightened 26/6 -> 10/4 so the first lyric
-        // starts ~33dp below the dots, not after a huge empty gap.
-        interludeRow.setPadding(dp(2), dp(10), 0, dp(4));
-        for (int i = 0; i < 3; i++) {
-            View dot = new View(this);
-            GradientDrawable dg = new GradientDrawable();
-            dg.setShape(GradientDrawable.OVAL);
-            dg.setColor(Color.WHITE);
-            dot.setBackground(dg);
-            dot.setAlpha(0.3f);
-            LinearLayout.LayoutParams dlp =
-                    new LinearLayout.LayoutParams(dp(11), dp(11));
-            if (i > 0) dlp.leftMargin = dp(9);
-            interludeDots[i] = dot;
-            interludeRow.addView(dot, dlp);
-        }
-        interludeRow.setVisibility(View.GONE);
-        interludeRow.setAlpha(0f);
-        panel.addView(interludeRow, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
+        // v1.2.9: interlude dots are inline in the lyrics
+        // list (InterludeDotsView), not a fixed row here.
 
         panelContent = new FrameLayout(this);
         panel.addView(panelContent, new LinearLayout.LayoutParams(
@@ -615,7 +587,7 @@ public class PlayerActivity extends Activity {
         metaWrap.addView(meta, metaLp);
 
         preview = text("Menelusuri buku lagu", 17, false, argb(0.58f));
-        preview.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        preview.setTypeface(Ui.font(this, 700));
         preview.setSingleLine(true);
         preview.setEllipsize(TextUtils.TruncateAt.END);
         preview.setMinHeight(dp(23));
@@ -676,27 +648,27 @@ public class PlayerActivity extends Activity {
         IconView prevIco = new IconView(this, IconView.PREV);
         prevIco.setIconColor(Color.WHITE);
         // v1.1.3: transport enlarged (Denny), centred row.
-        FrameLayout prevBtn = transportButton(prevIco, dp(54), dp(36),
+        FrameLayout prevBtn = transportButton(prevIco, dp(60), dp(40),
                 v -> prev());
-        transport.addView(prevBtn, new LinearLayout.LayoutParams(dp(68), dp(64)));
+        transport.addView(prevBtn, new LinearLayout.LayoutParams(dp(72), dp(68)));
         playIcon = new IconView(this, IconView.PAUSE);
         playIcon.setIconColor(Color.WHITE);
         spinner = new SpinnerView(this);
         spinner.setVisibility(View.GONE);
         playBtn = new FrameLayout(this);
-        playBtn.addView(playIcon, centered(dp(48), dp(48)));
-        playBtn.addView(spinner, centered(dp(48), dp(48)));
+        playBtn.addView(playIcon, centered(dp(54), dp(54)));
+        playBtn.addView(spinner, centered(dp(54), dp(54)));
         playBtn.setOnClickListener(v -> togglePlay());
         addPressAnimation(playBtn);
-        LinearLayout.LayoutParams playLp = new LinearLayout.LayoutParams(dp(68), dp(64));
-        playLp.leftMargin = dp(40);
-        playLp.rightMargin = dp(40);
+        LinearLayout.LayoutParams playLp = new LinearLayout.LayoutParams(dp(72), dp(68));
+        playLp.leftMargin = dp(36);
+        playLp.rightMargin = dp(36);
         transport.addView(playBtn, playLp);
         IconView nextIco = new IconView(this, IconView.NEXT);
         nextIco.setIconColor(Color.WHITE);
-        FrameLayout nextBtn = transportButton(nextIco, dp(54), dp(36),
+        FrameLayout nextBtn = transportButton(nextIco, dp(60), dp(40),
                 v -> next());
-        transport.addView(nextBtn, new LinearLayout.LayoutParams(dp(68), dp(64)));
+        transport.addView(nextBtn, new LinearLayout.LayoutParams(dp(72), dp(68)));
         lower.addView(transport, trLp);
         // v1.1.5: volume/actions/device lowered (Denny).
         lower.addView(flexSpacer(1.35f));
@@ -814,7 +786,7 @@ public class PlayerActivity extends Activity {
         if (contentH <= 0) {
             contentH = getResources().getDisplayMetrics().heightPixels;
         }
-        int min = dp(401) + insetBottom; // +8 transport v1.1.3
+        int min = dp(405) + insetBottom; // +4 transport v1.2.9
         int desired = Math.round(contentH * 0.565f);
         int h = Math.max(min, desired);
         int cap = Math.max(min, contentH - dp(260));
@@ -829,7 +801,15 @@ public class PlayerActivity extends Activity {
      * never jumps by an estimate error. Falls back to the fixed
      * rows sum (~270dp + insetBottom, +8dp font-scale buffer).
      */
+    private int cachedPanelLowerH = 0;
+    private int cachedPanelLowerKey = -1;
+
     private int lowerHeightForPanel() {
+        int key = insetBottom * 100000
+                + (lower != null ? lower.getWidth() : 0);
+        if (cachedPanelLowerH > 0 && key == cachedPanelLowerKey) {
+            return cachedPanelLowerH;
+        }
         try {
             int w = lower.getWidth() > 0 ? lower.getWidth()
                     : content.getWidth();
@@ -843,12 +823,16 @@ public class PlayerActivity extends Activity {
                                 View.MeasureSpec.UNSPECIFIED));
                 int h = lower.getMeasuredHeight();
                 metaWrap.setVisibility(oldVis);
-                if (h > 0) return h;
+                if (h > 0) {
+                    cachedPanelLowerH = h;
+                    cachedPanelLowerKey = key;
+                    return h;
+                }
             }
         } catch (Throwable ignored) {
             metaWrap.setVisibility(View.VISIBLE);
         }
-        return dp(278) + insetBottom;
+        return dp(282) + insetBottom;
     }
 
     private void applyLowerNoneHeight() {
@@ -860,22 +844,6 @@ public class PlayerActivity extends Activity {
             lp.height = h;
             lower.setLayoutParams(lp);
         }
-    }
-
-    /** Morph lower between cover/panel heights with the panel anim. */
-    private void animateLowerHeight(int from, int to) {
-        if (lowerHeightAnimator != null) lowerHeightAnimator.cancel();
-        if (from <= 0) from = lower.getHeight();
-        lowerHeightAnimator = ValueAnimator.ofInt(from, to);
-        lowerHeightAnimator.setDuration(PANEL_ANIM_MS);
-        lowerHeightAnimator.setInterpolator(
-                new PathInterpolator(0.32f, 0.72f, 0.24f, 1f));
-        lowerHeightAnimator.addUpdateListener(a -> {
-            ViewGroup.LayoutParams lp = lower.getLayoutParams();
-            lp.height = (Integer) a.getAnimatedValue();
-            lower.setLayoutParams(lp);
-        });
-        lowerHeightAnimator.start();
     }
 
     /**
@@ -1024,8 +992,7 @@ public class PlayerActivity extends Activity {
         tv.setText(s);
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
         tv.setTextColor(color);
-        tv.setTypeface(bold ? Typeface.create("sans-serif", Typeface.BOLD)
-                : Typeface.create("sans-serif", Typeface.NORMAL));
+        tv.setTypeface(Ui.font(this, bold ? 700 : 400));
         tv.setIncludeFontPadding(false);
         return tv;
     }
@@ -1146,7 +1113,7 @@ public class PlayerActivity extends Activity {
         starIcon.setFilled(lastFav);
         panelStarIcon.setFilled(lastFav);
         activeLine = -1;
-        lastSungCount = -1;
+        previewIdx = -2;
         loadCover(cur);
         // Lyrics load even in cover mode: the preview line needs them.
         lyricsForVid = songVid;
@@ -1158,9 +1125,9 @@ public class PlayerActivity extends Activity {
             // Panel closed: drop the previous song's line views so
             // progress updates can never index stale ranges.
             lineViews.clear();
-            lineWordRanges.clear();
+            dotsViews.clear();
         }
-        updatePreview();
+        updatePreview(PlayerService.positionMs());
         if (lyrics == null) {
             final String vid = songVid;
             LyricsEngine.fetch(this, cur, result -> {
@@ -1171,9 +1138,9 @@ public class PlayerActivity extends Activity {
                     renderLyrics();
                 } else {
                     lineViews.clear();
-                    lineWordRanges.clear();
+                    dotsViews.clear();
                 }
-                updatePreview();
+                updatePreview(PlayerService.positionMs());
                 updateLyricsProgress(PlayerService.positionMs(), true);
             });
         }
@@ -1305,7 +1272,7 @@ public class PlayerActivity extends Activity {
     private void renderLyrics() {
         lyricsBox.removeAllViews();
         lineViews.clear();
-        lineWordRanges.clear();
+        dotsViews.clear();
         if (lyricsLoading) {
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
@@ -1331,80 +1298,48 @@ public class PlayerActivity extends Activity {
             return;
         }
         if (lyrics.hasLines()) {
-            // v1.1.1 (B): small FIXED top spacer (was 0.34x the
-            // viewport, ~150-200dp of empty gap under the interlude
-            // dots). First lyric now begins ~33dp below the dots
-            // (interlude bottom pad 4 + box top pad 6 + spacer 14
-            // + line top pad 9), like the reference. Later lines
-            // still auto-scroll to the ~38% focal point; only the
-            // first few lines sit near the top, as they should.
             View topSpacer = new View(this);
             lyricsBox.addView(topSpacer, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, dp(14)));
-            for (int i = 0; i < lyrics.lines.size(); i++) {
-                LyricsEngine.Line line = lyrics.lines.get(i);
-                TextView tv = new TextView(this);
-                boolean backing = line.text != null
-                        && line.text.trim().startsWith("(");
-                tv.setTextSize(TypedValue.COMPLEX_UNIT_SP,
-                        backing ? 22 : 30);
-                tv.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
-                tv.setLineSpacing(0, 1.28f);
-                tv.setIncludeFontPadding(false);
-                tv.setPadding(0, dp(9), 0, dp(9));
-                tv.setTextColor(argb(0.38f));
-                if (line.singer == 2) tv.setGravity(Gravity.END);
-                int[] ranges = null;
-                if (line.words != null && !line.words.isEmpty()) {
-                    StringBuilder sb = new StringBuilder();
-                    ranges = new int[line.words.size() * 2];
-                    for (int j = 0; j < line.words.size(); j++) {
-                        ranges[j * 2] = sb.length();
-                        sb.append(line.words.get(j).text).append(' ');
-                        ranges[j * 2 + 1] = sb.length();
-                    }
-                    SpannableString ss = new SpannableString(sb.toString());
-                    for (int j = 0; j < line.words.size(); j++) {
-                        ss.setSpan(new ForegroundColorSpan(argb(0.38f)),
-                                ranges[j * 2], ranges[j * 2 + 1],
-                                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                    }
-                    tv.setText(ss, TextView.BufferType.SPANNABLE);
-                } else {
-                    tv.setText(line.text);
+            List<LyricsEngine.Line> lines = lyrics.lines;
+            for (int i = 0; i < lines.size(); i++) {
+                LyricsEngine.Line line = lines.get(i);
+                // v1.2.9: three-dot interlude INLINE between the
+                // lines (Music space), for the intro and for any
+                // instrumental gap of at least 3s. It folds open
+                // in place while the gap plays, dots lighting in
+                // turn, then folds away as the next line starts.
+                int gapStart = i == 0 ? 0
+                        : lines.get(i - 1).effectiveEndMs();
+                if (line.startMs - gapStart >= 3000) {
+                    InterludeDotsView dots =
+                            new InterludeDotsView(gapStart, line.startMs);
+                    dotsViews.add(dots);
+                    lyricsBox.addView(dots, new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT));
                 }
-                final int startMs = line.startMs;
-                tv.setOnClickListener(v -> seekToMs(startMs));
+                LyricLineView tv = new LyricLineView(line);
                 lineViews.add(tv);
-                lineWordRanges.add(ranges);
                 lyricsBox.addView(tv, new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT));
             }
+            // Bottom spacer so the last lines can rise to the
+            // focal point. Fixed estimate (no delayed resize:
+            // that made the lyrics jump after panel open).
             View bottomSpacer = new View(this);
+            int vh = lyricsScroll.getHeight() > 0
+                    ? lyricsScroll.getHeight()
+                    : getResources().getDisplayMetrics().heightPixels / 2;
             lyricsBox.addView(bottomSpacer, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, dp(40)));
-            // Bottom spacer stays ~0.55x viewport so the last lines
-            // can still rise to the focal point. Re-measured once
-            // after the panel-open animation, when the stage (and
-            // therefore the viewport) has reached its final height.
-            final Runnable sizeBottomSpacer = () -> {
-                int vh = lyricsScroll.getHeight();
-                if (vh <= 0 || bottomSpacer.getParent() != lyricsBox) return;
-                ViewGroup.LayoutParams bp = bottomSpacer.getLayoutParams();
-                bp.height = Math.round(vh * 0.55f);
-                bottomSpacer.setLayoutParams(bp);
-            };
-            lyricsScroll.post(() -> {
-                sizeBottomSpacer.run();
-                updateLyricsProgress(PlayerService.positionMs(), true);
-            });
-            handler.postDelayed(sizeBottomSpacer, PANEL_ANIM_MS + 60);
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    Math.round(vh * 0.55f)));
         } else if (lyrics.plain != null) {
             TextView tv = new TextView(this);
             tv.setText(lyrics.plain);
             tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 19);
-            tv.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            tv.setTypeface(Ui.font(this, 700));
             tv.setTextColor(argb(0.85f));
             tv.setLineSpacing(0, 1.6f);
             tv.setPadding(0, dp(10), 0, dp(18));
@@ -1427,66 +1362,98 @@ public class PlayerActivity extends Activity {
         }
         lyricsBox.addView(creditView);
         activeLine = -1;
-        lastSungCount = -1;
+        previewIdx = -2;
+        lyricScrollPos = -1f;
         updateLyricsProgress(PlayerService.positionMs(), true);
     }
 
-    private void updatePreview() {
+    /**
+     * v1.2.9: the live lyric line under the title on the player
+     * page follows the active line exactly like the lyrics page
+     * (next line during an interlude, first line before it
+     * starts), crossfading/sliding when it changes.
+     */
+    private void updatePreview(int posMs) {
+        String next;
+        int idx;
         if (lyrics != null && lyrics.hasLines()) {
-            int idx = activeLine >= 0 ? activeLine : 0;
-            idx = Math.min(idx, lyrics.lines.size() - 1);
-            preview.setText(lyrics.lines.get(idx).text);
-        } else if (lyrics != null && lyrics.plain != null) {
-            String first = "";
-            for (String l : lyrics.plain.split("\n")) {
-                if (!l.trim().isEmpty()) { first = l.trim(); break; }
+            List<LyricsEngine.Line> lines = lyrics.lines;
+            idx = activeLine;
+            if (idx < 0) {
+                idx = 0;
+            } else if (posMs >= lines.get(idx).effectiveEndMs()
+                    && idx + 1 < lines.size()
+                    && lines.get(idx + 1).startMs
+                            - lines.get(idx).effectiveEndMs() >= 3000) {
+                idx = idx + 1; // interlude: preview the next line
             }
-            preview.setText(first);
+            idx = Math.min(idx, lines.size() - 1);
+            next = lines.get(idx).text;
+        } else if (lyrics != null && lyrics.plain != null) {
+            idx = -1;
+            next = "";
+            for (String l : lyrics.plain.split("\n")) {
+                if (!l.trim().isEmpty()) { next = l.trim(); break; }
+            }
         } else {
-            preview.setText("Menelusuri buku lagu");
+            idx = -1;
+            next = "Menelusuri buku lagu";
         }
+        if (idx == previewIdx && next.equals(preview.getText().toString())) {
+            return;
+        }
+        boolean first = previewIdx == -2;
+        previewIdx = idx;
+        if (first || panelMode != MODE_NONE) {
+            preview.setText(next);
+            preview.setAlpha(1f);
+            preview.setTranslationY(0f);
+            return;
+        }
+        final String nextText = next;
+        preview.animate().cancel();
+        preview.animate().alpha(0f).translationY(-dp(6))
+                .setDuration(160)
+                .setInterpolator(new DecelerateInterpolator())
+                .withEndAction(() -> {
+                    preview.setText(nextText);
+                    preview.setTranslationY(dp(8));
+                    preview.animate().alpha(1f).translationY(0f)
+                            .setDuration(240)
+                            .setInterpolator(new PathInterpolator(
+                                    0.32f, 0.72f, 0.24f, 1f))
+                            .start();
+                }).start();
     }
 
-    private void updateLyricsProgress(int posMs, boolean force) {
-        // Resync the interpolated lyric clock on every poll.
-        lyricClockBasePos = posMs;
-        lyricClockBaseAt = SystemClock.elapsedRealtime();
-        if (lyrics == null || !lyrics.hasLines()) return;
+    private int activeIndexAt(int posMs) {
+        if (lyrics == null || !lyrics.hasLines()) return -1;
         List<LyricsEngine.Line> lines = lyrics.lines;
         int idx = -1;
         for (int i = 0; i < lines.size(); i++) {
             if (posMs >= lines.get(i).startMs) idx = i;
             else break;
         }
-        if (idx != activeLine || force) {
-            activeLine = idx;
-            lastSungCount = -1;
-            lastFeatherBucket = -1;
-            for (int i = 0; i < lineViews.size() && i < lines.size(); i++) {
-                TextView tv = lineViews.get(i);
-                boolean active = i == idx;
-                tv.setPivotX(lines.get(i).singer == 2 ? tv.getWidth() : 0);
-                tv.setPivotY(tv.getHeight() / 2f);
-                // Scale/alpha are eased per frame in lyricFrame(),
-                // not jumped with a fixed-duration animator.
-                int[] ranges = lineWordRanges.get(i);
-                if (ranges == null) {
-                    tv.setTextColor(active ? Color.WHITE
-                            : i < idx ? argb(0.55f) : argb(0.38f));
-                } else if (!active) {
-                    setWordColors(tv, ranges, i < idx && lines.get(i).words != null ? lines.get(i).words.size() : 0,
-                            i < idx);
-                }
-            }
-            updatePreview();
-            if (force) lyricScrollPos = -1f; // snap once, then damp
-        }
-        // Word-by-word highlight is feathered per frame in
-        // lyricFrame(); the 250ms poll only resyncs the clock.
-        lastFeatherBucket = -1;
+        return idx;
     }
 
-    // ---- smooth per-frame lyrics (v1.0.10, like the Music space) ----
+    private void updateLyricsProgress(int posMs, boolean force) {
+        // Resync the interpolated lyric clock on every poll.
+        lyricClockBasePos = posMs;
+        lyricClockBaseAt = SystemClock.elapsedRealtime();
+        if (lyrics == null || !lyrics.hasLines()) {
+            updatePreview(posMs);
+            return;
+        }
+        int idx = activeIndexAt(posMs);
+        if (idx != activeLine || force) {
+            activeLine = idx;
+            if (force) lyricScrollPos = -1f; // snap once, then damp
+        }
+        updatePreview(posMs);
+    }
+
+    // ---- smooth per-frame lyrics (Music space system) ----
 
     private void startLyricFrames() {
         if (lyricFrameRunning) return;
@@ -1511,130 +1478,65 @@ public class PlayerActivity extends Activity {
     }
 
     private void lyricFrame() {
-        if (panelMode == MODE_LYRICS) updateInterlude(lyricClockPos());
-        if (lyrics == null || !lyrics.hasLines() || lineViews.isEmpty()) return;
+        if (lyrics == null || !lyrics.hasLines()) return;
         int pos = lyricClockPos();
-        List<LyricsEngine.Line> lines = lyrics.lines;
-        int idx = -1;
-        for (int i = 0; i < lines.size(); i++) {
-            if (pos >= lines.get(i).startMs) idx = i;
-            else break;
-        }
+        int idx = activeIndexAt(pos);
         if (idx != activeLine) {
-            updateLyricsProgress(pos, false);
-            idx = activeLine;
+            activeLine = idx;
         }
-        // Ease every line's scale/alpha toward its target: active
-        // line grows slightly and brightens, neighbours settle back.
-        // Transform/alpha only, no relayout.
+        updatePreview(pos);
+        if (lineViews.isEmpty()) return;
+        List<LyricsEngine.Line> lines = lyrics.lines;
+        // In an interlude gap no line is active: previous line
+        // settles back, dots take the focus (Music space).
+        InterludeDotsView activeDots = null;
+        for (InterludeDotsView d : dotsViews) {
+            boolean inGap = pos >= d.gapStartMs
+                    && pos < d.gapEndMs - 350;
+            float prog = d.gapEndMs > d.gapStartMs
+                    ? (pos - d.gapStartMs)
+                            / (float) (d.gapEndMs - d.gapStartMs)
+                    : 1f;
+            d.ease(inGap ? 1f : 0f,
+                    Math.max(0f, Math.min(1f, prog)));
+            if (inGap) activeDots = d;
+        }
         for (int i = 0; i < lineViews.size() && i < lines.size(); i++) {
-            TextView tv = lineViews.get(i);
-            boolean active = i == idx;
-            float targetScale = active ? 1.04f : 1f;
-            float cur = tv.getScaleX();
-            float next = cur + (targetScale - cur) * 0.10f;
-            if (Math.abs(next - cur) > 0.0005f) {
-                tv.setScaleX(next);
-                tv.setScaleY(next);
-            }
-            float targetAlpha = active ? 1f : (i < idx ? 0.72f : 0.85f);
-            float a = tv.getAlpha();
-            float na = a + (targetAlpha - a) * 0.10f;
-            if (Math.abs(na - a) > 0.004f) tv.setAlpha(na);
-        }
-        // Word feather: the word being sung fills dim -> white with
-        // its own timing instead of flipping binary at its start.
-        if (idx >= 0 && idx < lineViews.size()) {
-            LyricsEngine.Line line = lines.get(idx);
-            int[] ranges = lineWordRanges.get(idx);
-            if (ranges != null && line.words != null && !line.words.isEmpty()) {
-                int sung = 0;
-                float feather = 0f;
-                for (int wi = 0; wi < line.words.size(); wi++) {
-                    LyricsEngine.Word w = line.words.get(wi);
-                    int wEnd = w.endMs > w.startMs ? w.endMs
-                            : wi + 1 < line.words.size()
-                                    ? line.words.get(wi + 1).startMs
-                                    : line.endMs > w.startMs
-                                            ? line.endMs : w.startMs + 400;
-                    if (pos >= wEnd) {
-                        sung++;
-                    } else if (pos >= w.startMs) {
-                        int span = Math.max(1, wEnd - w.startMs);
-                        feather = Math.min(1f, (pos - w.startMs) / (float) span);
-                        break;
-                    } else break;
-                }
-                int bucket = sung * 32 + Math.round(feather * 16f);
-                if (bucket != lastFeatherBucket) {
-                    lastFeatherBucket = bucket;
-                    lastSungCount = sung;
-                    setWordColorsFeather(lineViews.get(idx), ranges, sung, feather);
-                }
-            }
+            LyricsEngine.Line line = lines.get(i);
+            boolean active = i == idx && activeDots == null;
+            boolean past = i < idx || (i == idx && activeDots != null);
+            float backingTarget = line.hasBacking()
+                    && pos >= line.backingStartMs - 250
+                    && pos <= line.backingEndMs + 200 ? 1f : 0f;
+            lineViews.get(i).ease(active ? 1f : 0f,
+                    active ? 1f : past ? 0.45f : 0f,
+                    backingTarget, pos, past);
         }
         // Critically damped auto-scroll toward the active line
-        // (~38% focal point, like the space): glides, never jumps.
-        if (panelMode == MODE_LYRICS && idx >= 0 && idx < lineViews.size()
+        // (or the inline dots during an interlude), ~38% focal
+        // point. Never while the panel itself is animating or
+        // the user just scrolled: that fight read as jerkiness.
+        if (panelMode == MODE_LYRICS && !panelAnimating
                 && System.currentTimeMillis() - lyricsUserScrollAt > 4000) {
-            TextView el = lineViews.get(idx);
-            float target = Math.max(0,
-                    el.getTop() - lyricsScroll.getHeight() * 0.38f);
-            if (lyricScrollPos < 0) {
-                lyricScrollPos = lyricsScroll.getScrollY();
+            View el = activeDots != null ? activeDots
+                    : idx >= 0 && idx < lineViews.size()
+                            ? lineViews.get(idx)
+                            : lineViews.isEmpty() ? null : lineViews.get(0);
+            if (el != null) {
+                float target = Math.max(0,
+                        el.getTop() - lyricsScroll.getHeight() * 0.38f);
+                if (lyricScrollPos < 0) {
+                    lyricScrollPos = lyricsScroll.getScrollY();
+                }
+                float delta = target - lyricScrollPos;
+                if (Math.abs(delta) > 0.5f) {
+                    lyricScrollPos += delta * 0.075f;
+                    lyricsScroll.scrollTo(0, Math.round(lyricScrollPos));
+                }
             }
-            float delta = target - lyricScrollPos;
-            if (Math.abs(delta) > 0.5f) {
-                lyricScrollPos += delta * 0.075f;
-                lyricsScroll.scrollTo(0, Math.round(lyricScrollPos));
-            }
-        } else {
+        } else if (panelMode != MODE_LYRICS) {
             lyricScrollPos = -1f;
         }
-    }
-
-    /** Sung white, current word feathered, upcoming dim. */
-    private void setWordColorsFeather(TextView tv, int[] ranges,
-                                      int sungCount, float feather) {
-        CharSequence cs = tv.getText();
-        if (!(cs instanceof SpannableString)) return;
-        SpannableString ss = (SpannableString) cs;
-        for (ForegroundColorSpan span
-                : ss.getSpans(0, ss.length(), ForegroundColorSpan.class)) {
-            ss.removeSpan(span);
-        }
-        int dim = argb(0.38f);
-        int curAlpha = Math.round(0.38f * 255
-                + feather * (255 - 0.38f * 255));
-        int current = (curAlpha << 24) | 0x00FFFFFF;
-        for (int j = 0; j * 2 + 1 < ranges.length; j++) {
-            int color = j < sungCount ? Color.WHITE
-                    : j == sungCount ? current : dim;
-            ss.setSpan(new ForegroundColorSpan(color),
-                    ranges[j * 2], ranges[j * 2 + 1],
-                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        }
-        tv.setText(ss, TextView.BufferType.SPANNABLE);
-    }
-
-    /** Sung words white; unsung dim (or .55 when the whole line is done). */
-    private void setWordColors(TextView tv, int[] ranges, int sungCount,
-                               boolean done) {
-        CharSequence cs = tv.getText();
-        if (!(cs instanceof SpannableString)) return;
-        SpannableString ss = (SpannableString) cs;
-        for (ForegroundColorSpan span
-                : ss.getSpans(0, ss.length(), ForegroundColorSpan.class)) {
-            ss.removeSpan(span);
-        }
-        int unsung = done ? argb(0.55f) : argb(0.38f);
-        for (int j = 0; j * 2 + 1 < ranges.length; j++) {
-            ss.setSpan(new ForegroundColorSpan(
-                            j < sungCount ? Color.WHITE : unsung),
-                    ranges[j * 2], ranges[j * 2 + 1],
-                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        }
-        tv.setText(ss, TextView.BufferType.SPANNABLE);
     }
 
     // ---- queue panel -------------------------------------------------------------
@@ -1703,7 +1605,7 @@ public class PlayerActivity extends Activity {
         metaLp.leftMargin = dp(12);
         TextView t = text(s.title, 15.5f, false,
                 current ? ACCENT : Color.WHITE);
-        t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        t.setTypeface(Ui.font(this, 700));
         t.setSingleLine(true);
         t.setEllipsize(TextUtils.TruncateAt.END);
         TextView a = text(s.artist == null ? "" : s.artist, 13.5f, false,
@@ -1823,16 +1725,29 @@ public class PlayerActivity extends Activity {
 
     // ---- panel open / close (one joined cover animation) -------------------------
 
+    // v1.2.9 (Denny video): lyrics/queue open-close was jerky,
+    // cover/title/lyrics overlapped and jumped. Cause: four
+    // independent animators (fly cover with overshoot resizing
+    // via layout params, panel fade/slide, meta height, lower
+    // height) plus a delayed lyrics spacer resize and
+    // auto-scroll fighting the panel motion. Now ONE animator
+    // with one interpolator drives every piece from the same
+    // fraction; the fly cover moves by transform only (no
+    // relayout), panel content is fully gone before the cover
+    // lands on close, and the title block only fades in after
+    // the cover has mostly passed it. No overlap, no jump.
+
     private void openPanel(int mode) {
         if (panelAnimating || finishing) return;
         if (panelMode != MODE_NONE) {
             switchPanel(mode);
             return;
         }
-        // Measure the big cover BEFORE anything moves.
         Rect bigRect = rectInRoot(bigCover);
         savedBigCoverH = bigCover.getHeight();
         int lowerFrom = lower.getHeight();
+        int lowerTo = lowerHeightForPanel();
+        if (metaWrapFullHeight <= 0) metaWrapFullHeight = metaWrap.getHeight();
         panelMode = mode;
         updateActionStates();
         showPanelContent(mode);
@@ -1840,65 +1755,163 @@ public class PlayerActivity extends Activity {
         else renderLyrics();
         panel.setVisibility(View.VISIBLE);
         panel.setAlpha(0f);
-        panel.setTranslationY(dp(30));
-        if (mode == MODE_LYRICS) scheduleHideControls();
+        panel.setTranslationY(dp(24));
         smallCover.setAlpha(0f);
-        if (metaWrapFullHeight <= 0) metaWrapFullHeight = metaWrap.getHeight();
-
-        // Final small-cover rect: panel padding + header position.
         Rect smallRect = new Rect(dp(26), insetTop + dp(16),
                 dp(26) + dp(52), insetTop + dp(16) + dp(52));
-        startFly(bigRect, smallRect, 0, dp(9), fadedCover, rawCover, () -> {
-            smallCover.setAlpha(1f);
-            panelAnimating = false;
-        });
-        // Big cover hides the instant the identical clone covers it.
         bigCover.setVisibility(View.INVISIBLE);
         panelAnimating = true;
-        panel.animate().alpha(1f).translationY(0)
-                .setDuration(PANEL_ANIM_MS)
-                .setInterpolator(new PathInterpolator(0.32f, 0.72f, 0.24f, 1f))
-                .start();
-        animateMetaWrap(metaWrapFullHeight, 0);
-        // Cover-mode slack spacers collapse as lower shrinks to
-        // its panel height, giving the lyrics/queue the full
-        // stage (same duration/interpolator: one joined motion).
-        animateLowerHeight(lowerFrom, lowerHeightForPanel());
+        animatePanel(true, bigRect, smallRect, 0, dp(9),
+                fadedCover, rawCover, lowerFrom, lowerTo, () -> {
+                    smallCover.setAlpha(1f);
+                    panel.setAlpha(1f);
+                    panel.setTranslationY(0f);
+                    metaWrap.setVisibility(View.GONE);
+                    metaWrap.setAlpha(0f);
+                    ViewGroup.LayoutParams mlp = metaWrap.getLayoutParams();
+                    mlp.height = 0;
+                    metaWrap.setLayoutParams(mlp);
+                    panelAnimating = false;
+                    lyricScrollPos = -1f;
+                    if (panelMode == MODE_LYRICS) scheduleHideControls();
+                });
     }
 
     private void closePanel() {
         if (panelAnimating || panelMode == MODE_NONE) return;
         Rect smallRect = rectInRoot(smallCover);
-        int stageH = stage.getHeight();
-        // Land exactly on the cover height saved at open time:
-        // with the raised lower block the stage shrinks back as
-        // lower re-expands, so stageH - metaWrap would overshoot.
         int bigH = savedBigCoverH > 0
                 ? Math.min(stage.getWidth(), savedBigCoverH)
                 : Math.min(stage.getWidth(),
-                        Math.max(dp(120), stageH - metaWrapFullHeight));
+                        Math.max(dp(120),
+                                stage.getHeight() - metaWrapFullHeight));
         int lowerFrom = lower.getHeight();
+        int lowerTo = lowerHeightForNone();
         Rect bigRect = new Rect(0, 0, stage.getWidth(), bigH);
         panelMode = MODE_NONE;
         updateActionStates();
-        resetControls();
-        setInterludeShown(false, false);
+        handler.removeCallbacks(hideControlsRunnable);
+        lowerHidden = false;
+        lowerAnimating = false;
+        lowerAnimToken++;
+        if (lowerAnimator != null) lowerAnimator.cancel();
+        lower.setVisibility(View.VISIBLE);
+        lower.setAlpha(1f);
+        lower.setTranslationY(0f);
+        metaWrap.setVisibility(View.VISIBLE);
         panelAnimating = true;
         smallCover.setAlpha(0f);
-        startFly(smallRect, bigRect, dp(9), 0, rawCover, fadedCover, () -> {
-            bigCover.setVisibility(View.VISIBLE);
-            panel.setVisibility(View.INVISIBLE);
-            panelAnimating = false;
+        animatePanel(false, smallRect, bigRect, dp(9), 0,
+                rawCover, fadedCover, lowerFrom, lowerTo, () -> {
+                    bigCover.setVisibility(View.VISIBLE);
+                    panel.setVisibility(View.INVISIBLE);
+                    panel.setAlpha(0f);
+                    panel.setTranslationY(0f);
+                    metaWrap.setAlpha(1f);
+                    ViewGroup.LayoutParams mlp = metaWrap.getLayoutParams();
+                    mlp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
+                    metaWrap.setLayoutParams(mlp);
+                    panelAnimating = false;
+                    updatePreview(lyricClockPos());
+                });
+    }
+
+    /**
+     * The single joined panel animation. f is the eased
+     * fraction; every moving piece derives from it.
+     */
+    private void animatePanel(boolean opening, Rect from, Rect to,
+                              float radiusFrom, float radiusTo,
+                              Bitmap bmpFrom, Bitmap bmpTo,
+                              int lowerFrom, int lowerTo,
+                              Runnable onLand) {
+        if (panelAnimator != null) panelAnimator.cancel();
+        final int token = ++panelAnimToken;
+        final int metaFrom = opening ? metaWrapFullHeight : 0;
+        final int metaTo = opening ? 0 : metaWrapFullHeight;
+        // Fly cover: fixed layout rect, transform-only motion.
+        flyCover.setBlendBitmaps(bmpFrom, bmpTo);
+        flyCover.setBlend(0f);
+        flyCover.setBackgroundColor(0xFF2A2A2C);
+        FrameLayout.LayoutParams flp =
+                (FrameLayout.LayoutParams) flyCover.getLayoutParams();
+        flp.leftMargin = from.left;
+        flp.topMargin = from.top;
+        flp.width = Math.max(1, from.width());
+        flp.height = Math.max(1, from.height());
+        flyCover.setLayoutParams(flp);
+        flyCover.setPivotX(0f);
+        flyCover.setPivotY(0f);
+        flyCover.setTranslationX(0f);
+        flyCover.setTranslationY(0f);
+        flyCover.setScaleX(1f);
+        flyCover.setScaleY(1f);
+        flyCover.setVisibility(View.VISIBLE);
+        panelAnimator = ValueAnimator.ofFloat(0f, 1f);
+        panelAnimator.setDuration(PANEL_ANIM_MS);
+        panelAnimator.setInterpolator(
+                new PathInterpolator(0.32f, 0.72f, 0.24f, 1f));
+        panelAnimator.addUpdateListener(a -> {
+            if (token != panelAnimToken) return;
+            float f = (Float) a.getAnimatedValue();
+            // Cover morph by transform (no relayout per frame).
+            float w = from.width() + (to.width() - from.width()) * f;
+            float h = from.height() + (to.height() - from.height()) * f;
+            float sx = w / Math.max(1, from.width());
+            float sy = h / Math.max(1, from.height());
+            flyCover.setScaleX(sx);
+            flyCover.setScaleY(sy);
+            flyCover.setTranslationX(
+                    (from.left + (to.left - from.left) * f) - from.left);
+            flyCover.setTranslationY(
+                    (from.top + (to.top - from.top) * f) - from.top);
+            float avgScale = Math.max(0.05f, (sx + sy) / 2f);
+            flyCover.setRadius(
+                    (radiusFrom + (radiusTo - radiusFrom) * f) / avgScale);
+            flyCover.setBlend(f);
+            // Panel: on open it arrives under the shrinking
+            // cover; on close it is gone by 55% so the growing
+            // cover never overlaps visible lyrics/queue/title.
+            if (opening) {
+                panel.setAlpha(Math.min(1f, f / 0.75f));
+                panel.setTranslationY(dp(24) * (1f - f));
+            } else {
+                panel.setAlpha(Math.max(0f, 1f - f / 0.55f));
+                panel.setTranslationY(dp(24) * f);
+            }
+            // Title/preview block: collapses with the cover on
+            // open; on close returns only in the last half,
+            // after the cover has passed above it.
+            ViewGroup.LayoutParams mlp = metaWrap.getLayoutParams();
+            mlp.height = Math.round(metaFrom + (metaTo - metaFrom) * f);
+            metaWrap.setLayoutParams(mlp);
+            metaWrap.setAlpha(opening
+                    ? Math.max(0f, 1f - f / 0.6f)
+                    : Math.max(0f, Math.min(1f, (f - 0.45f) / 0.55f)));
+            // Lower block height, same fraction.
+            ViewGroup.LayoutParams llp = lower.getLayoutParams();
+            llp.height = Math.round(lowerFrom + (lowerTo - lowerFrom) * f);
+            lower.setLayoutParams(llp);
         });
-        panel.animate().alpha(0f).translationY(dp(30))
-                .setDuration(PANEL_ANIM_MS)
-                .setInterpolator(new PathInterpolator(0.32f, 0.72f, 0.24f, 1f))
-                .start();
-        animateMetaWrap(0, metaWrapFullHeight);
-        animateLowerHeight(lowerFrom, lowerHeightForNone());
+        panelAnimator.addListener(new AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(Animator animation) {
+                if (token != panelAnimToken) return;
+                flyCover.setVisibility(View.GONE);
+                flyCover.setScaleX(1f);
+                flyCover.setScaleY(1f);
+                flyCover.setTranslationX(0f);
+                flyCover.setTranslationY(0f);
+                ViewGroup.LayoutParams llp = lower.getLayoutParams();
+                llp.height = lowerTo;
+                lower.setLayoutParams(llp);
+                if (onLand != null) onLand.run();
+            }
+        });
+        panelAnimator.start();
     }
 
     private void switchPanel(int mode) {
+        if (panelAnimating) return;
         panelMode = mode;
         updateActionStates();
         showPanelContent(mode);
@@ -1909,6 +1922,7 @@ public class PlayerActivity extends Activity {
         }
         if (mode == MODE_QUEUE) buildQueue(true);
         else renderLyrics();
+        panelContent.animate().cancel();
         panelContent.setAlpha(0f);
         panelContent.setTranslationY(dp(16));
         panelContent.animate().alpha(1f).translationY(0).setDuration(320)
@@ -1923,7 +1937,6 @@ public class PlayerActivity extends Activity {
                 mode == MODE_LYRICS ? View.VISIBLE : View.GONE);
         panelDotsBtn.setVisibility(
                 mode == MODE_QUEUE ? View.VISIBLE : View.GONE);
-        if (mode != MODE_LYRICS) setInterludeShown(false, false);
     }
 
     private void shareCurrent() {
@@ -1969,7 +1982,8 @@ public class PlayerActivity extends Activity {
     }
 
     private void hideControls() {
-        if (panelMode != MODE_LYRICS || lowerHidden || finishing) return;
+        if (panelMode != MODE_LYRICS || lowerHidden || finishing
+                || panelAnimating) return;
         animateLower(false);
     }
 
@@ -1984,7 +1998,6 @@ public class PlayerActivity extends Activity {
         // recompute it fresh, and restore panel state.
         final int token = ++lowerAnimToken;
         if (lowerAnimator != null) lowerAnimator.cancel();
-        if (lowerHeightAnimator != null) lowerHeightAnimator.cancel();
         lowerFullHeight = lowerHeightForPanel();
         if (lowerFullHeight <= 0) return;
         if (show) restorePanelState();
@@ -2043,172 +2056,18 @@ public class PlayerActivity extends Activity {
         handler.removeCallbacks(hideControlsRunnable);
         lowerAnimToken++;
         if (lowerAnimator != null) lowerAnimator.cancel();
-        if (lowerHeightAnimator != null) lowerHeightAnimator.cancel();
         lowerHidden = false;
         lowerAnimating = false;
-        ViewGroup.LayoutParams lp = lower.getLayoutParams();
-        // Explicit height (WRAP_CONTENT collapsed the stage).
-        lp.height = panelMode == MODE_NONE
-                ? lowerHeightForNone() : lowerHeightForPanel();
-        lower.setLayoutParams(lp);
+        // Height is owned by the panel animator / animateLower;
+        // setting it here made the block jump before animating.
         lower.setAlpha(1f);
         lower.setTranslationY(0f);
         lower.setVisibility(View.VISIBLE);
         restorePanelState();
     }
 
-    /**
-     * Interlude dots: only when needed — intro or a gap of at
-     * least 3s between the previous line's end and the next
-     * line's start (Music space threshold). Folds away as the
-     * next line begins.
-     */
-    private void updateInterlude(int posMs) {
-        boolean show = false;
-        if (panelMode == MODE_LYRICS && lyrics != null
-                && lyrics.hasLines()) {
-            List<LyricsEngine.Line> lines = lyrics.lines;
-            int idx = -1;
-            for (int i = 0; i < lines.size(); i++) {
-                if (posMs >= lines.get(i).startMs) idx = i;
-                else break;
-            }
-            int next = idx + 1;
-            if (next < lines.size()) {
-                int prevEnd = idx >= 0 ? lines.get(idx).endMs : 0;
-                int nextStart = lines.get(next).startMs;
-                show = nextStart - prevEnd >= 3000
-                        && posMs >= prevEnd
-                        && posMs < nextStart - 400;
-            }
-        }
-        if (show != interludeShown) setInterludeShown(show, true);
-        if (interludeShown) {
-            // Gentle alternating pulse, left to right.
-            double phase = SystemClock.elapsedRealtime() / 420.0;
-            for (int i = 0; i < 3; i++) {
-                double v = Math.max(0, Math.sin(phase - i * 0.95));
-                interludeDots[i].setAlpha(0.25f + 0.75f * (float) v);
-                float sc = 0.88f + 0.22f * (float) v;
-                interludeDots[i].setScaleX(sc);
-                interludeDots[i].setScaleY(sc);
-            }
-        }
-    }
-
-    private void setInterludeShown(boolean show, boolean animate) {
-        interludeShown = show;
-        if (interludeAnimator != null) interludeAnimator.cancel();
-        if (!animate) {
-            interludeRow.setVisibility(show ? View.VISIBLE : View.GONE);
-            interludeRow.setAlpha(show ? 1f : 0f);
-            ViewGroup.LayoutParams lp = interludeRow.getLayoutParams();
-            lp.height = show ? ViewGroup.LayoutParams.WRAP_CONTENT : 0;
-            interludeRow.setLayoutParams(lp);
-            return;
-        }
-        if (interludeFullHeight <= 0) {
-            interludeRow.measure(
-                    View.MeasureSpec.makeMeasureSpec(0,
-                            View.MeasureSpec.UNSPECIFIED),
-                    View.MeasureSpec.makeMeasureSpec(0,
-                            View.MeasureSpec.UNSPECIFIED));
-            interludeFullHeight = interludeRow.getMeasuredHeight();
-        }
-        if (show) interludeRow.setVisibility(View.VISIBLE);
-        int from = interludeRow.getHeight();
-        int to = show ? interludeFullHeight : 0;
-        interludeAnimator = ValueAnimator.ofInt(from, to);
-        interludeAnimator.setDuration(show ? 380 : 300);
-        interludeAnimator.setInterpolator(
-                new PathInterpolator(0.32f, 0.72f, 0.24f, 1f));
-        interludeAnimator.addUpdateListener(a -> {
-            ViewGroup.LayoutParams lp = interludeRow.getLayoutParams();
-            lp.height = (Integer) a.getAnimatedValue();
-            interludeRow.setLayoutParams(lp);
-            float f = a.getAnimatedFraction();
-            interludeRow.setAlpha(show ? f : 1f - f);
-        });
-        final ValueAnimator self = interludeAnimator;
-        interludeAnimator.addListener(new AnimatorListenerAdapter() {
-            @Override public void onAnimationEnd(Animator animation) {
-                if (self != interludeAnimator) return; // superseded
-                ViewGroup.LayoutParams lp = interludeRow.getLayoutParams();
-                lp.height = show ? ViewGroup.LayoutParams.WRAP_CONTENT : 0;
-                interludeRow.setLayoutParams(lp);
-                interludeRow.setAlpha(show ? 1f : 0f);
-                if (!show && !interludeShown) {
-                    interludeRow.setVisibility(View.GONE);
-                }
-            }
-        });
-        interludeAnimator.start();
-    }
-
-    private void animateMetaWrap(int from, int to) {
-        ValueAnimator anim = ValueAnimator.ofInt(from, to);
-        anim.setDuration(PANEL_ANIM_MS);
-        anim.setInterpolator(new PathInterpolator(0.32f, 0.72f, 0.24f, 1f));
-        anim.addUpdateListener(a -> {
-            ViewGroup.LayoutParams lp = metaWrap.getLayoutParams();
-            lp.height = (Integer) a.getAnimatedValue();
-            metaWrap.setLayoutParams(lp);
-            metaWrap.setAlpha(to == 0
-                    ? 1f - a.getAnimatedFraction() : a.getAnimatedFraction());
-        });
-        anim.addListener(new AnimatorListenerAdapter() {
-            @Override public void onAnimationEnd(Animator animation) {
-                ViewGroup.LayoutParams lp = metaWrap.getLayoutParams();
-                lp.height = to == 0 ? 0
-                        : ViewGroup.LayoutParams.WRAP_CONTENT;
-                metaWrap.setLayoutParams(lp);
-                metaWrap.setAlpha(to == 0 ? 0f : 1f);
-                metaWrap.setVisibility(to == 0 ? View.GONE : View.VISIBLE);
-            }
-        });
-        if (to != 0) metaWrap.setVisibility(View.VISIBLE);
-        anim.start();
-    }
-
-    /**
-     * The joined cover morph: one clone view travels between the big
-     * cover rect and the small header cover rect (translation + size
-     * + corner radius), ~480ms spring-ish. Pre-decoded bitmap, no
-     * blur repaint during the animation.
-     */
-    private void startFly(Rect from, Rect to, float radiusFrom, float radiusTo,
-                          Bitmap bmpFrom, Bitmap bmpTo, Runnable onLand) {
-        flyCover.setBlendBitmaps(bmpFrom, bmpTo);
-        flyCover.setBlend(0f);
-        flyCover.setBackgroundColor(0xFF2A2A2C);
-        flyCover.setVisibility(View.VISIBLE);
-        ValueAnimator anim = ValueAnimator.ofFloat(0f, 1f);
-        anim.setDuration(PANEL_ANIM_MS);
-        anim.setInterpolator(new OvershootInterpolator(0.55f));
-        anim.addUpdateListener(a -> {
-            float f = (Float) a.getAnimatedValue();
-            int left = Math.round(from.left + (to.left - from.left) * f);
-            int top = Math.round(from.top + (to.top - from.top) * f);
-            int w = Math.round(from.width() + (to.width() - from.width()) * f);
-            int h = Math.round(from.height() + (to.height() - from.height()) * f);
-            FrameLayout.LayoutParams lp =
-                    (FrameLayout.LayoutParams) flyCover.getLayoutParams();
-            lp.leftMargin = left;
-            lp.topMargin = top;
-            lp.width = Math.max(1, w);
-            lp.height = Math.max(1, h);
-            flyCover.setLayoutParams(lp);
-            flyCover.setRadius(radiusFrom + (radiusTo - radiusFrom) * f);
-            flyCover.setBlend(Math.max(0f, Math.min(1f, f)));
-        });
-        anim.addListener(new AnimatorListenerAdapter() {
-            @Override public void onAnimationEnd(Animator animation) {
-                flyCover.setVisibility(View.GONE);
-                if (onLand != null) onLand.run();
-            }
-        });
-        anim.start();
-    }
+    // v1.2.9: interlude dots live inline in the lyrics list;
+    // panel motion is the single animatePanel() above.
 
     private Rect rectInRoot(View v) {
         int[] rootLoc = new int[2];
@@ -2569,6 +2428,329 @@ public class PlayerActivity extends Activity {
 
     private void toast(String msg) {
         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
+    }
+
+    // ---- lyrics line + interlude dots views (v1.2.9) ---------------------------
+    //
+    // Same system as Denny's Music space, not an approximation:
+    // word-by-word light sweep (sung text fills white left to
+    // right with a feathered edge, upcoming dim), active line
+    // slightly larger, inactive lines dimmed + softly blurred,
+    // backing vocal as a small line under the main line that
+    // appears/disappears with its own animation, singer 1 left /
+    // singer 2 right, three-dot interlude inline between lines.
+
+    class LyricLineView extends View {
+        final LyricsEngine.Line line;
+        private final TextPaint mainPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        private final TextPaint backingPaint =
+                new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint maskPaint = new Paint();
+        private StaticLayout mainLayout, backingLayout;
+        private int layoutWidth = -1;
+        private int[] wordOffsets, backingOffsets;
+        // Eased state, driven per frame from lyricFrame().
+        float activeF = 0f;      // 0 inactive .. 1 active
+        float whiteF = 0f;       // white sweep layer opacity
+        float backingF = 0f;     // backing line shown fraction
+        int posMs = 0;
+        boolean past = false;
+
+        LyricLineView(LyricsEngine.Line line) {
+            super(PlayerActivity.this);
+            this.line = line;
+            float sp = getResources().getDisplayMetrics().scaledDensity;
+            mainPaint.setTypeface(Ui.font(getContext(), 800));
+            mainPaint.setTextSize(30f * sp);
+            backingPaint.setTypeface(Ui.font(getContext(), 700));
+            backingPaint.setTextSize(17f * sp);
+            setOnClickListener(v -> seekToMs(line.startMs));
+        }
+
+        private StaticLayout makeLayout(String text, TextPaint paint,
+                                        int width) {
+            Layout.Alignment align = line.singer == 2
+                    ? Layout.Alignment.ALIGN_OPPOSITE
+                    : Layout.Alignment.ALIGN_NORMAL;
+            return StaticLayout.Builder
+                    .obtain(text, 0, text.length(), paint, Math.max(1, width))
+                    .setAlignment(align)
+                    .setLineSpacing(0f, 1.28f)
+                    .setIncludePad(false)
+                    .build();
+        }
+
+        private int[] offsets(String text, List<LyricsEngine.Word> words) {
+            if (words == null || words.isEmpty()) return null;
+            int[] out = new int[words.size() * 2];
+            int cursor = 0;
+            for (int i = 0; i < words.size(); i++) {
+                String w = words.get(i).text;
+                int at = text.indexOf(w, cursor);
+                if (at < 0) at = Math.min(cursor, text.length());
+                out[i * 2] = at;
+                out[i * 2 + 1] = Math.min(text.length(), at + w.length());
+                cursor = out[i * 2 + 1];
+            }
+            return out;
+        }
+
+        private void ensureLayouts(int width) {
+            if (width == layoutWidth && mainLayout != null) return;
+            layoutWidth = width;
+            mainLayout = makeLayout(line.text, mainPaint, width);
+            wordOffsets = offsets(line.text, line.words);
+            if (line.hasBacking()) {
+                backingLayout = makeLayout(line.backingText,
+                        backingPaint, width);
+                backingOffsets = offsets(line.backingText,
+                        line.backingWords);
+            } else {
+                backingLayout = null;
+                backingOffsets = null;
+            }
+        }
+
+        private int backingHeight() {
+            return backingLayout == null ? 0
+                    : backingLayout.getHeight() + dp(5);
+        }
+
+        @Override
+        protected void onMeasure(int widthSpec, int heightSpec) {
+            int width = MeasureSpec.getSize(widthSpec);
+            if (width <= 0) {
+                width = getResources().getDisplayMetrics().widthPixels
+                        - dp(56);
+            }
+            ensureLayouts(width);
+            int h = dp(9) + mainLayout.getHeight()
+                    + Math.round(backingHeight() * backingF) + dp(9);
+            setMeasuredDimension(width, h);
+        }
+
+        /** Ease toward targets; returns true when still moving. */
+        boolean ease(float activeTarget, float whiteTarget,
+                     float backingTarget, int pos, boolean isPast) {
+            posMs = pos;
+            past = isPast;
+            boolean moving = false;
+            float[] cur = {activeF, whiteF, backingF};
+            float[] tgt = {activeTarget, whiteTarget, backingTarget};
+            for (int i = 0; i < 3; i++) {
+                float d = tgt[i] - cur[i];
+                if (Math.abs(d) > 0.004f) {
+                    cur[i] += d * 0.14f;
+                    moving = true;
+                } else {
+                    cur[i] = tgt[i];
+                }
+            }
+            boolean backingMoved = Math.abs(cur[2] - backingF) > 0.002f;
+            activeF = cur[0];
+            whiteF = cur[1];
+            backingF = cur[2];
+            float scale = 1f + 0.045f * activeF;
+            setPivotX(line.singer == 2 ? getWidth() : 0f);
+            setPivotY(getHeight() / 2f);
+            setScaleX(scale);
+            setScaleY(scale);
+            if (backingMoved && backingLayout != null) requestLayout();
+            if (moving || activeF > 0.01f) invalidate();
+            return moving;
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            if (mainLayout == null) ensureLayouts(getWidth());
+            if (mainLayout == null) return;
+            canvas.save();
+            canvas.translate(0, dp(9));
+            // Dim base, softly blurred while inactive (shadow of
+            // the same colour = cheap blur, no layer repaint).
+            float blur = (1f - activeF) * dp(2.6f);
+            int dimAlpha = Math.round(255f
+                    * (past ? 0.50f : 0.38f + 0.10f * activeF));
+            mainPaint.setColor(Color.argb(dimAlpha, 255, 255, 255));
+            if (blur > 0.4f) {
+                mainPaint.setShadowLayer(blur, 0, 0,
+                        Color.argb(Math.round(dimAlpha * 0.85f),
+                                255, 255, 255));
+            } else {
+                mainPaint.clearShadowLayer();
+            }
+            mainLayout.draw(canvas);
+            mainPaint.clearShadowLayer();
+            // White sweep layer with feathered leading edge.
+            if (whiteF > 0.01f) {
+                drawSweep(canvas, mainLayout, mainPaint, line.words,
+                        wordOffsets, line.startMs, line.effectiveEndMs(),
+                        whiteF);
+            }
+            canvas.restore();
+            // Backing vocal: small line under the main line,
+            // rising + fading in, folding away when done.
+            if (backingLayout != null && backingF > 0.01f) {
+                canvas.save();
+                canvas.translate(0, dp(9) + mainLayout.getHeight()
+                        + dp(5) + (1f - backingF) * dp(7));
+                int bAlpha = Math.round(255f * 0.62f * backingF);
+                backingPaint.setColor(Color.argb(bAlpha, 255, 255, 255));
+                backingPaint.clearShadowLayer();
+                backingLayout.draw(canvas);
+                drawSweep(canvas, backingLayout, backingPaint,
+                        line.backingWords, backingOffsets,
+                        line.backingStartMs, line.backingEndMs,
+                        backingF);
+                canvas.restore();
+            }
+        }
+
+        /**
+         * Draw the layout in solid white, masked so only the sung
+         * part shows: earlier wrapped rows fully, the current row
+         * up to the sweep x with a feathered gradient edge, later
+         * rows not at all. Sweep x follows word timings inside
+         * each word (left to right across the letters), or the
+         * whole line duration when there are no word timings.
+         */
+        private void drawSweep(Canvas canvas, StaticLayout layout,
+                               TextPaint paint,
+                               List<LyricsEngine.Word> words,
+                               int[] offs, int startMs, int endMs,
+                               float alphaF) {
+            // Find sweep row + x.
+            int rows = layout.getLineCount();
+            int sweepRow = rows - 1;
+            float sweepX = layout.getWidth();
+            boolean done = false;
+            if (words != null && offs != null && !words.isEmpty()) {
+                done = true;
+                for (int i = 0; i < words.size(); i++) {
+                    LyricsEngine.Word w = words.get(i);
+                    int wEnd = w.endMs > w.startMs ? w.endMs
+                            : i + 1 < words.size()
+                                    ? words.get(i + 1).startMs
+                                    : Math.max(endMs, w.startMs + 400);
+                    if (posMs < wEnd) {
+                        done = false;
+                        int off = offs[i * 2];
+                        int offEnd = offs[i * 2 + 1];
+                        sweepRow = layout.getLineForOffset(off);
+                        float x0 = layout.getPrimaryHorizontal(off);
+                        float x1 = layout.getPrimaryHorizontal(offEnd);
+                        if (layout.getLineForOffset(
+                                Math.max(off, offEnd - 1)) != sweepRow) {
+                            x1 = layout.getLineRight(sweepRow);
+                        }
+                        float frac = posMs <= w.startMs ? 0f
+                                : Math.min(1f, (posMs - w.startMs)
+                                        / (float) Math.max(1, wEnd - w.startMs));
+                        sweepX = x0 + (x1 - x0) * frac;
+                        break;
+                    }
+                }
+            } else {
+                float frac = endMs > startMs
+                        ? (posMs - startMs) / (float) (endMs - startMs)
+                        : 1f;
+                frac = Math.max(0f, Math.min(1f, frac));
+                done = frac >= 1f;
+                float total = frac * rows;
+                sweepRow = Math.min(rows - 1, (int) total);
+                float rowFrac = total - sweepRow;
+                float left = layout.getLineLeft(sweepRow);
+                float right = layout.getLineRight(sweepRow);
+                sweepX = left + (right - left) * rowFrac;
+            }
+            paint.setColor(Color.argb(
+                    Math.round(255f * Math.min(1f, alphaF)), 255, 255, 255));
+            float feather = dp(26);
+            for (int r = 0; r < rows; r++) {
+                if (!done && r > sweepRow) break;
+                int top = layout.getLineTop(r);
+                int bottom = layout.getLineBottom(r);
+                int save = canvas.saveLayer(0, top, layout.getWidth(),
+                        bottom, null);
+                canvas.clipRect(0, top, layout.getWidth(), bottom);
+                layout.draw(canvas);
+                if (!done && r == sweepRow) {
+                    // Feather: alpha 1 left of the edge, 0 right.
+                    LinearGradient grad = new LinearGradient(
+                            sweepX - feather, 0, sweepX + feather * 0.35f, 0,
+                            new int[]{0xFFFFFFFF, 0xFFFFFFFF, 0x00FFFFFF},
+                            new float[]{0f, 0.72f, 1f},
+                            Shader.TileMode.CLAMP);
+                    maskPaint.setShader(grad);
+                    maskPaint.setXfermode(new PorterDuffXfermode(
+                            PorterDuff.Mode.DST_IN));
+                    canvas.drawRect(0, top, layout.getWidth(), bottom,
+                            maskPaint);
+                    maskPaint.setShader(null);
+                    maskPaint.setXfermode(null);
+                }
+                canvas.restoreToCount(save);
+            }
+        }
+    }
+
+    /** Three-dot interlude, inline between lyric lines. */
+    class InterludeDotsView extends View {
+        final int gapStartMs, gapEndMs;
+        float showF = 0f;
+        float progress = 0f;
+
+        InterludeDotsView(int gapStartMs, int gapEndMs) {
+            super(PlayerActivity.this);
+            this.gapStartMs = gapStartMs;
+            this.gapEndMs = gapEndMs;
+        }
+
+        @Override
+        protected void onMeasure(int widthSpec, int heightSpec) {
+            int width = MeasureSpec.getSize(widthSpec);
+            setMeasuredDimension(width,
+                    Math.round(dp(36) * showF));
+        }
+
+        boolean ease(float target, float prog) {
+            progress = prog;
+            float d = target - showF;
+            if (Math.abs(d) > 0.004f) {
+                showF += d * 0.14f;
+                requestLayout();
+                invalidate();
+                return true;
+            }
+            if (showF != target) {
+                showF = target;
+                requestLayout();
+                invalidate();
+            } else if (showF > 0.01f) {
+                invalidate(); // dots keep lighting in turn
+            }
+            return false;
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            if (showF <= 0.01f) return;
+            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+            p.setStyle(Paint.Style.FILL);
+            float cy = getHeight() / 2f + (1f - showF) * dp(6);
+            for (int i = 0; i < 3; i++) {
+                // Dots light up in turn across the gap.
+                float fill = Math.max(0f, Math.min(1f,
+                        progress * 3f - i));
+                float alpha = (0.22f + 0.78f * fill) * showF;
+                p.setColor(Color.argb(Math.round(255f * alpha),
+                        255, 255, 255));
+                float r = dp(5.5f) * (0.82f + 0.30f * fill);
+                canvas.drawCircle(dp(8) + i * dp(21), cy, r, p);
+            }
+        }
     }
 
     // ---- hand-drawn icon view (paths ported from the WebView SVGs) ---------------

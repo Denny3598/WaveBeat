@@ -67,6 +67,7 @@ public class LoginActivity extends Activity {
         bar.addView(title);
         Button close = new Button(this);
         close.setText("Tutup");
+        close.setTypeface(Ui.font(this, 700));
         close.setOnClickListener(v -> finish());
         bar.addView(close);
         root.addView(bar);
@@ -86,7 +87,7 @@ public class LoginActivity extends Activity {
         codeView = text("…", 40, INK, true);
         codeView.setGravity(Gravity.CENTER);
         codeView.setLetterSpacing(0.08f);
-        codeView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        codeView.setTypeface(Ui.font(this, 700));
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(CODE_BG);
         bg.setCornerRadius(dp(16));
@@ -128,6 +129,7 @@ public class LoginActivity extends Activity {
         openButton = new Button(this);
         openButton.setText("1. Buka google.com/device");
         openButton.setTextSize(17);
+        openButton.setTypeface(Ui.font(this, 700));
         openButton.setTextColor(Color.WHITE);
         openButton.setAllCaps(false);
         GradientDrawable blue = new GradientDrawable();
@@ -193,6 +195,7 @@ public class LoginActivity extends Activity {
         b.setText(label);
         b.setTextSize(15);
         b.setAllCaps(false);
+        b.setTypeface(Ui.font(this, 700));
         b.setTextColor(BLUE);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -207,7 +210,7 @@ public class LoginActivity extends Activity {
         tv.setText(s);
         tv.setTextSize(sp);
         tv.setTextColor(color);
-        if (bold) tv.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        tv.setTypeface(Ui.font(this, bold ? 700 : 400));
         return tv;
     }
 

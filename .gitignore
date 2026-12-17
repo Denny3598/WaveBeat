@@ -18,3 +18,4 @@ app/src/main/res/mipmap-*/ic_launcher_round.png
 app/src/main/res/drawable-xxhdpi/ic_stat_music.png
 app/src/main/assets/avatar.jpg
 app/src/main/res/mipmap-*/ic_launcher_foreground.png
+app/src/main/assets/fonts/*.ttf

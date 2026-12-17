@@ -671,8 +671,7 @@ public final class TabsLibrarySearch {
             cell.addView(coverWrap, lp(w, w));
             TextView title = Ui.oneLine(Ui.text(ctx, item.title, 15, false,
                     p.text));
-            title.setTypeface(Typeface.create("sans-serif-medium",
-                    Typeface.NORMAL));
+            title.setTypeface(Ui.font(ctx, 700));
             if (round) title.setGravity(Gravity.CENTER);
             LinearLayout.LayoutParams tlp = lp(w,
                     ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -872,8 +871,7 @@ public final class TabsLibrarySearch {
             input.setHintTextColor(p.muted);
             input.setTextColor(p.text);
             input.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16.5f);
-            input.setTypeface(Typeface.create("sans-serif",
-                    Typeface.NORMAL));
+            input.setTypeface(Ui.font(ctx, 400));
             input.setSingleLine(true);
             input.setBackground(null);
             input.setPadding(dp(host, 9), dp(host, 8), dp(host, 4), dp(host, 8));

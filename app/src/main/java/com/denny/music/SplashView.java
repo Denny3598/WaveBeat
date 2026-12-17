@@ -182,7 +182,7 @@ public class SplashView extends View {
     }
 
     private void drawName(Canvas canvas, float cx, float baseline) {
-        paint.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+        paint.setTypeface(Ui.font(getContext(), 800));
         paint.setTextSize(Ui.dp(getContext(), 46));
         float total = paint.measureText(NAME);
         float x = cx - total / 2f;

@@ -93,14 +93,42 @@ public final class Ui {
         return Math.round(v * ctx.getResources().getDisplayMetrics().density);
     }
 
+    // v1.2.9 (Denny): Plus Jakarta Sans embedded app-wide
+    // (OFL, assets/fonts/, .b64 sources in assets-src/).
+    private static Typeface fontRegular, fontBold, fontExtraBold;
+
+    /** weight: 400 regular, 700 bold, 800 extra-bold. */
+    public static synchronized Typeface font(Context ctx, int weight) {
+        try {
+            if (weight >= 800) {
+                if (fontExtraBold == null) fontExtraBold =
+                        Typeface.createFromAsset(ctx.getAssets(),
+                                "fonts/PlusJakartaSans-ExtraBold.ttf");
+                return fontExtraBold;
+            }
+            if (weight >= 600) {
+                if (fontBold == null) fontBold =
+                        Typeface.createFromAsset(ctx.getAssets(),
+                                "fonts/PlusJakartaSans-Bold.ttf");
+                return fontBold;
+            }
+            if (fontRegular == null) fontRegular =
+                    Typeface.createFromAsset(ctx.getAssets(),
+                            "fonts/PlusJakartaSans-Regular.ttf");
+            return fontRegular;
+        } catch (Throwable t) {
+            return Typeface.create("sans-serif",
+                    weight >= 600 ? Typeface.BOLD : Typeface.NORMAL);
+        }
+    }
+
     public static TextView text(Context ctx, String s, float sp, boolean bold,
                                 int color) {
         TextView tv = new TextView(ctx);
         tv.setText(s == null ? "" : s);
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
         tv.setTextColor(color);
-        tv.setTypeface(Typeface.create("sans-serif",
-                bold ? Typeface.BOLD : Typeface.NORMAL));
+        tv.setTypeface(font(ctx, bold ? 700 : 400));
         tv.setIncludeFontPadding(false);
         return tv;
     }
@@ -594,7 +622,7 @@ public final class Ui {
         }
         col.addView(coverWrap, new LinearLayout.LayoutParams(w, w));
         TextView title = oneLine(text(ctx, item.title, 15, false, p.text));
-        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        title.setTypeface(font(ctx, 700));
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
                 w, ViewGroup.LayoutParams.WRAP_CONTENT);
         tlp.topMargin = dp(ctx, 8);

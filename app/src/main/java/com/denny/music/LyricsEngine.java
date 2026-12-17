@@ -62,6 +62,26 @@ public final class LyricsEngine {
         public int singer = 1;
         /** Word timings, or null when the provider has none. */
         public List<Word> words;
+        // v1.2.9: backing vocal (TTML ttm:role="x-bg"), rendered
+        // as the small line under the main line like the Music
+        // space; never merged into the main text/words.
+        public String backingText = "";
+        public List<Word> backingWords;
+        public int backingStartMs;
+        public int backingEndMs;
+        public boolean hasBacking() {
+            return backingText != null && !backingText.trim().isEmpty();
+        }
+        /** When singing actually stops (for interlude gaps). */
+        public int effectiveEndMs() {
+            int end = endMs;
+            if (words != null && !words.isEmpty()) {
+                int w = words.get(words.size() - 1).endMs;
+                if (w > startMs) end = Math.min(end > startMs ? end : w, w);
+            }
+            if (backingEndMs > startMs) end = Math.max(end, backingEndMs);
+            return end;
+        }
     }
 
     public static class Result {
@@ -273,9 +293,22 @@ public final class LyricsEngine {
             JSONObject el = l.optJSONObject("element");
             String singer = el == null ? "" : el.optString("singer");
             line.singer = (!singer.isEmpty() && !"v1".equals(singer)) ? 2 : 1;
-            if (!line.text.isEmpty()) lines.add(line);
+            boolean bg = (el != null && (el.optBoolean("background")
+                    || "x-bg".equals(el.optString("role"))))
+                    || l.optBoolean("background");
+            if (bg && !line.text.isEmpty()) {
+                // Backing-only entry: attach under the previous line.
+                line.backingText = stripParens(line.text);
+                line.backingWords = line.words;
+                line.backingStartMs = line.startMs;
+                line.backingEndMs = line.endMs;
+                line.text = "";
+                line.words = null;
+            }
+            if (!line.text.isEmpty() || line.hasBacking()) lines.add(line);
         }
         sortLines(lines);
+        attachBackingOnly(lines);
         fixEnds(lines);
         if (lines.isEmpty()) return null;
         Result res = new Result();
@@ -512,6 +545,8 @@ public final class LyricsEngine {
             Map<String, Integer> agents = new HashMap<>();
             Line cur = null;
             StringBuilder lineText = null;
+            StringBuilder backingText = null;
+            List<Boolean> spanInBg = new ArrayList<>();
             // Stack of open timed spans inside the current <p>.
             List<Word> spanStack = new ArrayList<>();
             List<StringBuilder> spanText = new ArrayList<>();
@@ -539,13 +574,33 @@ public final class LyricsEngine {
                             Integer idx = agent == null ? null : agents.get(agent);
                             cur.singer = (idx != null && idx > 0) ? 2 : 1;
                             cur.words = new ArrayList<>();
+                            cur.backingWords = new ArrayList<>();
+                            String pRole = attr(x, "role");
+                            if (pRole != null && pRole.contains("x-bg")) {
+                                // Whole <p> is backing: park its text
+                                // in backingText via a fake bg span.
+                                spanInBg.add(true);
+                            }
                             lineText = new StringBuilder();
+                            backingText = new StringBuilder();
                             spanStack.clear();
                             spanText.clear();
                             spanHasTimedChild.clear();
+                            if (pRole != null && pRole.contains("x-bg")) {
+                                spanStack.add(null);
+                                spanText.add(null);
+                                spanHasTimedChild.add(false);
+                            } else {
+                                spanInBg.clear();
+                            }
                         }
                         pDepth++;
                     } else if ("span".equals(name) && cur != null) {
+                        String role = attr(x, "role");
+                        boolean inBg = (role != null && role.contains("x-bg"))
+                                || (!spanInBg.isEmpty()
+                                    && spanInBg.get(spanInBg.size() - 1));
+                        spanInBg.add(inBg);
                         String begin = attr(x, "begin");
                         if (begin != null) {
                             if (!spanHasTimedChild.isEmpty()) {
@@ -565,7 +620,13 @@ public final class LyricsEngine {
                 } else if (event == XmlPullParser.TEXT && cur != null) {
                     String t = x.getText();
                     if (t != null) {
-                        lineText.append(t);
+                        boolean inBg = !spanInBg.isEmpty()
+                                && spanInBg.get(spanInBg.size() - 1);
+                        if (inBg) {
+                            if (backingText != null) backingText.append(t);
+                        } else {
+                            lineText.append(t);
+                        }
                         for (StringBuilder sb : spanText) {
                             if (sb != null) sb.append(t);
                         }
@@ -578,17 +639,26 @@ public final class LyricsEngine {
                         boolean hasChild = !spanHasTimedChild.isEmpty()
                                 && spanHasTimedChild.remove(
                                         spanHasTimedChild.size() - 1);
+                        boolean inBg = !spanInBg.isEmpty()
+                                && spanInBg.remove(spanInBg.size() - 1);
                         if (w != null && sb != null && !hasChild) {
                             w.text = sb.toString().trim();
-                            if (!w.text.isEmpty()) cur.words.add(w);
+                            if (!w.text.isEmpty()) {
+                                if (inBg) cur.backingWords.add(w);
+                                else cur.words.add(w);
+                            }
                         }
                     } else if ("p".equals(name) && cur != null) {
                         pDepth--;
                         if (pDepth == 0) {
                             cur.text = lineText.toString()
                                     .replaceAll("\\s+", " ").trim();
+                            cur.backingText = stripParens(backingText == null
+                                    ? "" : backingText.toString()
+                                            .replaceAll("\\s+", " ").trim());
                             mergeSyllableWords(cur);
-                            if (!cur.text.isEmpty()) {
+                            mergeBackingWords(cur);
+                            if (!cur.text.isEmpty() || cur.hasBacking()) {
                                 if (cur.words != null && cur.words.size() <= 1) {
                                     cur.words = null;
                                 }
@@ -600,10 +670,26 @@ public final class LyricsEngine {
                                 if (cur.endMs == 0) {
                                     cur.endMs = cur.startMs + 6000;
                                 }
+                                if (cur.backingWords != null
+                                        && !cur.backingWords.isEmpty()) {
+                                    cur.backingStartMs =
+                                            cur.backingWords.get(0).startMs;
+                                    cur.backingEndMs = cur.backingWords
+                                            .get(cur.backingWords.size() - 1)
+                                            .endMs;
+                                } else if (cur.hasBacking()) {
+                                    cur.backingStartMs = cur.startMs;
+                                    cur.backingEndMs = cur.endMs;
+                                    cur.backingWords = null;
+                                } else {
+                                    cur.backingWords = null;
+                                }
                                 lines.add(cur);
                             }
                             cur = null;
                             lineText = null;
+                            backingText = null;
+                            spanInBg.clear();
                         }
                     }
                 }
@@ -614,8 +700,61 @@ public final class LyricsEngine {
             if (lines.isEmpty()) return lines;
         }
         sortLines(lines);
+        attachBackingOnly(lines);
         fixWordEnds(lines);
         return lines;
+    }
+
+    /** "(Yeah!)" -> "Yeah!" (Music space shows backing bare). */
+    static String stripParens(String t) {
+        if (t == null) return "";
+        String s = t.trim();
+        if (s.length() >= 2 && s.startsWith("(") && s.endsWith(")")) {
+            s = s.substring(1, s.length() - 1).trim();
+        }
+        return s;
+    }
+
+    /**
+     * A backing-only line (own <p role=x-bg> / LyricsPlus entry)
+     * belongs under the line it overlaps, else the previous line
+     * (next line when it is first). Merged lines are removed.
+     */
+    static void attachBackingOnly(List<Line> lines) {
+        for (int i = lines.size() - 1; i >= 0; i--) {
+            Line l = lines.get(i);
+            if (l.text != null && !l.text.trim().isEmpty()) continue;
+            if (!l.hasBacking()) { lines.remove(i); continue; }
+            Line host = null;
+            for (Line c : lines) {
+                if (c == l || c.text == null || c.text.trim().isEmpty()) {
+                    continue;
+                }
+                if (l.startMs >= c.startMs - 500
+                        && l.startMs <= Math.max(c.endMs, c.startMs) + 500) {
+                    host = c;
+                    break;
+                }
+            }
+            if (host == null && i > 0) host = lines.get(i - 1);
+            if (host == null && lines.size() > 1) host = lines.get(i + 1);
+            if (host != null && host != l && !host.hasBacking()) {
+                host.backingText = l.backingText;
+                host.backingWords = l.backingWords;
+                host.backingStartMs = l.backingStartMs > 0
+                        ? l.backingStartMs : l.startMs;
+                host.backingEndMs = l.backingEndMs > 0
+                        ? l.backingEndMs : l.endMs;
+                lines.remove(i);
+            } else if (host != null && host != l) {
+                // Host already has backing: keep as its own line
+                // with the backing promoted to main text.
+                l.text = l.backingText;
+                l.words = l.backingWords;
+                l.backingText = "";
+                l.backingWords = null;
+            }
+        }
     }
 
     /** Attribute by local name, namespace-agnostic (ttm:agent, xml:id...). */
@@ -706,14 +845,29 @@ public final class LyricsEngine {
 
     private static void fixWordEnds(List<Line> lines) {
         for (Line l : lines) {
-            if (l.words == null) continue;
-            Collections.sort(l.words, Comparator.comparingInt(w -> w.startMs));
-            for (int i = 0; i < l.words.size(); i++) {
-                Word w = l.words.get(i);
-                if (w.endMs <= w.startMs) {
-                    w.endMs = i + 1 < l.words.size()
-                            ? l.words.get(i + 1).startMs : l.endMs;
+            fixWordListEnds(l.words, l.endMs);
+            fixWordListEnds(l.backingWords,
+                    l.backingEndMs > 0 ? l.backingEndMs : l.endMs);
+            if (l.backingWords != null && !l.backingWords.isEmpty()) {
+                if (l.backingStartMs <= 0) {
+                    l.backingStartMs = l.backingWords.get(0).startMs;
                 }
+                if (l.backingEndMs <= l.backingStartMs) {
+                    l.backingEndMs =
+                            l.backingWords.get(l.backingWords.size() - 1).endMs;
+                }
+            }
+        }
+    }
+
+    private static void fixWordListEnds(List<Word> words, int lineEnd) {
+        if (words == null) return;
+        Collections.sort(words, Comparator.comparingInt(w -> w.startMs));
+        for (int i = 0; i < words.size(); i++) {
+            Word w = words.get(i);
+            if (w.endMs <= w.startMs) {
+                w.endMs = i + 1 < words.size()
+                        ? words.get(i + 1).startMs : lineEnd;
             }
         }
     }
@@ -763,6 +917,23 @@ public final class LyricsEngine {
             return;
         }
         line.words = merged;
+    }
+
+    private static void mergeBackingWords(Line line) {
+        if (line == null || line.backingWords == null
+                || line.backingWords.isEmpty()
+                || !line.hasBacking()) return;
+        // Backing words may carry the parentheses the display
+        // text strips; normalise before syllable merging.
+        for (Word w : line.backingWords) {
+            w.text = w.text.replace("(", "").replace(")", "").trim();
+        }
+        line.backingWords.removeIf(w -> w.text.isEmpty());
+        Line shim = new Line();
+        shim.text = line.backingText;
+        shim.words = line.backingWords;
+        mergeSyllableWords(shim);
+        line.backingWords = shim.words;
     }
 
     /** Letters/digits only, lowercase, accents folded. */

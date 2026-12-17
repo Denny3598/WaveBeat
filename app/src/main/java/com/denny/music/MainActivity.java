@@ -1170,8 +1170,11 @@ public class MainActivity extends Activity implements Host {
         // v1.2.3 ref YT Music (Denny): shrunk mini is slim
         // (58->44dp) centred, side circles same height (44dp)
         // and same baseline as the slim mini.
+        // v1.2.9 (Denny): shrunk mini slightly bigger
+        // (52->56dp tall); both side circles use this exact
+        // height, so left/right circles are equalised.
         int slimH = Math.round(Ui.dp(this, 58)
-                + (Ui.dp(this, 52) - Ui.dp(this, 58))
+                + (Ui.dp(this, 56) - Ui.dp(this, 58))
                 * compactProgress);
         // v1.2.4: slim pill tall enough (52dp) with cover and
         // title/artist shrunk like Denny's YT Music reference,
@@ -1181,10 +1184,12 @@ public class MainActivity extends Activity implements Host {
             // 8->12dp (= cover/2) so it morphs smoothly from
             // rounded square to a full circle while shrinking,
             // and back while expanding.
+            // v1.2.9: shrunk cover slightly bigger (24->28dp,
+            // radius 8->14 = cover/2, round morph kept).
             int cover = Math.round(Ui.dp(this, 36)
-                    + (Ui.dp(this, 24) - Ui.dp(this, 36))
+                    + (Ui.dp(this, 28) - Ui.dp(this, 36))
                     * compactProgress);
-            miniCover.setRadiusDp(8f + 4f * compactProgress);
+            miniCover.setRadiusDp(8f + 6f * compactProgress);
             android.view.ViewGroup.LayoutParams cl =
                     miniCover.getLayoutParams();
             cl.width = cover; cl.height = cover;
@@ -1222,11 +1227,11 @@ public class MainActivity extends Activity implements Host {
             FrameLayout.LayoutParams lp =
                     (FrameLayout.LayoutParams) mini.getLayoutParams();
             int fullW = screenW - Ui.dp(this, 32);
-            int pillW = screenW - Ui.dp(this, 180);
+            int pillW = screenW - Ui.dp(this, 168); // v1.2.9 longer
             lp.width = Math.round(fullW + (pillW - fullW) * compactProgress);
             lp.height = slimH;
             lp.leftMargin = Math.round(Ui.dp(this, 16)
-                    + (Ui.dp(this, 90) - Ui.dp(this, 16)) * compactProgress);
+                    + (Ui.dp(this, 84) - Ui.dp(this, 16)) * compactProgress);
             lp.rightMargin = Ui.dp(this, 16);
             lp.bottomMargin = insetBottom + Math.round(Ui.dp(this, 82)
                     + (Ui.dp(this, 14) - Ui.dp(this, 82)) * compactProgress);

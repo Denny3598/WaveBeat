@@ -55,6 +55,7 @@ public class WebLoginActivity extends Activity {
         back.setText("←");
         back.setTextSize(20);
         back.setTextColor(INK);
+        back.setTypeface(Ui.font(this, 700));
         back.setGravity(Gravity.CENTER);
         GradientDrawable circle = new GradientDrawable();
         circle.setShape(GradientDrawable.OVAL);
@@ -69,7 +70,7 @@ public class WebLoginActivity extends Activity {
         title.setText("Login YouTube");
         title.setTextSize(22);
         title.setTextColor(INK);
-        title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        title.setTypeface(Ui.font(this, 700));
         LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);

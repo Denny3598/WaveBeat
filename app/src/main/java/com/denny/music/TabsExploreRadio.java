@@ -818,8 +818,7 @@ public final class TabsExploreRadio {
 
             TextView labelView = Ui.oneLine(
                     Ui.text(ctx, label, 13.5f, false, Color.WHITE));
-            labelView.setTypeface(Typeface.create(
-                    "sans-serif-medium", Typeface.NORMAL));
+            labelView.setTypeface(Ui.font(ctx, 700));
             labelView.setShadowLayer(Ui.dp(ctx, 5), 0, Ui.dp(ctx, 1),
                     0x66000000);
             FrameLayout.LayoutParams labelLp = new FrameLayout.LayoutParams(
