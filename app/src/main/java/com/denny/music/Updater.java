@@ -237,10 +237,12 @@ public final class Updater {
         });
         card.addView(scroll);
 
-        // Buttons: Nanti saja (soft pill) + Update sekarang (gradient).
+        // Buttons: Nanti saja (soft pill) + Update sekarang
+        // (gradient), equal size side by side (Denny v1.2.0:
+        // samaratakan lebar & tinggi, sejajar).
         LinearLayout row = new LinearLayout(activity);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.END);
+        row.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -249,11 +251,13 @@ public final class Updater {
                 Ui.rounded(pal.surface2, Ui.dp(activity, 999)));
         TextView update = pillButton(activity, "Update sekarang", Color.WHITE,
                 gradientPill(activity));
+        int btnH = Ui.dp(activity, 48);
+        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(
+                0, btnH, 1f);
         LinearLayout.LayoutParams ulp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
+                0, btnH, 1f);
         ulp.leftMargin = Ui.dp(activity, 10);
-        row.addView(later);
+        row.addView(later, llp);
         row.addView(update, ulp);
         card.addView(row, rlp);
 

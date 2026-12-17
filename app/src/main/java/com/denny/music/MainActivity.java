@@ -175,6 +175,7 @@ public class MainActivity extends Activity implements Host {
             i.putExtra("album", item.album);
             i.putExtra("albumId", item.albumId);
             startActivity(i);
+            overridePendingTransition(0, 0);
         } catch (Throwable t) {
             toast("Halaman gagal dibuka");
         }
@@ -210,6 +211,9 @@ public class MainActivity extends Activity implements Host {
     public void avatarClicked() { showAccountSheet(); }
 
     @Override
+    // v1.2.0 klarifikasi Denny: letak bottom/mini bar tetap di
+    // semua halaman (tidak ikut transisi), tapi perilaku scroll
+    // tetap morph menyusut/mengembang seperti sebelumnya.
     public void registerScroll(View scrollView) {
         if (scrollView == null) return;
         scrollView.setOnScrollChangeListener((v, x, y, ox, oy) -> {
@@ -688,14 +692,11 @@ public class MainActivity extends Activity implements Host {
             tabContainer.setAlpha(0f);
             tabContainer.setScaleX(0.965f);
             tabContainer.setScaleY(0.965f);
-            dockWrap.setAlpha(0f);
-            dockWrap.setTranslationY(Ui.dp(this, 26));
+            // v1.2.0: dock+mini diam, tidak ikut animasi masuk.
+            dockWrap.setAlpha(1f);
+            dockWrap.setTranslationY(0f);
             main.postDelayed(() -> {
                 tabContainer.animate().alpha(1f).scaleX(1f).scaleY(1f)
-                        .setDuration(820)
-                        .setInterpolator(new DecelerateInterpolator(1.6f))
-                        .start();
-                dockWrap.animate().alpha(1f).translationY(0f)
                         .setDuration(820)
                         .setInterpolator(new DecelerateInterpolator(1.6f))
                         .start();

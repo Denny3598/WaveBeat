@@ -43,17 +43,51 @@ public class PoToken {
 
     // Stage JS kept in the WebView. No fetch() anywhere: all data
     // arrives from native code, results leave via WbBridge.
+    // v1.2.0: exact BgUtils BotGuardClient.load() flow. vm.a is
+    // NOT a promise: it returns [syncSnapshotFunction] and calls
+    // the setup callback ASYNC with (asyncSnapshotFunction,
+    // shutdownFunction, passEventFunction, checkCameraFunction).
+    // v1.1.9 awaited vm.a and checked the callback arg at once,
+    // before the callback fired -> "no snapshot fn". Now we wait
+    // on the callback itself (DeferredPromise in BgUtils), pass
+    // the 5 loggerFunctions + telemetry callback like BgUtils,
+    // and record callback arg types for diagnostics.
     private static final String JS =
-        "window.__wb={minter:null,wpso:null};"
+        "window.__wb={minter:null,wpso:null,diag:''};"
         + "async function __wbStage1(interpJs,globalName,program){"
         + " new Function(interpJs)();"
         + " const vm=window[globalName]; if(!vm||!vm.a) throw 'no vm';"
-        + " let snap=null;"
-        + " await vm.a(program,(a)=>{snap=a;},true,undefined,()=>{},[[],[]],undefined,false,undefined);"
-        + " if(!snap) throw 'no snapshot fn';"
+        + " const loggerFunctions=[()=>{},()=>{},()=>{},()=>{},()=>{}];"
+        + " const telemetry=()=>{};"
+        + " let syncSnap=null;"
+        + " const fns=await new Promise((resolve,reject)=>{"
+        + "  const to=setTimeout(()=>reject('vm callback timeout diag='+window.__wb.diag),8000);"
+        + "  try{"
+        + "   const ret=vm.a(program,"
+        + "    (asyncSnap,shutdown,passEvent,checkCamera)=>{"
+        + "     window.__wb.diag=[asyncSnap,shutdown,passEvent,checkCamera].map(x=>typeof x).join(',');"
+        + "     clearTimeout(to);"
+        + "     resolve({asyncSnap:asyncSnap,shutdown:shutdown,passEvent:passEvent,checkCamera:checkCamera});"
+        + "    },"
+        + "    true,undefined,telemetry,[[],[]],undefined,false,loggerFunctions);"
+        + "   syncSnap=(ret&&ret[0])||null;"
+        + "   window.__wb.diag+=' ret='+(Array.isArray(ret)?'array'+ret.length:typeof ret)"
+        + "    +' sync='+typeof syncSnap;"
+        + "  }catch(e){clearTimeout(to);reject(e);}"
+        + " });"
+        + " const snap=fns.asyncSnap;"
+        + " if(typeof snap!=='function') throw 'no snapshot fn types='+window.__wb.diag;"
         + " window.__wb.wpso=[];"
-        + " const resp=await new Promise((res,rej)=>{try{snap(r=>res(r),[undefined,undefined,window.__wb.wpso,undefined]);}catch(e){rej(e);}});"
-        + " if(!resp) throw 'snapshot empty';"
+        + " let resp=await new Promise((res)=>{"
+        + "  const to=setTimeout(()=>res(null),8000);"
+        + "  try{snap(r=>{clearTimeout(to);res(r);},"
+        + "   [undefined,undefined,window.__wb.wpso,undefined]);}"
+        + "  catch(e){clearTimeout(to);res(null);}});"
+        + " if(!resp&&typeof syncSnap==='function'){"
+        + "  try{resp=await syncSnap([undefined,undefined,window.__wb.wpso,undefined]);}catch(e){}"
+        + " }"
+        + " if(!resp) throw 'snapshot empty types='+window.__wb.diag"
+        + "  +' wpso='+window.__wb.wpso.length;"
         + " return resp;"
         + "}"
         + "async function __wbStage2(itB64){"

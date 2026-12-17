@@ -117,6 +117,13 @@ public class DetailActivity extends Activity implements Host {
     }
 
     @Override
+    public void finish() {
+        super.finish();
+        // v1.2.0: dock+mini diam saat halaman ditutup.
+        overridePendingTransition(0, 0);
+    }
+
+    @Override
     protected void onDestroy() {
         destroyed = true;
         mainHandler.removeCallbacks(miniPoll);
@@ -1058,6 +1065,7 @@ public class DetailActivity extends Activity implements Host {
             i.putExtra("album", nz(target.album));
             i.putExtra("albumId", nz(target.albumId));
             startActivity(i);
+            overridePendingTransition(0, 0);
         } catch (Throwable t) {
             toast("Halaman tidak bisa dibuka");
         }
