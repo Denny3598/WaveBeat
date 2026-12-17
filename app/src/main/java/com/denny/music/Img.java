@@ -173,11 +173,13 @@ public final class Img {
                     new int[]{Color.BLACK, Color.BLACK, 0xE6000000,
                             0xB3000000, 0x80000000, 0x4D000000,
                             0x26000000, 0x0D000000, Color.TRANSPARENT},
-                    new float[]{0f, 0.38f, 0.55f, 0.68f, 0.78f,
+                    new float[]{0f, 0.30f, 0.48f, 0.62f, 0.74f,
                             0.86f, 0.92f, 0.97f, 1f},
                     Shader.TileMode.CLAMP));
             c.drawRect(0, 0, src.getWidth(), src.getHeight(), p);
-            // v1.4.2 (Denny): pinggiran hitam cover tidak
+            // v1.4.4 (Denny): pinggiran hitam masih kelihatan,
+            // feather jauh lebih lebar (30% sisi, 26% atas).
+            // v1.4.2: pinggiran hitam cover tidak
             // kelihatan — feather kiri/kanan/atas juga,
             // panjang dan multi-stop, supaya semua tepi
             // meleleh ke latar blur.
@@ -188,15 +190,15 @@ public final class Img {
             int[] stops = {0xFF000000, 0xB3000000, 0x66000000,
                     0x26000000, 0x00000000};
             float[] pos = {0f, 0.35f, 0.65f, 0.88f, 1f};
-            e.setShader(new LinearGradient(0, 0, w * 0.16f, 0,
+            e.setShader(new LinearGradient(0, 0, w * 0.30f, 0,
                     stops, pos, Shader.TileMode.CLAMP));
-            c.drawRect(0, 0, w * 0.16f, h, e);
-            e.setShader(new LinearGradient(w, 0, w * 0.84f, 0,
+            c.drawRect(0, 0, w * 0.30f, h, e);
+            e.setShader(new LinearGradient(w, 0, w * 0.70f, 0,
                     stops, pos, Shader.TileMode.CLAMP));
-            c.drawRect(w * 0.84f, 0, w, h, e);
-            e.setShader(new LinearGradient(0, 0, 0, h * 0.14f,
+            c.drawRect(w * 0.70f, 0, w, h, e);
+            e.setShader(new LinearGradient(0, 0, 0, h * 0.26f,
                     stops, pos, Shader.TileMode.CLAMP));
-            c.drawRect(0, 0, w, h * 0.14f, e);
+            c.drawRect(0, 0, w, h * 0.26f, e);
             return out;
         } catch (Throwable t) {
             return src;

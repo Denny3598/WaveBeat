@@ -992,12 +992,13 @@ public class InnerTube {
                 }
             }
         }
-        // v1.4.0: Prince Ali pattern (VISIONOS/VR UNPLAYABLE,
-        // IOS-only progressive, no HLS from any hunt client;
-        // VM probe 2026-12-17 confirmed no manifest anywhere).
-        // Same pattern can hit other songs/albums, so when no
-        // HLS exists at all, resolve the same recording's
-        // alternate/ATV upload and use it if IT has HLS.
+        // v1.4.4: ALT fallback never triggered/logged for Prince
+        // Ali (diag v1.4.3: progressive pool, 403 30%, no ALT).
+        // Causes: searchAlternate single best with score>=100
+        // (exact title 100 - artist mismatch 50 + duration 40
+        // = 90, rejected), only one candidate tried, and ALT
+        // logged only on success. Now: try up to 3 alternates,
+        // log every outcome in attempted (shows in Klien diag).
         if (!quick && anyOk(results) && !anyHls(results)
                 && !resolvingAlternate) {
             String t = "", a = ""; int dur = 0;
@@ -1007,10 +1008,14 @@ public class InnerTube {
                     break;
                 }
             }
-            if (!t.isEmpty()) {
-                Song alt = searchAlternate(t, a, videoId, dur);
-                if (alt != null && !alt.videoId.isEmpty()
-                        && !alt.videoId.equals(videoId)) {
+            if (t.isEmpty()) {
+                attempted.add("ALT:tanpa-judul");
+            } else {
+                List<Song> alts = searchAlternates(t, a, videoId, dur);
+                if (alts.isEmpty()) attempted.add("ALT:tidak-ketemu");
+                for (Song alt : alts) {
+                    if (alt == null || alt.videoId.isEmpty()
+                            || alt.videoId.equals(videoId)) continue;
                     resolvingAlternate = true;
                     try {
                         List<Stream> altStreams =
@@ -1020,8 +1025,9 @@ public class InnerTube {
                         for (Stream st : altStreams) {
                             if (st.isHls) altHls = true;
                         }
+                        attempted.add("ALT:" + alt.videoId
+                                + (altHls ? "+HLS" : "-tanpaHLS"));
                         if (altHls) {
-                            attempted.add("ALT:" + alt.videoId);
                             recordResolve(videoId, useAuth,
                                     attempted, results, altStreams);
                             return altStreams;
@@ -1909,7 +1915,31 @@ public class InnerTube {
         return s;
     }
 
+    /** Up to 3 alternate uploads, best first (v1.4.4). */
+    public static List<Song> searchAlternates(String title, String artist,
+                                              String excludeVideoId,
+                                              int durationSec) {
+        List<Song> out = new ArrayList<>();
+        for (boolean auth : new boolean[]{true, false}) {
+            for (Song s : searchAlternateList(title, artist,
+                    excludeVideoId, durationSec, auth)) {
+                boolean dup = false;
+                for (Song o : out) if (o.videoId.equals(s.videoId)) dup = true;
+                if (!dup && out.size() < 3) out.add(s);
+            }
+            if (!out.isEmpty()) break;
+        }
+        return out;
+    }
+
     private static Song searchAlternate(String title, String artist,
+                                        String excludeVideoId, int durationSec,
+                                        boolean useAuth) {
+        List<Song> l = searchAlternateList(title, artist, excludeVideoId, durationSec, useAuth);
+        return l.isEmpty() ? null : l.get(0);
+    }
+
+    private static List<Song> searchAlternateList(String title, String artist,
                                         String excludeVideoId, int durationSec,
                                         boolean useAuth) {
         try {
@@ -1919,7 +1949,7 @@ public class InnerTube {
             String cleanArtist = artist == null ? ""
                     : artist.replaceAll("(?i)\\s*-\\s*Topic$", "").trim();
             String query = (cleanArtist + " " + cleanTitle).trim();
-            if (query.isEmpty()) return null;
+            if (query.isEmpty()) return new ArrayList<>();
             JSONObject client = obj("clientName", "WEB_REMIX",
                     "clientVersion", "1.20250101.01.00", "hl", "id", "gl", "ID",
                     "utcOffsetMinutes", 420);
@@ -1938,13 +1968,13 @@ public class InnerTube {
             HttpResult r = http("POST",
                     "https://music.youtube.com/youtubei/v1/search?prettyPrint=false",
                     headers, payload.toString(), 4000, 7000);
-            if (r.status != 200) return null;
+            if (r.status != 200) return new ArrayList<>();
             JSONObject root = new JSONObject(r.body);
             List<JSONObject> items = new ArrayList<>();
             findAll(root, "musicResponsiveListItemRenderer", items);
             String nt = norm(cleanTitle), na = norm(cleanArtist);
-            Song best = null;
-            int bestScore = -1;
+            List<Song> scored = new ArrayList<>();
+            List<Integer> scores = new ArrayList<>();
             for (JSONObject it : items) {
                 Song s = parseSearchSong(it);
                 if (s == null || s.videoId.isEmpty()
@@ -1956,7 +1986,7 @@ public class InnerTube {
                 else continue;
                 if (!na.isEmpty() && (sa.equals(na) || sa.contains(na)
                         || na.contains(sa))) score += 60;
-                else if (!na.isEmpty() && !sa.isEmpty()) score -= 50; // cover/karaoke
+                else if (!na.isEmpty() && !sa.isEmpty()) score -= 20; // v1.4.4 was -50, rejected Prince Ali (90<100)
                 if (durationSec > 0 && s.durationSec > 0) {
                     int diff = Math.abs(s.durationSec - durationSec);
                     if (diff <= 3) score += 40;
@@ -1964,10 +1994,17 @@ public class InnerTube {
                     else if (diff <= 20) score += 8;
                     else score -= 30;
                 }
-                if (score > bestScore) { bestScore = score; best = s; }
+                if (score >= 80) { scored.add(s); scores.add(score); }
             }
-            return bestScore >= 100 ? best : null;
-        } catch (Exception e) { return null; }
+            List<Song> out = new ArrayList<>();
+            while (!scored.isEmpty() && out.size() < 3) {
+                int bi = 0;
+                for (int i = 1; i < scores.size(); i++)
+                    if (scores.get(i) > scores.get(bi)) bi = i;
+                out.add(scored.remove(bi)); scores.remove(bi);
+            }
+            return out;
+        } catch (Exception e) { return new ArrayList<>(); }
     }
 
     private static Song parseSearchSong(JSONObject it) {

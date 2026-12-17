@@ -1337,19 +1337,19 @@ public class PlayerActivity extends Activity {
                 PorterDuff.Mode.DST_OUT));
         int w = src.getWidth(), h = src.getHeight();
         // Bottom: long melt (matches bigCover fade).
-        erase.setShader(new LinearGradient(0, h * 0.62f, 0, h,
+        erase.setShader(new LinearGradient(0, h * 0.50f, 0, h,
                 0x00000000, 0xFF000000, Shader.TileMode.CLAMP));
-        c.drawRect(0, h * 0.62f, w, h, erase);
+        c.drawRect(0, h * 0.50f, w, h, erase);
         // Left / right / top: shorter feather.
-        erase.setShader(new LinearGradient(0, 0, w * 0.16f, 0,
+        erase.setShader(new LinearGradient(0, 0, w * 0.30f, 0,
                 0xFF000000, 0x00000000, Shader.TileMode.CLAMP));
-        c.drawRect(0, 0, w * 0.16f, h, erase);
-        erase.setShader(new LinearGradient(w, 0, w * 0.84f, 0,
+        c.drawRect(0, 0, w * 0.30f, h, erase);
+        erase.setShader(new LinearGradient(w, 0, w * 0.70f, 0,
                 0xFF000000, 0x00000000, Shader.TileMode.CLAMP));
-        c.drawRect(w * 0.84f, 0, w, h, erase);
-        erase.setShader(new LinearGradient(0, 0, 0, h * 0.14f,
+        c.drawRect(w * 0.70f, 0, w, h, erase);
+        erase.setShader(new LinearGradient(0, 0, 0, h * 0.26f,
                 0xFF000000, 0x00000000, Shader.TileMode.CLAMP));
-        c.drawRect(0, 0, w, h * 0.14f, erase);
+        c.drawRect(0, 0, w, h * 0.26f, erase);
         featheredCover = out;
         featheredFor = src;
         return out;
