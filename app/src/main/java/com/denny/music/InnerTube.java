@@ -755,6 +755,7 @@ public class InnerTube {
     /** Cap tried candidates: each prepare can hang seconds on 4G. */
     static final int MAX_CANDIDATES = 6;
 
+    private static volatile boolean resolvingAlternate = false;
     private static final ExecutorService CLIENT_POOL =
             Executors.newCachedThreadPool(r -> {
                 Thread t = new Thread(r, "innertube-client");
@@ -774,6 +775,7 @@ public class InnerTube {
         boolean hlsPresent = false;
         boolean authSent = false;
         boolean bearerSent = false;
+        String title="", author=""; int durationSec=0;
         boolean ok() { return !audio.isEmpty() || hls != null; }
     }
 
@@ -927,11 +929,15 @@ public class InnerTube {
         // be buried behind progressive again.
         if (anyOk(results) && !anyHls(results)) {
             String[][] hunt = {
-                    {"IOS", "plain"},
-                    {"IOS", "pot"},
-                    {"IOS_MUSIC", "plain"},
-                    {"ANDROID", "plain"},
-                    {"TVHTML5", "plain"}};
+                    {"IOS", "plain-hls"},
+                    {"IOS", "pot-hls"},
+                    {"IOS_MUSIC", "plain-hls"},
+                    {"ANDROID", "plain-hls"},
+                    {"ANDROID_VR", "plain-hls"},
+                    {"TVHTML5", "plain-hls"},
+                    {"TVHTML5_SIMPLY_EMBEDDED_PLAYER", "plain-hls"},
+                    {"WEB", "plain-hls"},
+                    {"MWEB", "plain-hls"}};
             List<Future<ClientResult>> huntFutures =
                     new ArrayList<>();
             final String huntVd = vd;
@@ -939,7 +945,7 @@ public class InnerTube {
                 Client base = byName(all, sp[0]);
                 if (base == null) continue;
                 final Client c = base.variantOf(sp[1]);
-                attempted.add(c.label() + "-hls");
+                attempted.add(c.label());
                 final int pref = all.indexOf(base);
                 huntFutures.add(CLIENT_POOL.submit(() ->
                         resolveOneClient(c, pref, videoId,
@@ -983,6 +989,44 @@ public class InnerTube {
                     retry.add(vr);
                     attempted.add("ANDROID_VR");
                     results.addAll(raceWave(retry, all, videoId, useAuth, freshVd));
+                }
+            }
+        }
+        // v1.4.0: Prince Ali pattern (VISIONOS/VR UNPLAYABLE,
+        // IOS-only progressive, no HLS from any hunt client;
+        // VM probe 2026-12-17 confirmed no manifest anywhere).
+        // Same pattern can hit other songs/albums, so when no
+        // HLS exists at all, resolve the same recording's
+        // alternate/ATV upload and use it if IT has HLS.
+        if (!quick && anyOk(results) && !anyHls(results)
+                && !resolvingAlternate) {
+            String t = "", a = ""; int dur = 0;
+            for (ClientResult r : results) {
+                if (!r.title.isEmpty()) {
+                    t = r.title; a = r.author; dur = r.durationSec;
+                    break;
+                }
+            }
+            if (!t.isEmpty()) {
+                Song alt = searchAlternate(t, a, videoId, dur);
+                if (alt != null && !alt.videoId.isEmpty()
+                        && !alt.videoId.equals(videoId)) {
+                    resolvingAlternate = true;
+                    try {
+                        List<Stream> altStreams =
+                                resolveStreamCandidates(
+                                        alt.videoId, useAuth, false);
+                        boolean altHls = false;
+                        for (Stream st : altStreams) {
+                            if (st.isHls) altHls = true;
+                        }
+                        if (altHls) {
+                            attempted.add("ALT:" + alt.videoId);
+                            recordResolve(videoId, useAuth,
+                                    attempted, results, altStreams);
+                            return altStreams;
+                        }
+                    } finally { resolvingAlternate = false; }
                 }
             }
         }
@@ -1261,7 +1305,7 @@ public class InnerTube {
             // the music origin, or Bearer for device-code login);
             // fall back to the cookie copy + music-origin hash when
             // there is no app context.
-            if (useAuth && !"plain".equals(var) && (musicClient || webRemix || tvClient)) {
+            if (useAuth && !var.contains("plain") && (musicClient || webRemix || tvClient)) {
                 // v1.1.2: native MUSIC/TV clients authenticate with
                 // the OAuth bearer token (device-code login) when
                 // Denny has one — SAPISIDHASH cookie auth is a web
@@ -1378,6 +1422,14 @@ public class InnerTube {
                 JSONObject root = new JSONObject(r.body);
                 JSONObject playability = root.optJSONObject("playabilityStatus");
                 JSONObject sd = root.optJSONObject("streamingData");
+                JSONObject vd2 = root.optJSONObject("videoDetails");
+                if (vd2 != null) {
+                    out.title = vd2.optString("title");
+                    out.author = vd2.optString("author");
+                    try { out.durationSec = Integer.parseInt(
+                            vd2.optString("lengthSeconds","0")); }
+                    catch (Exception ignored) {}
+                }
                 String playStatus = playability == null ? ""
                         : playability.optString("status");
                 out.statusDetail = playStatus.isEmpty()
@@ -1632,7 +1684,9 @@ public class InnerTube {
         // v1.2.6: any HLS present -> pool HLS only, never fall
         // back to walled IOS/VR progressive in same pool.
         List<Stream> hlsOnly = new ArrayList<>();
-        for (ClientResult r : ordered) if (r.hls != null) hlsOnly.add(r.hls);
+        java.util.Set<String> hlsSeen = new HashSet<>();
+        for (ClientResult r : ordered) if (r.hls != null
+                && hlsSeen.add(r.hls.url)) hlsOnly.add(r.hls);
         if (!hlsOnly.isEmpty()) {
             for (ClientResult r : ordered) {
                 String n = r.client == null ? "" : r.client.name;
