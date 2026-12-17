@@ -1167,8 +1167,23 @@ public class MainActivity extends Activity implements Host {
         // (58->44dp) centred, side circles same height (44dp)
         // and same baseline as the slim mini.
         int slimH = Math.round(Ui.dp(this, 58)
-                + (Ui.dp(this, 44) - Ui.dp(this, 58))
+                + (Ui.dp(this, 52) - Ui.dp(this, 58))
                 * compactProgress);
+        // v1.2.4: slim pill tall enough (52dp) with cover and
+        // title/artist shrunk like Denny's YT Music reference,
+        // nothing clipped.
+        if (miniCover != null) {
+            int cover = Math.round(Ui.dp(this, 46)
+                    + (Ui.dp(this, 36) - Ui.dp(this, 46)) * compactProgress);
+            android.view.ViewGroup.LayoutParams cl =
+                    miniCover.getLayoutParams();
+            cl.width = cover; cl.height = cover;
+            miniCover.setLayoutParams(cl);
+        }
+        if (miniTitle != null) miniTitle.setTextSize(
+                15f + (13.5f - 15f) * compactProgress);
+        if (miniArtist != null) miniArtist.setTextSize(
+                13f + (11.5f - 13f) * compactProgress);
         for (FrameLayout c : new FrameLayout[]{
                 compactActiveCircle, compactSearchCircle}) {
             if (c == null) continue;

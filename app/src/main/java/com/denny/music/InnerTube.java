@@ -330,6 +330,7 @@ public class InnerTube {
     private static final Object DIAG_LOCK = new Object();
     private static String diagVideoId = "";
     private static String diagClients = "belum ada";
+    private static String diagPool = "-";
     private static String diagPrimary = "-";
     private static String diagLate = "";
     private static String diag403 = "belum ada";
@@ -366,6 +367,7 @@ public class InnerTube {
             b.append("Cookie ada: ").append(cookieNamesPresent())
                     .append('\n');
             b.append("Klien: ").append(diagClients).append('\n');
+            b.append("Pool: ").append(diagPool).append('\n');
             b.append("Utama: ").append(diagPrimary)
                     .append(" | pot=: ")
                     .append(diagPrimaryPot ? "ada" : "tidak ada")
@@ -417,6 +419,8 @@ public class InnerTube {
                 } else {
                     b.append(found.statusDetail);
                     if (found.hlsPresent) b.append("+HLS");
+                    b.append("(").append(found.audio.size())
+                            .append(" fmt)");
                 }
             }
             for (ClientResult r : results) {
@@ -428,6 +432,13 @@ public class InnerTube {
                 }
             }
             diagClients = b.length() == 0 ? "belum ada" : b.toString();
+            StringBuilder pb = new StringBuilder();
+            if (merged != null) for (Stream st : merged) {
+                if (pb.length() > 0) pb.append(", ");
+                pb.append(st.clientName).append("/")
+                        .append(st.isHls ? "HLS" : String.valueOf(st.itag));
+            }
+            diagPool = pb.length() == 0 ? "-" : pb.toString();
             diagBearer = false;
             for (ClientResult r : results) if (r.bearerSent) diagBearer = true;
             diagMusicUrl = hasAuthenticatedMusic(merged);
@@ -1404,6 +1415,10 @@ public class InnerTube {
                                 || webRemix) && out.authSent;
                         st.bearerAuth = out.bearerSent;
                         st.isHls = true;
+                        if ("VISIONOS".equals(cl.name)) {
+                            String audioPl = hlsAudioPlaylist(hls, cl.ua);
+                            if (!audioPl.isEmpty()) st.url = audioPl;
+                        }
                         out.hls = st;
                     }
                     if (out.audio.isEmpty() && out.hls == null) {
@@ -1453,6 +1468,36 @@ public class InnerTube {
         return out.toString();
     }
 
+    /** Highest audio-only playlist URI from an HLS master. */
+    private static String hlsAudioPlaylist(String masterUrl, String ua) {
+        try {
+            JSONObject headers = obj("User-Agent", ua);
+            HttpResult r = http("GET", masterUrl, headers, null,
+                    4000, 6000);
+            if (r.status != 200 || r.body == null) return "";
+            String best = "";
+            int bestGroup = -1;
+            for (String line : r.body.split("\n")) {
+                if (!line.contains("TYPE=AUDIO")) continue;
+                int u = line.indexOf("URI=\"");
+                if (u < 0) continue;
+                int e = line.indexOf('"', u + 5);
+                if (e < 0) continue;
+                String uri = line.substring(u + 5, e);
+                int g = line.indexOf("GROUP-ID=\"");
+                int group = 0;
+                if (g >= 0) {
+                    int ge = line.indexOf('"', g + 10);
+                    try { group = Integer.parseInt(
+                            line.substring(g + 10, ge)); }
+                    catch (Exception ignored) {}
+                }
+                if (group >= bestGroup) { bestGroup = group; best = uri; }
+            }
+            return best;
+        } catch (Throwable t) { return ""; }
+    }
+
     private static List<Stream> mergeCandidates(List<ClientResult> results,
                                                 boolean preferMusic) {
         List<ClientResult> ok = new ArrayList<>();
@@ -1493,6 +1538,22 @@ public class InnerTube {
             if (n != null && n.startsWith("TVHTML5")) return 9;
             return 10 + r.preference;
         }));
+        // v1.2.4: VISIONOS OK -> pool ONLY VISIONOS, HLS first.
+        // Denny v1.2.3 diag: Utama VISIONOS but 403 client IOS:
+        // round-robin mixed IOS URLs into chunk pool and they
+        // walled at 36%. VM full-download proof 2026-12-17:
+        // VISIONOS HLS audio playlist MAe325dOhlo 35/35 segments
+        // downloaded 100% (itag234, 2864509 bytes); progressive
+        // VISIONOS URLs 403 at 50% from VM. So HLS is primary.
+        for (ClientResult r : ordered) {
+            if (r.client != null && "VISIONOS".equals(r.client.name)
+                    && r.hls != null) {
+                List<Stream> only = new ArrayList<>();
+                only.add(r.hls);
+                only.addAll(r.audio);
+                return only;
+            }
+        }
         List<List<Stream>> perClient = new ArrayList<>();
         List<Stream> hlsList = new ArrayList<>();
         for (ClientResult r : ordered) {

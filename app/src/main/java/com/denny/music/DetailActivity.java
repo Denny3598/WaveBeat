@@ -726,6 +726,16 @@ public class DetailActivity extends Activity implements Host {
     private void buildBottomBar(Ui.P p) {
         bottomBar = new LinearLayout(this);
         bottomBar.setOrientation(LinearLayout.VERTICAL);
+        // v1.2.4: mini pill translates down over the collapsed
+        // dock; without this it was clipped by bottomBar bounds
+        // and vanished on scroll (Denny album video), leaving
+        // only the side circles. Same on every detail page.
+        bottomBar.setClipChildren(false);
+        bottomBar.setClipToPadding(false);
+        if (root != null) {
+            root.setClipChildren(false);
+            root.setClipToPadding(false);
+        }
         // Mini bar
         detailMini = new FrameLayout(this);
         GradientDrawable miniBg = new GradientDrawable();
@@ -742,7 +752,7 @@ public class DetailActivity extends Activity implements Host {
         miniCover = new Ui.RoundImage(this, 10);
         miniCover.setBackgroundColor(p.surface2);
         row.addView(miniCover, new LinearLayout.LayoutParams(
-                Ui.dp(this, 44), Ui.dp(this, 44)));
+                Ui.dp(this, 46), Ui.dp(this, 46)));
         LinearLayout meta = new LinearLayout(this);
         meta.setOrientation(LinearLayout.VERTICAL);
         meta.setPadding(Ui.dp(this, 10), 0, Ui.dp(this, 8), 0);
@@ -966,14 +976,29 @@ public class DetailActivity extends Activity implements Host {
         compactProgress = Math.max(0f, Math.min(1f, f));
         if (detailDockHolder != null) {
             detailDockHolder.setVisibility(compactProgress >= 1f
-                    ? View.GONE : View.VISIBLE);
+                    ? View.INVISIBLE : View.VISIBLE);
             detailDockHolder.setTranslationY(
                     Ui.dp(this, 110) * compactProgress);
             detailDockHolder.setAlpha(1f - compactProgress);
         }
         int slimH = Math.round(Ui.dp(this, 58)
-                + (Ui.dp(this, 44) - Ui.dp(this, 58))
+                + (Ui.dp(this, 52) - Ui.dp(this, 58))
                 * compactProgress);
+        // v1.2.4: slim pill tall enough (52dp) with cover and
+        // title/artist shrunk like Denny's YT Music reference,
+        // nothing clipped.
+        if (miniCover != null) {
+            int cover = Math.round(Ui.dp(this, 46)
+                    + (Ui.dp(this, 36) - Ui.dp(this, 46)) * compactProgress);
+            android.view.ViewGroup.LayoutParams cl =
+                    miniCover.getLayoutParams();
+            cl.width = cover; cl.height = cover;
+            miniCover.setLayoutParams(cl);
+        }
+        if (miniTitle != null) miniTitle.setTextSize(
+                15f + (13.5f - 15f) * compactProgress);
+        if (miniArtist != null) miniArtist.setTextSize(
+                13f + (11.5f - 13f) * compactProgress);
         for (FrameLayout c : new FrameLayout[]{
                 compactActiveCircle, compactSearchCircle}) {
             if (c == null) continue;
