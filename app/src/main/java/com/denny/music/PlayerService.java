@@ -29,7 +29,11 @@ import android.os.PowerManager;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStreamReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
@@ -44,7 +48,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Future;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -99,6 +105,14 @@ public class PlayerService extends Service {
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final ExecutorService resolveIo = Executors.newFixedThreadPool(6);
     private final ExecutorService preloadIo = Executors.newSingleThreadExecutor();
+    // v1.2.5: HLS segment downloads (current song + next prefetch).
+    private final ExecutorService hlsIo = Executors.newCachedThreadPool(r -> {
+        Thread th = new Thread(r, "hls-download");
+        th.setDaemon(true);
+        return th;
+    });
+    private final Map<String, Object> hlsLocks = new HashMap<>();
+    private Runnable hlsWatchdog;
     private final Handler main = new Handler(Looper.getMainLooper());
     // Stream URL cache, key "videoId|a" ONLY when the pool really
     // contains an authenticated MUSIC URL, else "videoId|u"
@@ -801,7 +815,18 @@ public class PlayerService extends Service {
         // NOT good enough when signed in — keep preloading so the
         // next song can start from a real MUSIC URL. Only an "|a"
         // pool (or any pool when signed out) skips the preload.
-        if (peekCache(nextSong.videoId, useAuth, !useAuth) != null) return;
+        Resolved peeked = peekCache(nextSong.videoId, useAuth, !useAuth);
+        if (peeked != null) {
+            // v1.2.5: candidates cached; still pre-download the
+            // HLS segments so next starts instantly from file.
+            if (!peeked.candidates.isEmpty()
+                    && peeked.candidates.get(0).isHls) {
+                final InnerTube.Stream hls = peeked.candidates.get(0);
+                preloadIo.execute(() -> downloadHlsFile(
+                        nextSong.videoId, hls, false));
+            }
+            return;
+        }
         synchronized (cacheLock) {
             if (resolveInFlight.containsKey(
                     nextSong.videoId + (useAuth ? "|a" : "|u"))) return;
@@ -818,6 +843,11 @@ public class PlayerService extends Service {
                 }
             }
             Resolved r = resolveCached(nextSong.videoId, useAuth, false, true);
+            if (r != null && !r.candidates.isEmpty()
+                    && r.candidates.get(0).isHls) {
+                downloadHlsFile(nextSong.videoId,
+                        r.candidates.get(0), false);
+            }
             if ((r == null || r.candidates.isEmpty()) && useAuth) {
                 // Signed-in resolve refused: pre-warm the signed-out
                 // URLs too so the next song is still instant.
@@ -1005,6 +1035,344 @@ public class PlayerService extends Service {
     }
 
     private void startPlayer(InnerTube.Song song, InnerTube.Stream stream) {
+        if (stream.isHls) {
+            startHlsDownload(song, stream);
+            return;
+        }
+        startPlayerInternal(song, stream, null);
+    }
+
+    /**
+     * v1.2.5: no MediaPlayer HLS, no mixed pool. Denny v1.2.4
+     * bunyi tapi berhenti di tengah with Pool VISIONOS/HLS+140+
+     * 139+251 and no 403: MediaPlayer HLS segment handling /
+     * fallback to progressive 140 (which walls) stalls silently.
+     * Instead download every HLS audio segment ourselves
+     * (parallel, retries; VM proof 2026-12-17: MAe325dOhlo
+     * 35/35 segmen 2.864.509 byte, OfXXKPiLRLQ 27/27
+     * 3.094.094 byte, concat ffprobe AAC + full decode OK),
+     * cache to a local file, and play that file. Seek is then
+     * local and exact; next song is prefetched the same way.
+     */
+    private void startHlsDownload(final InnerTube.Song song,
+                                  final InnerTube.Stream stream) {
+        releasePlayer();
+        cancelResolveWatchdog();
+        prepared = false;
+        buffering = true;
+        emit("state");
+        final int token = ++startToken;
+        InnerTube.notePlaybackStart(song.videoId, stream,
+                currentCandidates, candidatesUsedAuth);
+        if (hlsWatchdog != null) main.removeCallbacks(hlsWatchdog);
+        hlsWatchdog = () -> {
+            if (token != startToken) return;
+            if (!song.videoId.equals(currentVideoId) || prepared) return;
+            InnerTube.noteHlsDownload("timeout 60 dtk");
+            triedHlsForCurrent = true;
+            handleStreamError(song);
+        };
+        main.postDelayed(hlsWatchdog, 60000);
+        hlsIo.execute(() -> {
+            File f = downloadHlsFile(song.videoId, stream, true);
+            main.post(() -> {
+                if (token != startToken) return;
+                if (!song.videoId.equals(currentVideoId)) return;
+                if (hlsWatchdog != null) {
+                    main.removeCallbacks(hlsWatchdog);
+                    hlsWatchdog = null;
+                }
+                if (f == null) {
+                    triedHlsForCurrent = true;
+                    handleStreamError(song);
+                } else {
+                    startPlayerInternal(song, stream, f);
+                }
+            });
+        });
+    }
+
+    private File hlsCacheFile(String videoId) {
+        File dir = new File(getCacheDir(), "hls");
+        //noinspection ResultOfMethodCallIgnored
+        dir.mkdirs();
+        String safe = videoId.replaceAll("[^A-Za-z0-9_-]", "_");
+        return new File(dir, safe + ".aac");
+    }
+
+    /**
+     * Blocking HLS segment download to the cache file; returns
+     * the file or null. Dedupe per videoId via a lock object so
+     * current + prefetch never download the same song twice.
+     */
+    private File downloadHlsFile(String videoId,
+                                 InnerTube.Stream stream,
+                                 boolean reportDiag) {
+        File out = hlsCacheFile(videoId);
+        if (out.isFile() && out.length() > 200000) {
+            if (reportDiag) InnerTube.noteHlsDownload(
+                    "dari cache, " + out.length() + " byte");
+            return out;
+        }
+        Object lock;
+        synchronized (hlsLocks) {
+            lock = hlsLocks.get(videoId);
+            if (lock == null) {
+                lock = new Object();
+                hlsLocks.put(videoId, lock);
+            }
+        }
+        synchronized (lock) {
+            if (out.isFile() && out.length() > 200000) return out;
+            try {
+                List<String> segments = hlsSegments(stream);
+                if (segments.isEmpty()) {
+                    if (reportDiag) InnerTube.noteHlsDownload(
+                            "playlist kosong/gagal");
+                    return null;
+                }
+                final int total = segments.size();
+                if (reportDiag) InnerTube.noteHlsDownload(
+                        "0/" + total + " segmen");
+                ExecutorService pool =
+                        Executors.newFixedThreadPool(6);
+                List<Future<byte[]>> futures = new ArrayList<>();
+                for (String seg : segments) {
+                    final String url = seg;
+                    futures.add(pool.submit((Callable<byte[]>) () ->
+                            fetchSegment(url, stream)));
+                }
+                pool.shutdown();
+                File tmp = new File(out.getParentFile(),
+                        out.getName() + ".part");
+                long bytes = 0;
+                int done = 0;
+                try (FileOutputStream fos =
+                             new FileOutputStream(tmp)) {
+                    for (Future<byte[]> fu : futures) {
+                        byte[] part = fu.get(45, TimeUnit.SECONDS);
+                        if (part == null || part.length == 0) {
+                            throw new IOException("segmen kosong");
+                        }
+                        fos.write(part);
+                        bytes += part.length;
+                        done++;
+                        if (reportDiag) InnerTube.noteHlsDownload(
+                                done + "/" + total + " segmen, "
+                                        + bytes + " byte");
+                    }
+                } catch (Exception e) {
+                    pool.shutdownNow();
+                    //noinspection ResultOfMethodCallIgnored
+                    tmp.delete();
+                    if (reportDiag) InnerTube.noteHlsDownload(
+                            "gagal di segmen " + (done + 1) + "/"
+                                    + total + ": " + e);
+                    return null;
+                }
+                if (bytes < 200000) {
+                    //noinspection ResultOfMethodCallIgnored
+                    tmp.delete();
+                    if (reportDiag) InnerTube.noteHlsDownload(
+                            "terlalu kecil: " + bytes + " byte");
+                    return null;
+                }
+                //noinspection ResultOfMethodCallIgnored
+                out.delete();
+                if (!tmp.renameTo(out)) {
+                    if (reportDiag) InnerTube.noteHlsDownload(
+                            "gagal simpan file");
+                    return null;
+                }
+                if (reportDiag) InnerTube.noteHlsDownload(
+                        total + "/" + total + " segmen, " + bytes
+                                + " byte, selesai");
+                pruneHlsCache(out);
+                return out;
+            } catch (Exception e) {
+                if (reportDiag) InnerTube.noteHlsDownload(
+                        "gagal: " + e);
+                return null;
+            }
+        }
+    }
+
+    /** Keep the newest 12 cached songs (~35MB). */
+    private void pruneHlsCache(File keep) {
+        try {
+            File[] files = keep.getParentFile().listFiles(
+                    (d, name) -> name.endsWith(".aac"));
+            if (files == null || files.length <= 12) return;
+            java.util.Arrays.sort(files, (a, b) -> Long.compare(
+                    b.lastModified(), a.lastModified()));
+            for (int i = 12; i < files.length; i++) {
+                if (!files[i].equals(keep)) {
+                    //noinspection ResultOfMethodCallIgnored
+                    files[i].delete();
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    /**
+     * Segment URLs from an HLS playlist; a master playlist is
+     * resolved to its best audio-only (or highest-bandwidth)
+     * variant first.
+     */
+    private List<String> hlsSegments(InnerTube.Stream stream)
+            throws IOException {
+        String url = stream.url;
+        for (int hop = 0; hop < 3; hop++) {
+            String text = fetchText(url, stream);
+            List<String> segments = new ArrayList<>();
+            String bestAudio = "";
+            int bestGroup = -1;
+            String bestVariant = "";
+            long bestBandwidth = -1;
+            long pendingBandwidth = -1;
+            for (String raw : text.split("\n")) {
+                String line = raw.trim();
+                if (line.isEmpty()) continue;
+                if (line.contains("TYPE=AUDIO")
+                        && line.contains("URI=\"")) {
+                    int u = line.indexOf("URI=\"");
+                    int e = line.indexOf('"', u + 5);
+                    if (e > u) {
+                        int group = 0;
+                        int g = line.indexOf("GROUP-ID=\"");
+                        if (g >= 0) {
+                            int ge = line.indexOf('"', g + 10);
+                            try {
+                                group = Integer.parseInt(
+                                        line.substring(g + 10, ge));
+                            } catch (Exception ignored) {}
+                        }
+                        if (group >= bestGroup) {
+                            bestGroup = group;
+                            bestAudio = line.substring(u + 5, e);
+                        }
+                    }
+                } else if (line.startsWith("#EXT-X-STREAM-INF")) {
+                    pendingBandwidth = 0;
+                    int bw = line.indexOf("BANDWIDTH=");
+                    if (bw >= 0) {
+                        String rest = line.substring(bw + 10);
+                        int comma = rest.indexOf(',');
+                        try {
+                            pendingBandwidth = Long.parseLong(
+                                    (comma >= 0
+                                            ? rest.substring(0, comma)
+                                            : rest).trim());
+                        } catch (Exception ignored) {}
+                    }
+                } else if (!line.startsWith("#")) {
+                    String abs = new URL(new URL(url), line)
+                            .toString();
+                    if (pendingBandwidth >= 0) {
+                        if (pendingBandwidth >= bestBandwidth) {
+                            bestBandwidth = pendingBandwidth;
+                            bestVariant = abs;
+                        }
+                        pendingBandwidth = -1;
+                    } else {
+                        segments.add(abs);
+                    }
+                }
+            }
+            if (!segments.isEmpty()) return segments;
+            String next = !bestAudio.isEmpty()
+                    ? new URL(new URL(url), bestAudio).toString()
+                    : bestVariant;
+            if (next.isEmpty()) return segments;
+            url = next;
+        }
+        return new ArrayList<>();
+    }
+
+    private String fetchText(String url, InnerTube.Stream stream)
+            throws IOException {
+        HttpURLConnection c = openHls(url, stream);
+        try {
+            int status = c.getResponseCode();
+            if (status != 200) {
+                throw new IOException("HTTP " + status);
+            }
+            StringBuilder b = new StringBuilder();
+            try (BufferedReader r = new BufferedReader(
+                    new InputStreamReader(c.getInputStream(),
+                            "UTF-8"))) {
+                String line;
+                while ((line = r.readLine()) != null) {
+                    b.append(line).append('\n');
+                }
+            }
+            return b.toString();
+        } finally {
+            c.disconnect();
+        }
+    }
+
+    /** One segment with bounded retries; null on total failure. */
+    private byte[] fetchSegment(String url, InnerTube.Stream stream) {
+        IOException last = null;
+        for (int attempt = 0; attempt < 3; attempt++) {
+            HttpURLConnection c = null;
+            try {
+                c = openHls(url, stream);
+                int status = c.getResponseCode();
+                if (status != 200) {
+                    throw new IOException("HTTP " + status);
+                }
+                try (InputStream in = c.getInputStream()) {
+                    ByteArrayOutputStream out =
+                            new ByteArrayOutputStream(180000);
+                    byte[] buf = new byte[32768];
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        out.write(buf, 0, n);
+                    }
+                    if (out.size() == 0) {
+                        throw new IOException("kosong");
+                    }
+                    return out.toByteArray();
+                }
+            } catch (IOException e) {
+                last = e;
+                try { Thread.sleep(400L * (attempt + 1)); }
+                catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    return null;
+                }
+            } finally {
+                if (c != null) c.disconnect();
+            }
+        }
+        InnerTube.noteHlsDownload("segmen gagal: " + last);
+        return null;
+    }
+
+    private HttpURLConnection openHls(String url,
+                                      InnerTube.Stream stream)
+            throws IOException {
+        HttpURLConnection c =
+                (HttpURLConnection) new URL(url).openConnection();
+        c.setConnectTimeout(5000);
+        c.setReadTimeout(15000);
+        String ua = stream.userAgent == null
+                || stream.userAgent.isEmpty()
+                ? "Mozilla/5.0" : stream.userAgent;
+        c.setRequestProperty("User-Agent", ua);
+        String cookie = InnerTube.authCookie;
+        if (stream.authenticatedMusic && cookie != null
+                && !cookie.isEmpty()) {
+            c.setRequestProperty("Cookie", cookie);
+        }
+        return c;
+    }
+
+    private void startPlayerInternal(InnerTube.Song song,
+                                     InnerTube.Stream stream,
+                                     File localFile) {
         releasePlayer();
         prepared = false;
         buffering = true;
@@ -1034,7 +1402,9 @@ public class PlayerService extends Service {
             }
             InnerTube.notePlaybackStart(song.videoId, stream,
                     currentCandidates, candidatesUsedAuth);
-            if (stream.contentLength > 0 && stream.mime != null
+            if (localFile != null) {
+                mp.setDataSource(localFile.getAbsolutePath());
+            } else if (stream.contentLength > 0 && stream.mime != null
                     && !stream.mime.contains("mpegURL")) {
                 // googlevideo only serves bounded range chunks now;
                 // a raw URL makes MediaPlayer send no-range/open-ended
@@ -1093,6 +1463,7 @@ public class PlayerService extends Service {
         mp.setOnCompletionListener(p -> { if (p == player) onTrackEnded(); });
         mp.setOnErrorListener((p, what, extra) -> {
             if (p != player) return true;
+            InnerTube.notePlayerError(what, extra);
             handleStreamError(song);
             return true;
         });
@@ -1283,6 +1654,10 @@ public class PlayerService extends Service {
     }
 
     private void releasePlayer() {
+        if (hlsWatchdog != null) {
+            main.removeCallbacks(hlsWatchdog);
+            hlsWatchdog = null;
+        }
         if (currentDataSource != null) {
             try { currentDataSource.close(); } catch (Throwable ignored) {}
             currentDataSource = null;

@@ -83,6 +83,7 @@ public class DetailActivity extends Activity implements Host {
     private Runnable compactSnap;
     private TextView miniTitle, miniArtist;
     private Ui.IconView miniPlayIcon;
+    private FrameLayout miniNextBtn;
     private Ui.RoundImage miniCover;
     private String miniForVid = "";
     private int originTab = 0;
@@ -777,6 +778,7 @@ public class DetailActivity extends Activity implements Host {
         Ui.IconView nextIcon = new Ui.IconView(this, Ui.IconView.NEXT);
         nextIcon.setIconColor(p.text);
         FrameLayout nextBtn = new FrameLayout(this);
+        miniNextBtn = nextBtn;
         nextBtn.addView(nextIcon, Ui.centered(Ui.dp(this, 27),
                 Ui.dp(this, 27)));
         nextBtn.setOnClickListener(v -> {
@@ -999,6 +1001,12 @@ public class DetailActivity extends Activity implements Host {
                 15f + (13.5f - 15f) * compactProgress);
         if (miniArtist != null) miniArtist.setTextSize(
                 13f + (11.5f - 13f) * compactProgress);
+        // v1.2.5 (Denny ref): shrunk mini play/pause only.
+        if (miniNextBtn != null) {
+            miniNextBtn.setVisibility(compactProgress >= 0.5f
+                    ? View.GONE : View.VISIBLE);
+            miniNextBtn.setAlpha(1f - compactProgress);
+        }
         for (FrameLayout c : new FrameLayout[]{
                 compactActiveCircle, compactSearchCircle}) {
             if (c == null) continue;

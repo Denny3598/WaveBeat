@@ -72,6 +72,7 @@ public class MainActivity extends Activity implements Host {
     private Ui.RoundImage miniCover;
     private TextView miniTitle, miniArtist;
     private Ui.IconView miniPlayIcon;
+    private FrameLayout miniNextBtn;
     private Ui.Spinner miniSpinner;
     private FrameLayout compactActiveCircle, compactSearchCircle;
     private Ui.IconView compactActiveIcon;
@@ -911,6 +912,7 @@ public class MainActivity extends Activity implements Host {
                 Ui.dp(this, 44), Ui.dp(this, 44)));
 
         FrameLayout nextBtn = new FrameLayout(this);
+        miniNextBtn = nextBtn;
         Ui.IconView nextIcon = new Ui.IconView(this, Ui.IconView.NEXT);
         nextIcon.setIconColor(p.text);
         nextBtn.addView(nextIcon, Ui.centered(Ui.dp(this, 25), Ui.dp(this, 25)));
@@ -1184,6 +1186,13 @@ public class MainActivity extends Activity implements Host {
                 15f + (13.5f - 15f) * compactProgress);
         if (miniArtist != null) miniArtist.setTextSize(
                 13f + (11.5f - 13f) * compactProgress);
+        // v1.2.5 (Denny ref): shrunk mini has no next button,
+        // play/pause only, so the pill fits like the reference.
+        if (miniNextBtn != null) {
+            miniNextBtn.setVisibility(compactProgress >= 0.5f
+                    ? View.GONE : View.VISIBLE);
+            miniNextBtn.setAlpha(1f - compactProgress);
+        }
         for (FrameLayout c : new FrameLayout[]{
                 compactActiveCircle, compactSearchCircle}) {
             if (c == null) continue;

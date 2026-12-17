@@ -343,6 +343,8 @@ public class InnerTube {
     private static boolean diagBearer = false;
     private static volatile String currentPot = "";
     private static volatile String currentPotGvs = "";
+    private static volatile String diagHlsDl = "belum ada";
+    private static volatile String diagPlayerErr = "belum ada";
     private static volatile int diagPotPlayerLen = 0;
     private static volatile int diagPotGvsLen = 0;
     private static volatile String diagPotBinding = "-";
@@ -383,6 +385,9 @@ public class InnerTube {
                 b.append('\n').append("MUSIC telat: ").append(diagLate);
             }
             b.append('\n').append("403 pertama: ").append(diag403);
+            b.append('\n').append("Unduh HLS: ").append(diagHlsDl);
+            b.append('\n').append("Eror player: ")
+                    .append(diagPlayerErr);
             return b.toString();
         }
     }
@@ -514,6 +519,16 @@ public class InnerTube {
                     + (authenticatedMusic ? " (MUSIC login)"
                             : " (tanpa login MUSIC)");
         }
+    }
+
+    /** v1.2.5 HLS segment download progress for diagnostics. */
+    public static void noteHlsDownload(String detail) {
+        diagHlsDl = detail == null ? "-" : detail;
+    }
+
+    /** v1.2.5 MediaPlayer error codes for diagnostics. */
+    public static void notePlayerError(int what, int extra) {
+        diagPlayerErr = "what=" + what + " extra=" + extra;
     }
 
     private static void noteLateMusic(String videoId, String detail) {
@@ -1548,9 +1563,12 @@ public class InnerTube {
         for (ClientResult r : ordered) {
             if (r.client != null && "VISIONOS".equals(r.client.name)
                     && r.hls != null) {
+                // v1.2.5: HLS only, no progressive VISIONOS in
+                // the pool (they wall; mixing them back in was
+                // the mid-song stall). Segments are downloaded
+                // by PlayerService and played from a local file.
                 List<Stream> only = new ArrayList<>();
                 only.add(r.hls);
-                only.addAll(r.audio);
                 return only;
             }
         }
