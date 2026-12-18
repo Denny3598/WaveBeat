@@ -163,11 +163,14 @@ public class InnerTube {
         // the VM — so the 400 is the auth/header combination,
         // and each combination now races as its own variant.
         String variant = "";
+        String wireName = null; // v1.5.6 WEB_SAFARI -> wire "WEB"
         Client variantOf(String v) {
             Client c = new Client(name, version, ua, clientId, extra);
             c.variant = v;
+            c.wireName = wireName;
             return c;
         }
+        String wire() { return wireName == null ? name : wireName; }
         String label() {
             return variant == null || variant.isEmpty()
                     ? name : name + "(" + variant + ")";
@@ -252,6 +255,18 @@ public class InnerTube {
                         + "(KHTML, like Gecko) Version/17.0 "
                         + "Mobile/15E148 Safari/604.1",
                 "2", obj()));
+        // v1.5.6 (Prince Ali): yt-dlp web_safari -- Safari web
+        // client is the one web shape that returns HLS formats.
+        // Hunt-only for no-HLS songs, cookie+pot on Denny's phone.
+        Client safari = new Client("WEB_SAFARI", "2.20250101.01.00",
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                        + "AppleWebKit/605.1.15 (KHTML, like Gecko) "
+                        + "Version/17.4 Safari/605.1.15",
+                "1",
+                obj("osName", "Macintosh", "osVersion", "10_15_7",
+                    "browserName", "Safari", "browserVersion", "17.4"));
+        safari.wireName = "WEB";
+        list.add(safari);
         list.add(new Client("TVHTML5", "7.20250101.00.00",
                 "Mozilla/5.0 (SMART-TV; Linux; Tizen 6.0) "
                         + "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -957,7 +972,13 @@ public class InnerTube {
                     {"TVHTML5", "plain-hls"},
                     {"TVHTML5_SIMPLY_EMBEDDED_PLAYER", "plain-hls"},
                     {"WEB", "plain-hls"},
-                    {"MWEB", "plain-hls"}};
+                    {"MWEB", "plain-hls"},
+                    // v1.5.6 Prince Ali tuntas: jalur belum dicoba
+                    {"WEB_SAFARI", "cookie-web-pot-hls"},
+                    {"WEB", "cookie-web-pot-hls"},
+                    {"MWEB", "cookie-web-pot-hls"},
+                    {"ANDROID", "pot-hls"},
+                    {"ANDROID_VR", "pot-hls"}};
             List<Future<ClientResult>> huntFutures =
                     new ArrayList<>();
             final String huntVd = vd;
@@ -1056,7 +1077,8 @@ public class InnerTube {
                             {"ANDROID_MUSIC", "bearer-fresh"},
                             {"WEB_REMIX", "cookie-web-pot-fresh"},
                             {"VISIONOS", "plain-fresh"},
-                            {"ANDROID_VR", "plain-fresh"}};
+                            {"ANDROID_VR", "plain-fresh"},
+                            {"WEB_SAFARI", "cookie-web-pot-fresh"}};
                     List<Future<ClientResult>> freshFutures =
                             new ArrayList<>();
                     for (String[] sp : fresh) {
@@ -1344,10 +1366,10 @@ public class InnerTube {
                         || "MWEB".equals(cl.name))
                         && var.startsWith("cookie"));
             JSONObject client = minimal
-                    ? obj("clientName", cl.name,
+                    ? obj("clientName", cl.wire(),
                             "clientVersion", cl.version,
                             "hl", "id", "gl", "ID")
-                    : obj("clientName", cl.name,
+                    : obj("clientName", cl.wire(),
                             "clientVersion", cl.version,
                             "hl", "id", "gl", "ID",
                             "utcOffsetMinutes", 420);
@@ -1395,6 +1417,7 @@ public class InnerTube {
             boolean musicClient = isMusicClient(cl.name);
             boolean webRemix = "WEB_REMIX".equals(cl.name)
                     || "WEB".equals(cl.name)
+                    || "WEB_SAFARI".equals(cl.name)
                     || "MWEB".equals(cl.name);
             boolean tvClient = cl.name != null
                     && cl.name.startsWith("TVHTML5");

@@ -313,6 +313,7 @@ public class PlayerActivity extends Activity {
 
         bigCover = new RoundedImageView(this);
         bigCover.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        bigCover.setTopCrop(true); // v1.5.6 atas utuh, crop hanya bawah (fade)
         // Transparent so the long bottom fade reveals the blurred
         // dynamic background instead of a dark block (v1.0.10).
         bigCover.setBackgroundColor(Color.TRANSPARENT);
@@ -648,7 +649,7 @@ public class PlayerActivity extends Activity {
         LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        chipLp.bottomMargin = dp(0); // v1.5.0
+        chipLp.bottomMargin = dp(10); // v1.5.6 Lirik oleh naik lagi, tidak nempel seekbar
         chipRow.addView(lyricsSourceChip, chipLp);
         lower.addView(chipRow);
         scrubber = new ScrubberView(this, 5, 0.34f, 0.95f);
@@ -3620,6 +3621,8 @@ public class PlayerActivity extends Activity {
 
     static class RoundedImageView extends ImageView {
         private float radius = 0f;
+        private boolean topCrop = false;
+        void setTopCrop(boolean v) { topCrop = v; invalidate(); }
         private final Path clip = new Path();
         private Bitmap blendFrom, blendTo;
         private float blend = 0f;
@@ -3640,6 +3643,19 @@ public class PlayerActivity extends Activity {
         @Override
         protected void onDraw(Canvas canvas) {
             if (blendFrom == null && blendTo == null) {
+                // v1.5.6: CENTER_CROP memotong atas+bawah sama
+                // rata -- itu penyebab atas cover kepotong.
+                // Top-crop: skala penuh lebar, atas utuh di y=0,
+                // yang terpotong hanya bawah (area fade).
+                if (topCrop && getDrawable() instanceof
+                        android.graphics.drawable.BitmapDrawable) {
+                    Bitmap bmp = ((android.graphics.drawable
+                            .BitmapDrawable) getDrawable()).getBitmap();
+                    if (bmp != null && !bmp.isRecycled()) {
+                        drawCropped(canvas, bmp, 255);
+                        return;
+                    }
+                }
                 super.onDraw(canvas);
                 return;
             }
@@ -3653,7 +3669,8 @@ public class PlayerActivity extends Activity {
             float scale = Math.max((float) getWidth() / bmp.getWidth(),
                     (float) getHeight() / bmp.getHeight());
             float w = bmp.getWidth() * scale, h = bmp.getHeight() * scale;
-            float left = (getWidth() - w) / 2f, top = (getHeight() - h) / 2f;
+            float left = (getWidth() - w) / 2f;
+            float top = topCrop ? 0f : (getHeight() - h) / 2f;
             blendPaint.setAlpha(alpha);
             canvas.drawBitmap(bmp, null,
                     new RectF(left, top, left + w, top + h), blendPaint);

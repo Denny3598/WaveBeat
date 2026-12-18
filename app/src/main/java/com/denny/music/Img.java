@@ -169,8 +169,12 @@ public final class Img {
             int w = src.getWidth(), h = src.getHeight();
             int cx = Math.max(1, Math.round(w * 0.02f));
             int cy = Math.max(1, Math.round(h * 0.02f));
-            Bitmap inner = Bitmap.createBitmap(src, cx, cy,
-                    w - 2 * cx, h - 2 * cy);
+            // v1.5.6 (Denny): atas cover kepotong -- penyebabnya
+            // potongan border 2% ini ikut memotong sisi ATAS.
+            // Sekarang hanya kiri/kanan/bawah yang dipotong,
+            // atas utuh dari piksel pertama.
+            Bitmap inner = Bitmap.createBitmap(src, cx, 0,
+                    w - 2 * cx, h - cy);
             Bitmap out = Bitmap.createBitmap(w, h,
                     Bitmap.Config.ARGB_8888);
             Canvas c = new Canvas(out);
