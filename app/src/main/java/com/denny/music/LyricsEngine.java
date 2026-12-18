@@ -72,6 +72,15 @@ public final class LyricsEngine {
         public boolean hasBacking() {
             return backingText != null && !backingText.trim().isEmpty();
         }
+        /** Main line's own end (sweep), backing excluded. */
+        public int mainEndMs() {
+            int end = endMs;
+            if (words != null && !words.isEmpty()) {
+                int w = words.get(words.size() - 1).endMs;
+                if (w > startMs) end = Math.min(end > startMs ? end : w, w);
+            }
+            return end > startMs ? end : effectiveEndMs();
+        }
         /** When singing actually stops (for interlude gaps). */
         public int effectiveEndMs() {
             int end = endMs;

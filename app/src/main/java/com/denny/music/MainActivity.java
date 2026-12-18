@@ -723,17 +723,11 @@ public class MainActivity extends Activity implements Host {
             tabContainer.setScaleY(0.965f);
             dockWrap.setAlpha(0f);
             dockWrap.setTranslationY(Ui.dp(this, 26));
-            main.postDelayed(() -> {
-                if (splashOverlay == null) return;
-                tabContainer.animate().alpha(1f).scaleX(1f).scaleY(1f)
-                        .setDuration(820)
-                        .setInterpolator(new DecelerateInterpolator(1.6f))
-                        .start();
-                dockWrap.animate().alpha(1f).translationY(0f)
-                        .setDuration(820)
-                        .setInterpolator(new DecelerateInterpolator(1.6f))
-                        .start();
-            }, 2580);
+            // v1.6.1 (Denny): video splash sendiri berakhir
+            // dengan Beranda putih palsu (~detik ke-2 ke atas)
+            // -- itu "bagian putih-putih" sebelum Beranda asli.
+            // Sekarang video dipotong sebelum bagian itu dan
+            // crossfade langsung ke Beranda asli (di onPrepared).
 
             overlay.setOnClickListener(v -> finishSplash());
             surface.getHolder().addCallback(
@@ -774,7 +768,27 @@ public class MainActivity extends Activity implements Host {
                         });
                         mp.prepareAsync();
                         mp.setOnPreparedListener(m -> {
-                            try { m.start(); } catch (Throwable t) {
+                            try {
+                                m.start();
+                                main.postDelayed(() -> {
+                                    if (splashOverlay == null) return;
+                                    tabContainer.animate().alpha(1f)
+                                            .scaleX(1f).scaleY(1f)
+                                            .setDuration(560)
+                                            .setInterpolator(
+                                                    new DecelerateInterpolator(1.6f))
+                                            .start();
+                                    dockWrap.animate().alpha(1f)
+                                            .translationY(0f)
+                                            .setDuration(560)
+                                            .setInterpolator(
+                                                    new DecelerateInterpolator(1.6f))
+                                            .start();
+                                }, 1600);
+                                main.postDelayed(
+                                        MainActivity.this::finishSplash,
+                                        2000);
+                            } catch (Throwable t) {
                                 finishSplash();
                             }
                         });
@@ -804,12 +818,15 @@ public class MainActivity extends Activity implements Host {
                 splashPlayer = null;
             }
         } catch (Throwable ignored) {}
-        tabContainer.setAlpha(1f);
-        tabContainer.setScaleX(1f);
-        tabContainer.setScaleY(1f);
-        dockWrap.setAlpha(1f);
-        dockWrap.setTranslationY(0f);
-        overlay.animate().alpha(0f).setDuration(320)
+        tabContainer.animate().alpha(1f).scaleX(1f).scaleY(1f)
+                .setDuration(480)
+                .setInterpolator(new DecelerateInterpolator(1.6f))
+                .start();
+        dockWrap.animate().alpha(1f).translationY(0f)
+                .setDuration(480)
+                .setInterpolator(new DecelerateInterpolator(1.6f))
+                .start();
+        overlay.animate().alpha(0f).setDuration(480)
                 .withEndAction(() -> {
                     try {
                         if (overlay.getParent() != null) {
