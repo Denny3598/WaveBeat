@@ -132,6 +132,11 @@ public class PlayerActivity extends Activity {
     private int lowerFullHeight = 0;
     private ValueAnimator lowerAnimator;
     private int lowerAnimToken = 0; // v1.1.3 supersede guard
+    // v1.6.4: spacer fleksibel lower; dibekukan selama
+    // animasi hilang/timbul kontrol (lihat animateLower).
+    private final List<View> flexSpacers = new ArrayList<>();
+    private final List<Float> flexSpacerWeights = new ArrayList<>();
+    private boolean spacersFrozen = false;
     // v1.1.1 (D): in cover mode the lower block gets a definite
     // height (~56.5% of the screen) and weighted spacers inside it
     // distribute the slack, so seekbar/transport sit raised near
@@ -894,7 +899,48 @@ public class PlayerActivity extends Activity {
         View v = new View(this);
         v.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, weight));
+        flexSpacers.add(v); // v1.6.4
+        flexSpacerWeights.add(weight);
         return v;
+    }
+
+    /**
+     * v1.6.4 (Denny): animasi pemutar hilang/timbul terasa
+     * aneh. Akarnya tinggi lower dianimasikan (v1.6.2) tapi
+     * spacer berbobot di dalamnya ikut menyusut/melar, jadi
+     * baris seekbar/transport/ikon saling merapat lalu
+     * merenggang (kontrol seperti diremas), ditambah
+     * translationY 36dp = gerak ganda. Sekarang spacer
+     * dibekukan pada tinggi saat itu juga selama animasi:
+     * jarak antar baris tetap persis, blok kontrol meluncur
+     * turun/naik utuh mengikuti tepi atas lower yang bergerak
+     * (bawahnya keluar/masuk layar), hanya fade menemani.
+     * Spacer dikembalikan berbobot saat kontrol mendarat
+     * tampil / reset, supaya mode cover tetap fleksibel.
+     */
+    private void freezeSpacers() {
+        if (spacersFrozen) return;
+        spacersFrozen = true;
+        for (View v : flexSpacers) {
+            LinearLayout.LayoutParams lp =
+                    (LinearLayout.LayoutParams) v.getLayoutParams();
+            lp.height = v.getHeight();
+            lp.weight = 0f;
+            v.setLayoutParams(lp);
+        }
+    }
+
+    private void restoreSpacers() {
+        if (!spacersFrozen) return;
+        spacersFrozen = false;
+        for (int i = 0; i < flexSpacers.size(); i++) {
+            View v = flexSpacers.get(i);
+            LinearLayout.LayoutParams lp =
+                    (LinearLayout.LayoutParams) v.getLayoutParams();
+            lp.height = 0;
+            lp.weight = flexSpacerWeights.get(i);
+            v.setLayoutParams(lp);
+        }
     }
 
     /**
@@ -1610,7 +1656,7 @@ public class PlayerActivity extends Activity {
         if (lyricsScroll == null || lineViews.isEmpty()) return;
         lyricsScroll.post(() -> {
             if (panelMode != MODE_LYRICS || lineViews.isEmpty()) return;
-            int idx = activeIndexAt(lyricClockPos());
+            int idx = scrollFocusIndexAt(lyricClockPos()); // v1.6.4 tahan baris belum habis
             View el = idx >= 0 && idx < lineViews.size()
                     ? lineViews.get(idx) : lineViews.get(0);
             int target = Math.max(0, Math.round(el.getTop()
@@ -1825,13 +1871,47 @@ public class PlayerActivity extends Activity {
         // v1.6.2 (Denny): baris panjang/backing yang belum
         // habis berjalan BERBARENGAN dengan baris di bawahnya
         // (Prince Aaa- 2:37-2:48 tumpang tindih 4 baris).
-        // Indeks ini hanya untuk fokus scroll + preview =
-        // baris terbaru yang sudah mulai; sorotan tiap baris
-        // ditentukan span-nya sendiri di lyricFrame, jadi
-        // baris lama yang masih berjalan tetap menyala
-        // bersama baris baru, tidak ditinggal dan tidak
-        // menahan baris baru.
+        // Indeks ini untuk preview = baris terbaru yang sudah
+        // mulai; sorotan tiap baris ditentukan span-nya
+        // sendiri di lyricFrame, jadi baris lama yang masih
+        // berjalan tetap menyala bersama baris baru.
         return idx;
+    }
+
+    /**
+     * v1.6.4 (Denny video): kalau Prince Aaa- belum habis,
+     * yang disorot jangan otomatis naik dulu -- tunggu habis
+     * baru naik. Akar lama: fokus scroll = baris TERBARU
+     * (activeIndexAt), jadi blok lirik bergeser naik mengikuti
+     * baris-baris bawah dan Prince Aaa- terdorong naik/hilang
+     * dari atas padahal masih dinyanyikan. Sekarang fokus
+     * scroll = baris aktif PALING AWAL yang span-nya belum
+     * habis (termasuk backing vocal): blok diam di baris itu,
+     * baris-baris bawah tetap menyala berbarengan di bawahnya,
+     * dan setelah baris panjang itu habis fokus baru naik
+     * (meredam mulus) ke baris yang sedang berjalan.
+     * Pengaman: kalau baris yang ditahan tertinggal >6 baris
+     * dari baris terbaru (data end sangat panjang), lepas
+     * tahanannya supaya baris berjalan tidak hilang di bawah
+     * layar. Cap span 20 dtk sama seperti sorotan.
+     */
+    private int scrollFocusIndexAt(int posMs) {
+        int idx = activeIndexAt(posMs);
+        if (idx < 0) return idx;
+        List<LyricsEngine.Line> lines = lyrics.lines;
+        int focus = idx;
+        for (int i = 0; i <= idx; i++) {
+            LyricsEngine.Line line = lines.get(i);
+            int spanEnd = line.effectiveEndMs();
+            if (spanEnd <= line.startMs) spanEnd = line.startMs + 4000;
+            spanEnd = Math.min(spanEnd, line.startMs + 20000);
+            if (posMs >= line.startMs && posMs < spanEnd) {
+                focus = i;
+                break;
+            }
+        }
+        if (idx - focus > 6) return idx;
+        return focus;
     }
 
     private void updateLyricsProgress(int posMs, boolean force) {
@@ -1976,9 +2056,10 @@ public class PlayerActivity extends Activity {
         if (panelMode == MODE_LYRICS && !panelAnimating
                 && !lowerAnimating
                 && System.currentTimeMillis() - lyricsUserScrollAt > 4000) {
+            int focusIdx = scrollFocusIndexAt(pos); // v1.6.4
             View el = activeDots != null ? activeDots
-                    : idx >= 0 && idx < lineViews.size()
-                            ? lineViews.get(idx)
+                    : focusIdx >= 0 && focusIdx < lineViews.size()
+                            ? lineViews.get(focusIdx)
                             : lineViews.isEmpty() ? null : lineViews.get(0);
             if (el != null) {
                 float target = Math.max(0, el.getTop()
@@ -2598,9 +2679,13 @@ public class PlayerActivity extends Activity {
         lowerHidden = !show;
         lowerAnimating = true;
         panel.setClipBounds(null);
+        freezeSpacers(); // v1.6.4 jarak baris tetap, tidak diremas
         final float fromA = lower.getAlpha();
         final float fromTy = lower.getTranslationY();
-        final float toTy = show ? 0f : dp(36);
+        // v1.6.4: tanpa translationY tambahan -- menyusutnya
+        // tinggi lower sendiri sudah meluncurkan blok kontrol
+        // turun keluar layar; 36dp ekstra = gerak ganda aneh.
+        final float toTy = 0f;
         final float toA = show ? 1f : 0f;
         final ViewGroup.LayoutParams lp = lower.getLayoutParams();
         final int fromH = lp.height > 0 ? lp.height
@@ -2631,9 +2716,10 @@ public class PlayerActivity extends Activity {
                     lower.setLayoutParams(lp);
                 }
                 lower.setAlpha(show ? 1f : 0f);
-                lower.setTranslationY(show ? 0f : dp(36));
+                lower.setTranslationY(0f);
                 lower.setVisibility(show
                         ? View.VISIBLE : View.INVISIBLE);
+                if (show) restoreSpacers(); // v1.6.4
             }
         });
         lowerAnimator.start();
@@ -2678,6 +2764,7 @@ public class PlayerActivity extends Activity {
         lower.setAlpha(1f);
         lower.setTranslationY(0f);
         lower.setVisibility(View.VISIBLE);
+        restoreSpacers(); // v1.6.4
         restorePanelState();
     }
 
