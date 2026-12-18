@@ -1014,6 +1014,74 @@ public class InnerTube {
                 }
             }
         }
+        // v1.5.4 fresh-session hunt, ONLY for no-HLS songs
+        // (Prince Ali): Denny v1.5.3 ALT tidak-ketemu, pool IOS
+        // progressive, 403 at 30%. VM probe 2026-12-18 both
+        // toMGNHMrP94 + BEHX72PKmkk, all clients signed-out:
+        // only IOS 20.10.4+visitorData OK (no HLS, wall past
+        // ~1MiB); newest client versions are WORSE (IOS 21.26.4
+        // OK but 0 direct URLs, ANDROID 21.26.364 LOGIN_REQUIRED,
+        // WEB_REMIX 1.20260707 UNPLAYABLE, VISIONOS 1.02 still
+        // UNPLAYABLE for this song, ANDROID_MUSIC 7.27.52
+        // LOGIN_REQUIRED) so client versions stay. Remaining
+        // lever on Denny's phone: a brand-new visitorData with
+        // poTokens minted bound to THAT visitorId (cached vd is
+        // up to 6h old), tried on IOS/IOS_MUSIC pot, ANDROID_MUSIC
+        // bearer, WEB_REMIX cookie+pot, VISIONOS/VR plain.
+        // Isolated to no-HLS songs; fallback pool unchanged.
+        if (!quick && anyOk(results) && !anyHls(results)) {
+            try {
+                String freshVd = fetchVisitorData(true);
+                if (freshVd != null && !freshVd.isEmpty()
+                        && appContext != null) {
+                    String freshPot = PoToken.mint(appContext,
+                            videoId, 12000);
+                    String freshVisitorId = visitorIdOf(freshVd);
+                    String freshGvs = freshPot.isEmpty() ? ""
+                            : PoToken.mint(appContext,
+                                    freshVisitorId.isEmpty()
+                                            ? freshVd
+                                            : freshVisitorId, 4000);
+                    if (!freshPot.isEmpty()) {
+                        currentPot = freshPot;
+                        currentPotGvs = freshGvs.isEmpty()
+                                ? freshPot : freshGvs;
+                        diagPotPlayerLen = currentPot.length();
+                        diagPotGvsLen = currentPotGvs.length();
+                        diagPotBinding = "fresh-visitorId";
+                    }
+                    String[][] fresh = {
+                            {"IOS", "pot-fresh"},
+                            {"IOS_MUSIC", "pot-fresh"},
+                            {"ANDROID_MUSIC", "bearer-fresh"},
+                            {"WEB_REMIX", "cookie-web-pot-fresh"},
+                            {"VISIONOS", "plain-fresh"},
+                            {"ANDROID_VR", "plain-fresh"}};
+                    List<Future<ClientResult>> freshFutures =
+                            new ArrayList<>();
+                    for (String[] sp : fresh) {
+                        Client base = byName(all, sp[0]);
+                        if (base == null) continue;
+                        final Client c = base.variantOf(sp[1]);
+                        attempted.add(c.label());
+                        final int pref = all.indexOf(base);
+                        final String fvd = freshVd;
+                        freshFutures.add(CLIENT_POOL.submit(() ->
+                                resolveOneClient(c, pref, videoId,
+                                        useAuth, fvd)));
+                    }
+                    for (Future<ClientResult> f : freshFutures) {
+                        try {
+                            ClientResult r = f.get(
+                                    PLAYER_CONNECT_MS
+                                            + PLAYER_READ_MS + 4000,
+                                    TimeUnit.MILLISECONDS);
+                            if (r != null) results.add(r);
+                        } catch (Exception ignored) {}
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
         if (!anyOk(results) && !quick) {
             // Slow path only now: fresh visitorData can unlock ANDROID_VR
             // when the plain clients are refused (bot check / gate).
@@ -1580,6 +1648,12 @@ public class InnerTube {
                     // login = ada while audio still walls, promoting
                     // it is the next tested step.
                     String hls = sd.optString("hlsManifestUrl");
+                    if (!hls.isEmpty() && potVariant
+                            && !currentPotGvs.isEmpty()
+                            && !urlHasPot(hls)) {
+                        hls += (hls.contains("?") ? "&" : "?")
+                                + "pot=" + currentPotGvs;
+                    }
                     if (!hls.isEmpty()) {
                         Stream st = new Stream();
                         st.url = hls;
@@ -1983,7 +2057,9 @@ public class InnerTube {
                 for (Song o : out) if (o.videoId.equals(s.videoId)) dup = true;
                 if (!dup && out.size() < 3) out.add(s);
             }
-            if (!out.isEmpty()) break;
+            // v1.5.4: always try both auth+unauth (Denny v1.5.3
+            // ALT tidak-ketemu after v1.5.0 found BEHX72PKmkk;
+            // search results flip between sessions).
         }
         return out;
     }
@@ -2079,7 +2155,13 @@ public class InnerTube {
                         && (st2.equals(nt)
                             || st2.equals(na + " " + nt));
                 if (!st2.equals(nt) && !omvAudio) continue;
-                if (!saClean.equals(na)) continue;
+                // v1.5.4: official OMV channel may be the label
+                // (DisneyMusicVEVO) while title carries the artist
+                // ("Will Smith - Prince Ali .../Audio Only").
+                if (!saClean.equals(na) && !(omvAudio
+                        && norm(s.title).startsWith(na + " "))) {
+                    continue;
+                }
                 if (s.durationSec <= 0
                         || Math.abs(s.durationSec - durationSec) > 2) {
                     continue;

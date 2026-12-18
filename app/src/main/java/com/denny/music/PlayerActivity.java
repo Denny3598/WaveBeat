@@ -616,7 +616,7 @@ public class PlayerActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         // v1.1.4: active lyric line lowered toward the seekbar.
-        prevLp.topMargin = dp(4); // v1.5.3 seekbar tempel lagi
+        prevLp.topMargin = dp(14); // v1.5.4 lirik turun tempel seekbar
         metaWrap.addView(preview, prevLp);
         lower.addView(metaWrap, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -652,7 +652,7 @@ public class PlayerActivity extends Activity {
         scrubber = new ScrubberView(this, 5, 0.34f, 0.95f);
         LinearLayout.LayoutParams seekLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(24));
-        seekLp.topMargin = dp(-6); // v1.5.3 seekbar nempel lirik
+        seekLp.topMargin = dp(-14); // v1.5.4 lirik nempel seekbar
         lower.addView(scrubber, seekLp);
         scrubber.setListener(new ScrubberView.Listener() {
             @Override public void onScrub(float p) {
