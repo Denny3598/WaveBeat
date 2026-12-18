@@ -350,7 +350,11 @@ public class PlayerActivity extends Activity {
         coverLp.topMargin = 0;
         stage.addView(bigCover, coverLp);
         stage.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, orr, ob) -> {
-            if (panelAnimating || sheetMorphing) return;
+            // v1.6.2: stage memanjang saat kontrol lirik
+            // hilang; cover besar tidak terlihat di mode panel,
+            // jangan resize/rebake fade-nya per frame animasi.
+            if (panelAnimating || sheetMorphing || lowerAnimating
+                    || panelMode != MODE_NONE) return;
             int w = r - l, h = b - t;
             int coverH = Math.min(w, h);
             ViewGroup.LayoutParams lp = bigCover.getLayoutParams();
@@ -1682,9 +1686,14 @@ public class PlayerActivity extends Activity {
             int vh = lyricsScroll.getHeight() > 0
                     ? lyricsScroll.getHeight()
                     : getResources().getDisplayMetrics().heightPixels / 2;
+            // v1.6.2: viewport memanjang sebesar lower saat
+            // kontrol hilang; spacer dihitung dari tinggi
+            // penuh itu supaya baris terakhir tetap bisa naik
+            // ke focal dan bawah tidak kosong di akhir lagu.
+            int fullVh = vh + lowerHeightForPanel();
             lyricsBox.addView(bottomSpacer, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
-                    Math.round(vh * 0.55f)));
+                    Math.round(fullVh * 0.62f)));
         } else if (lyrics.plain != null) {
             TextView tv = new TextView(this);
             tv.setText(lyrics.plain);
@@ -1783,22 +1792,15 @@ public class PlayerActivity extends Activity {
             if (posMs >= lines.get(i).startMs) idx = i;
             else break;
         }
-        // v1.6.0 (Denny): habiskan dulu baris + backing vocal
-        // sebelumnya, baru lanjut baris selanjutnya, berbarengan
-        // (sorotan + geser bersama). effectiveEndMs sudah
-        // termasuk backingEndMs. Baris berikutnya yang mulai
-        // sebelum backing selesai tidak lagi merebut sorotan
-        // di tengah jalan. Batas 2,5 dtk: data tumpang tindih
-        // yang tidak masuk akal tidak menahan sorotan selamanya.
-        if (idx > 0) {
-            LyricsEngine.Line prev = lines.get(idx - 1);
-            int finish = prev.effectiveEndMs();
-            if (posMs < finish
-                    && lines.get(idx).startMs < finish
-                    && finish - lines.get(idx).startMs <= 2500) {
-                idx = idx - 1;
-            }
-        }
+        // v1.6.2 (Denny): baris panjang/backing yang belum
+        // habis berjalan BERBARENGAN dengan baris di bawahnya
+        // (Prince Aaa- 2:37-2:48 tumpang tindih 4 baris).
+        // Indeks ini hanya untuk fokus scroll + preview =
+        // baris terbaru yang sudah mulai; sorotan tiap baris
+        // ditentukan span-nya sendiri di lyricFrame, jadi
+        // baris lama yang masih berjalan tetap menyala
+        // bersama baris baru, tidak ditinggal dan tidak
+        // menahan baris baru.
         return idx;
     }
 
@@ -1890,17 +1892,21 @@ public class PlayerActivity extends Activity {
         }
         for (int i = 0; i < lineViews.size() && i < lines.size(); i++) {
             LyricsEngine.Line line = lines.get(i);
-            // v1.6.1 ruangan Musik: baris aktif dari start
-            // sampai end-nya sendiri (termasuk backing yang
-            // dihabiskan dulu); lewat itu sorotan mati sampai
-            // baris berikutnya mulai, tidak nyangkut terang.
-            boolean inOwnSpan = idx < 0
-                    || lines.get(idx).effectiveEndMs()
-                            <= lines.get(idx).startMs
-                    || pos < lines.get(idx).effectiveEndMs();
-            boolean active = i == idx && activeDots == null
-                    && inOwnSpan;
-            boolean past = i < idx || (i == idx && activeDots != null);
+            // v1.6.2 (Denny): sorotan per span sendiri, boleh
+            // BERSAMAAN. Baris panjang/backing yang belum
+            // habis (Prince Aaa- sampai 2:48) tetap menyala
+            // + sweep-nya jalan terus berbarengan dengan
+            // baris-baris di bawahnya yang bergantian aktif;
+            // yang sudah lewat end-nya mati, yang belum mulai
+            // tidak disorot. Cap 20 dtk: data end rusak tidak
+            // menyalakan baris selamanya.
+            int spanEnd = line.effectiveEndMs();
+            if (spanEnd <= line.startMs) spanEnd = line.startMs + 4000;
+            spanEnd = Math.min(spanEnd, line.startMs + 20000);
+            boolean active = activeDots == null
+                    && pos >= line.startMs && pos < spanEnd;
+            boolean past = pos >= spanEnd
+                    || (i == idx && activeDots != null);
             float backingTarget = line.hasBacking()
                     && pos >= line.backingStartMs - 250
                     && pos <= line.backingEndMs + 200 ? 1f : 0f;
@@ -2541,20 +2547,20 @@ public class PlayerActivity extends Activity {
 
     /** Fold/unfold the whole bottom control block; header stays. */
     private void animateLower(boolean show) {
-        // v1.6.0 (Denny video): kontrol hilang/muncul membuat
-        // lirik lompat + dobel. Akarnya geometri diubah dalam
-        // satu langkah layout (tinggi lower 0 <-> penuh,
-        // viewport lirik membesar/mengecil) lalu scroll
-        // digeser seketika berlawanan arah target focal,
-        // dan auto-scroll mengejarnya setelah animasi selesai.
-        // Sekarang geometri DIBEKUKAN: tinggi lower, viewport
-        // lirik, dan posisi scroll tidak berubah sama sekali;
-        // kontrol hanya fade + slide turun/naik di tempatnya.
-        // Dengan jendela 5 baris, area bawah yang kosong saat
-        // kontrol hilang memang latar blur, bukan baris ekstra.
-        // Tidak ada layout per frame, tidak ada clip reveal,
-        // tidak ada hardware layer basi: tidak bisa lompat,
-        // tidak bisa dobel.
+        // v1.6.2 (Denny foto): geometri beku v1.6.0 membuat
+        // bawah lirik KOSONG besar saat kontrol hilang --
+        // viewport lirik tidak pernah mengisi ruang bekas
+        // kontrol. Sekarang tinggi lower dianimasikan halus
+        // penuh <-> 0 dalam animator yang sama dengan fade:
+        // stage/panel/viewport lirik memanjang ke bawah
+        // mengikuti, baris-baris bawah terungkap mengisi
+        // layar. Scroll TIDAK digeser selama animasi
+        // (auto-scroll berhenti saat lowerAnimating) dan
+        // atas panel tidak bergerak, jadi baris aktif tetap
+        // di Y layar yang sama: tidak lompat, tidak dobel
+        // (clip viewport rapi sejak v1.6.1, tidak ada fade
+        // jendela baris). Setelah mendarat auto-scroll
+        // meredam pelan ke focal viewport baru.
         final int token = ++lowerAnimToken;
         if (lowerAnimator != null) lowerAnimator.cancel();
         lowerShowTarget = show;
@@ -2565,6 +2571,10 @@ public class PlayerActivity extends Activity {
         final float fromTy = lower.getTranslationY();
         final float toTy = show ? 0f : dp(36);
         final float toA = show ? 1f : 0f;
+        final ViewGroup.LayoutParams lp = lower.getLayoutParams();
+        final int fromH = lp.height > 0 ? lp.height
+                : lowerHeightForPanel();
+        final int toH = show ? lowerHeightForPanel() : 0;
         lower.setVisibility(View.VISIBLE);
         lowerAnimator = ValueAnimator.ofFloat(0f, 1f);
         lowerAnimator.setDuration(480);
@@ -2575,11 +2585,20 @@ public class PlayerActivity extends Activity {
             float f = (Float) a.getAnimatedValue();
             lower.setTranslationY(fromTy + (toTy - fromTy) * f);
             lower.setAlpha(fromA + (toA - fromA) * f);
+            int h = Math.round(fromH + (toH - fromH) * f);
+            if (lp.height != h) {
+                lp.height = h;
+                lower.setLayoutParams(lp);
+            }
         });
         lowerAnimator.addListener(new AnimatorListenerAdapter() {
             @Override public void onAnimationEnd(Animator animation) {
                 if (token != lowerAnimToken) return;
                 lowerAnimating = false;
+                if (lp.height != toH) {
+                    lp.height = toH;
+                    lower.setLayoutParams(lp);
+                }
                 lower.setAlpha(show ? 1f : 0f);
                 lower.setTranslationY(show ? 0f : dp(36));
                 lower.setVisibility(show
