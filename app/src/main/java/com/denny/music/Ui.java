@@ -5,6 +5,8 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffXfermode;
 import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -207,7 +209,11 @@ public final class Ui {
                 SHUFFLE = 27, MIC = 28, TEXT_A = 29, TRASH = 30,
                 REFRESH = 31, GLOBE = 32, INFO = 33, POWER = 34,
                 KEY = 35, WRENCH = 36, TIKTOK = 37, INSTAGRAM = 38,
-                GITHUB = 39, THREADS = 40, COPY = 41;
+                GITHUB = 39, THREADS = 40, COPY = 41,
+                // v1.5.9 (Denny): glyph setting yang bersih --
+                // SUN/AUTOPLAY khusus Pengaturan supaya SHUFFLE
+                // pemutar yang sudah disetujui tidak berubah.
+                SUN = 42, AUTOPLAY = 43;
 
         private int type;
         private int color = Color.BLACK;
@@ -215,6 +221,9 @@ public final class Ui {
         private float strokeUnits = 1.9f;
         private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+        // Lubang palet: menghapus isi layer ikon saja, warna
+        // tile gradasi di belakangnya tembus jadi titik warna.
+        private final Paint clear = new Paint(Paint.ANTI_ALIAS_FLAG);
 
         public IconView(Context ctx, int type) {
             super(ctx);
@@ -223,6 +232,8 @@ public final class Ui {
             stroke.setStrokeCap(Paint.Cap.ROUND);
             stroke.setStrokeJoin(Paint.Join.ROUND);
             fill.setStyle(Paint.Style.FILL);
+            clear.setStyle(Paint.Style.FILL);
+            clear.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.CLEAR));
         }
 
         public void setType(int t) { type = t; invalidate(); }
@@ -392,21 +403,29 @@ public final class Ui {
                     break;
 
                 case MOON: {
-                    Path p = new Path();
-                    p.moveTo(20, 14.5f);
-                    p.arcTo(new RectF(4, 3, 21, 20), -38, 255, false);
-                    p.arcTo(new RectF(8.5f, 1.5f, 23.5f, 16.5f), 128, -215, false);
-                    p.close();
-                    c.drawPath(p, fill);
+                    // Bulan sabit flat: lingkaran besar dikurangi
+                    // lingkaran geser (arcTo lama hasilnya rusak).
+                    Path outer = new Path();
+                    outer.addCircle(11.5f, 12.5f, 8.2f, Path.Direction.CW);
+                    Path cut = new Path();
+                    cut.addCircle(16.2f, 8f, 6.9f, Path.Direction.CW);
+                    outer.op(cut, Path.Op.DIFFERENCE);
+                    c.drawPath(outer, fill);
                     break;
                 }
-                case PALETTE:
-                    c.drawCircle(12, 12, 8.5f, stroke);
-                    c.drawCircle(8.6f, 9.4f, 1.6f, fill);
-                    c.drawCircle(13.2f, 7.6f, 1.6f, fill);
-                    c.drawCircle(16.4f, 11.2f, 1.6f, fill);
-                    c.drawCircle(9.6f, 15.8f, 1.7f, fill);
+                case PALETTE: {
+                    // Palet flat penuh seperti BARS: cakram isi,
+                    // titik cat + lubang jempol dilubangi (CLEAR
+                    // di layer sendiri) jadi warna tile tembus.
+                    int save = c.saveLayer(2, 2, 22, 22, null);
+                    c.drawCircle(12, 12, 8.6f, fill);
+                    c.drawCircle(8.2f, 9f, 1.7f, clear);
+                    c.drawCircle(12.6f, 7.4f, 1.7f, clear);
+                    c.drawCircle(16f, 10.6f, 1.7f, clear);
+                    c.drawCircle(15.2f, 15.8f, 2.1f, clear);
+                    c.restoreToCount(save);
                     break;
+                }
                 case BARS: {
                     // Equalizer: acuan Denny "seperti ikon
                     // kualitas audio" di mockup.
@@ -420,14 +439,37 @@ public final class Ui {
                     break;
                 }
                 case PHONE_SUN:
-                    c.drawRoundRect(new RectF(7, 3, 17, 21), 2.2f, 2.2f, stroke);
-                    c.drawCircle(12, 11, 2.6f, fill);
-                    path(c, new float[][]{{12, 5.8f}, {12, 7.2f}}, false, stroke);
-                    path(c, new float[][]{{12, 14.8f}, {12, 16.2f}}, false, stroke);
-                    path(c, new float[][]{{6.8f, 11}, {8.2f, 11}}, false, stroke);
-                    path(c, new float[][]{{15.8f, 11}, {17.2f, 11}}, false, stroke);
-                    path(c, new float[][]{{10.4f, 18.6f}, {13.6f, 18.6f}}, false, stroke);
+                case SUN: {
+                    // Layar selalu nyala: matahari flat bersih
+                    // (ponsel+sempit lama sinarnya menabrak tepi).
+                    c.drawCircle(12, 12, 4f, fill);
+                    stroke.setStrokeWidth(2.4f);
+                    for (int i = 0; i < 8; i++) {
+                        double a = Math.toRadians(i * 45);
+                        float cos = (float) Math.cos(a);
+                        float sin = (float) Math.sin(a);
+                        c.drawLine(12 + 6f * cos, 12 + 6f * sin,
+                                12 + 8.6f * cos, 12 + 8.6f * sin, stroke);
+                    }
+                    stroke.setStrokeWidth(strokeUnits);
                     break;
+                }
+                case AUTOPLAY: {
+                    // Putar otomatis: dua panah silang garis lurus
+                    // + celah di persilangan (SHUFFLE pemutar
+                    // tidak diubah).
+                    path(c, new float[][]{{3.8f, 6.5f}, {7.5f, 6.5f},
+                            {16.5f, 17.5f}, {20.2f, 17.5f}}, false, stroke);
+                    path(c, new float[][]{{16.9f, 14.2f}, {20.2f, 17.5f},
+                            {16.9f, 20.8f}}, false, stroke);
+                    path(c, new float[][]{{3.8f, 17.5f}, {7.5f, 17.5f},
+                            {10.2f, 14.8f}}, false, stroke);
+                    path(c, new float[][]{{13.8f, 9.2f}, {16.5f, 6.5f},
+                            {20.2f, 6.5f}}, false, stroke);
+                    path(c, new float[][]{{16.9f, 3.2f}, {20.2f, 6.5f},
+                            {16.9f, 9.8f}}, false, stroke);
+                    break;
+                }
                 case SHUFFLE: {
                     Path p = new Path();
                     p.moveTo(4, 7); p.lineTo(8.5f, 7);
@@ -467,18 +509,24 @@ public final class Ui {
                     break;
                 }
                 case REFRESH: {
-                    c.drawArc(new RectF(4.5f, 4.5f, 19.5f, 19.5f),
-                            -60, 300, false, stroke);
-                    path(c, new float[][]{{19.8f, 3.6f}, {19.6f, 8.6f},
-                            {14.8f, 7.2f}}, false, stroke);
+                    // Busur + mata panah menyatu di ujung busur
+                    // (mata panah lama lepas dari busurnya).
+                    c.drawArc(new RectF(3.7f, 3.7f, 20.3f, 20.3f),
+                            19, 296, false, stroke);
+                    path(c, new float[][]{{17.9f, 6.1f}, {22.1f, 10.2f}},
+                            false, stroke);
+                    path(c, new float[][]{{22.1f, 4.6f}, {22.1f, 10.2f},
+                            {16.6f, 10.2f}}, false, stroke);
                     break;
                 }
                 case GLOBE:
                     c.drawCircle(12, 12, 8.5f, stroke);
                     c.drawArc(new RectF(8, 3.5f, 16, 20.5f), 90, 180, false, stroke);
                     c.drawArc(new RectF(8, 3.5f, 16, 20.5f), -90, 180, false, stroke);
-                    path(c, new float[][]{{3.8f, 9.5f}, {20.2f, 9.5f}}, false, stroke);
-                    path(c, new float[][]{{3.8f, 14.5f}, {20.2f, 14.5f}}, false, stroke);
+                    // Garis lintang berhenti di dalam lingkaran,
+                    // ujung bulatnya tidak menembus tepi.
+                    path(c, new float[][]{{4.9f, 9.5f}, {19.1f, 9.5f}}, false, stroke);
+                    path(c, new float[][]{{4.9f, 14.5f}, {19.1f, 14.5f}}, false, stroke);
                     break;
                 case INFO:
                     c.drawCircle(12, 12, 8.5f, stroke);
@@ -497,17 +545,15 @@ public final class Ui {
                     path(c, new float[][]{{14.2f, 9.8f}, {16.2f, 11.8f}}, false, stroke);
                     break;
                 case WRENCH: {
-                    Path p = new Path();
-                    p.moveTo(14.8f, 4.2f);
-                    p.arcTo(new RectF(8.5f, 2.5f, 19.5f, 13.5f), -75, 235, false);
-                    p.lineTo(5.2f, 18.2f);
-                    p.arcTo(new RectF(2.8f, 15.8f, 8.2f, 21.2f), 135, 180, false);
-                    p.lineTo(13.4f, 11.6f);
-                    p.arcTo(new RectF(8.5f, 2.5f, 19.5f, 13.5f), 55, -62, false);
-                    p.lineTo(17.6f, 8.6f);
-                    p.lineTo(14.6f, 6.8f);
-                    p.close();
-                    c.drawPath(p, fill);
+                    // Kunci pas flat: rahang busur tebal terbuka
+                    // ke kanan-atas + gagang garis tebal bulat
+                    // (path arcTo isi lama hasilnya rusak).
+                    stroke.setStrokeWidth(3.8f);
+                    c.drawArc(new RectF(9.8f, 2.8f, 21.2f, 14.2f),
+                            10, 270, false, stroke);
+                    stroke.setStrokeWidth(4.4f);
+                    c.drawLine(13f, 11f, 4.8f, 19.2f, stroke);
+                    stroke.setStrokeWidth(strokeUnits);
                     break;
                 }
                 case TIKTOK: {

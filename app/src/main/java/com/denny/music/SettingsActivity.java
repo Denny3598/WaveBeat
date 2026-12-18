@@ -21,6 +21,7 @@ import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.File;
@@ -31,7 +32,8 @@ import java.io.File;
  * bawahnya), kelompok Tampilan / Pemutaran / Lirik / Unduhan &
  * Cache / Tentang, ikon warna-warni. Klik avatar di mana pun
  * masuk ke sini; tema, keluar akun, dan diagnostik ada di dalam.
- * About di bawah Cek pembaruan. Pilihan bahasa aplikasi ada.
+ * Ketuk baris Versi WaveBeat membuka dialog About (tidak ada
+ * baris About terpisah). Pilihan bahasa aplikasi ada.
  */
 public class SettingsActivity extends Activity {
 
@@ -167,14 +169,14 @@ public class SettingsActivity extends Activity {
                 t("Streaming & unduhan", "Streaming & downloads"),
                 qualityLabel(), this::pickQuality));
         g2.addView(divider());
-        g2.addView(switchRow(Ui.IconView.PHONE_SUN, 0xFFF59E0B, 0xFFF97316,
+        g2.addView(switchRow(Ui.IconView.SUN, 0xFFF59E0B, 0xFFF97316,
                 t("Layar selalu nyala", "Keep screen on"),
                 t("Cegah layar mati saat memutar",
                         "Prevent the screen turning off while playing"),
                 prefs.getBoolean("keepScreen", true), on ->
                         prefs.edit().putBoolean("keepScreen", on).apply()));
         g2.addView(divider());
-        g2.addView(switchRow(Ui.IconView.SHUFFLE, 0xFF22C55E, 0xFF16A34A,
+        g2.addView(switchRow(Ui.IconView.AUTOPLAY, 0xFF22C55E, 0xFF16A34A,
                 t("Putar otomatis", "Autoplay"),
                 t("Lanjutkan lagu sejenis", "Continue with similar songs"),
                 PlayerService.autoplay, on -> {
@@ -262,13 +264,6 @@ public class SettingsActivity extends Activity {
                     Updater.checkManual(this);
                 }));
         g6.addView(divider());
-        // About tepat di bawah Cek pembaruan (Denny).
-        g6.addView(valueRow(Ui.IconView.INFO, 0xFF0EA5E9, 0xFF2563EB,
-                "About",
-                t("Tentang WaveBeat & pembuatnya",
-                        "About WaveBeat & its maker"),
-                "", this::showAbout));
-        g6.addView(divider());
         g6.addView(valueRow(Ui.IconView.WRENCH, 0xFF64748B, 0xFF334155,
                 t("Diagnostik", "Diagnostics"),
                 t("Catatan putar terakhir", "Last playback log"),
@@ -316,6 +311,12 @@ public class SettingsActivity extends Activity {
         String name = acc == null ? "" : acc.optString("name");
         String handle = acc == null ? "" : acc.optString("handle");
         String photo = acc == null ? "" : acc.optString("photo");
+        // Subjudul = email terhubung, bukan @username (Denny).
+        // Cache akun hanya punya name/handle/photo: MainActivity
+        // mengisi handle dari email bila ada, kalau tidak dari
+        // channelHandle -- jadi email dicari lagi di bawah.
+        String email = acc == null ? "" : acc.optString("email");
+        if (!looksEmail(email)) email = looksEmail(handle) ? handle : "";
 
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.HORIZONTAL);
@@ -336,15 +337,18 @@ public class SettingsActivity extends Activity {
         LinearLayout.LayoutParams metaLp = new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         metaLp.leftMargin = Ui.dp(this, 16);
+        // Nama lebih kecil (18) supaya tidak terpotong.
         meta.addView(Ui.oneLine(Ui.text(this,
                 loggedIn && !name.isEmpty() ? name
                         : t("Belum masuk", "Not signed in"),
-                21, true, p.text)));
+                18, true, p.text)));
         TextView sub = Ui.oneLine(Ui.text(this,
-                loggedIn && !handle.isEmpty() ? handle
-                        : t("Masuk supaya Beranda jadi personal",
-                                "Sign in for a personal Home"),
-                15, false, p.muted));
+                !loggedIn ? t("Masuk supaya Beranda jadi personal",
+                                "Sign in for a personal Home")
+                        : !email.isEmpty() ? email
+                        : t("Akun terhubung", "Connected account"),
+                14, false, p.muted));
+        if (loggedIn && email.isEmpty()) fetchProfileEmail(sub, handle);
         LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -359,6 +363,135 @@ public class SettingsActivity extends Activity {
                     new Intent(this, WebLoginActivity.class), 42));
         }
         return card;
+    }
+
+    private static boolean looksEmail(String s) {
+        return s != null && s.trim().matches(
+                "[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}");
+    }
+
+    /**
+     * Email akun terhubung tidak tersimpan terpisah (cache akun
+     * cuma name/handle/photo, handle bisa @username untuk akun
+     * brand), jadi ambil dari account_menu yang sama seperti
+     * MainActivity: field email header dulu, lalu cari string
+     * berbentuk email di seluruh respons. Ketemu -> tampilkan +
+     * simpan ke cache akun; tidak ketemu/gagal -> handle lama.
+     */
+    private void fetchProfileEmail(TextView sub, String fallback) {
+        Ui.io(() -> {
+            String found = "";
+            try {
+                if (InnerTube.authCookie == null
+                        || InnerTube.authCookie.isEmpty()) {
+                    InnerTube.authCookie = Auth.cookie(this);
+                }
+                JSONObject root = InnerTube.postYtm(
+                        "account/account_menu", new JSONObject());
+                JSONObject head = root == null ? null
+                        : findObject(root, "activeAccountHeaderRenderer");
+                if (head != null) {
+                    String e = runsText(head.optJSONObject("email"));
+                    if (looksEmail(e)) found = e.trim();
+                }
+                if (found.isEmpty() && root != null) {
+                    java.util.List<String> hits = new java.util.ArrayList<>();
+                    collectEmails(root, hits);
+                    found = pickEmail(hits);
+                }
+            } catch (Throwable ignored) {}
+            final String email = found;
+            Ui.main(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (!email.isEmpty()) {
+                    sub.setText(email);
+                    try {
+                        JSONObject acc = account();
+                        if (acc != null) {
+                            acc.put("email", email);
+                            NativeData.setRaw(this,
+                                    NativeData.KEY_ACCOUNT, acc.toString());
+                        }
+                    } catch (Throwable ignored) {}
+                } else if (fallback != null && !fallback.isEmpty()) {
+                    sub.setText(fallback);
+                }
+            });
+        });
+    }
+
+    /** Email pribadi didahulukan; alamat layanan Google dilewati. */
+    private static String pickEmail(java.util.List<String> hits) {
+        String first = "";
+        for (String h : hits) {
+            String low = h.toLowerCase(java.util.Locale.US);
+            if (low.endsWith("@gmail.com")
+                    || low.endsWith("@googlemail.com")) return h;
+            if (first.isEmpty()
+                    && !low.endsWith("@youtube.com")
+                    && !low.endsWith("@google.com")
+                    && !low.contains("plusgoogle.com")
+                    && !low.contains("gtempaccount.com")) {
+                first = h;
+            }
+        }
+        return first;
+    }
+
+    private static void collectEmails(Object node,
+                                      java.util.List<String> out) {
+        if (out.size() >= 24) return;
+        try {
+            if (node instanceof JSONObject) {
+                JSONObject o = (JSONObject) node;
+                java.util.Iterator<String> it = o.keys();
+                while (it.hasNext()) collectEmails(o.opt(it.next()), out);
+            } else if (node instanceof JSONArray) {
+                JSONArray a = (JSONArray) node;
+                for (int i = 0; i < a.length(); i++) {
+                    collectEmails(a.opt(i), out);
+                }
+            } else if (node instanceof String) {
+                String s = ((String) node).trim();
+                if (looksEmail(s) && !out.contains(s)) out.add(s);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static JSONObject findObject(Object node, String key) {
+        try {
+            if (node instanceof JSONObject) {
+                JSONObject o = (JSONObject) node;
+                if (o.optJSONObject(key) != null) return o.optJSONObject(key);
+                java.util.Iterator<String> it = o.keys();
+                while (it.hasNext()) {
+                    JSONObject found = findObject(o.opt(it.next()), key);
+                    if (found != null) return found;
+                }
+            } else if (node instanceof JSONArray) {
+                JSONArray a = (JSONArray) node;
+                for (int i = 0; i < a.length(); i++) {
+                    JSONObject found = findObject(a.opt(i), key);
+                    if (found != null) return found;
+                }
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    private static String runsText(JSONObject o) {
+        if (o == null) return "";
+        String simple = o.optString("simpleText");
+        if (!simple.isEmpty()) return simple;
+        StringBuilder sb = new StringBuilder();
+        JSONArray runs = o.optJSONArray("runs");
+        if (runs != null) {
+            for (int i = 0; i < runs.length(); i++) {
+                JSONObject r = runs.optJSONObject(i);
+                if (r != null) sb.append(r.optString("text"));
+            }
+        }
+        return sb.toString();
     }
 
     private GradientDrawable cardBg() {
@@ -416,7 +549,7 @@ public class SettingsActivity extends Activity {
         iconBox.setBackground(bg);
         Ui.IconView icon = new Ui.IconView(this, iconType);
         icon.setIconColor(0xFFFFFFFF);
-        icon.setStrokeUnits(2f);
+        icon.setStrokeUnits(2.2f);
         iconBox.addView(icon, Ui.centered(Ui.dp(this, 26), Ui.dp(this, 26)));
         row.addView(iconBox, new LinearLayout.LayoutParams(
                 Ui.dp(this, 44), Ui.dp(this, 44)));
@@ -698,18 +831,40 @@ public class SettingsActivity extends Activity {
      */
     private void showAbout() {
         final AlertDialog[] dlg = new AlertDialog[1];
-        ScrollView scroll = new ScrollView(this);
-        scroll.setVerticalScrollBarEnabled(false);
-        LinearLayout col = new LinearLayout(this);
-        col.setOrientation(LinearLayout.VERTICAL);
-        col.setPadding(Ui.dp(this, 22), Ui.dp(this, 18),
-                Ui.dp(this, 22), Ui.dp(this, 20));
+        // Bingkai luar tetap: gradasi + sudut bulat + clip
+        // outline di sini, isi yang scroll di dalamnya --
+        // sudut tidak ikut bergeser/hilang saat di-scroll
+        // (sebelumnya latar nempel di isi yang bergerak).
+        FrameLayout frame = new FrameLayout(this);
         GradientDrawable bgGrad = new GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
                 new int[]{0xFFFFF1F2, 0xFFF5F3FF, 0xFFEFF6FF});
         bgGrad.setCornerRadius(Ui.dp(this, 28));
-        col.setBackground(bgGrad);
+        frame.setBackground(bgGrad);
+        frame.setClipToOutline(true);
+        frame.setClipChildren(true);
+        final float cornerPx = Ui.dp(this, 28);
+        frame.setOutlineProvider(new android.view.ViewOutlineProvider() {
+            @Override
+            public void getOutline(View view,
+                                   android.graphics.Outline outline) {
+                outline.setRoundRect(0, 0, view.getWidth(),
+                        view.getHeight(), cornerPx);
+            }
+        });
+        ScrollView scroll = new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        // Clip sudut bulat dari frame induk (clipToOutline di
+        // atas); ScrollView tanpa latar tidak diberi outline.
+        scroll.setClipChildren(true);
+        scroll.setClipToPadding(true);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(Ui.dp(this, 22), Ui.dp(this, 18),
+                Ui.dp(this, 22), Ui.dp(this, 20));
         scroll.addView(col);
+        frame.addView(scroll, Ui.matchParent());
 
         // Baris atas: confetti + tombol X.
         LinearLayout top = new LinearLayout(this);
@@ -888,7 +1043,7 @@ public class SettingsActivity extends Activity {
         foot.setLayoutParams(footLp);
         col.addView(foot);
 
-        dlg[0] = new AlertDialog.Builder(this).setView(scroll).create();
+        dlg[0] = new AlertDialog.Builder(this).setView(frame).create();
         if (dlg[0].getWindow() != null) {
             dlg[0].getWindow().setBackgroundDrawable(
                     new android.graphics.drawable.ColorDrawable(

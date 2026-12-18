@@ -99,6 +99,7 @@ public class PlayerActivity extends Activity {
     // Views
     private FrameLayout root, sheet, stage, panelContent;
     private ImageView bgA, bgB;
+    private View shadeView;
     private boolean bgAFront = true;
     private View grabber, grabTouch;
     private RoundedImageView bigCover, smallCover, flyCover;
@@ -111,17 +112,23 @@ public class PlayerActivity extends Activity {
     private ValueAnimator sheetAnimator;
     private boolean sheetMorphing = false;
     private float sheetRadius = 0f;
-    // v1.3.1: frozen explicit heights during morphs (see
-    // freezePanelContent) so lyrics/queue never remeasure
-    // ~100 line views per animation frame (patah-patah).
-    private int frozenContentH = -1, frozenLyricsH = -1,
-            frozenQueueH = -1;
+    private int sheetAnimToken = 0;
+    private final Rect sheetClip = new Rect();
+    private final Rect panelClip = new Rect();
     private int panelAnimToken = 0;
+    // Closing a panel while controls are auto-hidden: the
+    // lower block fades/slides back in the last phase instead
+    // of popping in at tap time (double seekbar).
+    private boolean panelLowerReveal = false;
     // v1.1.0 auto-hide: in lyrics mode the bottom control block
     // folds away after ~5s idle (header stays), scroll/touch
     // brings it back and restarts the count, like the Music space.
     private boolean lowerHidden = false;
     private boolean lowerAnimating = false;
+    // Direction of the running auto-hide animation, so a touch
+    // stream cannot cancel/restart it on every MOVE event.
+    private boolean lowerShowTarget = true;
+    private long hideTimerArmedAt = 0;
     private int lowerFullHeight = 0;
     private ValueAnimator lowerAnimator;
     private int lowerAnimToken = 0; // v1.1.3 supersede guard
@@ -302,7 +309,8 @@ public class PlayerActivity extends Activity {
         bgB.setAlpha(0f);
         sheet.addView(bgA, matchParent());
         sheet.addView(bgB, matchParent());
-        View shade = new View(this);
+        shadeView = new View(this);
+        View shade = shadeView;
         // v1.5.7: shade bawah lebih kuat bertahap supaya latar
         // blur di belakang judul/kontrol lebih gelap menyatu
         // dengan tepi bawah cover (di bawah content, cover
@@ -315,6 +323,9 @@ public class PlayerActivity extends Activity {
 
         content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
+        // Meta title (inside lower) is drawn translated up over
+        // the stage during the panel morph; never clip it.
+        content.setClipChildren(false);
         sheet.addView(content, matchParent());
 
         stage = new FrameLayout(this);
@@ -481,6 +492,7 @@ public class PlayerActivity extends Activity {
         // list (InterludeDotsView), not a fixed row here.
 
         panelContent = new FrameLayout(this);
+        panelContent.setClipChildren(false);
         panel.addView(panelContent, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
@@ -490,7 +502,9 @@ public class PlayerActivity extends Activity {
         lyricsScroll.setVerticalFadingEdgeEnabled(true); // v1.5.8 tepi bawah memudar
         lyricsScroll.setFadingEdgeLength(dp(28));
         lyricsScroll.setFillViewport(true);
+        lyricsScroll.setClipChildren(false);
         lyricsBox = new LinearLayout(this);
+        lyricsBox.setClipChildren(false);
         lyricsBox.setOrientation(LinearLayout.VERTICAL);
         lyricsBox.setPadding(dp(2), dp(6), dp(2), dp(24)); // v1.5.8 baris terakhir utuh
         lyricsScroll.addView(lyricsBox, new ScrollView.LayoutParams(
@@ -616,10 +630,12 @@ public class PlayerActivity extends Activity {
     private void buildLower() {
         lower = new LinearLayout(this);
         lower.setOrientation(LinearLayout.VERTICAL);
+        lower.setClipChildren(false);
         lower.setPadding(dp(28), 0, dp(28), dp(24)); // v1.4.7
 
         metaWrap = new LinearLayout(this);
         metaWrap.setOrientation(LinearLayout.VERTICAL);
+        metaWrap.setClipChildren(false);
         LinearLayout meta = new LinearLayout(this);
         meta.setOrientation(LinearLayout.HORIZONTAL);
         meta.setGravity(Gravity.CENTER_VERTICAL);
@@ -906,7 +922,8 @@ public class PlayerActivity extends Activity {
     }
 
     private void applyLowerNoneHeight() {
-        if (lower == null || panelAnimating || lowerAnimating) return;
+        if (lower == null || panelAnimating || lowerAnimating
+                || sheetMorphing) return;
         ViewGroup.LayoutParams lp = lower.getLayoutParams();
         if (lp == null) return;
         int h = lowerHeightForNone();
@@ -1113,9 +1130,37 @@ public class PlayerActivity extends Activity {
      * exactly the reference video, in both directions.
      */
     private void morphSheet(boolean open, Runnable end) {
+        // v1.5.9: transform/clip only. The old morph changed
+        // sheet height+margins via LayoutParams every frame,
+        // relayouting the whole tree (cover, ~100 lyric views,
+        // weighted lower spacers) and repainting the blurred
+        // background per frame -- the laggy open with the real
+        // mini bar doubling underneath. Now the sheet stays
+        // full-screen laid out once; a clip rect grows from
+        // the mini bounds to full screen while content/bg are
+        // translated so the cover top rides the clip top,
+        // exactly the old visual geometry with zero relayout.
+        final int token = ++sheetAnimToken;
         if (sheetAnimator != null) sheetAnimator.cancel();
+        sheet.animate().cancel();
+        final int screenW =
+                getResources().getDisplayMetrics().widthPixels;
         final int screenH =
                 getResources().getDisplayMetrics().heightPixels;
+        FrameLayout.LayoutParams slp =
+                (FrameLayout.LayoutParams) sheet.getLayoutParams();
+        slp.width = ViewGroup.LayoutParams.MATCH_PARENT;
+        slp.height = ViewGroup.LayoutParams.MATCH_PARENT;
+        slp.leftMargin = 0;
+        slp.rightMargin = 0;
+        slp.bottomMargin = 0;
+        slp.gravity = Gravity.TOP;
+        sheet.setLayoutParams(slp);
+        sheet.setTranslationX(0f);
+        sheet.setTranslationY(0f);
+        sheet.setScaleX(1f);
+        sheet.setScaleY(1f);
+        sheet.setAlpha(1f);
         // Content fixed at full height during the morph so
         // nothing remeasures/reflows per frame.
         FrameLayout.LayoutParams clp =
@@ -1127,43 +1172,50 @@ public class PlayerActivity extends Activity {
         sheet.setOutlineProvider(new android.view.ViewOutlineProvider() {
             @Override public void getOutline(View v,
                     android.graphics.Outline o) {
-                o.setRoundRect(0, 0, v.getWidth(), v.getHeight(),
+                // Round the morph clip rect itself (the mini
+                // pill), not the full-screen sheet bounds.
+                o.setRoundRect(sheetClip.left, sheetClip.top,
+                        sheetClip.right, sheetClip.bottom,
                         sheetRadius);
             }
         });
+        sheet.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         sheetMorphing = true;
         final float from = open ? 0f : 1f;
         final float to = open ? 1f : 0f;
-        applySheetFraction(from, screenH);
+        applySheetFraction(from, screenW, screenH);
         sheetAnimator = ValueAnimator.ofFloat(from, to);
         sheetAnimator.setDuration(open ? 480 : 400);
         sheetAnimator.setInterpolator(
                 new PathInterpolator(0.32f, 0.72f, 0.24f, 1f));
-        sheetAnimator.addUpdateListener(a ->
-                applySheetFraction(
-                        (Float) a.getAnimatedValue(), screenH));
+        sheetAnimator.addUpdateListener(a -> {
+            if (token != sheetAnimToken) return;
+            applySheetFraction(
+                    (Float) a.getAnimatedValue(), screenW, screenH);
+        });
         sheetAnimator.addListener(new AnimatorListenerAdapter() {
             @Override public void onAnimationEnd(Animator a) {
+                if (token != sheetAnimToken) return;
                 sheetMorphing = false;
+                sheet.setClipBounds(null);
+                sheetRadius = 0f;
+                sheet.invalidateOutline();
+                sheet.setClipToOutline(false);
+                sheet.setLayerType(View.LAYER_TYPE_NONE, null);
+                content.setTranslationY(0f);
+                bgA.setTranslationY(0f);
+                bgB.setTranslationY(0f);
+                if (shadeView != null) shadeView.setTranslationY(0f);
+                if (grabber != null) {
+                    grabber.setTranslationY(0f);
+                    grabber.setAlpha(1f);
+                }
                 if (open) {
-                    FrameLayout.LayoutParams lp =
-                            (FrameLayout.LayoutParams)
-                                    sheet.getLayoutParams();
-                    lp.width = ViewGroup.LayoutParams.MATCH_PARENT;
-                    lp.height = ViewGroup.LayoutParams.MATCH_PARENT;
-                    lp.leftMargin = 0;
-                    lp.rightMargin = 0;
-                    lp.bottomMargin = 0;
-                    lp.gravity = Gravity.TOP;
-                    sheet.setLayoutParams(lp);
                     FrameLayout.LayoutParams c =
                             (FrameLayout.LayoutParams)
                                     content.getLayoutParams();
                     c.height = ViewGroup.LayoutParams.MATCH_PARENT;
                     content.setLayoutParams(c);
-                    sheetRadius = 0f;
-                    sheet.invalidateOutline();
-                    if (grabber != null) grabber.setAlpha(1f);
                 }
                 if (end != null) end.run();
             }
@@ -1171,20 +1223,24 @@ public class PlayerActivity extends Activity {
         sheetAnimator.start();
     }
 
-    private void applySheetFraction(float f, int screenH) {
+    private void applySheetFraction(float f, int screenW, int screenH) {
         float e = f;
-        FrameLayout.LayoutParams lp =
-                (FrameLayout.LayoutParams) sheet.getLayoutParams();
-        lp.width = ViewGroup.LayoutParams.MATCH_PARENT;
-        lp.height = Math.round(dp(58) + (screenH - dp(58)) * e);
-        lp.leftMargin = Math.round(dp(16) * (1f - e));
-        lp.rightMargin = Math.round(dp(16) * (1f - e));
-        lp.bottomMargin = Math.round(dp(78) * (1f - e));
-        lp.gravity = Gravity.BOTTOM;
-        sheet.setLayoutParams(lp);
+        int side = Math.round(dp(16) * (1f - e));
+        int miniTop = screenH - dp(78) - dp(58);
+        int top = Math.round(miniTop * (1f - e));
+        int bottom = screenH - Math.round(dp(78) * (1f - e));
+        sheetClip.set(side, top, screenW - side, bottom);
+        sheet.setClipBounds(sheetClip);
         sheetRadius = dp(29) * (1f - e);
         sheet.invalidateOutline();
+        // Cover/title/controls ride the clip top, revealed as
+        // the clip grows -- transform only, no relayout.
+        content.setTranslationY(top);
+        bgA.setTranslationY(top);
+        bgB.setTranslationY(top);
+        if (shadeView != null) shadeView.setTranslationY(top);
         if (grabber != null) {
+            grabber.setTranslationY(top);
             grabber.setAlpha(Math.max(0f,
                     Math.min(1f, (e - 0.65f) / 0.35f)));
         }
@@ -1212,6 +1268,9 @@ public class PlayerActivity extends Activity {
             if (!finishing) closeToPrevious();
             return;
         }
+        // No poll work mid sheet-morph: scrubber/text updates
+        // would repaint the full-screen hardware layer.
+        if (sheetMorphing) return;
         if (!cur.videoId.equals(songVid)) onSongChanged(cur, false);
         else song = cur;
 
@@ -1497,6 +1556,41 @@ public class PlayerActivity extends Activity {
 
     // ---- lyrics rendering + progress --------------------------------------------
 
+    /**
+     * Pre-position the lyrics scroll on the active line while
+     * the panel is still invisible, so lines never slide into
+     * place (double/jump) after the panel has faded in.
+     */
+    private void snapLyricsToActive() {
+        if (lyricsScroll == null || lineViews.isEmpty()) return;
+        lyricsScroll.post(() -> {
+            if (panelMode != MODE_LYRICS || lineViews.isEmpty()) return;
+            int idx = activeIndexAt(lyricClockPos());
+            View el = idx >= 0 && idx < lineViews.size()
+                    ? lineViews.get(idx) : lineViews.get(0);
+            int target = Math.max(0, Math.round(el.getTop()
+                    - lyricsScroll.getHeight() * 0.38f));
+            lyricsScroll.scrollTo(0, target);
+            lyricScrollPos = target;
+        });
+    }
+
+    /**
+     * Viewport height changed by deltaH in one layout step:
+     * shift scroll by the focal share so the active line
+     * keeps its exact screen position (no lyric jump).
+     */
+    private void adjustLyricScrollForViewport(int deltaH) {
+        if (deltaH == 0 || lyricsScroll == null
+                || panelMode != MODE_LYRICS
+                || System.currentTimeMillis()
+                        - lyricsUserScrollAt <= 4000) return;
+        int y = Math.max(0, lyricsScroll.getScrollY()
+                + Math.round(deltaH * 0.38f));
+        lyricsScroll.scrollTo(0, y);
+        lyricScrollPos = y;
+    }
+
     private void renderLyrics() {
         lyricsBox.removeAllViews();
         lineViews.clear();
@@ -1549,9 +1643,17 @@ public class PlayerActivity extends Activity {
                 }
                 LyricLineView tv = new LyricLineView(line);
                 lineViews.add(tv);
-                lyricsBox.addView(tv, new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT));
+                // Bleed: view extends dp(8) past the text on
+                // both sides (text inset inside the view), so
+                // shadow-blur/scale overflow is drawn, not
+                // clipped at the text edge. Text x unchanged.
+                LinearLayout.LayoutParams tvLp =
+                        new LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.WRAP_CONTENT);
+                tvLp.leftMargin = -dp(8);
+                tvLp.rightMargin = -dp(8);
+                lyricsBox.addView(tv, tvLp);
             }
             // Bottom spacer so the last lines can rise to the
             // focal point. Fixed estimate (no delayed resize:
@@ -1632,7 +1734,8 @@ public class PlayerActivity extends Activity {
         }
         boolean first = previewIdx == -2;
         previewIdx = idx;
-        if (first || panelMode != MODE_NONE) {
+        if (first || panelMode != MODE_NONE
+                || panelAnimating || sheetMorphing) {
             preview.setText(next);
             preview.setAlpha(1f);
             preview.setTranslationY(0f);
@@ -1707,6 +1810,7 @@ public class PlayerActivity extends Activity {
         // v1.3.1: no per-line ease/invalidate (shadow-blur text)
         // while the panel morph runs; it resumes on land.
         int pos = lyricClockPos();
+        if (sheetMorphing) return;
         if (panelAnimating) { updatePreview(pos); return; }
         int idx = activeIndexAt(pos);
         if (idx != activeLine) {
@@ -1752,6 +1856,7 @@ public class PlayerActivity extends Activity {
         // point. Never while the panel itself is animating or
         // the user just scrolled: that fight read as jerkiness.
         if (panelMode == MODE_LYRICS && !panelAnimating
+                && !lowerAnimating
                 && System.currentTimeMillis() - lyricsUserScrollAt > 4000) {
             View el = activeDots != null ? activeDots
                     : idx >= 0 && idx < lineViews.size()
@@ -1989,13 +2094,33 @@ public class PlayerActivity extends Activity {
         showPanelContent(mode);
         if (mode == MODE_QUEUE) buildQueue(true);
         else if (lineViews.isEmpty()) renderLyrics();
+        panel.setClipBounds(null);
         panel.setVisibility(View.VISIBLE);
         panel.setAlpha(0f);
-        panel.setTranslationY(dp(24));
+        panel.setTranslationY(dp(10));
         smallCover.setAlpha(0f);
         Rect smallRect = new Rect(dp(26), insetTop + dp(16),
                 dp(26) + dp(52), insetTop + dp(16) + dp(52));
         bigCover.setVisibility(View.INVISIBLE);
+        // v1.5.9: final panel layout applied ONCE here, before
+        // the first animated frame (panel alpha 0, meta drawn
+        // translated up by exactly its height, seekbar at the
+        // same absolute Y) -- the morph itself then moves by
+        // transform/alpha only, no per-frame height relayout
+        // of stage/panel/lyrics/lower.
+        ViewGroup.LayoutParams mlp = metaWrap.getLayoutParams();
+        mlp.height = 0;
+        metaWrap.setLayoutParams(mlp);
+        metaWrap.setVisibility(View.VISIBLE);
+        metaWrap.setAlpha(1f);
+        metaWrap.setTranslationY(-metaWrapFullHeight);
+        ViewGroup.LayoutParams llp = lower.getLayoutParams();
+        llp.height = lowerTo;
+        lower.setLayoutParams(llp);
+        lower.setAlpha(1f);
+        lower.setTranslationY(0f);
+        panelLowerReveal = false;
+        if (mode == MODE_LYRICS) snapLyricsToActive();
         panelAnimating = true;
         animatePanel(true, bigRect, smallRect, 0, dp(9),
                 fadedCover, rawCover, lowerFrom, lowerTo, () -> {
@@ -2004,11 +2129,8 @@ public class PlayerActivity extends Activity {
                     panel.setTranslationY(0f);
                     metaWrap.setVisibility(View.INVISIBLE);
                     metaWrap.setAlpha(0f);
-                    ViewGroup.LayoutParams mlp = metaWrap.getLayoutParams();
-                    mlp.height = 0; // v1.5.8 panel memanjang, tanpa celah meta
-                    metaWrap.setLayoutParams(mlp);
+                    metaWrap.setTranslationY(0f);
                     panelAnimating = false;
-                    lyricScrollPos = -1f;
                     if (panelMode == MODE_LYRICS) scheduleHideControls();
                 });
     }
@@ -2021,15 +2143,25 @@ public class PlayerActivity extends Activity {
                 : Math.min(stage.getWidth(),
                         Math.max(dp(120),
                                 stage.getHeight() - metaWrapFullHeight));
-        // v1.5.8: bila kontrol sedang auto-hide (tinggi lower
-        // 0), kembalikan dulu ke tinggi panel supaya morph
-        // tutup berangkat dari geometri panel yang benar.
+        int metaFull = metaWrapFullHeight > 0
+                ? metaWrapFullHeight : dp(129);
+        // Controls auto-hidden (lower height 0): restore the
+        // panel geometry in one layout step, keep the active
+        // lyric line at its screen Y, and fade/slide the
+        // controls back in the morph's last phase instead of
+        // popping the seekbar in at tap time.
+        panelLowerReveal = lowerHidden || lowerAnimating
+                || lower.getLayoutParams().height
+                        != lowerHeightForPanel();
+        int viewportDelta = 0;
         ViewGroup.LayoutParams clp = lower.getLayoutParams();
         if (clp.height != lowerHeightForPanel()) {
+            viewportDelta = clp.height - lowerHeightForPanel();
             clp.height = lowerHeightForPanel();
             lower.setLayoutParams(clp);
         }
-        int lowerFrom = lower.getHeight();
+        adjustLyricScrollForViewport(viewportDelta);
+        int lowerFrom = lowerHeightForPanel();
         int lowerTo = lowerHeightForNone();
         Rect bigRect = new Rect(0, 0, stage.getWidth(), bigH);
         panelMode = MODE_NONE;
@@ -2039,12 +2171,22 @@ public class PlayerActivity extends Activity {
         handler.removeCallbacks(hideControlsRunnable);
         lowerHidden = false;
         lowerAnimating = false;
+        lowerShowTarget = true;
         lowerAnimToken++;
         if (lowerAnimator != null) lowerAnimator.cancel();
+        panel.setClipBounds(null);
         lower.setVisibility(View.VISIBLE);
-        lower.setAlpha(1f);
-        lower.setTranslationY(0f);
+        lower.setAlpha(panelLowerReveal ? 0f : 1f);
+        lower.setTranslationY(panelLowerReveal ? dp(36) : 0f);
+        // Meta drawn translated up over the stage (height 0 in
+        // layout), fading in only after the panel is gone --
+        // panel header title and meta title never coexist.
+        ViewGroup.LayoutParams mlp = metaWrap.getLayoutParams();
+        mlp.height = 0;
+        metaWrap.setLayoutParams(mlp);
         metaWrap.setVisibility(View.VISIBLE);
+        metaWrap.setAlpha(0f);
+        metaWrap.setTranslationY(-metaFull);
         panelAnimating = true;
         smallCover.setAlpha(0f);
         animatePanel(false, smallRect, bigRect, dp(9), 0,
@@ -2053,10 +2195,22 @@ public class PlayerActivity extends Activity {
                     panel.setVisibility(View.INVISIBLE);
                     panel.setAlpha(0f);
                     panel.setTranslationY(0f);
+                    // One layout step back to cover geometry;
+                    // title/seekbar absolute positions are
+                    // identical before/after, so no jump.
                     metaWrap.setAlpha(1f);
-                    ViewGroup.LayoutParams mlp = metaWrap.getLayoutParams();
-                    mlp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
-                    metaWrap.setLayoutParams(mlp);
+                    metaWrap.setTranslationY(0f);
+                    ViewGroup.LayoutParams m2 =
+                            metaWrap.getLayoutParams();
+                    m2.height = ViewGroup.LayoutParams.WRAP_CONTENT;
+                    metaWrap.setLayoutParams(m2);
+                    ViewGroup.LayoutParams l2 =
+                            lower.getLayoutParams();
+                    l2.height = lowerTo;
+                    lower.setLayoutParams(l2);
+                    lower.setAlpha(1f);
+                    lower.setTranslationY(0f);
+                    panelLowerReveal = false;
                     panelAnimating = false;
                     updatePreview(lyricClockPos());
                 });
@@ -2066,65 +2220,6 @@ public class PlayerActivity extends Activity {
      * The single joined panel animation. f is the eased
      * fraction; every moving piece derives from it.
      */
-    /**
-     * v1.3.1: per-frame meta/lower height changes relayout the
-     * whole sheet; ScrollView then remeasures every lyric line
-     * each frame despite the hardware layer (layout invalidates
-     * it). Freeze panelContent + scroll children at explicit
-     * heights for the morph; visuals unchanged, measure trivial.
-     */
-    private void freezePanelContent() {
-        if (frozenContentH >= 0) return;
-        // v1.5.8: panelContent TIDAK dibekukan -- viewport
-        // harus memanjang selama morph (stage membesar
-        // sebesar meta), kalau dibekukan baris bawah lompat
-        // di akhir. Yang dibekukan hanya isi scroll, diukur
-        // ulang (bukan getHeight basi setelah buildQueue/
-        // renderLyrics) supaya baris terakhir tidak kepotong.
-        frozenContentH = 0;
-        int w = panelContent.getWidth();
-        if (w > 0) {
-            int wSpec = View.MeasureSpec.makeMeasureSpec(
-                    w, View.MeasureSpec.EXACTLY);
-            int hSpec = View.MeasureSpec.makeMeasureSpec(
-                    0, View.MeasureSpec.UNSPECIFIED);
-            lyricsBox.measure(wSpec, hSpec);
-            queueRows.measure(wSpec, hSpec);
-            frozenLyricsH = lyricsBox.getMeasuredHeight();
-            frozenQueueH = queueRows.getMeasuredHeight();
-        } else {
-            frozenLyricsH = lyricsBox.getHeight();
-            frozenQueueH = queueRows.getHeight();
-        }
-        if (frozenLyricsH > 0) {
-            ViewGroup.LayoutParams lp = lyricsBox.getLayoutParams();
-            lp.height = frozenLyricsH;
-            lyricsBox.setLayoutParams(lp);
-        }
-        if (frozenQueueH > 0) {
-            ViewGroup.LayoutParams lp = queueRows.getLayoutParams();
-            lp.height = frozenQueueH;
-            queueRows.setLayoutParams(lp);
-        }
-    }
-
-    private void unfreezePanelContent() {
-        if (frozenContentH < 0) return;
-        frozenContentH = frozenLyricsH = frozenQueueH = -1;
-        ViewGroup.LayoutParams lp = panelContent.getLayoutParams();
-        lp.height = 0;
-        if (lp instanceof LinearLayout.LayoutParams) {
-            ((LinearLayout.LayoutParams) lp).weight = 1f;
-        }
-        panelContent.setLayoutParams(lp);
-        lp = lyricsBox.getLayoutParams();
-        lp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
-        lyricsBox.setLayoutParams(lp);
-        lp = queueRows.getLayoutParams();
-        lp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
-        queueRows.setLayoutParams(lp);
-    }
-
     /** Uniform-scale cover morph transform at fraction f. */
     private void applyFlyTransform(Rect from, Rect to,
                                    int layoutLeft, int layoutTop,
@@ -2143,58 +2238,25 @@ public class PlayerActivity extends Activity {
         flyCover.invalidateOutline();
     }
 
-    // v1.3.9: freeze the stage at an explicit height during
-    // panel/lower morphs. Lower height changes used to resize
-    // the weighted stage every frame, so the whole lyrics/
-    // queue panel remeasured/redrew per frame -- the kasar
-    // buka-tutup Denny keeps seeing. With the stage frozen,
-    // only the small lower subtree relayouts; lower is
-    // translated by the height delta so its bottom stays
-    // anchored, and unfreezing at the end lands on exactly
-    // the same visual geometry (no end jump).
-    private int frozenStageH = -1;
-    private void freezeStage() {
-        if (frozenStageH >= 0 || stage.getHeight() <= 0) return;
-        frozenStageH = stage.getHeight();
-        LinearLayout.LayoutParams lp =
-                (LinearLayout.LayoutParams) stage.getLayoutParams();
-        lp.height = frozenStageH;
-        lp.weight = 0f;
-        stage.setLayoutParams(lp);
-    }
-    private void unfreezeStage() {
-        if (frozenStageH < 0) return;
-        frozenStageH = -1;
-        LinearLayout.LayoutParams lp =
-                (LinearLayout.LayoutParams) stage.getLayoutParams();
-        lp.height = 0;
-        lp.weight = 1f;
-        stage.setLayoutParams(lp);
-    }
-
     private void animatePanel(boolean opening, Rect from, Rect to,
                               float radiusFrom, float radiusTo,
                               Bitmap bmpFrom, Bitmap bmpTo,
                               int lowerFrom, int lowerTo,
                               Runnable onLand) {
-        if (panelAnimator != null) panelAnimator.cancel();
+        // v1.5.9: ONE animator, transform/alpha only. Layout
+        // geometry was applied once by open/closePanel; no
+        // per-frame LayoutParams, so stage/panel/lyrics/lower
+        // never remeasure and hardware layers stay cached.
+        // Token first: cancelling the old animator fires its
+        // onAnimationEnd, which must not run its onLand.
         final int token = ++panelAnimToken;
-        // v1.4.9 (Denny video): ketinggian blok pemutar beda
-        // full vs lirik. Meta height stays FULL in both modes
-        // (alpha only), so seekbar/transport/ikon letaknya
-        // persis sama; morph tanpa lompat/dobel.
-        // v1.5.8: meta menyusut penuh->0 saat membuka dan
-        // 0->penuh saat menutup, seiring lower/stage bertukar
-        // tinggi yang sama; seekbar diam di tempat.
-        final int metaFrom = opening ? metaWrapFullHeight : 0;
-        final int metaTo = opening ? 0 : metaWrapFullHeight;
-        // Fly cover v1.3.3: laid out at the BIG rect and
-        // scaled down by transform, feathered-edge bitmap
-        // baked once, outline clip for the corner radius,
-        // hardware layer. Per frame only transforms change:
-        // no bitmap redraw, no clipPath, no relayout -- the
-        // old 52dp layout scaled 7x with blend+clip redraw
-        // every frame was the kasar/patah morph Denny saw.
+        if (panelAnimator != null) panelAnimator.cancel();
+        flyCover.animate().cancel();
+        panelContent.animate().cancel();
+        preview.animate().cancel();
+        // Fly cover: laid out at the BIG rect and scaled down
+        // by transform, feathered-edge bitmap baked once,
+        // outline clip for the corner radius, hardware layer.
         final int layoutW = Math.max(from.width(), to.width());
         final int layoutH = Math.max(from.height(), to.height());
         final int layoutLeft = Math.min(from.left, to.left);
@@ -2224,26 +2286,14 @@ public class PlayerActivity extends Activity {
         flyCover.setLayoutParams(flp);
         flyCover.setPivotX(0f);
         flyCover.setPivotY(0f);
-        // v1.3.5: apply the f=0 transform BEFORE showing, so
-        // the first frame is already exactly on the source
-        // cover (previously one frame at layout size = jump).
+        // Apply the f=0 transform BEFORE showing, so the first
+        // frame is already exactly on the source cover.
         applyFlyTransform(from, to, layoutLeft, layoutTop,
                 layoutW, layoutH, 0f, radiusFrom, radiusTo);
         flyCover.setAlpha(1f);
         flyCover.setVisibility(View.VISIBLE);
-        // v1.3.0: hardware layers during the morph so the
-        // per-frame height changes composite instead of
-        // repainting lyrics/cover every frame (patah-patah).
-        // v1.3.9: no hardware layer on the whole sheet (a
-        // full-screen layer repaint); panel/lower/fly only.
         panel.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         lower.setLayerType(View.LAYER_TYPE_HARDWARE, null);
-        freezePanelContent();
-        // v1.5.8: stage tidak dibekukan lagi -- ia harus
-        // membesar/mengecil sebesar meta selama morph supaya
-        // viewport lirik/antrean memanjang mulus, bukan
-        // lompat saat unfreeze. Isi scroll dibekukan di atas
-        // jadi measure per frame tetap murah.
         panelAnimator = ValueAnimator.ofFloat(0f, 1f);
         panelAnimator.setDuration(PANEL_ANIM_MS);
         panelAnimator.setInterpolator(
@@ -2251,94 +2301,50 @@ public class PlayerActivity extends Activity {
         panelAnimator.addUpdateListener(a -> {
             if (token != panelAnimToken) return;
             float f = (Float) a.getAnimatedValue();
-            // Cover morph by transform (no relayout per frame),
-            // uniform scale + centre interpolation both ways
-            // (v1.3.5: non-uniform sx/sy distorted the cover
-            // mid-morph, visible as patah/lompat).
             applyFlyTransform(from, to, layoutLeft, layoutTop,
                     layoutW, layoutH, f, radiusFrom, radiusTo);
-            // Panel: on open it arrives under the shrinking
-            // cover; on close it is gone by 55% so the growing
-            // cover never overlaps visible lyrics/queue/title.
-            // v1.3.7 (Denny video): phases are sequential so
-            // nothing doubles up -- meta title and panel
-            // header title never fade at the same time, lyrics
-            // only arrive after meta is gone and the lower
-            // height has settled, and on close the panel is
-            // fully gone before meta/controls return.
+            // Sequential phases, nothing doubles: meta title
+            // gone by 35% before panel header/lyrics arrive;
+            // on close panel gone by 40% before meta returns.
             if (opening) {
                 float pf = Math.max(0f, Math.min(1f,
                         (f - 0.45f) / 0.45f));
                 panel.setAlpha(pf * pf * (3f - 2f * pf));
                 panel.setTranslationY(dp(10) * (1f - pf));
+                metaWrap.setAlpha(Math.max(0f, 1f - f / 0.35f));
             } else {
                 float pf = Math.max(0f, Math.min(1f, f / 0.4f));
                 panel.setAlpha(1f - pf * pf * (3f - 2f * pf));
                 panel.setTranslationY(dp(10) * pf);
+                metaWrap.setAlpha(Math.max(0f, Math.min(1f,
+                        (f - 0.6f) / 0.4f)));
+                if (panelLowerReveal) {
+                    float lf = Math.max(0f, Math.min(1f,
+                            (f - 0.55f) / 0.45f));
+                    lf = lf * lf * (3f - 2f * lf);
+                    lower.setAlpha(lf);
+                    lower.setTranslationY(dp(36) * (1f - lf));
+                }
             }
-            // Title/preview block: collapses with the cover on
-            // open; on close returns only in the last half,
-            // after the cover has passed above it.
-            // v1.3.5: meta height no longer changes per frame
-            // (it resized the stage and remeasured the whole
-            // lyrics panel every frame); alpha only here,
-            // final height is set in onLand.
-            metaWrap.setAlpha(opening
-                    ? Math.max(0f, 1f - f / 0.35f)
-                    : Math.max(0f, Math.min(1f, (f - 0.6f) / 0.4f)));
-            // Lower + meta heights move only while the panel
-            // is invisible (open: first phase, close: last
-            // phase), so controls never slide under lyrics.
-            // Stage is frozen (v1.3.9), so these small-subtree
-            // relayouts do not resize the lyrics/queue panel;
-            // lower translation keeps its bottom anchored.
-            float hf = opening
-                    ? Math.min(1f, f / 0.45f)
-                    : Math.max(0f, (f - 0.45f) / 0.55f);
-            hf = hf * hf * (3f - 2f * hf);
-            ViewGroup.LayoutParams mlp2 = metaWrap.getLayoutParams();
-            int mh = Math.round(metaFrom + (metaTo - metaFrom) * hf);
-            if (mlp2.height != mh) {
-                mlp2.height = mh;
-                metaWrap.setLayoutParams(mlp2);
-            }
-            ViewGroup.LayoutParams llp = lower.getLayoutParams();
-            int lh = Math.round(
-                    lowerFrom + (lowerTo - lowerFrom) * hf);
-            if (llp.height != lh) {
-                llp.height = lh;
-                lower.setLayoutParams(llp);
-            }
-            // Stage tidak beku: atas lower bergerak sendiri
-            // sebesar perubahan tinggi, offset seekbar di
-            // dalam lower berubah berlawanan sebesar meta --
-            // seekbar diam tanpa translation.
-            lower.setTranslationY(0f);
         });
         panelAnimator.addListener(new AnimatorListenerAdapter() {
             @Override public void onAnimationEnd(Animator animation) {
                 if (token != panelAnimToken) return;
                 panel.setLayerType(View.LAYER_TYPE_NONE, null);
                 lower.setLayerType(View.LAYER_TYPE_NONE, null);
-                unfreezePanelContent();
-                ViewGroup.LayoutParams llp = lower.getLayoutParams();
-                llp.height = lowerTo;
-                lower.setLayoutParams(llp);
-                lower.setTranslationY(0f);
                 if (onLand != null) onLand.run();
-                // v1.3.5: crossfade the fly cover out over the
-                // landed cover instead of a same-frame swap pop.
-                flyCover.animate().alpha(0f).setDuration(90)
-                        .withEndAction(() -> {
-                            flyCover.setLayerType(
-                                    View.LAYER_TYPE_NONE, null);
-                            flyCover.setVisibility(View.GONE);
-                            flyCover.setAlpha(1f);
-                            flyCover.setScaleX(1f);
-                            flyCover.setScaleY(1f);
-                            flyCover.setTranslationX(0f);
-                            flyCover.setTranslationY(0f);
-                        }).start();
+                // Same-frame swap onto the landed cover: the
+                // old 90ms crossfade drew feathered+solid
+                // covers together (ghost/double) and could be
+                // interrupted by the next tap, hiding the fly
+                // cover mid-morph.
+                flyCover.setVisibility(View.GONE);
+                flyCover.setLayerType(View.LAYER_TYPE_NONE, null);
+                flyCover.setAlpha(1f);
+                flyCover.setScaleX(1f);
+                flyCover.setScaleY(1f);
+                flyCover.setTranslationX(0f);
+                flyCover.setTranslationY(0f);
             }
         });
         panelAnimator.start();
@@ -2351,11 +2357,21 @@ public class PlayerActivity extends Activity {
         showPanelContent(mode);
         if (mode == MODE_LYRICS) {
             showControls(true);
+        } else if (lowerHidden || lowerAnimating) {
+            // Slide controls back with the switch instead of
+            // resetControls popping the seekbar in instantly.
+            handler.removeCallbacks(hideControlsRunnable);
+            animateLower(true);
         } else {
             resetControls();
         }
         if (mode == MODE_QUEUE) buildQueue(true);
-        else renderLyrics();
+        else {
+            // Rebuilding ~100 lyric views on every switch was
+            // tap lag + scroll reset; reuse when already built.
+            if (lineViews.isEmpty()) renderLyrics();
+            snapLyricsToActive();
+        }
         panelContent.animate().cancel();
         panelContent.setAlpha(0f);
         panelContent.setTranslationY(dp(16));
@@ -2404,9 +2420,14 @@ public class PlayerActivity extends Activity {
         if (panelMode == MODE_LYRICS
                 && (e.getActionMasked() == MotionEvent.ACTION_DOWN
                     || e.getActionMasked() == MotionEvent.ACTION_MOVE)) {
-            // v1.5.8: scroll yang bergerak juga me-restart
-            // timer, kontrol tidak hilang di tengah membaca.
-            showControls(true);
+            // Scroll juga me-restart timer, tapi jangan
+            // remove/postDelayed + cek animator tiap MOVE.
+            long now = System.currentTimeMillis();
+            if (e.getActionMasked() == MotionEvent.ACTION_DOWN
+                    || now - hideTimerArmedAt > 1000) {
+                hideTimerArmedAt = now;
+                showControls(true);
+            }
         }
         return super.dispatchTouchEvent(e);
     }
@@ -2419,42 +2440,84 @@ public class PlayerActivity extends Activity {
     }
 
     private void showControls(boolean restartTimer) {
-        if (lowerHidden || lowerAnimating) animateLower(true);
+        // Only (re)start when hidden or heading to hide; a
+        // touch stream must not restart the show animation.
+        if (lowerHidden || (lowerAnimating && !lowerShowTarget)) {
+            animateLower(true);
+        }
         if (restartTimer) scheduleHideControls();
     }
 
     private void hideControls() {
         if (panelMode != MODE_LYRICS || lowerHidden || finishing
-                || panelAnimating) return;
+                || panelAnimating
+                || (lowerAnimating && !lowerShowTarget)) return;
         animateLower(false);
     }
 
     /** Fold/unfold the whole bottom control block; header stays. */
     private void animateLower(boolean show) {
-        // v1.5.8 (Denny bug): auto-hide lama hanya transform+
-        // alpha, tinggi lower tetap -- separuh bawah layar
-        // kosong merah dan lirik tetap kepotong di stage
-        // kecil. Sekarang tinggi lower ikut dianimasikan
-        // panelH->0 / 0->panelH: stage+lirik membesar sampai
-        // bawah saat kontrol hilang, menyusut lagi saat
-        // muncul. translationY = (panelH - tinggiSaatIni) +
-        // geser turun, jadi blok visual diam di letaknya
-        // sambil memudar; baris atas lower (chip/seekbar)
-        // offsetnya tetap, baris bawah terpotong bounds saat
-        // tinggi menyusut -- persis di belakang fade.
+        // v1.5.9: transform/alpha/clip only, ONE layout step.
+        // The old version animated lower height every frame,
+        // resizing stage+lyrics viewport per frame: ~100 lyric
+        // views remeasured, hardware layer repainted, focal
+        // auto-scroll fought the resize (double seekbar +
+        // lyric jump). Now:
+        //  hide: layout height -> 0 once (lyrics viewport
+        //    grows), controls keep their exact screen spot via
+        //    translationY -= full, then fade/slide down while
+        //    a panel clip rect gradually reveals the extra
+        //    lyric area only as controls fade -- no pop, no
+        //    seekbar drawn over newly revealed lines.
+        //  show: layout height restored once, active lyric
+        //    line kept at its screen Y, controls fade/slide up.
         final int token = ++lowerAnimToken;
         if (lowerAnimator != null) lowerAnimator.cancel();
         lowerFullHeight = lowerHeightForPanel();
         if (lowerFullHeight <= 0) return;
+        final int full = lowerFullHeight;
         if (show) restorePanelState();
+        lowerShowTarget = show;
         lowerHidden = !show;
         lowerAnimating = true;
         ViewGroup.LayoutParams lp = lower.getLayoutParams();
-        final int fromH = lp.height > 0 ? lp.height : lowerFullHeight;
-        final int toH = show ? lowerFullHeight : 0;
-        final float fromTy = lower.getTranslationY();
         final float fromA = lower.getAlpha();
-        final float toTy = show ? 0f : lowerFullHeight * 0.55f;
+        final float fromTy;
+        final int panelHBefore = panel.getHeight();
+        if (show) {
+            int deltaH = lp.height - full; // viewport change
+            boolean wasZero = lp.height == 0;
+            if (lp.height != full) {
+                lp.height = full;
+                lower.setLayoutParams(lp);
+            }
+            adjustLyricScrollForViewport(deltaH);
+            panel.setClipBounds(null);
+            // Visual spot unchanged across the layout step:
+            // lower top rises by full, so ty grows by full.
+            // From fully hidden, start slid down instead.
+            fromTy = wasZero && fromA <= 0.01f
+                    ? dp(36) : lower.getTranslationY() + full;
+            lower.setTranslationY(fromTy);
+        } else {
+            boolean wasFull = lp.height != 0;
+            if (lp.height != 0) {
+                lp.height = 0;
+                lower.setLayoutParams(lp);
+            }
+            if (wasFull) adjustLyricScrollForViewport(full);
+            fromTy = wasFull
+                    ? lower.getTranslationY() - full
+                    : lower.getTranslationY();
+            lower.setTranslationY(fromTy);
+            // Clip before the next frame draws, so revealed
+            // lyrics never flash under opaque controls.
+            if (panelHBefore > 0 && panel.getWidth() > 0) {
+                panelClip.set(0, 0, panel.getWidth(), panelHBefore);
+                panel.setClipBounds(panelClip);
+            }
+        }
+        final float toTy = show ? 0f : -full + dp(36);
         final float toA = show ? 1f : 0f;
         lower.setVisibility(View.VISIBLE);
         lower.setLayerType(View.LAYER_TYPE_HARDWARE, null);
@@ -2465,34 +2528,35 @@ public class PlayerActivity extends Activity {
         lowerAnimator.addUpdateListener(a -> {
             if (token != lowerAnimToken) return;
             float f = (Float) a.getAnimatedValue();
-            int h = Math.round(fromH + (toH - fromH) * f);
-            ViewGroup.LayoutParams l = lower.getLayoutParams();
-            if (l.height != h) {
-                l.height = h;
-                lower.setLayoutParams(l);
-            }
-            // Jaga blok visual diam: atas layout lower naik
-            // sebesar tinggi yang hilang, translation
-            // mengimbangi; sisa geser = slide memudar.
-            float slide = fromTy - (lowerFullHeight - fromH)
-                    + (toTy - (fromTy - (lowerFullHeight - fromH))) * f;
-            lower.setTranslationY((lowerFullHeight - h) + slide);
+            lower.setTranslationY(fromTy + (toTy - fromTy) * f);
             lower.setAlpha(fromA + (toA - fromA) * f);
+            if (!show && panelHBefore > 0) {
+                // Reveal extra lyric area after controls are
+                // mostly faded (f > 0.35), clip only.
+                float rf = Math.max(0f, Math.min(1f,
+                        (f - 0.35f) / 0.65f));
+                rf = rf * rf * (3f - 2f * rf);
+                int clipBottom = Math.round(
+                        panelHBefore + full * rf);
+                panelClip.set(0, 0, panel.getWidth(), clipBottom);
+                panel.setClipBounds(panelClip);
+            }
         });
         lowerAnimator.addListener(new AnimatorListenerAdapter() {
             @Override public void onAnimationEnd(Animator animation) {
                 if (token != lowerAnimToken) return;
                 lower.setLayerType(View.LAYER_TYPE_NONE, null);
                 lowerAnimating = false;
-                ViewGroup.LayoutParams l = lower.getLayoutParams();
-                l.height = toH;
-                lower.setLayoutParams(l);
                 lower.setAlpha(show ? 1f : 0f);
-                lower.setTranslationY(show ? 0f
-                        : lowerFullHeight + toTy);
+                lower.setTranslationY(show ? 0f : -full + dp(36));
                 lower.setVisibility(show
                         ? View.VISIBLE : View.INVISIBLE);
-                if (show) restorePanelState();
+                if (show) {
+                    panel.setClipBounds(null);
+                    restorePanelState();
+                }
+                // Hide: keep clip at full reveal; cleared on
+                // show/close/open/reset.
             }
         });
         lowerAnimator.start();
@@ -2502,6 +2566,7 @@ public class PlayerActivity extends Activity {
     private void restorePanelState() {
         if (panelMode == MODE_NONE) return;
         panel.animate().cancel();
+        panelContent.animate().cancel();
         panel.setVisibility(View.VISIBLE);
         panel.setAlpha(1f);
         panel.setTranslationY(0f);
@@ -2518,6 +2583,8 @@ public class PlayerActivity extends Activity {
         if (lowerAnimator != null) lowerAnimator.cancel();
         lowerHidden = false;
         lowerAnimating = false;
+        lowerShowTarget = true;
+        panel.setClipBounds(null);
         // v1.5.8: auto-hide kini mengubah tinggi lower ke 0,
         // jadi reset wajib mengembalikannya ke tinggi panel
         // (atau cover) -- kalau tidak, blok kontrol hilang
@@ -3027,6 +3094,7 @@ public class PlayerActivity extends Activity {
         private int[] wordOffsets, backingOffsets;
         // Eased state, driven per frame from lyricFrame().
         float activeF = 0f;      // 0 inactive .. 1 active
+        private float lastBackingLayoutF = 0f;
         float whiteF = 0f;       // white sweep layer opacity
         float backingF = 0f;     // backing line shown fraction
         int posMs = 0;
@@ -3077,9 +3145,18 @@ public class PlayerActivity extends Activity {
             return out;
         }
 
+        // Horizontal bleed inside the view (view itself is
+        // widened by negative margins in renderLyrics): text
+        // never touches the view edge, so shadow-blur and
+        // active scale are not clipped flat at the first/
+        // last letter. Text position on screen unchanged.
+        private int bleed() { return dp(8); }
+
         private void ensureLayouts(int width) {
-            if (width == layoutWidth && mainLayout != null) return;
-            layoutWidth = width;
+            int textWidth = Math.max(1, width - bleed() * 2);
+            if (textWidth == layoutWidth && mainLayout != null) return;
+            layoutWidth = textWidth;
+            width = textWidth;
             mainLayout = makeLayout(line.text, mainPaint, width);
             wordOffsets = offsets(line.text, line.words);
             if (line.hasBacking()) {
@@ -3130,16 +3207,31 @@ public class PlayerActivity extends Activity {
                     cur[i] = tgt[i];
                 }
             }
-            boolean backingMoved = Math.abs(cur[2] - backingF) > 0.002f;
             activeF = cur[0];
             whiteF = cur[1];
             backingF = cur[2];
             float scale = 1f + 0.03f * activeF;
-            setPivotX(line.singer == 2 ? getWidth() : 0f);
+            // Pivot on the text edge (inside the bleed), so
+            // scaling grows inward, never past the view edge.
+            setPivotX(line.singer == 2
+                    ? getWidth() - bleed() : bleed());
             setPivotY(getHeight() / 2f);
-            setScaleX(scale);
-            setScaleY(scale);
-            if (backingMoved && backingLayout != null) requestLayout();
+            if (Math.abs(getScaleX() - scale) > 0.0005f) {
+                setScaleX(scale);
+                setScaleY(scale);
+            }
+            // Backing fold changes measured height; relayout
+            // of the whole lyrics list per frame was a lag
+            // source. Only relayout on >=3dp height steps
+            // (and on landing exactly on the target).
+            if (backingLayout != null
+                    && (Math.abs(backingHeight()
+                            * (backingF - lastBackingLayoutF)) >= dp(3)
+                        || backingF == backingTarget
+                                && lastBackingLayoutF != backingTarget)) {
+                lastBackingLayoutF = backingF;
+                requestLayout();
+            }
             if (moving || activeF > 0.01f) invalidate();
             return moving;
         }
@@ -3150,7 +3242,7 @@ public class PlayerActivity extends Activity {
             if (mainLayout == null) ensureLayouts(getWidth());
             if (mainLayout == null) return;
             canvas.save();
-            canvas.translate(0, dp(14));
+            canvas.translate(bleed(), dp(14));
             // Dim base, softly blurred while inactive (shadow of
             // the same colour = cheap blur, no layer repaint).
             float blur = (1f - activeF) * dp(3.2f);
@@ -3177,7 +3269,7 @@ public class PlayerActivity extends Activity {
             // rising + fading in, folding away when done.
             if (backingLayout != null && backingF > 0.01f) {
                 canvas.save();
-                canvas.translate(0, dp(14) + mainLayout.getHeight()
+                canvas.translate(bleed(), dp(14) + mainLayout.getHeight()
                         + dp(5) + (1f - backingF) * dp(7));
                 int bAlpha = Math.round(255f * 0.62f * backingF);
                 backingPaint.setColor(Color.argb(bAlpha, 255, 255, 255));
@@ -3251,15 +3343,28 @@ public class PlayerActivity extends Activity {
             paint.setColor(Color.argb(
                     Math.round(255f * Math.min(1f, alphaF)), 255, 255, 255));
             float feather = dp(26);
+            if (done) {
+                layout.draw(canvas);
+                return;
+            }
             for (int r = 0; r < rows; r++) {
-                if (!done && r > sweepRow) break;
+                if (r > sweepRow) break;
                 int top = layout.getLineTop(r);
                 int bottom = layout.getLineBottom(r);
+                if (r < sweepRow) {
+                    // Fully sung row: plain clipped draw, no
+                    // offscreen saveLayer per row per frame.
+                    int save0 = canvas.save();
+                    canvas.clipRect(0, top, layout.getWidth(), bottom);
+                    layout.draw(canvas);
+                    canvas.restoreToCount(save0);
+                    continue;
+                }
                 int save = canvas.saveLayer(0, top, layout.getWidth(),
                         bottom, null);
                 canvas.clipRect(0, top, layout.getWidth(), bottom);
                 layout.draw(canvas);
-                if (!done && r == sweepRow) {
+                if (r == sweepRow) {
                     // Feather: alpha 1 left of the edge, 0 right.
                     LinearGradient grad = new LinearGradient(
                             sweepX - feather, 0, sweepX + feather * 0.35f, 0,
@@ -3283,6 +3388,7 @@ public class PlayerActivity extends Activity {
     class InterludeDotsView extends View {
         final int gapStartMs, gapEndMs;
         float showF = 0f;
+        private float lastLayoutF = 0f;
         float progress = 0f;
 
         InterludeDotsView(int gapStartMs, int gapEndMs) {
@@ -3303,12 +3409,20 @@ public class PlayerActivity extends Activity {
             float d = target - showF;
             if (Math.abs(d) > 0.004f) {
                 showF += d * 0.14f;
-                requestLayout();
+                // Height fold: relayout only on >=3dp steps
+                // since the last relayout, not every frame
+                // (whole-list remeasure).
+                if (Math.abs(dp(36) * (showF - lastLayoutF))
+                        >= dp(3)) {
+                    lastLayoutF = showF;
+                    requestLayout();
+                }
                 invalidate();
                 return true;
             }
             if (showF != target) {
                 showF = target;
+                lastLayoutF = target;
                 requestLayout();
                 invalidate();
             } else if (showF > 0.01f) {
