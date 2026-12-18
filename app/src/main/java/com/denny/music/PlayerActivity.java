@@ -508,15 +508,22 @@ public class PlayerActivity extends Activity {
         lyricsScroll.setVerticalFadingEdgeEnabled(true); // v1.5.8 tepi bawah memudar
         lyricsScroll.setFadingEdgeLength(dp(28));
         lyricsScroll.setFillViewport(true);
-        // v1.6.1 (Denny video): clipChildren=false berantai
-        // membuat baris di atas viewport menggambar di belakang
-        // header (kepotong) dan baris di bawah viewport
-        // menimpa tulisan "Lirik oleh" + seekbar. Sekarang
-        // lirik terpotong rapi tepat di tepi viewport.
-        lyricsScroll.setClipChildren(true);
-        lyricsScroll.setClipToPadding(true);
+        // v1.6.1: lirik terpotong rapi tepat di tepi viewport
+        // (panelContent clipChildren=true di atas).
+        // v1.6.3-beta (Denny foto "Make"/"more" kepotong):
+        // akar kepotongnya clip PER-BARIS di kontainer dalam
+        // ini -- scale aktif 1,03 + shadow-blur + overhang
+        // glyph melewati batas view baris lalu dipotong rata
+        // oleh lyricsBox/lyricsScroll. Sekarang kontainer
+        // dalam TIDAK memotong; satu-satunya clip adalah
+        // viewport panelContent, jadi baris di luar viewport
+        // tetap tidak menimpa header/chip/seekbar, tapi huruf
+        // awal/akhir/atas baris yang kelihatan utuh.
+        lyricsScroll.setClipChildren(false);
+        lyricsScroll.setClipToPadding(false);
         lyricsBox = new LinearLayout(this);
-        lyricsBox.setClipChildren(true);
+        lyricsBox.setClipChildren(false);
+        lyricsBox.setClipToPadding(false);
         lyricsBox.setOrientation(LinearLayout.VERTICAL);
         lyricsBox.setPadding(dp(8), dp(6), dp(8), dp(24)); // v1.6.1 +6: scroll melebar 6dp, teks tetap di x yang sama
         lyricsScroll.addView(lyricsBox, new ScrollView.LayoutParams(
@@ -1577,6 +1584,28 @@ public class PlayerActivity extends Activity {
      * the panel is still invisible, so lines never slide into
      * place (double/jump) after the panel has faded in.
      */
+    /**
+     * v1.6.3-beta (Denny video): baris kesorot jangan di
+     * tengah -- naik ke sekitar sepertiga layar. Akar lama:
+     * focal 38% dari tinggi VIEWPORT; saat kontrol hilang
+     * viewport memanjang (v1.6.2) sehingga baris aktif turun
+     * ke ~tengah layar. Sekarang focal dihitung dari tinggi
+     * LAYAR (content): teks baris aktif mendarat di 33%
+     * layar, sama persis saat kontrol kelihatan maupun
+     * hilang, jadi tidak lompat saat auto-hide.
+     * Atas viewport = inset + padding panel 16 + header 52.
+     */
+    private float lyricFocalPx() {
+        int contentH = content != null ? content.getHeight() : 0;
+        if (contentH <= 0) {
+            contentH = getResources().getDisplayMetrics().heightPixels;
+        }
+        float focal = contentH * 0.33f - insetTop - dp(68);
+        int vh = lyricsScroll != null ? lyricsScroll.getHeight() : 0;
+        float max = vh > 0 ? vh * 0.52f : focal;
+        return Math.max(dp(64), Math.min(focal, Math.max(dp(64), max)));
+    }
+
     private void snapLyricsToActive() {
         if (lyricsScroll == null || lineViews.isEmpty()) return;
         lyricsScroll.post(() -> {
@@ -1585,7 +1614,8 @@ public class PlayerActivity extends Activity {
             View el = idx >= 0 && idx < lineViews.size()
                     ? lineViews.get(idx) : lineViews.get(0);
             int target = Math.max(0, Math.round(el.getTop()
-                    - lyricsScroll.getHeight() * 0.38f));
+                    + (el instanceof LyricLineView ? dp(14) : 0)
+                    - lyricFocalPx()));
             lyricsScroll.scrollTo(0, target);
             lyricScrollPos = target;
             applyLyricWindowInstant(idx);
@@ -1675,8 +1705,8 @@ public class PlayerActivity extends Activity {
                         new LinearLayout.LayoutParams(
                                 ViewGroup.LayoutParams.MATCH_PARENT,
                                 ViewGroup.LayoutParams.WRAP_CONTENT);
-                tvLp.leftMargin = -dp(8);
-                tvLp.rightMargin = -dp(8);
+                tvLp.leftMargin = -dp(14); // v1.6.3-beta bleed 14dp
+                tvLp.rightMargin = -dp(14);
                 lyricsBox.addView(tv, tvLp);
             }
             // Bottom spacer so the last lines can rise to the
@@ -1693,7 +1723,7 @@ public class PlayerActivity extends Activity {
             int fullVh = vh + lowerHeightForPanel();
             lyricsBox.addView(bottomSpacer, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
-                    Math.round(fullVh * 0.62f)));
+                    Math.round(fullVh * 0.80f))); // v1.6.3-beta focal 1/3 layar
         } else if (lyrics.plain != null) {
             TextView tv = new TextView(this);
             tv.setText(lyrics.plain);
@@ -1940,8 +1970,8 @@ public class PlayerActivity extends Activity {
             }
         }
         // Critically damped auto-scroll toward the active line
-        // (or the inline dots during an interlude), ~38% focal
-        // point. Never while the panel itself is animating or
+        // (or the inline dots during an interlude), focal
+        // sepertiga layar (v1.6.3-beta, lihat lyricFocalPx). Never while the panel itself is animating or
         // the user just scrolled: that fight read as jerkiness.
         if (panelMode == MODE_LYRICS && !panelAnimating
                 && !lowerAnimating
@@ -1951,8 +1981,9 @@ public class PlayerActivity extends Activity {
                             ? lineViews.get(idx)
                             : lineViews.isEmpty() ? null : lineViews.get(0);
             if (el != null) {
-                float target = Math.max(0,
-                        el.getTop() - lyricsScroll.getHeight() * 0.38f);
+                float target = Math.max(0, el.getTop()
+                        + (el instanceof LyricLineView ? dp(14) : 0)
+                        - lyricFocalPx());
                 if (lyricScrollPos < 0) {
                     lyricScrollPos = lyricsScroll.getScrollY();
                 }
@@ -3134,10 +3165,22 @@ public class PlayerActivity extends Activity {
         private final TextPaint mainPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
         private final TextPaint backingPaint =
                 new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        // v1.6.3-beta: romanisasi kecil/redup di bawah baris
+        // asli (dan di bawah backing vocal), hanya untuk
+        // baris non-Latin; sweep kata-per-kata memakai
+        // timing kata asli yang sama.
+        private final TextPaint romPaint =
+                new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        private final TextPaint backingRomPaint =
+                new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        private final String romText, backingRomText;
+        private final List<LyricsEngine.Word> romWords, backingRomWords;
         private final Paint maskPaint = new Paint();
         private StaticLayout mainLayout, backingLayout;
+        private StaticLayout romLayout, backingRomLayout;
         private int layoutWidth = -1;
         private int[] wordOffsets, backingOffsets;
+        private int[] romOffsets, backingRomOffsets;
         // Eased state, driven per frame from lyricFrame().
         float activeF = 0f;      // 0 inactive .. 1 active
         private float lastBackingLayoutF = 0f;
@@ -3161,9 +3204,71 @@ public class PlayerActivity extends Activity {
             mainPaint.setTextSize(26f * lscale * sp);
             backingPaint.setTypeface(Ui.font(getContext(), 700));
             backingPaint.setTextSize(15f * lscale * sp);
+            romPaint.setTypeface(Ui.font(getContext(), 400));
+            romPaint.setTextSize(15.5f * lscale * sp);
+            backingRomPaint.setTypeface(Ui.font(getContext(), 400));
+            backingRomPaint.setTextSize(12.5f * lscale * sp);
+            Rom rom = buildRom(line.text, line.words);
+            romText = rom == null ? null : rom.text;
+            romWords = rom == null ? null : rom.words;
+            Rom brom = line.hasBacking()
+                    ? buildRom(line.backingText, line.backingWords)
+                    : null;
+            backingRomText = brom == null ? null : brom.text;
+            backingRomWords = brom == null ? null : brom.words;
             setOnClickListener(v -> {
                 if (windowF > 0.5f) seekToMs(line.startMs);
             });
+        }
+
+        private class Rom {
+            String text;
+            List<LyricsEngine.Word> words; // timing sama dgn kata asli
+        }
+
+        /**
+         * Romanisasi per kata timed (sweep sinkron persis),
+         * atau per baris utuh bila tidak ada timing kata /
+         * kata timed tidak mencakup teks non-Latinnya.
+         * Null = tidak perlu baris romanisasi (Latin biasa
+         * atau murni kanji/Hanzi tanpa kamus).
+         */
+        private Rom buildRom(String text,
+                                    List<LyricsEngine.Word> words) {
+            if (text == null || text.trim().isEmpty()
+                    || !Romanizer.needsRomanization(text)) {
+                return null;
+            }
+            if (words != null && !words.isEmpty()) {
+                StringBuilder orig = new StringBuilder();
+                StringBuilder rom = new StringBuilder();
+                List<LyricsEngine.Word> romWords = new ArrayList<>();
+                for (LyricsEngine.Word w : words) {
+                    String r = Romanizer.romanize(w.text);
+                    if (r == null || r.trim().isEmpty()) r = w.text;
+                    if (orig.length() > 0) {
+                        orig.append(' ');
+                        rom.append(' ');
+                    }
+                    orig.append(w.text);
+                    rom.append(r);
+                    romWords.add(new LyricsEngine.Word(
+                            w.startMs, w.endMs, r));
+                }
+                if (Romanizer.needsRomanization(orig.toString())
+                        && Romanizer.shouldShow(text, rom.toString())) {
+                    Rom out = new Rom();
+                    out.text = rom.toString();
+                    out.words = romWords;
+                    return out;
+                }
+            }
+            String r = Romanizer.romanize(text);
+            if (!Romanizer.shouldShow(text, r)) return null;
+            Rom out = new Rom();
+            out.text = r;
+            out.words = null; // sweep per durasi baris
+            return out;
         }
 
         private StaticLayout makeLayout(String text, TextPaint paint,
@@ -3199,7 +3304,7 @@ public class PlayerActivity extends Activity {
         // never touches the view edge, so shadow-blur and
         // active scale are not clipped flat at the first/
         // last letter. Text position on screen unchanged.
-        private int bleed() { return dp(8); }
+        private int bleed() { return dp(14); } // v1.6.3-beta
 
         private void ensureLayouts(int width) {
             int textWidth = Math.max(1, width - bleed() * 2);
@@ -3208,20 +3313,40 @@ public class PlayerActivity extends Activity {
             width = textWidth;
             mainLayout = makeLayout(line.text, mainPaint, width);
             wordOffsets = offsets(line.text, line.words);
+            romLayout = romText == null ? null
+                    : makeLayout(romText, romPaint, width);
+            romOffsets = romText == null ? null
+                    : offsets(romText, romWords);
             if (line.hasBacking()) {
                 backingLayout = makeLayout(line.backingText,
                         backingPaint, width);
                 backingOffsets = offsets(line.backingText,
                         line.backingWords);
+                backingRomLayout = backingRomText == null ? null
+                        : makeLayout(backingRomText,
+                                backingRomPaint, width);
+                backingRomOffsets = backingRomText == null ? null
+                        : offsets(backingRomText, backingRomWords);
             } else {
                 backingLayout = null;
                 backingOffsets = null;
+                backingRomLayout = null;
+                backingRomOffsets = null;
             }
         }
 
+        private int romHeight() {
+            return romLayout == null ? 0
+                    : romLayout.getHeight() + dp(3);
+        }
+
         private int backingHeight() {
-            return backingLayout == null ? 0
-                    : backingLayout.getHeight() + dp(5);
+            if (backingLayout == null) return 0;
+            int h = backingLayout.getHeight() + dp(5);
+            if (backingRomLayout != null) {
+                h += backingRomLayout.getHeight() + dp(2);
+            }
+            return h;
         }
 
         @Override
@@ -3234,7 +3359,7 @@ public class PlayerActivity extends Activity {
             ensureLayouts(width);
             // v1.3.0: roomy gap between lyric lines; backing
             // vocal stays tight under its main line.
-            int h = dp(14) + mainLayout.getHeight()
+            int h = dp(14) + mainLayout.getHeight() + romHeight()
                     + Math.round(backingHeight() * backingF) + dp(14);
             setMeasuredDimension(width, h);
         }
@@ -3332,11 +3457,30 @@ public class PlayerActivity extends Activity {
                         whiteF);
             }
             canvas.restore();
+            // Romanisasi: kecil/redup tepat di bawah baris
+            // asli, sweep mengikuti timing kata yang sama.
+            if (romLayout != null) {
+                canvas.save();
+                canvas.translate(bleed(), dp(14)
+                        + mainLayout.getHeight() + dp(3));
+                int rAlpha = Math.round(255f
+                        * (past ? 0.42f : 0.36f + 0.14f * activeF));
+                romPaint.setColor(Color.argb(rAlpha, 255, 255, 255));
+                romPaint.clearShadowLayer();
+                romLayout.draw(canvas);
+                if (whiteF > 0.01f) {
+                    drawSweep(canvas, romLayout, romPaint, romWords,
+                            romOffsets, line.startMs, line.mainEndMs(),
+                            whiteF * 0.92f);
+                }
+                canvas.restore();
+            }
             // Backing vocal: small line under the main line,
             // rising + fading in, folding away when done.
             if (backingLayout != null && backingF > 0.01f) {
                 canvas.save();
                 canvas.translate(bleed(), dp(14) + mainLayout.getHeight()
+                        + romHeight()
                         + dp(5) + (1f - backingF) * dp(7));
                 int bAlpha = Math.round(255f * 0.62f * backingF);
                 backingPaint.setColor(Color.argb(bAlpha, 255, 255, 255));
@@ -3346,6 +3490,22 @@ public class PlayerActivity extends Activity {
                         line.backingWords, backingOffsets,
                         line.backingStartMs, line.backingEndMs,
                         backingF);
+                // Romanisasi backing vocal, di bawah backing-nya.
+                if (backingRomLayout != null) {
+                    canvas.save();
+                    canvas.translate(0,
+                            backingLayout.getHeight() + dp(2));
+                    int brAlpha = Math.round(255f * 0.50f * backingF);
+                    backingRomPaint.setColor(
+                            Color.argb(brAlpha, 255, 255, 255));
+                    backingRomPaint.clearShadowLayer();
+                    backingRomLayout.draw(canvas);
+                    drawSweep(canvas, backingRomLayout,
+                            backingRomPaint, backingRomWords,
+                            backingRomOffsets, line.backingStartMs,
+                            line.backingEndMs, backingF * 0.9f);
+                    canvas.restore();
+                }
                 canvas.restore();
             }
         }
@@ -3414,22 +3574,36 @@ public class PlayerActivity extends Activity {
                 layout.draw(canvas);
                 return;
             }
+            // v1.6.3-beta (Denny "Make" kepotong kiri, "more"
+            // kepotong atas): clip sweep lama persis batas
+            // layout/baris, jadi overhang glyph (bearing kiri
+            // huruf awal, ascender baris pertama, descender
+            // baris terakhir) dipotong rata di layer putih.
+            // Clip diperlebar ke segala sisi; batas antar
+            // baris wrap tetap persis supaya baris berikutnya
+            // tidak ikut menyala.
+            int padX = dp(12);
             for (int r = 0; r < rows; r++) {
                 if (r > sweepRow) break;
                 int top = layout.getLineTop(r);
                 int bottom = layout.getLineBottom(r);
+                int clipTop = top - (r == 0 ? dp(10) : 0);
+                int clipBottom = bottom
+                        + (r == rows - 1 ? dp(10) : 0);
                 if (r < sweepRow) {
                     // Fully sung row: plain clipped draw, no
                     // offscreen saveLayer per row per frame.
                     int save0 = canvas.save();
-                    canvas.clipRect(0, top, layout.getWidth(), bottom);
+                    canvas.clipRect(-padX, clipTop,
+                            layout.getWidth() + padX, clipBottom);
                     layout.draw(canvas);
                     canvas.restoreToCount(save0);
                     continue;
                 }
-                int save = canvas.saveLayer(0, top, layout.getWidth(),
-                        bottom, null);
-                canvas.clipRect(0, top, layout.getWidth(), bottom);
+                int save = canvas.saveLayer(-padX, clipTop,
+                        layout.getWidth() + padX, clipBottom, null);
+                canvas.clipRect(-padX, clipTop,
+                        layout.getWidth() + padX, clipBottom);
                 layout.draw(canvas);
                 if (r == sweepRow) {
                     // Feather: alpha 1 left of the edge, 0 right.
@@ -3441,7 +3615,8 @@ public class PlayerActivity extends Activity {
                     maskPaint.setShader(grad);
                     maskPaint.setXfermode(new PorterDuffXfermode(
                             PorterDuff.Mode.DST_IN));
-                    canvas.drawRect(0, top, layout.getWidth(), bottom,
+                    canvas.drawRect(-padX, clipTop,
+                            layout.getWidth() + padX, clipBottom,
                             maskPaint);
                     maskPaint.setShader(null);
                     maskPaint.setXfermode(null);

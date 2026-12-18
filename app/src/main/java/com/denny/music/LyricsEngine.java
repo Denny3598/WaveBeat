@@ -1000,12 +1000,19 @@ public final class LyricsEngine {
         line.backingWords = shim.words;
     }
 
-    /** Letters/digits only, lowercase, accents folded. */
+    /**
+     * Letters/digits only, lowercase, accents folded.
+     * v1.6.3-beta: unicode-aware -- pola lama [^a-z0-9]
+     * membuang semua huruf Korea/Jepang/dll, sehingga
+     * mergeSyllableWords gagal menyelaraskan kata non-Latin
+     * dan timing kata per baris dibuang (sweep + romanisasi
+     * kata-per-kata tidak akan sinkron). Latin tidak berubah.
+     */
     private static String normWord(String s) {
         if (s == null) return "";
         return Normalizer.normalize(s.toLowerCase(), Normalizer.Form.NFD)
                 .replaceAll("[\\u0300-\\u036f]", "")
-                .replaceAll("[^a-z0-9]", "");
+                .replaceAll("[^\\p{L}\\p{N}]", "");
     }
 
     private static String joinWords(List<Word> words) {
