@@ -126,7 +126,6 @@ public class DetailActivity extends Activity implements Host {
     protected void onResume() {
         super.onResume();
         refreshDetailMini();
-        Updater.checkOnResume(this);
     }
 
     @Override
@@ -205,6 +204,7 @@ public class DetailActivity extends Activity implements Host {
     }
 
     private void buildShell() {
+        miniForVid = ""; // v1.5.7 mini baru harus terisi lagi
         Ui.P p = Ui.palette(darkTheme);
         root = new FrameLayout(this);
         root.setBackgroundColor(p.bg);
@@ -1375,45 +1375,14 @@ public class DetailActivity extends Activity implements Host {
 
     @Override
     public void avatarClicked() {
-        Ui.P p = Ui.palette(darkTheme);
-        LinearLayout panel = SongMenu.newPanel(this, p);
-        LinearLayout head = new LinearLayout(this);
-        head.setOrientation(LinearLayout.HORIZONTAL);
-        head.setGravity(Gravity.CENTER_VERTICAL);
-        head.setPadding(Ui.dp(this, 16), Ui.dp(this, 16),
-                Ui.dp(this, 16), Ui.dp(this, 16));
-        Ui.RoundImage avatar = new Ui.RoundImage(this, 999);
-        avatar.setBackgroundColor(p.surface2);
-        String photo = accountPhoto();
-        if (photo.startsWith("http")) Img.load(avatar, photo, 160);
-        head.addView(avatar, new LinearLayout.LayoutParams(
-                Ui.dp(this, 58), Ui.dp(this, 58)));
-        LinearLayout meta = new LinearLayout(this);
-        meta.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout.LayoutParams metaLp = new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        metaLp.leftMargin = Ui.dp(this, 14);
-        String name = accountName();
-        boolean loggedIn = !name.isEmpty();
-        meta.addView(Ui.oneLine(Ui.text(this,
-                loggedIn ? name : "Belum masuk", 18, true, p.text)));
-        String handle = accountField("handle");
-        TextView sub = Ui.oneLine(Ui.text(this,
-                loggedIn
-                        ? (handle.isEmpty() ? "YouTube Music" : handle)
-                        : "Masuk lewat avatar di Beranda",
-                14, false, p.muted));
-        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        subLp.topMargin = Ui.dp(this, 2);
-        meta.addView(sub, subLp);
-        head.addView(meta, metaLp);
-        panel.addView(head);
-        Dialog dialog = SongMenu.showSheet(this, panel);
-        if (dialog == null) {
-            toast(loggedIn ? "Masuk sebagai " + name
-                    : "Belum masuk ke YouTube Music");
+        // v1.5.7 (Denny): klik avatar di mana pun langsung
+        // masuk menu Pengaturan.
+        try {
+            startActivity(new android.content.Intent(
+                    this, SettingsActivity.class));
+            overridePendingTransition(0, 0);
+        } catch (Throwable t) {
+            toast("Pengaturan gagal dibuka");
         }
     }
 

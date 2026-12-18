@@ -900,6 +900,184 @@ public final class Api {
         }
     }
 
+    // ---- Beranda persistent cache (instant cold start, no loading) --------
+    //
+    // Denny: opening the app must show everything at once, not a
+    // loading state. MainActivity renders cachedHomeSections(ctx)
+    // immediately, refreshes via homeSections() in the background,
+    // then saveHomeCache(ctx, fresh) so the next cold start is
+    // current. Envelope in NativeData (KEY_HOME_CACHE):
+    //   {"v":1,"savedAt":<millis>,"sections":[
+    //     {"title":..,"subtitle":..,"items":[{<all Item fields>}]}]}
+    // Empty Item fields are omitted (deserialize restores the ""
+    // defaults), so the round-trip is lossless for every field.
+    // Caps sit just above what homeSections() can produce (18
+    // sections, 20 items each) so a normal Beranda is never
+    // truncated, while a corrupt/hostile value stays bounded.
+
+    private static final int HOME_CACHE_VERSION = 1;
+    private static final int HOME_CACHE_MAX_SECTIONS = 24;
+    private static final int HOME_CACHE_MAX_ITEMS = 24;
+    private static final int HOME_CACHE_MAX_CHARS = 512 * 1024;
+    private static final int HOME_CACHE_MAX_FIELD = 2048;
+
+    /**
+     * Last saved Beranda sections, ready to render on cold start.
+     * Never null, never throws: absent/corrupt/oversized/wrong-version
+     * cache returns an empty list (and a corrupt value is cleared so
+     * it is not re-parsed every launch). Cheap local read + parse;
+     * safe to call before the network refresh.
+     */
+    public static List<Section> cachedHomeSections(Context ctx) {
+        List<Section> out = new ArrayList<>();
+        if (ctx == null) return out;
+        try {
+            String raw = NativeData.homeCacheJson(ctx);
+            if (raw == null || raw.trim().isEmpty()) return out;
+            if (raw.length() > HOME_CACHE_MAX_CHARS) {
+                NativeData.setHomeCacheJson(ctx, null);
+                return out;
+            }
+            JSONObject root = new JSONObject(raw);
+            if (root.optInt("v", -1) != HOME_CACHE_VERSION) {
+                NativeData.setHomeCacheJson(ctx, null);
+                return out;
+            }
+            JSONArray sections = root.optJSONArray("sections");
+            if (sections == null) {
+                NativeData.setHomeCacheJson(ctx, null);
+                return out;
+            }
+            int n = Math.min(sections.length(), HOME_CACHE_MAX_SECTIONS);
+            for (int i = 0; i < n; i++) {
+                JSONObject so = sections.optJSONObject(i);
+                if (so == null) continue;
+                String title = cacheField(str(so, "title"));
+                if (title.isEmpty()) continue;
+                JSONArray items = so.optJSONArray("items");
+                if (items == null) continue;
+                List<Item> list = new ArrayList<>();
+                int m = Math.min(items.length(), HOME_CACHE_MAX_ITEMS);
+                for (int j = 0; j < m; j++) {
+                    JSONObject io = items.optJSONObject(j);
+                    if (io == null) continue;
+                    Item item = itemFromCacheJson(io);
+                    if (!item.title.isEmpty()) list.add(item);
+                }
+                if (!list.isEmpty()) {
+                    out.add(new Section(title,
+                            cacheField(str(so, "subtitle")), list));
+                }
+            }
+            return out;
+        } catch (Throwable t) {
+            // Corrupt JSON etc.: drop it, render from network instead.
+            try { NativeData.setHomeCacheJson(ctx, null); }
+            catch (Throwable ignored) {}
+            return new ArrayList<>();
+        }
+    }
+
+    /**
+     * Persist Beranda sections for the next cold start. No-op on
+     * null/empty input — a failed refresh must never wipe the good
+     * cache already on disk. Sections/items beyond the caps are
+     * dropped from the end, and trailing sections are shed until the
+     * JSON fits HOME_CACHE_MAX_CHARS. Never throws. Writes with
+     * commit(), so call off the main thread (e.g. right after
+     * homeSections() on the same background thread).
+     */
+    public static void saveHomeCache(Context ctx, List<Section> sections) {
+        if (ctx == null || sections == null || sections.isEmpty()) return;
+        try {
+            JSONArray arr = new JSONArray();
+            for (Section s : sections) {
+                if (arr.length() >= HOME_CACHE_MAX_SECTIONS) break;
+                if (s == null || nz(s.title).trim().isEmpty()
+                        || s.items == null || s.items.isEmpty()) continue;
+                JSONArray items = new JSONArray();
+                for (Item item : s.items) {
+                    if (items.length() >= HOME_CACHE_MAX_ITEMS) break;
+                    if (item == null || nz(item.title).trim().isEmpty()) {
+                        continue;
+                    }
+                    items.put(itemToCacheJson(item));
+                }
+                if (items.length() == 0) continue;
+                JSONObject so = new JSONObject();
+                so.put("title", cacheField(s.title));
+                putCacheField(so, "subtitle", s.subtitle);
+                so.put("items", items);
+                arr.put(so);
+            }
+            if (arr.length() == 0) return;
+            JSONObject root = new JSONObject();
+            root.put("v", HOME_CACHE_VERSION);
+            root.put("savedAt", System.currentTimeMillis());
+            root.put("sections", arr);
+            String raw = root.toString();
+            // Shed trailing sections until it fits; keep at least one.
+            while (raw.length() > HOME_CACHE_MAX_CHARS
+                    && arr.length() > 1) {
+                arr.remove(arr.length() - 1);
+                raw = root.toString();
+            }
+            if (raw.length() > HOME_CACHE_MAX_CHARS) return;
+            NativeData.setHomeCacheJson(ctx, raw);
+        } catch (Throwable ignored) {}
+    }
+
+    /** All Item fields; empty strings / 0 duration omitted losslessly. */
+    private static JSONObject itemToCacheJson(Item i) throws Exception {
+        JSONObject o = new JSONObject();
+        putCacheField(o, "kind", i.kind);
+        putCacheField(o, "videoId", i.videoId);
+        o.put("title", cacheField(i.title));
+        putCacheField(o, "artist", i.artist);
+        putCacheField(o, "artistId", i.artistId);
+        putCacheField(o, "album", i.album);
+        putCacheField(o, "albumId", i.albumId);
+        putCacheField(o, "thumbnail", i.thumbnail);
+        putCacheField(o, "browseId", i.browseId);
+        putCacheField(o, "playlistId", i.playlistId);
+        putCacheField(o, "subtitle", i.subtitle);
+        if (i.durationSec > 0) o.put("durationSec", i.durationSec);
+        putCacheField(o, "musicVideoType", i.musicVideoType);
+        return o;
+    }
+
+    private static Item itemFromCacheJson(JSONObject o) {
+        Item i = new Item();
+        i.kind = cacheField(str(o, "kind"));
+        if (i.kind.isEmpty()) i.kind = "song";
+        i.videoId = cacheField(str(o, "videoId"));
+        i.title = cacheField(str(o, "title"));
+        i.artist = cacheField(str(o, "artist"));
+        i.artistId = cacheField(str(o, "artistId"));
+        i.album = cacheField(str(o, "album"));
+        i.albumId = cacheField(str(o, "albumId"));
+        i.thumbnail = cacheField(str(o, "thumbnail"));
+        i.browseId = cacheField(str(o, "browseId"));
+        i.playlistId = cacheField(str(o, "playlistId"));
+        i.subtitle = cacheField(str(o, "subtitle"));
+        int dur = o.optInt("durationSec", 0);
+        i.durationSec = dur < 0 ? 0 : Math.min(dur, 86400);
+        i.musicVideoType = cacheField(str(o, "musicVideoType"));
+        return i;
+    }
+
+    private static void putCacheField(JSONObject o, String key, String v)
+            throws Exception {
+        String s = cacheField(v);
+        if (!s.isEmpty()) o.put(key, s);
+    }
+
+    /** Never null; an over-long field is corrupt, so it reads as "". */
+    private static String cacheField(String s) {
+        String v = nz(s);
+        return v.length() > HOME_CACHE_MAX_FIELD ? "" : v;
+    }
+
     // ---- Jelajahi moods (fetchMoods + moodCover) ------------------------------
 
     private static volatile List<Mood> moodCache = null;

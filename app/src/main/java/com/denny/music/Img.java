@@ -158,6 +158,23 @@ public final class Img {
      * a cut edge over a pale background).
      */
     public static Bitmap fadeBottom(Bitmap src) {
+        return fadeBottom(src, 1f);
+    }
+
+    /**
+     * v1.5.7 (Denny, pemutar): fade selesai di endFraction
+     * tinggi bitmap, bukan selalu di 100%. Di pemutar cover
+     * diskala penuh lebar dan bagian bawah bitmap terpotong
+     * view (stage lebih pendek dari lebar), jadi fade lama
+     * belum transparan saat batas stage -- sisa alpha itu
+     * yang terbaca sebagai garis batas horizontal di atas
+     * judul. Player mengoper fraksi bitmap yang benar-benar
+     * terlihat, fade mencapai transparan tepat di tepi bawah
+     * view dan menyatu ke latar blur. Ekor fade juga lebih
+     * rendah alphanya (melt lebih panjang/halus). Pemanggil
+     * lama (detail, endFraction=1) memakai stop persis lama.
+     */
+    public static Bitmap fadeBottom(Bitmap src, float endFraction) {
         if (src == null || src.isRecycled()) return src;
         try {
             // v1.4.10 (Denny koreksi): yang pudar HANYA bawah.
@@ -183,13 +200,31 @@ public final class Img {
             if (inner != src) inner.recycle();
             Paint p = new Paint();
             p.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_IN));
-            p.setShader(new LinearGradient(0, 0, 0, h,
-                    new int[]{Color.BLACK, Color.BLACK, 0xE6000000,
-                            0xB3000000, 0x80000000, 0x4D000000,
-                            0x26000000, 0x0D000000, Color.TRANSPARENT},
-                    new float[]{0f, 0.30f, 0.48f, 0.62f, 0.74f,
-                            0.86f, 0.92f, 0.97f, 1f},
-                    Shader.TileMode.CLAMP));
+            float end = Math.max(0.4f, Math.min(1f, endFraction));
+            if (end >= 0.999f) {
+                // Stop lama persis (halaman detail tidak berubah).
+                p.setShader(new LinearGradient(0, 0, 0, h,
+                        new int[]{Color.BLACK, Color.BLACK, 0xE6000000,
+                                0xB3000000, 0x80000000, 0x4D000000,
+                                0x26000000, 0x0D000000, Color.TRANSPARENT},
+                        new float[]{0f, 0.30f, 0.48f, 0.62f, 0.74f,
+                                0.86f, 0.92f, 0.97f, 1f},
+                        Shader.TileMode.CLAMP));
+            } else {
+                // Melt pemutar: solid s.d. ~32% dari end, lalu
+                // alpha turun halus (ekor lebih tipis dari stop
+                // lama) dan nol tepat di end; di bawah end tetap
+                // transparan penuh, tidak ada sisa garis batas.
+                p.setShader(new LinearGradient(0, 0, 0, h,
+                        new int[]{Color.BLACK, Color.BLACK, 0xE6000000,
+                                0xB8000000, 0x80000000, 0x4D000000,
+                                0x26000000, 0x0D000000,
+                                Color.TRANSPARENT, Color.TRANSPARENT},
+                        new float[]{0f, 0.32f * end, 0.50f * end,
+                                0.64f * end, 0.76f * end, 0.86f * end,
+                                0.93f * end, 0.98f * end, end, 1f},
+                        Shader.TileMode.CLAMP));
+            }
             c.drawRect(0, 0, w, h, p);
             return out;
         } catch (Throwable t) {

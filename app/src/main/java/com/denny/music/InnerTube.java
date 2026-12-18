@@ -445,14 +445,38 @@ public class InnerTube {
                     }
                 }
                 if (b.length() > 0) b.append(", ");
+                // v1.5.7 diag: ALT entries carry their own
+                // outcome (ALT:tidak-ketemu / ALT:id+HLS);
+                // appending "=telat" misread as a client.
+                if (name.startsWith("ALT:")) {
+                    b.append(name);
+                    continue;
+                }
                 b.append(name).append('=');
                 if (found == null) {
                     b.append("telat/tidak menjawab");
                 } else {
-                    b.append(found.statusDetail);
+                    // Shorten the two repeated reasons so the
+                    // whole client list fits one screenshot.
+                    b.append(found.statusDetail
+                            .replace("Video ini tidak tersedia",
+                                    "tidak tersedia")
+                            .replace("Halaman perlu dimuat ulang.",
+                                    "muat ulang")
+                            .replace("Request contains an invalid"
+                                    + " argument.", "argumen invalid"));
                     if (found.hlsPresent) b.append("+HLS");
-                    b.append("(").append(found.audio.size())
-                            .append(" fmt)");
+                    if (found.audio.isEmpty()) {
+                        b.append("(0 fmt)");
+                    } else {
+                        b.append("(");
+                        for (int i = 0; i < found.audio.size();
+                                i++) {
+                            if (i > 0) b.append("/");
+                            b.append(found.audio.get(i).itag);
+                        }
+                        b.append(")");
+                    }
                 }
             }
             for (ClientResult r : results) {
@@ -467,7 +491,12 @@ public class InnerTube {
             StringBuilder pb = new StringBuilder();
             if (merged != null) for (Stream st : merged) {
                 if (pb.length() > 0) pb.append(", ");
-                pb.append(st.clientName).append("/")
+                // v1.5.7 diag: variant label, not just client
+                // name (pool IOS/140 x4 said nothing).
+                pb.append(st.clientLabel != null
+                                && !st.clientLabel.isEmpty()
+                                ? st.clientLabel : st.clientName)
+                        .append("/")
                         .append(st.isHls ? "HLS" : String.valueOf(st.itag));
             }
             diagPool = pb.length() == 0 ? "-" : pb.toString();
@@ -545,8 +574,10 @@ public class InnerTube {
                     + (pct >= 0 ? " (" + pct + "%)" : "")
                     + ", klien " + (clientName == null
                             || clientName.isEmpty() ? "-" : clientName)
-                    + (authenticatedMusic ? " (MUSIC login)"
-                            : " (tanpa login MUSIC)");
+                    // v1.5.7 diag: flag also covers pot
+                    // variants (IOS(pot) read as MUSIC login).
+                    + (authenticatedMusic ? " (auth/pot)"
+                            : " (tanpa auth/pot)");
         }
     }
 
@@ -978,7 +1009,31 @@ public class InnerTube {
                     {"WEB", "cookie-web-pot-hls"},
                     {"MWEB", "cookie-web-pot-hls"},
                     {"ANDROID", "pot-hls"},
-                    {"ANDROID_VR", "pot-hls"}};
+                    {"ANDROID_VR", "pot-hls"},
+                    // v1.5.7 Prince Ali, jalur belum dicoba
+                    // (screenshot v1.5.6: hanya IOS/ANDROID OK
+                    // progressive, 403 byte 1048576/30%):
+                    // TV embedded tanpa thirdParty.embedUrl
+                    // = HTTP 403 PERMISSION_DENIED; bentuk
+                    // yt-dlp tv_embedded mewajibkan field itu.
+                    {"TVHTML5_SIMPLY_EMBEDDED_PLAYER",
+                            "plain-embed-hls"},
+                    // WEB/WEB_SAFARI cookie+pot selama ini
+                    // request ke www tapi SAPISIDHASH di-hash
+                    // untuk origin music (Auth.ORIGIN) +
+                    // visitorData anonim ikut karena pot;
+                    // bentuk benar: hash www, tanpa vd anonim.
+                    {"WEB_SAFARI", "cookie-web-pot-novis-www-hls"},
+                    {"WEB", "cookie-web-pot-novis-www-hls"},
+                    // WEB_REMIX cookie+pot tanpa vd anonim
+                    // (cookie-web tanpa pot dan cookie-web-pot
+                    // dengan vd dua-duanya UNPLAYABLE).
+                    {"WEB_REMIX", "cookie-web-pot-novis-hls"},
+                    // MUSIC plain=LOGIN_REQUIRED, auth=400;
+                    // plain+pot tanpa auth belum dicoba.
+                    {"ANDROID_MUSIC", "plain-pot-hls"},
+                    {"IOS_MUSIC", "plain-pot-hls"},
+                    {"VISIONOS", "pot-hls"}};
             List<Future<ClientResult>> huntFutures =
                     new ArrayList<>();
             final String huntVd = vd;
@@ -1071,14 +1126,23 @@ public class InnerTube {
                         diagPotGvsLen = currentPotGvs.length();
                         diagPotBinding = "fresh-visitorId";
                     }
+                    // v1.5.7: varian fresh lama terbukti cacat
+                    // di screenshot v1.5.6 (IOS_MUSIC pot-fresh
+                    // dan ANDROID_MUSIC bearer-fresh = HTTP 400:
+                    // auth + visitorData anonim, faktor yang
+                    // sama sejak v1.1.4; WEB_SAFARI fresh salah
+                    // origin hash). Diganti bentuk novis+pot /
+                    // hash-www yang belum dicoba, bukan diulang.
                     String[][] fresh = {
                             {"IOS", "pot-fresh"},
-                            {"IOS_MUSIC", "pot-fresh"},
-                            {"ANDROID_MUSIC", "bearer-fresh"},
+                            {"IOS_MUSIC", "bearer-pot-novis-fresh"},
+                            {"ANDROID_MUSIC",
+                                    "bearer-pot-novis-fresh"},
                             {"WEB_REMIX", "cookie-web-pot-fresh"},
                             {"VISIONOS", "plain-fresh"},
                             {"ANDROID_VR", "plain-fresh"},
-                            {"WEB_SAFARI", "cookie-web-pot-fresh"}};
+                            {"WEB_SAFARI",
+                                    "cookie-web-pot-novis-www-fresh"}};
                     List<Future<ClientResult>> freshFutures =
                             new ArrayList<>();
                     for (String[] sp : fresh) {
@@ -1358,7 +1422,11 @@ public class InnerTube {
                     || var.contains("web") || var.contains("3p")
                     || var.contains("combined") || var.contains("1p");
             boolean potVariant = var.contains("pot");
-            if (potVariant) noVis = false;
+            // v1.5.7: varian pot+novis eksplisit tetap tanpa
+            // visitorData anonim (auth+vd anonim = 400 /
+            // UNPLAYABLE sejak v1.1.4); varian pot lama
+            // perilakunya tidak berubah.
+            if (potVariant && !var.contains("novis")) noVis = false;
             boolean minimal = var.contains("min");
             boolean webShape = var.contains("web")
                     || (("WEB_REMIX".equals(cl.name)
@@ -1381,6 +1449,13 @@ public class InnerTube {
                 client.put("visitorData", vd);
             }
             JSONObject context = obj("client", client);
+            if (var.contains("embed")) {
+                // v1.5.7 tv_embedded (yt-dlp): tanpa
+                // thirdParty.embedUrl player menjawab
+                // HTTP 403 PERMISSION_DENIED (v1.5.6 diag).
+                context.put("thirdParty",
+                        obj("embedUrl", "https://www.youtube.com"));
+            }
             if (webShape) {
                 // ytmusicapi context shape: user + request.useSsl
                 context.put("user", obj());
@@ -1512,9 +1587,25 @@ public class InnerTube {
                             headers.put("X-Goog-AuthUser", "0");
                         }
                     }
+                    if (var.contains("www") && authCookie != null
+                            && !authCookie.isEmpty()) {
+                        // v1.5.7 WEB/WEB_SAFARI ke www: hash
+                        // harus untuk origin www, bukan music
+                        // (Auth.authHeadersJson meng-hash
+                        // Auth.ORIGIN=music + X-Origin music,
+                        // tidak cocok dengan request www).
+                        String h = sapisidHashAuth(
+                                "https://www.youtube.com");
+                        if (!h.isEmpty()) {
+                            headers.put("Cookie", authCookie);
+                            headers.put("Authorization", h);
+                            headers.put("X-Goog-AuthUser", "0");
+                        }
+                    }
                     if (appContext != null && !out.bearerSent
                             && !bearerVariant && !hash3p
                             && !hash1p && !hashCombined
+                            && !var.contains("www")
                             && (musicClient || webRemix)) {
                         JSONObject auth = new JSONObject(
                                 Auth.authHeadersJson(appContext));
@@ -1803,6 +1894,7 @@ public class InnerTube {
             if ("VISIONOS".equals(n)) return 0;
             if (auth && isMusicClient(n)) return 1;
             if (pot && ("WEB_REMIX".equals(n) || "WEB".equals(n)
+                    || "WEB_SAFARI".equals(n)
                     || "MWEB".equals(n))) return 2;
             if (auth && ("WEB_REMIX".equals(n)
                     || (n != null && n.startsWith("TVHTML5")))) return 3;
@@ -1853,6 +1945,34 @@ public class InnerTube {
                     hlsOnly.addAll(r.audio);
             }
             return hlsOnly;
+        }
+        // v1.5.7 no-HLS hunt pool: screenshot v1.5.6 pool =
+        // IOS/140 x4 + ANDROID/140 x2; URL duplikat klien+itag
+        // yang sama menghabisi cap 6 sehingga klien/format
+        // lain (termasuk jalur hunt baru) tidak pernah masuk
+        // pool, padahal URL segar IOS tetap 403 di offset
+        // yang sama. Hanya bila hunt no-HLS jalan (label
+        // -hls/-fresh): simpan satu URL per klien+itag,
+        // urutan/preference dan primary tidak berubah.
+        boolean huntRan = false;
+        for (ClientResult r : ordered) {
+            String lb = r.client == null ? "" : r.client.label();
+            if (lb.contains("-hls") || lb.contains("-fresh")) {
+                huntRan = true;
+                break;
+            }
+        }
+        if (huntRan) {
+            java.util.Set<String> seenFmt = new HashSet<>();
+            for (ClientResult r : ordered) {
+                List<Stream> kept = new ArrayList<>();
+                for (Stream st : r.audio) {
+                    if (seenFmt.add(st.clientName + "|"
+                            + st.itag)) kept.add(st);
+                }
+                r.audio.clear();
+                r.audio.addAll(kept);
+            }
         }
         List<Stream> hlsList = new ArrayList<>();
         for (ClientResult r : ordered) {

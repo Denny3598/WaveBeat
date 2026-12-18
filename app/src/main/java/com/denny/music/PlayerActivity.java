@@ -163,6 +163,9 @@ public class PlayerActivity extends Activity {
     // baked once per song (edges melt into the background
     // during the morph, Denny: tepi jangan patah kasar).
     private Bitmap featheredCover, featheredFor;
+    // v1.5.7: fraksi bitmap cover yang terlihat di stage saat
+    // fade terakhir dibake; stage berubah -> bake ulang.
+    private float bakedFadeEnd = -1f;
     private float flyRadiusPx = 0f;
     private String coverForVid = "";
     private LyricsEngine.Result lyrics;
@@ -234,7 +237,10 @@ public class PlayerActivity extends Activity {
         w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         w.setStatusBarColor(Color.TRANSPARENT);
         // v1.3.0 (Denny): player screen always on.
-        w.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        // v1.5.7: bisa dimatikan di Pengaturan (default nyala).
+        if (SettingsActivity.savedKeepScreen(this)) {
+            w.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        }
         w.setNavigationBarColor(Color.TRANSPARENT);
         if (android.os.Build.VERSION.SDK_INT >= 30) {
             w.setDecorFitsSystemWindows(false);
@@ -297,9 +303,13 @@ public class PlayerActivity extends Activity {
         sheet.addView(bgA, matchParent());
         sheet.addView(bgB, matchParent());
         View shade = new View(this);
+        // v1.5.7: shade bawah lebih kuat bertahap supaya latar
+        // blur di belakang judul/kontrol lebih gelap menyatu
+        // dengan tepi bawah cover (di bawah content, cover
+        // solid di atas tidak ikut digelapkan).
         GradientDrawable shadeGrad = new GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{0x05000000, 0x29000000});
+                new int[]{0x00000000, 0x14000000, 0x3D000000});
         shade.setBackground(shadeGrad);
         sheet.addView(shade, matchParent());
 
@@ -319,7 +329,13 @@ public class PlayerActivity extends Activity {
         bigCover.setBackgroundColor(Color.TRANSPARENT);
         FrameLayout.LayoutParams coverLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(300), Gravity.TOP);
-        coverLp.topMargin = dp(14); // v1.5.5 cover turun, atas kepotong
+        // v1.5.7 (Denny): cover naik sampai atas tanpa dipotong
+        // (topMargin 14 v1.5.5 dibuang; atas utuh dari top-crop
+        // v1.5.6). Tinggi cover tetap min(lebar,stage) dan lower
+        // tidak diubah, jadi judul/kontrol tidak lompat/tertutup;
+        // batas bawah cover naik 14dp menjauhi judul. Rect morph
+        // closePanel (0,0,...) kini persis posisi cover asli.
+        coverLp.topMargin = 0;
         stage.addView(bigCover, coverLp);
         stage.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, orr, ob) -> {
             if (panelAnimating || sheetMorphing) return;
@@ -329,6 +345,19 @@ public class PlayerActivity extends Activity {
             if (lp.height != coverH) {
                 lp.height = coverH;
                 bigCover.setLayoutParams(lp);
+            }
+            // v1.5.7: fraksi cover terlihat berubah (layout
+            // pertama/resize) -> bake ulang fade agar transparan
+            // tepat di tepi bawah view, bukan kepotong di tengah
+            // fade. Hanya saat beda >2%, bukan tiap layout.
+            if (rawCover != null && w > 0 && coverH > 0
+                    && Math.abs(coverFadeEnd(rawCover, w, coverH)
+                            - bakedFadeEnd) > 0.02f) {
+                fadedCover = fadeBottom(rawCover);
+                bigCover.setImageBitmap(fadedCover);
+                featheredCover = null;
+                featheredFor = null;
+                featheredCover();
             }
         });
 
@@ -369,6 +398,12 @@ public class PlayerActivity extends Activity {
         // Flying cover clone for panel shrink/grow (topmost).
         flyCover = new RoundedImageView(this);
         flyCover.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        // v1.5.7: fly cover sama persis bigCover (top-crop).
+        // Sebelumnya CENTER_CROP memotong atas+bawah sama rata,
+        // jadi awal morph gambar bergeser/kepotong atas dibanding
+        // cover besar; saat mendarat jadi kotak 52dp top-crop =
+        // center-crop, sama persis smallCover.
+        flyCover.setTopCrop(true);
         flyCover.setVisibility(View.GONE);
         flyCover.setElevation(dp(24));
         root.addView(flyCover, new FrameLayout.LayoutParams(dp(52), dp(52)));
@@ -1317,7 +1352,33 @@ public class PlayerActivity extends Activity {
      * like Denny's Jamila reference, no visible boundary.
      */
     private Bitmap fadeBottom(Bitmap src) {
-        return Img.fadeBottom(src);
+        int w = stage != null ? stage.getWidth() : 0;
+        // Tinggi cover dari rumus stage (min lebar/tinggi),
+        // bukan bigCover.getHeight() yang bisa basi sesaat
+        // setelah layoutParams diubah di listener stage.
+        int coverH = stage != null
+                ? Math.min(w, stage.getHeight()) : 0;
+        float end = coverFadeEnd(src, w, coverH);
+        bakedFadeEnd = end;
+        return Img.fadeBottom(src, end);
+    }
+
+    /**
+     * v1.5.7: fraksi tinggi bitmap yang benar-benar terlihat di
+     * view cover top-crop (skala penuh lebar, bawah terpotong
+     * view). Fade dibake selesai tepat di fraksi ini. Stage
+     * belum terlayout -> fallback 0.92, layout pertama akan
+     * bake ulang lewat listener stage bila beda >2%.
+     */
+    private float coverFadeEnd(Bitmap src, int viewW, int viewH) {
+        if (src == null || viewW <= 0 || viewH <= 0
+                || src.getWidth() <= 0 || src.getHeight() <= 0) {
+            return 0.92f;
+        }
+        float scale = Math.max((float) viewW / src.getWidth(),
+                (float) viewH / src.getHeight());
+        float visible = viewH / (src.getHeight() * scale);
+        return Math.max(0.55f, Math.min(0.98f, visible));
     }
 
     /**
@@ -1335,31 +1396,39 @@ public class PlayerActivity extends Activity {
         }
         // v1.4.10: morph cover sama seperti full pemutar --
         // pudar hanya bawah, sisi/atas tegas, tanpa hitam tepi.
-        featheredCover = Img.fadeBottom(rawCover);
+        // v1.5.7: lewat fadeBottom() pemutar agar end-fraction
+        // fade persis sama bigCover (morph tanpa lompat alpha).
+        featheredCover = fadeBottom(rawCover);
         featheredFor = rawCover;
         return featheredCover;
     }
 
     /** Downscale + box blur, rendered once; never repainted per frame. */
     private Bitmap blurredBg(Bitmap src) {
-        int size = 64;
+        // v1.5.7 (Denny): latar blur sesuai cover tapi lebih
+        // kuat/halus -- downscale lebih kecil (64->48) + 3x box
+        // blur radius 10 (dulu 2x radius 7), jadi tidak ada sisa
+        // bentuk/tepi cover dan upscale ke layar mulus. Sedikit
+        // lebih gelap+jenuh agar menyatu dengan tepi bawah cover
+        // dan teks putih tetap terbaca. Sekali per lagu.
+        int size = 48;
         int side = Math.min(src.getWidth(), src.getHeight());
         Bitmap cropped = Bitmap.createBitmap(src,
                 (src.getWidth() - side) / 2, (src.getHeight() - side) / 2,
                 side, side);
         Bitmap small = Bitmap.createScaledBitmap(cropped, size, size, true);
         if (cropped != src) cropped.recycle();
-        Bitmap blurred = boxBlur(small, 7);
-        blurred = boxBlur(blurred, 7);
-        // JS: brightness(.94) saturate(1.12) baked in via color matrix.
+        Bitmap blurred = boxBlur(small, 10);
+        blurred = boxBlur(blurred, 10);
+        blurred = boxBlur(blurred, 10);
         Bitmap out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(out);
         Paint p = new Paint();
         android.graphics.ColorMatrix cm = new android.graphics.ColorMatrix();
-        cm.setSaturation(1.12f);
+        cm.setSaturation(1.18f);
         android.graphics.ColorMatrix dim = new android.graphics.ColorMatrix(
-                new float[]{0.94f, 0, 0, 0, 0, 0, 0.94f, 0, 0, 0,
-                        0, 0, 0.94f, 0, 0, 0, 0, 0, 1f, 0});
+                new float[]{0.90f, 0, 0, 0, 0, 0, 0.90f, 0, 0, 0,
+                        0, 0, 0.90f, 0, 0, 0, 0, 0, 1f, 0});
         cm.postConcat(dim);
         p.setColorFilter(new android.graphics.ColorMatrixColorFilter(cm));
         c.drawBitmap(blurred, 0, 0, p);
@@ -2890,9 +2959,14 @@ public class PlayerActivity extends Activity {
             float sp = getResources().getDisplayMetrics().scaledDensity;
             mainPaint.setTypeface(Ui.font(getContext(), 800));
             // v1.3.0 (Denny): smaller, words were clipped.
-            mainPaint.setTextSize(26f * sp);
+            // v1.5.7: ukuran lirik dari Pengaturan.
+            String ls = getSharedPreferences(SettingsActivity.PREFS,
+                    MODE_PRIVATE).getString("lyricSize", "medium");
+            float lscale = "small".equals(ls) ? 0.85f
+                    : "large".equals(ls) ? 1.15f : 1f;
+            mainPaint.setTextSize(26f * lscale * sp);
             backingPaint.setTypeface(Ui.font(getContext(), 700));
-            backingPaint.setTextSize(15f * sp);
+            backingPaint.setTextSize(15f * lscale * sp);
             setOnClickListener(v -> seekToMs(line.startMs));
         }
 

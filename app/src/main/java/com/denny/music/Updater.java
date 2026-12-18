@@ -60,20 +60,25 @@ public final class Updater {
     }
 
     /**
-     * v1.1.9: re-check whenever the app returns to foreground,
-     * even if a queue/song still exists (Denny: dialog only
-     * appeared after the queue was cleared, because the process
-     * stayed alive and checkOnce never ran again). Throttled;
-     * a version dismissed with "Nanti saja" is not reshown in
-     * this process.
+     * v1.5.7 (Denny): dialog pembaruan hanya keluar saat
+     * aplikasi baru dibuka (checkOnce), jangan setiap saat.
+     * Resume tidak lagi mengecek.
      */
     public static void checkOnResume(Activity activity) {
+        // Sengaja kosong.
+    }
+
+    /** Manual check from Settings: always reports the result. */
+    public static void checkManual(Activity activity) {
         if (activity == null || dialogShowing) return;
-        if (System.currentTimeMillis() - lastCheckMs < 60_000) return;
-        check(activity);
+        check(activity, true);
     }
 
     private static void check(Activity activity) {
+        check(activity, false);
+    }
+
+    private static void check(Activity activity, boolean manual) {
         lastCheckMs = System.currentTimeMillis();
         new Thread(() -> {
             try {
@@ -84,6 +89,13 @@ public final class Updater {
                 String current = currentVersion(activity);
                 if (latest.isEmpty() || compareVersions(latest, current) <= 0
                         || latest.equals(dismissedVersion)) {
+                    if (manual) {
+                        activity.runOnUiThread(() -> android.widget.Toast
+                                .makeText(activity,
+                                        "Sudah versi terbaru (v" + current + ")",
+                                        android.widget.Toast.LENGTH_SHORT)
+                                .show());
+                    }
                     return;
                 }
                 String notes = rel.optString("body", "").trim();
@@ -135,7 +147,8 @@ public final class Updater {
         int pad = Ui.dp(activity, 24);
         card.setPadding(pad, Ui.dp(activity, 22), pad, Ui.dp(activity, 20));
         GradientDrawable cardBg = new GradientDrawable();
-        cardBg.setColor(dark ? 0xF21C1C1E : 0xF7FFFFFF);
+        // v1.5.7 (Denny): agak transparan, jangan terlalu.
+        cardBg.setColor(dark ? 0xD91C1C1E : 0xE6FFFFFF);
         cardBg.setCornerRadius(Ui.dp(activity, 32));
         cardBg.setStroke(Math.max(1, Ui.dp(activity, 1)), pal.line);
         card.setBackground(cardBg);
@@ -214,7 +227,7 @@ public final class Updater {
         card.addView(logTitle, ltlp);
         String log = notes == null || notes.trim().isEmpty()
                 ? "Perbaikan dan peningkatan untuk WaveBeat."
-                : notes.trim();
+                : prettifyChangelog(notes.trim());
         TextView logText = Ui.text(activity, log, 14, false, pal.muted);
         logText.setLineSpacing(0, 1.25f);
         ScrollView scroll = new ScrollView(activity);
@@ -222,19 +235,13 @@ public final class Updater {
         scroll.addView(logText, new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
+        // v1.5.7 (Denny): dialog rasio 3:4, tidak terlalu
+        // lebar/panjang -- changelog mengisi sisa ruang dan
+        // scroll di dalam, tombol tetap di bawah.
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
         slp.topMargin = Ui.dp(activity, 6);
         scroll.setLayoutParams(slp);
-        // Cap the changelog height; longer notes scroll inside.
-        scroll.post(() -> {
-            int max = Ui.dp(activity, 180);
-            if (scroll.getHeight() > max) {
-                scroll.getLayoutParams().height = max;
-                scroll.requestLayout();
-            }
-        });
         card.addView(scroll);
 
         // Buttons: Nanti saja (soft pill) + Update sekarang
@@ -269,9 +276,14 @@ public final class Updater {
         if (win != null) {
             win.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(
                     Color.TRANSPARENT));
-            int w = (int) (activity.getResources().getDisplayMetrics().widthPixels
-                    * 0.88f);
-            win.setLayout(w, ViewGroup.LayoutParams.WRAP_CONTENT);
+            android.util.DisplayMetrics dm =
+                    activity.getResources().getDisplayMetrics();
+            int w = Math.min((int) (dm.widthPixels * 0.82f),
+                    Ui.dp(activity, 340));
+            int h = Math.min(w * 4 / 3,
+                    (int) (dm.heightPixels * 0.78f));
+            win.setLayout(w, h);
+            win.setDimAmount(0.35f);
         }
         later.setOnClickListener(v -> { dismissedVersion = latest; dialog.dismiss(); });
         update.setOnClickListener(v -> {
@@ -287,6 +299,91 @@ public final class Updater {
         dialog.setOnDismissListener(d -> dialogShowing = false);
         dialogShowing = true;
         dialog.show();
+    }
+
+    /** Changelog disebutkan saja, tanpa link (Denny v1.5.7). */
+    private static String stripLinks(String text) {
+        if (text == null) return "";
+        String out = text;
+        // [teks](url) -> teks
+        out = out.replaceAll("\\[([^\\]]+)\\]\\([^)]*\\)", "$1");
+        // bare URLs removed
+        out = out.replaceAll("https?://\\S+", "");
+        out = out.replaceAll("www\\.\\S+", "");
+        // tidy leftover empty brackets / double spaces / blank lines
+        out = out.replaceAll("\\(\\s*\\)", "");
+        out = out.replaceAll("[ \t]{2,}", " ");
+        out = out.replaceAll("\n{3,}", "\n\n");
+        return out.trim();
+    }
+
+    /**
+     * Changelog disebutkan apa saja dengan ikon lucu (emoji),
+     * tanpa link (Denny v1.5.7).
+     */
+    private static String prettifyChangelog(String text) {
+        String clean = stripLinks(text == null ? "" : text);
+        String[] cycle = {"\u2728", "\uD83C\uDFB5", "\uD83C\uDF0A",
+                "\u2B50", "\uD83D\uDC96", "\uD83C\uDF88"};
+        StringBuilder out = new StringBuilder();
+        int n = 0;
+        for (String raw : clean.split("\n")) {
+            String line = raw.trim();
+            if (line.isEmpty()) continue;
+            String low = line.toLowerCase(java.util.Locale.ROOT);
+            if (low.startsWith("#") || low.startsWith("full changelog")
+                    || low.startsWith("what's changed")
+                    || low.startsWith("new contributors")) {
+                continue;
+            }
+            line = line.replaceAll("^[-*\u2022]\\s*", "");
+            line = line.replaceAll("^\\d+[.)]\\s*", "");
+            if (line.isEmpty()) continue;
+            String icon;
+            if (low.contains("pengaturan") || low.contains("setting")) {
+                icon = "\u2699\uFE0F";
+            } else if (low.contains("cover") || low.contains("sampul")) {
+                icon = "\uD83D\uDDBC\uFE0F";
+            } else if (low.contains("blur")) {
+                icon = "\uD83C\uDF2B\uFE0F";
+            } else if (low.contains("mini")) {
+                icon = "\uD83C\uDFA7";
+            } else if (low.contains("splash") || low.contains("animasi")) {
+                icon = "\uD83C\uDFAC";
+            } else if (low.contains("loading") || low.contains("cache")
+                    && low.contains("beranda")) {
+                icon = "\u26A1";
+            } else if (low.contains("prince")) {
+                icon = "\uD83D\uDC51";
+            } else if (low.contains("lirik")) {
+                icon = "\uD83C\uDFA4";
+            } else if (low.contains("bahasa")) {
+                icon = "\uD83C\uDF10";
+            } else if (low.contains("about")) {
+                icon = "\u2139\uFE0F";
+            } else if (low.contains("pembaruan") || low.contains("update")) {
+                icon = "\uD83D\uDD04";
+            } else if (low.contains("transparan")) {
+                icon = "\uD83E\uDEE7";
+            } else if (low.contains("akun")) {
+                icon = "\uD83D\uDC64";
+            } else if (low.contains("tema")) {
+                icon = "\uD83C\uDF19";
+            } else if (low.contains("hapus cache")) {
+                icon = "\uD83D\uDDD1\uFE0F";
+            } else {
+                icon = cycle[n % cycle.length];
+            }
+            n++;
+            if (out.length() > 0) out.append("\n");
+            // Keep an emoji the notes already start with.
+            int first = line.codePointAt(0);
+            boolean hasEmoji = first > 0x2500;
+            out.append(hasEmoji ? line : icon + " " + line);
+        }
+        return out.length() == 0
+                ? "\u2728 Perbaikan dan peningkatan untuk WaveBeat."
+                : out.toString();
     }
 
     private static TextView pillButton(Activity activity, String label,

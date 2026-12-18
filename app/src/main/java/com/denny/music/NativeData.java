@@ -57,6 +57,14 @@ public final class NativeData {
     public static final String KEY_THEME = "music-theme";
     public static final String KEY_ACCOUNT = "music-account";
     public static final String KEY_SESSION = "music-session";
+    /**
+     * Persistent Beranda sections cache (see Api.cachedHomeSections /
+     * Api.saveHomeCache). Deliberately NOT a "music-*" key: it must
+     * stay out of the WebView localStorage export/import merge above,
+     * which would otherwise ship the whole cache to the WebView and
+     * could merge an empty/stale copy back over a good one.
+     */
+    public static final String KEY_HOME_CACHE = "__home_sections_cache__";
 
     /** Pending handback action(s) for the WebView; null when none. */
     public static volatile String pendingWebAction = null;
@@ -260,6 +268,35 @@ public final class NativeData {
 
     public static String sessionJson(Context ctx) {
         return getRaw(ctx, KEY_SESSION, "null");
+    }
+
+    /** Raw Beranda cache JSON (Api envelope), or null when absent. */
+    public static String homeCacheJson(Context ctx) {
+        if (ctx == null) return null;
+        try {
+            return prefs(ctx).getString(KEY_HOME_CACHE, null);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /**
+     * Store the Beranda cache JSON; null/empty removes it. Uses
+     * commit() (not apply()) so the cache is on disk before the
+     * process can be killed — the whole point is the next cold start
+     * rendering instantly. Call off the main thread.
+     */
+    public static void setHomeCacheJson(Context ctx, String rawJson) {
+        if (ctx == null) return;
+        try {
+            SharedPreferences.Editor ed = prefs(ctx).edit();
+            if (rawJson == null || rawJson.isEmpty()) {
+                ed.remove(KEY_HOME_CACHE);
+            } else {
+                ed.putString(KEY_HOME_CACHE, rawJson);
+            }
+            ed.commit();
+        } catch (Throwable ignored) {}
     }
 
     // ---- favorites ---------------------------------------------------------------

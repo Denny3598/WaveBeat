@@ -90,6 +90,8 @@ public class MainActivity extends Activity implements Host {
 
     private JSONObject account;
     private WebView exportWeb;
+    private View splashOverlay;
+    private android.media.MediaPlayer splashPlayer;
 
     private final Runnable poll = new Runnable() {
         @Override
@@ -211,7 +213,17 @@ public class MainActivity extends Activity implements Host {
     }
 
     @Override
-    public void avatarClicked() { showAccountSheet(); }
+    public void avatarClicked() {
+        // v1.5.7 (Denny): klik avatar di Beranda / di mana pun
+        // langsung masuk menu Pengaturan (tema, keluar akun,
+        // diagnostik ada di dalam sana).
+        try {
+            startActivity(new Intent(this, SettingsActivity.class));
+            overridePendingTransition(0, 0);
+        } catch (Throwable t) {
+            showAccountSheet();
+        }
+    }
 
     @Override
     // v1.2.0 klarifikasi Denny: letak bottom/mini bar tetap di
@@ -263,6 +275,7 @@ public class MainActivity extends Activity implements Host {
         super.onCreate(savedInstanceState);
         InnerTube.appContext = getApplicationContext();
         InnerTube.authCookie = Auth.cookie(this);
+        PlayerService.autoplay = SettingsActivity.savedAutoplay(this);
         dark = "dark".equals(NativeData.theme(this));
         loadAccountCache();
         setupWindow();
@@ -329,8 +342,8 @@ public class MainActivity extends Activity implements Host {
     @Override
     protected void onResume() {
         super.onResume();
-        // v1.1.9: update dialog must appear even with a queue.
-        Updater.checkOnResume(this);
+        // v1.5.7 (Denny): dialog pembaruan hanya saat aplikasi
+        // baru dibuka, jangan setiap saat -- tidak cek di resume.
         main.removeCallbacks(poll);
         main.post(poll);
         try {
@@ -684,20 +697,32 @@ public class MainActivity extends Activity implements Host {
         refreshMini();
     }
 
-    /** WaveBeat opening animation overlay; tap to skip. */
+    /**
+     * Animasi video pembuka (Denny, 2026-12-18): pakai video
+     * splash HD yang dibikin kemarin (assets/splash.mp4).
+     * Ketuk untuk lewati. Gagal putar -> SplashView lama.
+     */
     private void showSplash() {
         try {
-            SplashView splash = new SplashView(this);
-            root.addView(splash, Ui.matchParent());
-            // Home content starts slightly small/faded and eases
-            // up under the splash crossfade, so entering Beranda
-            // is one continuous motion, never a jump.
+            FrameLayout overlay = new FrameLayout(this);
+            overlay.setBackgroundColor(0xFF7C3AED);
+            android.view.SurfaceView surface =
+                    new android.view.SurfaceView(this);
+            FrameLayout.LayoutParams slp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT);
+            slp.gravity = Gravity.CENTER;
+            overlay.addView(surface, slp);
+            splashOverlay = overlay;
+            root.addView(overlay, Ui.matchParent());
+
             tabContainer.setAlpha(0f);
             tabContainer.setScaleX(0.965f);
             tabContainer.setScaleY(0.965f);
             dockWrap.setAlpha(0f);
             dockWrap.setTranslationY(Ui.dp(this, 26));
             main.postDelayed(() -> {
+                if (splashOverlay == null) return;
                 tabContainer.animate().alpha(1f).scaleX(1f).scaleY(1f)
                         .setDuration(820)
                         .setInterpolator(new DecelerateInterpolator(1.6f))
@@ -706,20 +731,100 @@ public class MainActivity extends Activity implements Host {
                         .setDuration(820)
                         .setInterpolator(new DecelerateInterpolator(1.6f))
                         .start();
-            }, 1780);
-            splash.start(() -> {
-                try { root.removeView(splash); } catch (Throwable ignored) {}
-                tabContainer.setAlpha(1f);
-                tabContainer.setScaleX(1f);
-                tabContainer.setScaleY(1f);
-                dockWrap.setAlpha(1f);
-                dockWrap.setTranslationY(0f);
-                Updater.checkOnce(MainActivity.this);
+            }, 2580);
+
+            overlay.setOnClickListener(v -> finishSplash());
+            surface.getHolder().addCallback(
+                    new android.view.SurfaceHolder.Callback() {
+                @Override public void surfaceCreated(
+                        android.view.SurfaceHolder holder) {
+                    try {
+                        android.media.MediaPlayer mp =
+                                new android.media.MediaPlayer();
+                        splashPlayer = mp;
+                        android.content.res.AssetFileDescriptor afd =
+                                getAssets().openFd("splash.mp4");
+                        mp.setDataSource(afd.getFileDescriptor(),
+                                afd.getStartOffset(), afd.getLength());
+                        afd.close();
+                        mp.setSurface(holder.getSurface());
+                        mp.setOnVideoSizeChangedListener((m, vw, vh) -> {
+                            // Centre-crop: scale surface to fill.
+                            try {
+                                int sw = overlay.getWidth();
+                                int sh = overlay.getHeight();
+                                if (sw <= 0 || sh <= 0 || vw <= 0) return;
+                                float scale = Math.max(
+                                        sw / (float) vw, sh / (float) vh);
+                                FrameLayout.LayoutParams lp =
+                                        (FrameLayout.LayoutParams)
+                                                surface.getLayoutParams();
+                                lp.width = Math.round(vw * scale);
+                                lp.height = Math.round(vh * scale);
+                                lp.gravity = Gravity.CENTER;
+                                surface.setLayoutParams(lp);
+                            } catch (Throwable ignored) {}
+                        });
+                        mp.setOnCompletionListener(m -> finishSplash());
+                        mp.setOnErrorListener((m, what, extra) -> {
+                            finishSplash();
+                            return true;
+                        });
+                        mp.prepareAsync();
+                        mp.setOnPreparedListener(m -> {
+                            try { m.start(); } catch (Throwable t) {
+                                finishSplash();
+                            }
+                        });
+                    } catch (Throwable t) {
+                        finishSplash();
+                    }
+                }
+                @Override public void surfaceChanged(
+                        android.view.SurfaceHolder h, int f, int w, int ht) {}
+                @Override public void surfaceDestroyed(
+                        android.view.SurfaceHolder h) {}
             });
+            // Safety: never trap Denny on the splash.
+            main.postDelayed(this::finishSplash, 5200);
+        } catch (Throwable ignored) {
+            finishSplash();
+        }
+    }
+
+    private void finishSplash() {
+        if (splashOverlay == null) return;
+        View overlay = splashOverlay;
+        splashOverlay = null;
+        try {
+            if (splashPlayer != null) {
+                splashPlayer.release();
+                splashPlayer = null;
+            }
         } catch (Throwable ignored) {}
+        tabContainer.setAlpha(1f);
+        tabContainer.setScaleX(1f);
+        tabContainer.setScaleY(1f);
+        dockWrap.setAlpha(1f);
+        dockWrap.setTranslationY(0f);
+        overlay.animate().alpha(0f).setDuration(320)
+                .withEndAction(() -> {
+                    try {
+                        if (overlay.getParent() != null) {
+                            ((ViewGroup) overlay.getParent())
+                                    .removeView(overlay);
+                        }
+                    } catch (Throwable ignored) {}
+                }).start();
+        Updater.checkOnce(MainActivity.this);
     }
 
     private void buildShell() {
+        // v1.5.7 (Denny): mini bar kosong setelah tutup recent
+        // app & buka lagi -- shell dibangun ulang (fetchAccount)
+        // dengan mini view baru yang kosong, tapi miniForVid
+        // masih lagu lama sehingga refreshMini tidak mengisi.
+        miniForVid = "";
         Ui.P p = Ui.palette(dark);
         root = new FrameLayout(this);
         root.setBackgroundColor(p.bg);
@@ -849,6 +954,15 @@ public class MainActivity extends Activity implements Host {
             return insets;
         });
         setContentView(root);
+        if (splashOverlay != null) {
+            // v1.5.7: rebuild shell (akun termuat) jangan membuang
+            // animasi pembuka yang sedang jalan.
+            if (splashOverlay.getParent() != null) {
+                ((ViewGroup) splashOverlay.getParent())
+                        .removeView(splashOverlay);
+            }
+            root.addView(splashOverlay, Ui.matchParent());
+        }
         root.post(() -> {
             applyDockInsets();
             movePill(activeTab, false);
@@ -1298,40 +1412,66 @@ public class MainActivity extends Activity implements Host {
 
         final boolean[] loaded = {false};
         final boolean[] loading = {false};
+
+        // v1.5.7 (Denny): buka app jangan loading, langsung
+        // keluar semuanya -- render cache Beranda seketika,
+        // segarkan diam-diam di belakang.
+        java.util.function.Consumer<List<Api.Section>> render = sections -> {
+            col.removeAllViews();
+            col.addView(Ui.header(MainActivity.this, "Beranda", null));
+            int i = 0;
+            for (Api.Section section : sections) {
+                if (section == null || section.items == null
+                        || section.items.isEmpty()) continue;
+                boolean cards = i == 0
+                        || section.title.toLowerCase()
+                        .contains("dengarkan lagi");
+                col.addView(Ui.sectionView(
+                        MainActivity.this, section, cards));
+                i++;
+            }
+        };
+        try {
+            List<Api.Section> cached = Api.cachedHomeSections(this);
+            if (cached != null && !cached.isEmpty()) {
+                render.accept(cached);
+                loaded[0] = true;
+            }
+        } catch (Throwable ignored) {}
+
         Runnable load = new Runnable() {
             @Override
             public void run() {
                 if (loading[0]) return;
                 loading[0] = true;
-                col.removeAllViews();
-                col.addView(Ui.header(MainActivity.this, "Beranda", null));
-                col.addView(Ui.loading(MainActivity.this, "Memuat Beranda…"));
+                if (!loaded[0]) {
+                    col.removeAllViews();
+                    col.addView(Ui.header(MainActivity.this,
+                            "Beranda", null));
+                    col.addView(Ui.loading(MainActivity.this,
+                            "Memuat Beranda\u2026"));
+                }
                 Ui.io(() -> {
                     List<Api.Section> sections = Api.homeSections();
+                    if (sections != null && !sections.isEmpty()) {
+                        Api.saveHomeCache(MainActivity.this, sections);
+                    }
                     Ui.main(() -> {
                         loading[0] = false;
-                        col.removeAllViews();
-                        col.addView(Ui.header(MainActivity.this,
-                                "Beranda", null));
                         if (sections == null || sections.isEmpty()) {
-                            col.addView(Ui.empty(MainActivity.this,
-                                    "Beranda belum bisa dimuat. "
-                                            + "Periksa koneksi lalu coba lagi.",
-                                    this));
+                            if (!loaded[0]) {
+                                col.removeAllViews();
+                                col.addView(Ui.header(MainActivity.this,
+                                        "Beranda", null));
+                                col.addView(Ui.empty(MainActivity.this,
+                                        "Beranda belum bisa dimuat. "
+                                                + "Periksa koneksi lalu coba lagi.",
+                                        this));
+                            }
                             return;
                         }
                         loaded[0] = true;
-                        int i = 0;
-                        for (Api.Section section : sections) {
-                            if (section == null || section.items == null
-                                    || section.items.isEmpty()) continue;
-                            boolean cards = i == 0
-                                    || section.title.toLowerCase()
-                                    .contains("dengarkan lagi");
-                            col.addView(Ui.sectionView(
-                                    MainActivity.this, section, cards));
-                            i++;
-                        }
+                        render.accept(sections);
                     });
                 });
             }
@@ -1351,7 +1491,9 @@ public class MainActivity extends Activity implements Host {
 
             @Override
             public void onShow() {
-                if (!loaded[0]) load.run();
+                // Cache already on screen (no loading); refresh
+                // silently in the background.
+                load.run();
             }
         };
     }
