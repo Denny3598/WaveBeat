@@ -263,7 +263,7 @@ public class PlayerActivity extends Activity {
             panel.setPadding(dp(26), insetTop + dp(16), dp(26), dp(4));
         }
         if (lower != null) {
-            lower.setPadding(dp(28), 0, dp(28), insetBottom + dp(34)); // v1.4.7 raise bottom block, 4 icons cut off in lyrics/queue
+            lower.setPadding(dp(28), 0, dp(28), insetBottom + dp(24)); // v1.4.7 raise bottom block, 4 icons cut off in lyrics/queue
             if (panelMode == MODE_NONE) {
                 applyLowerNoneHeight();
             } else if (!lowerHidden && !lowerAnimating
@@ -316,8 +316,10 @@ public class PlayerActivity extends Activity {
         // Transparent so the long bottom fade reveals the blurred
         // dynamic background instead of a dark block (v1.0.10).
         bigCover.setBackgroundColor(Color.TRANSPARENT);
-        stage.addView(bigCover, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(300), Gravity.TOP));
+        FrameLayout.LayoutParams coverLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(300), Gravity.TOP);
+        coverLp.topMargin = dp(14); // v1.5.5 cover turun, atas kepotong
+        stage.addView(bigCover, coverLp);
         stage.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, orr, ob) -> {
             if (panelAnimating || sheetMorphing) return;
             int w = r - l, h = b - t;
@@ -574,7 +576,7 @@ public class PlayerActivity extends Activity {
     private void buildLower() {
         lower = new LinearLayout(this);
         lower.setOrientation(LinearLayout.VERTICAL);
-        lower.setPadding(dp(28), 0, dp(28), dp(34)); // v1.4.7
+        lower.setPadding(dp(28), 0, dp(28), dp(24)); // v1.4.7
 
         metaWrap = new LinearLayout(this);
         metaWrap.setOrientation(LinearLayout.VERTICAL);
@@ -604,7 +606,7 @@ public class PlayerActivity extends Activity {
         // v1.1.4: title/artist row lowered a touch (Denny).
         LinearLayout.LayoutParams metaLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(58));
-        metaLp.topMargin = dp(22); // v1.1.7 title row lower
+        metaLp.topMargin = dp(30); // v1.5.5 judul+penyanyi turun // v1.1.7 title row lower
         metaWrap.addView(meta, metaLp);
 
         preview = text("Menelusuri buku lagu", 17, false, argb(0.58f));
@@ -616,7 +618,7 @@ public class PlayerActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         // v1.1.4: active lyric line lowered toward the seekbar.
-        prevLp.topMargin = dp(14); // v1.5.4 lirik turun tempel seekbar
+        prevLp.topMargin = dp(18); // v1.5.5 lirik turun // v1.5.4 lirik turun tempel seekbar
         metaWrap.addView(preview, prevLp);
         lower.addView(metaWrap, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
