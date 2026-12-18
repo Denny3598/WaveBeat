@@ -200,7 +200,14 @@ public final class Ui {
                 SEARCH = 5, DOTS = 6, CLOCK = 7, CHEVRON_LEFT = 8, PLAY = 9,
                 PAUSE = 10, NEXT = 11, STAR = 12, X = 13, SORT = 14,
                 CHECK = 15, PLUS = 16, WAVE = 17, HEART = 18, LIST = 19,
-                SHARE = 20, PERSON = 21, DISC = 22;
+                SHARE = 20, PERSON = 21, DISC = 22,
+                // v1.5.8 ikon setting flat (Denny: jangan 3D,
+                // ikon biasa seperti kualitas audio/mockup)
+                MOON = 23, PALETTE = 24, BARS = 25, PHONE_SUN = 26,
+                SHUFFLE = 27, MIC = 28, TEXT_A = 29, TRASH = 30,
+                REFRESH = 31, GLOBE = 32, INFO = 33, POWER = 34,
+                KEY = 35, WRENCH = 36, TIKTOK = 37, INSTAGRAM = 38,
+                GITHUB = 39, THREADS = 40, COPY = 41;
 
         private int type;
         private int color = Color.BLACK;
@@ -382,6 +389,178 @@ public final class Ui {
                 case DISC:
                     c.drawRoundRect(new RectF(3.5f, 3.5f, 20.5f, 20.5f), 3, 3, stroke);
                     c.drawCircle(12, 12, 3.4f, stroke);
+                    break;
+
+                case MOON: {
+                    Path p = new Path();
+                    p.moveTo(20, 14.5f);
+                    p.arcTo(new RectF(4, 3, 21, 20), -38, 255, false);
+                    p.arcTo(new RectF(8.5f, 1.5f, 23.5f, 16.5f), 128, -215, false);
+                    p.close();
+                    c.drawPath(p, fill);
+                    break;
+                }
+                case PALETTE:
+                    c.drawCircle(12, 12, 8.5f, stroke);
+                    c.drawCircle(8.6f, 9.4f, 1.6f, fill);
+                    c.drawCircle(13.2f, 7.6f, 1.6f, fill);
+                    c.drawCircle(16.4f, 11.2f, 1.6f, fill);
+                    c.drawCircle(9.6f, 15.8f, 1.7f, fill);
+                    break;
+                case BARS: {
+                    // Equalizer: acuan Denny "seperti ikon
+                    // kualitas audio" di mockup.
+                    float[] hs = {7, 13, 17, 11, 15};
+                    for (int i = 0; i < 5; i++) {
+                        float x = 4.2f + i * 3.9f;
+                        float top = 12 - hs[i] / 2f;
+                        c.drawRoundRect(new RectF(x, top, x + 2.3f,
+                                top + hs[i]), 1.15f, 1.15f, fill);
+                    }
+                    break;
+                }
+                case PHONE_SUN:
+                    c.drawRoundRect(new RectF(7, 3, 17, 21), 2.2f, 2.2f, stroke);
+                    c.drawCircle(12, 11, 2.6f, fill);
+                    path(c, new float[][]{{12, 5.8f}, {12, 7.2f}}, false, stroke);
+                    path(c, new float[][]{{12, 14.8f}, {12, 16.2f}}, false, stroke);
+                    path(c, new float[][]{{6.8f, 11}, {8.2f, 11}}, false, stroke);
+                    path(c, new float[][]{{15.8f, 11}, {17.2f, 11}}, false, stroke);
+                    path(c, new float[][]{{10.4f, 18.6f}, {13.6f, 18.6f}}, false, stroke);
+                    break;
+                case SHUFFLE: {
+                    Path p = new Path();
+                    p.moveTo(4, 7); p.lineTo(8.5f, 7);
+                    p.cubicTo(13, 7, 13, 17, 17.5f, 17); p.lineTo(20, 17);
+                    p.moveTo(4, 17); p.lineTo(8.5f, 17);
+                    p.cubicTo(11, 17, 12, 14.5f, 13.4f, 12.4f);
+                    p.moveTo(15.6f, 9.6f);
+                    p.cubicTo(16.6f, 8.2f, 17.8f, 7, 20, 7);
+                    c.drawPath(p, stroke);
+                    path(c, new float[][]{{17.2f, 4.4f}, {20.2f, 7}, {17.2f, 9.6f}}, false, stroke);
+                    path(c, new float[][]{{17.2f, 14.4f}, {20.2f, 17}, {17.2f, 19.6f}}, false, stroke);
+                    break;
+                }
+                case MIC:
+                    c.drawRoundRect(new RectF(9, 3, 15, 14), 3, 3, fill);
+                    c.drawArc(new RectF(5.5f, 7, 18.5f, 18), 0, 180, false, stroke);
+                    path(c, new float[][]{{12, 18}, {12, 21}}, false, stroke);
+                    path(c, new float[][]{{8.5f, 21}, {15.5f, 21}}, false, stroke);
+                    break;
+                case TEXT_A: {
+                    Path p = new Path();
+                    p.moveTo(5, 20); p.lineTo(12, 4); p.lineTo(19, 20);
+                    p.moveTo(7.8f, 14.5f); p.lineTo(16.2f, 14.5f);
+                    c.drawPath(p, stroke);
+                    break;
+                }
+                case TRASH: {
+                    Path p = new Path();
+                    p.moveTo(4, 6.5f); p.lineTo(20, 6.5f);
+                    p.moveTo(9.5f, 6.5f); p.lineTo(9.5f, 4.2f);
+                    p.lineTo(14.5f, 4.2f); p.lineTo(14.5f, 6.5f);
+                    p.moveTo(6, 6.5f); p.lineTo(7, 20); p.lineTo(17, 20);
+                    p.lineTo(18, 6.5f);
+                    p.moveTo(10, 10); p.lineTo(10.4f, 16.5f);
+                    p.moveTo(14, 10); p.lineTo(13.6f, 16.5f);
+                    c.drawPath(p, stroke);
+                    break;
+                }
+                case REFRESH: {
+                    c.drawArc(new RectF(4.5f, 4.5f, 19.5f, 19.5f),
+                            -60, 300, false, stroke);
+                    path(c, new float[][]{{19.8f, 3.6f}, {19.6f, 8.6f},
+                            {14.8f, 7.2f}}, false, stroke);
+                    break;
+                }
+                case GLOBE:
+                    c.drawCircle(12, 12, 8.5f, stroke);
+                    c.drawArc(new RectF(8, 3.5f, 16, 20.5f), 90, 180, false, stroke);
+                    c.drawArc(new RectF(8, 3.5f, 16, 20.5f), -90, 180, false, stroke);
+                    path(c, new float[][]{{3.8f, 9.5f}, {20.2f, 9.5f}}, false, stroke);
+                    path(c, new float[][]{{3.8f, 14.5f}, {20.2f, 14.5f}}, false, stroke);
+                    break;
+                case INFO:
+                    c.drawCircle(12, 12, 8.5f, stroke);
+                    c.drawCircle(12, 8, 1.5f, fill);
+                    path(c, new float[][]{{12, 11.5f}, {12, 16.5f}}, false, stroke);
+                    break;
+                case POWER:
+                    c.drawArc(new RectF(5, 5.5f, 19, 19.5f),
+                            -55, 290, false, stroke);
+                    path(c, new float[][]{{12, 3.5f}, {12, 11}}, false, stroke);
+                    break;
+                case KEY:
+                    c.drawCircle(8.5f, 15.5f, 4.8f, stroke);
+                    path(c, new float[][]{{12, 12}, {20, 4}}, false, stroke);
+                    path(c, new float[][]{{16.8f, 7.2f}, {19.4f, 9.8f}}, false, stroke);
+                    path(c, new float[][]{{14.2f, 9.8f}, {16.2f, 11.8f}}, false, stroke);
+                    break;
+                case WRENCH: {
+                    Path p = new Path();
+                    p.moveTo(14.8f, 4.2f);
+                    p.arcTo(new RectF(8.5f, 2.5f, 19.5f, 13.5f), -75, 235, false);
+                    p.lineTo(5.2f, 18.2f);
+                    p.arcTo(new RectF(2.8f, 15.8f, 8.2f, 21.2f), 135, 180, false);
+                    p.lineTo(13.4f, 11.6f);
+                    p.arcTo(new RectF(8.5f, 2.5f, 19.5f, 13.5f), 55, -62, false);
+                    p.lineTo(17.6f, 8.6f);
+                    p.lineTo(14.6f, 6.8f);
+                    p.close();
+                    c.drawPath(p, fill);
+                    break;
+                }
+                case TIKTOK: {
+                    // Not musik flat (logo sosmed About).
+                    Path p = new Path();
+                    p.moveTo(14.5f, 3.5f);
+                    p.cubicTo(14.8f, 6.5f, 16.8f, 8.2f, 20, 8.4f);
+                    p.lineTo(20, 11.4f);
+                    p.cubicTo(17.8f, 11.3f, 16, 10.6f, 14.5f, 9.6f);
+                    p.lineTo(14.5f, 16.2f);
+                    p.cubicTo(14.5f, 19.4f, 12.2f, 21.5f, 9.3f, 21.5f);
+                    p.cubicTo(6.2f, 21.5f, 4, 19.2f, 4, 16.3f);
+                    p.cubicTo(4, 13.3f, 6.4f, 11, 9.5f, 11);
+                    p.cubicTo(10.1f, 11, 10.7f, 11.1f, 11.2f, 11.3f);
+                    p.lineTo(11.2f, 14.4f);
+                    p.cubicTo(10.7f, 14.1f, 10.1f, 13.9f, 9.5f, 13.9f);
+                    p.cubicTo(8.1f, 13.9f, 7, 15, 7, 16.3f);
+                    p.cubicTo(7, 17.6f, 8, 18.6f, 9.3f, 18.6f);
+                    p.cubicTo(10.7f, 18.6f, 11.5f, 17.6f, 11.5f, 16.2f);
+                    p.lineTo(11.5f, 3.5f);
+                    p.close();
+                    c.drawPath(p, fill);
+                    break;
+                }
+                case INSTAGRAM:
+                    c.drawRoundRect(new RectF(3.5f, 3.5f, 20.5f, 20.5f),
+                            5, 5, stroke);
+                    c.drawCircle(12, 12, 4.2f, stroke);
+                    c.drawCircle(17.3f, 6.7f, 1.4f, fill);
+                    break;
+                case GITHUB: {
+                    // Siluet kepala kucing flat.
+                    Path p = new Path();
+                    p.moveTo(6.2f, 4.5f); p.lineTo(9.8f, 6.2f);
+                    p.cubicTo(11.2f, 5.8f, 12.8f, 5.8f, 14.2f, 6.2f);
+                    p.lineTo(17.8f, 4.5f); p.lineTo(18.1f, 9);
+                    p.cubicTo(19.2f, 10.4f, 19.7f, 12, 19.7f, 13.6f);
+                    p.cubicTo(19.7f, 17.8f, 16.3f, 20.8f, 12, 20.8f);
+                    p.cubicTo(7.7f, 20.8f, 4.3f, 17.8f, 4.3f, 13.6f);
+                    p.cubicTo(4.3f, 12, 4.8f, 10.4f, 5.9f, 9);
+                    p.close();
+                    c.drawPath(p, fill);
+                    break;
+                }
+                case THREADS:
+                    c.drawCircle(12, 12, 8.5f, stroke);
+                    c.drawArc(new RectF(8, 8, 16, 16), 90, 270, false, stroke);
+                    path(c, new float[][]{{16, 8.6f}, {16, 14.8f}}, false, stroke);
+                    c.drawCircle(12, 12, 1.3f, fill);
+                    break;
+                case COPY:
+                    c.drawRoundRect(new RectF(8.5f, 8.5f, 20, 20), 2.5f, 2.5f, stroke);
+                    c.drawRoundRect(new RectF(4, 4, 15.5f, 15.5f), 2.5f, 2.5f, stroke);
                     break;
                 default:
                     break;

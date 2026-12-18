@@ -99,6 +99,28 @@ public final class Updater {
                     return;
                 }
                 String notes = rel.optString("body", "").trim();
+                // v1.5.8: body Release otomatis GitHub hanya
+                // link Full Changelog (dibuang -> teks umum).
+                // Ambil pesan commit tag ini (daftar emoji)
+                // sebagai sumber changelog dialog.
+                if (notes.isEmpty()
+                        || notes.toLowerCase(java.util.Locale.ROOT)
+                                .contains("full changelog")) {
+                    try {
+                        JSONObject commit = fetchJson(
+                                "https://api.github.com/repos/"
+                                        + "Denny3598/WaveBeat/commits/v"
+                                        + latest);
+                        if (commit != null) {
+                            String msg = commit.optJSONObject("commit")
+                                    .optString("message", "").trim();
+                            // Buang baris judul "WaveBeat vX.Y.Z"
+                            int nl = msg.indexOf('\n');
+                            if (nl > 0) msg = msg.substring(nl + 1).trim();
+                            if (!msg.isEmpty()) notes = msg;
+                        }
+                    } catch (Throwable ignored) {}
+                }
                 String apkUrl = null;
                 String apkName = "WaveBeat-v" + latest + ".apk";
                 JSONArray assets = rel.optJSONArray("assets");

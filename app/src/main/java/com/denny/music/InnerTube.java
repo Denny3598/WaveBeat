@@ -992,6 +992,18 @@ public class InnerTube {
             // alternate we also retry IOS(pot)/IOS(plain)
             // once more below before giving up on HLS.
             String[][] hunt = {
+                    // v1.5.8 Prince Ali: params PLAYER_PARAMS
+                    // lama ANDROID_TESTSUITE ("2AMB", yt-dlp)
+                    // belum pernah dicoba di klien lain. Probe
+                    // VM 2026-12-18 signed-out toMGNHMrP94,
+                    // 5x konsisten: IOS+2AMB OK+HLS, range
+                    // 90%/ujung 206, unduh penuh itag140
+                    // 3.394.946/3.394.946 byte; ANDROID+2AMB
+                    // OK progressive full 206. Tanpa params
+                    // URL kena dinding 403 di 1MiB. Hanya di
+                    // hunt no-HLS ini, lagu ber-HLS tak disentuh.
+                    {"IOS", "plain-params-hls"},
+                    {"ANDROID", "plain-params-hls"},
                     {"VISIONOS", "plain-hls"},
                     {"IOS", "plain-hls"},
                     {"IOS", "pot-hls"},
@@ -1470,6 +1482,12 @@ public class InnerTube {
                 payload.put("serviceIntegrityDimensions",
                         obj("poToken", currentPot));
             }
+            // v1.5.8: varian params (hunt no-HLS saja) --
+            // bentuk persis probe VM yang memberi HLS +
+            // unduh penuh untuk Prince Ali.
+            if (var.contains("params")) {
+                payload.put("params", "2AMB");
+            }
             if (!minimal && !webShape) {
                 payload.put("playbackContext",
                         obj("contentPlaybackContext",
@@ -1941,7 +1959,13 @@ public class InnerTube {
         if (!hlsOnly.isEmpty()) {
             for (ClientResult r : ordered) {
                 String n = r.client == null ? "" : r.client.name;
-                if ("VISIONOS".equals(n) || "ANDROID_MUSIC".equals(n))
+                String lb = r.client == null ? "" : r.client.label();
+                // v1.5.8: progressive params terbukti full di
+                // VM; ikutkan sebagai fallback unduh-ke-file
+                // setelah HLS supaya segmen gagal tidak jatuh
+                // ke pool berdinding. Hanya varian hunt params.
+                if ("VISIONOS".equals(n) || "ANDROID_MUSIC".equals(n)
+                        || lb.contains("params"))
                     hlsOnly.addAll(r.audio);
             }
             return hlsOnly;
