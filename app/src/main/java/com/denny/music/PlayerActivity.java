@@ -192,6 +192,7 @@ public class PlayerActivity extends Activity {
     private int lyricClockBasePos = 0;
     private long lyricClockBaseAt = 0;
     private float lyricScrollPos = -1f;
+    private long lastLyricFrameAt = 0;
     private int lastQueueVersion = -1, lastQueueIndex = -1;
     private boolean queueBuiltForOpen = false;
     private boolean scrubbing = false, volumeDragging = false;
@@ -695,6 +696,7 @@ public class PlayerActivity extends Activity {
                 argb(0.75f));
         lyricsSourceChip.setGravity(Gravity.START);
         lyricsSourceChip.setPadding(0, 0, dp(14), 0); // v1.5.3 tempel seekbar
+        lyricsSourceChip.setTranslationY(-dp(6)); // v1.6.0 Denny: naik dikit lagi
         lyricsSourceChip.setPaintFlags(
                 lyricsSourceChip.getPaintFlags() | Paint.UNDERLINE_TEXT_FLAG);
         lyricsSourceChip.setVisibility(View.INVISIBLE); // v1.4.9 reserve height, letak sama
@@ -1572,23 +1574,26 @@ public class PlayerActivity extends Activity {
                     - lyricsScroll.getHeight() * 0.38f));
             lyricsScroll.scrollTo(0, target);
             lyricScrollPos = target;
+            applyLyricWindowInstant(idx);
         });
     }
 
     /**
-     * Viewport height changed by deltaH in one layout step:
-     * shift scroll by the focal share so the active line
-     * keeps its exact screen position (no lyric jump).
+     * v1.6.0 (Denny): hanya 5 baris kelihatan (aktif +-2),
+     * hanya baris aktif yang disorot. Terapkan seketika saat
+     * panel dibuka/dirender supaya tidak ada kilatan banyak
+     * baris / sorotan lama sebelum frame pertama jalan.
      */
-    private void adjustLyricScrollForViewport(int deltaH) {
-        if (deltaH == 0 || lyricsScroll == null
-                || panelMode != MODE_LYRICS
-                || System.currentTimeMillis()
-                        - lyricsUserScrollAt <= 4000) return;
-        int y = Math.max(0, lyricsScroll.getScrollY()
-                + Math.round(deltaH * 0.38f));
-        lyricsScroll.scrollTo(0, y);
-        lyricScrollPos = y;
+    private void applyLyricWindowInstant(int idx) {
+        for (int i = 0; i < lineViews.size(); i++) {
+            LyricLineView v = lineViews.get(i);
+            v.windowF = Math.abs(i - idx) <= 2 ? 1f : 0f;
+            v.setAlpha(v.windowF);
+            if (i != idx) v.clearHighlight();
+        }
+        for (InterludeDotsView d : dotsViews) {
+            d.setAlpha(Math.abs(d.lineIndex - idx) <= 2 ? 1f : 0f);
+        }
     }
 
     private void renderLyrics() {
@@ -1636,6 +1641,7 @@ public class PlayerActivity extends Activity {
                 if (line.startMs - gapStart >= 3000) {
                     InterludeDotsView dots =
                             new InterludeDotsView(gapStart, line.startMs);
+                    dots.lineIndex = i;
                     dotsViews.add(dots);
                     lyricsBox.addView(dots, new LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1695,6 +1701,7 @@ public class PlayerActivity extends Activity {
         previewIdx = -2;
         lyricScrollPos = -1f;
         updateLyricsProgress(PlayerService.positionMs(), true);
+        applyLyricWindowInstant(activeLine);
     }
 
     /**
@@ -1762,6 +1769,22 @@ public class PlayerActivity extends Activity {
             if (posMs >= lines.get(i).startMs) idx = i;
             else break;
         }
+        // v1.6.0 (Denny): habiskan dulu baris + backing vocal
+        // sebelumnya, baru lanjut baris selanjutnya, berbarengan
+        // (sorotan + geser bersama). effectiveEndMs sudah
+        // termasuk backingEndMs. Baris berikutnya yang mulai
+        // sebelum backing selesai tidak lagi merebut sorotan
+        // di tengah jalan. Batas 2,5 dtk: data tumpang tindih
+        // yang tidak masuk akal tidak menahan sorotan selamanya.
+        if (idx > 0) {
+            LyricsEngine.Line prev = lines.get(idx - 1);
+            int finish = prev.effectiveEndMs();
+            if (posMs < finish
+                    && lines.get(idx).startMs < finish
+                    && finish - lines.get(idx).startMs <= 2500) {
+                idx = idx - 1;
+            }
+        }
         return idx;
     }
 
@@ -1810,6 +1833,19 @@ public class PlayerActivity extends Activity {
         // v1.3.1: no per-line ease/invalidate (shadow-blur text)
         // while the panel morph runs; it resumes on land.
         int pos = lyricClockPos();
+        // v1.6.0: easing berbasis waktu, bukan jumlah frame.
+        // Di HP Denny frame bisa jauh di bawah 60fps saat
+        // merekam layar; faktor per-frame lama membuat sorotan
+        // baris lama membeku terang berdetik-detik (banyak
+        // baris tersorot bersamaan) dan scroll mengejar
+        // terlambat lalu terasa lompat.
+        long nowMs = SystemClock.elapsedRealtime();
+        long dtMs = lastLyricFrameAt == 0 ? 16
+                : Math.max(1, Math.min(100, nowMs - lastLyricFrameAt));
+        lastLyricFrameAt = nowMs;
+        float easeF = 1f - (float) Math.exp(-dtMs / 90.0);
+        float backingEaseF = 1f - (float) Math.exp(-dtMs / 140.0);
+        float windowEaseF = 1f - (float) Math.exp(-dtMs / 160.0);
         if (sheetMorphing) return;
         if (panelAnimating) { updatePreview(pos); return; }
         int idx = activeIndexAt(pos);
@@ -1830,7 +1866,14 @@ public class PlayerActivity extends Activity {
                             / (float) (d.gapEndMs - d.gapStartMs)
                     : 1f;
             d.ease(inGap ? 1f : 0f,
-                    Math.max(0f, Math.min(1f, prog)));
+                    Math.max(0f, Math.min(1f, prog)), backingEaseF);
+            float dotsTarget = Math.abs(d.lineIndex - idx) <= 2
+                    || System.currentTimeMillis()
+                            - lyricsUserScrollAt <= 4000 ? 1f : 0f;
+            if (Math.abs(dotsTarget - d.getAlpha()) > 0.004f) {
+                d.setAlpha(d.getAlpha()
+                        + (dotsTarget - d.getAlpha()) * windowEaseF);
+            }
             if (inGap) activeDots = d;
         }
         for (int i = 0; i < lineViews.size() && i < lines.size(); i++) {
@@ -1845,10 +1888,31 @@ public class PlayerActivity extends Activity {
             // which made every line look equally bright
             // (Denny screenshot). Far lines are not invalidated
             // per frame (panel animation smoothness).
-            if (Math.abs(i - idx) <= 3 || active) {
+            // v1.6.0: jendela 5 baris (aktif +-2). Saat Denny
+            // scroll manual semua baris ditampilkan lagi supaya
+            // bisa membaca ke depan; setelah diam, jendela
+            // 5 baris kembali dengan fade, bukan pop.
+            boolean userReading = System.currentTimeMillis()
+                    - lyricsUserScrollAt <= 4000;
+            float windowTarget = userReading
+                    || Math.abs(i - idx) <= 2 ? 1f : 0f;
+            if (Math.abs(i - idx) <= 8 || active) {
                 lineViews.get(i).ease(active ? 1f : 0f,
                         active ? 1f : 0f,
-                        backingTarget, pos, past);
+                        backingTarget, pos, past,
+                        easeF, backingEaseF,
+                        windowTarget, windowEaseF);
+            } else if (!active) {
+                // Di luar jendela ease: sorotan lama wajib mati,
+                // tidak boleh membeku terang; alpha jendela
+                // langsung ke target (di luar layar, tidak
+                // perlu fade ~100 baris per frame).
+                LyricLineView far = lineViews.get(i);
+                far.clearHighlight();
+                if (far.windowF != windowTarget) {
+                    far.windowF = windowTarget;
+                    far.setAlpha(windowTarget);
+                }
             }
         }
         // Critically damped auto-scroll toward the active line
@@ -1870,7 +1934,11 @@ public class PlayerActivity extends Activity {
                 }
                 float delta = target - lyricScrollPos;
                 if (Math.abs(delta) > 0.5f) {
-                    lyricScrollPos += delta * 0.075f;
+                    // Geser berbarengan: seluruh 5 baris bergerak
+                    // bersama satu blok, berbasis waktu.
+                    float scrollF = 1f
+                            - (float) Math.exp(-dtMs / 220.0);
+                    lyricScrollPos += delta * scrollF;
                     lyricsScroll.scrollTo(0, Math.round(lyricScrollPos));
                 }
             }
@@ -2150,17 +2218,15 @@ public class PlayerActivity extends Activity {
         // lyric line at its screen Y, and fade/slide the
         // controls back in the morph's last phase instead of
         // popping the seekbar in at tap time.
+        // v1.6.0: geometri tidak diubah saat auto-hide, jadi
+        // tidak ada penyesuaian scroll seketika (akar lompat).
         panelLowerReveal = lowerHidden || lowerAnimating
-                || lower.getLayoutParams().height
-                        != lowerHeightForPanel();
-        int viewportDelta = 0;
+                || lower.getAlpha() < 0.99f;
         ViewGroup.LayoutParams clp = lower.getLayoutParams();
         if (clp.height != lowerHeightForPanel()) {
-            viewportDelta = clp.height - lowerHeightForPanel();
             clp.height = lowerHeightForPanel();
             lower.setLayoutParams(clp);
         }
-        adjustLyricScrollForViewport(viewportDelta);
         int lowerFrom = lowerHeightForPanel();
         int lowerTo = lowerHeightForNone();
         Rect bigRect = new Rect(0, 0, stage.getWidth(), bigH);
@@ -2457,70 +2523,32 @@ public class PlayerActivity extends Activity {
 
     /** Fold/unfold the whole bottom control block; header stays. */
     private void animateLower(boolean show) {
-        // v1.5.9: transform/alpha/clip only, ONE layout step.
-        // The old version animated lower height every frame,
-        // resizing stage+lyrics viewport per frame: ~100 lyric
-        // views remeasured, hardware layer repainted, focal
-        // auto-scroll fought the resize (double seekbar +
-        // lyric jump). Now:
-        //  hide: layout height -> 0 once (lyrics viewport
-        //    grows), controls keep their exact screen spot via
-        //    translationY -= full, then fade/slide down while
-        //    a panel clip rect gradually reveals the extra
-        //    lyric area only as controls fade -- no pop, no
-        //    seekbar drawn over newly revealed lines.
-        //  show: layout height restored once, active lyric
-        //    line kept at its screen Y, controls fade/slide up.
+        // v1.6.0 (Denny video): kontrol hilang/muncul membuat
+        // lirik lompat + dobel. Akarnya geometri diubah dalam
+        // satu langkah layout (tinggi lower 0 <-> penuh,
+        // viewport lirik membesar/mengecil) lalu scroll
+        // digeser seketika berlawanan arah target focal,
+        // dan auto-scroll mengejarnya setelah animasi selesai.
+        // Sekarang geometri DIBEKUKAN: tinggi lower, viewport
+        // lirik, dan posisi scroll tidak berubah sama sekali;
+        // kontrol hanya fade + slide turun/naik di tempatnya.
+        // Dengan jendela 5 baris, area bawah yang kosong saat
+        // kontrol hilang memang latar blur, bukan baris ekstra.
+        // Tidak ada layout per frame, tidak ada clip reveal,
+        // tidak ada hardware layer basi: tidak bisa lompat,
+        // tidak bisa dobel.
         final int token = ++lowerAnimToken;
         if (lowerAnimator != null) lowerAnimator.cancel();
-        lowerFullHeight = lowerHeightForPanel();
-        if (lowerFullHeight <= 0) return;
-        final int full = lowerFullHeight;
         if (show) restorePanelState();
         lowerShowTarget = show;
         lowerHidden = !show;
         lowerAnimating = true;
-        ViewGroup.LayoutParams lp = lower.getLayoutParams();
+        panel.setClipBounds(null);
         final float fromA = lower.getAlpha();
-        final float fromTy;
-        final int panelHBefore = panel.getHeight();
-        if (show) {
-            int deltaH = lp.height - full; // viewport change
-            boolean wasZero = lp.height == 0;
-            if (lp.height != full) {
-                lp.height = full;
-                lower.setLayoutParams(lp);
-            }
-            adjustLyricScrollForViewport(deltaH);
-            panel.setClipBounds(null);
-            // Visual spot unchanged across the layout step:
-            // lower top rises by full, so ty grows by full.
-            // From fully hidden, start slid down instead.
-            fromTy = wasZero && fromA <= 0.01f
-                    ? dp(36) : lower.getTranslationY() + full;
-            lower.setTranslationY(fromTy);
-        } else {
-            boolean wasFull = lp.height != 0;
-            if (lp.height != 0) {
-                lp.height = 0;
-                lower.setLayoutParams(lp);
-            }
-            if (wasFull) adjustLyricScrollForViewport(full);
-            fromTy = wasFull
-                    ? lower.getTranslationY() - full
-                    : lower.getTranslationY();
-            lower.setTranslationY(fromTy);
-            // Clip before the next frame draws, so revealed
-            // lyrics never flash under opaque controls.
-            if (panelHBefore > 0 && panel.getWidth() > 0) {
-                panelClip.set(0, 0, panel.getWidth(), panelHBefore);
-                panel.setClipBounds(panelClip);
-            }
-        }
-        final float toTy = show ? 0f : -full + dp(36);
+        final float fromTy = lower.getTranslationY();
+        final float toTy = show ? 0f : dp(36);
         final float toA = show ? 1f : 0f;
         lower.setVisibility(View.VISIBLE);
-        lower.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         lowerAnimator = ValueAnimator.ofFloat(0f, 1f);
         lowerAnimator.setDuration(480);
         lowerAnimator.setInterpolator(
@@ -2530,33 +2558,16 @@ public class PlayerActivity extends Activity {
             float f = (Float) a.getAnimatedValue();
             lower.setTranslationY(fromTy + (toTy - fromTy) * f);
             lower.setAlpha(fromA + (toA - fromA) * f);
-            if (!show && panelHBefore > 0) {
-                // Reveal extra lyric area after controls are
-                // mostly faded (f > 0.35), clip only.
-                float rf = Math.max(0f, Math.min(1f,
-                        (f - 0.35f) / 0.65f));
-                rf = rf * rf * (3f - 2f * rf);
-                int clipBottom = Math.round(
-                        panelHBefore + full * rf);
-                panelClip.set(0, 0, panel.getWidth(), clipBottom);
-                panel.setClipBounds(panelClip);
-            }
         });
         lowerAnimator.addListener(new AnimatorListenerAdapter() {
             @Override public void onAnimationEnd(Animator animation) {
                 if (token != lowerAnimToken) return;
-                lower.setLayerType(View.LAYER_TYPE_NONE, null);
                 lowerAnimating = false;
                 lower.setAlpha(show ? 1f : 0f);
-                lower.setTranslationY(show ? 0f : -full + dp(36));
+                lower.setTranslationY(show ? 0f : dp(36));
                 lower.setVisibility(show
                         ? View.VISIBLE : View.INVISIBLE);
-                if (show) {
-                    panel.setClipBounds(null);
-                    restorePanelState();
-                }
-                // Hide: keep clip at full reveal; cleared on
-                // show/close/open/reset.
+                if (show) restorePanelState();
             }
         });
         lowerAnimator.start();
@@ -3097,6 +3108,7 @@ public class PlayerActivity extends Activity {
         private float lastBackingLayoutF = 0f;
         float whiteF = 0f;       // white sweep layer opacity
         float backingF = 0f;     // backing line shown fraction
+        float windowF = 1f;      // 5-line window visibility
         int posMs = 0;
         boolean past = false;
 
@@ -3114,7 +3126,9 @@ public class PlayerActivity extends Activity {
             mainPaint.setTextSize(26f * lscale * sp);
             backingPaint.setTypeface(Ui.font(getContext(), 700));
             backingPaint.setTextSize(15f * lscale * sp);
-            setOnClickListener(v -> seekToMs(line.startMs));
+            setOnClickListener(v -> {
+                if (windowF > 0.5f) seekToMs(line.startMs);
+            });
         }
 
         private StaticLayout makeLayout(String text, TextPaint paint,
@@ -3191,17 +3205,31 @@ public class PlayerActivity extends Activity {
         }
 
         /** Ease toward targets; returns true when still moving. */
+        /** Sorotan mati seketika (baris di luar jendela). */
+        void clearHighlight() {
+            if (activeF == 0f && whiteF == 0f) return;
+            activeF = 0f;
+            whiteF = 0f;
+            setScaleX(1f);
+            setScaleY(1f);
+            invalidate();
+        }
+
         boolean ease(float activeTarget, float whiteTarget,
-                     float backingTarget, int pos, boolean isPast) {
+                     float backingTarget, int pos, boolean isPast,
+                     float easeF, float backingEaseF,
+                     float windowTarget, float windowEaseF) {
             posMs = pos;
             past = isPast;
             boolean moving = false;
-            float[] cur = {activeF, whiteF, backingF};
-            float[] tgt = {activeTarget, whiteTarget, backingTarget};
-            for (int i = 0; i < 3; i++) {
+            float[] cur = {activeF, whiteF, backingF, windowF};
+            float[] tgt = {activeTarget, whiteTarget,
+                    backingTarget, windowTarget};
+            float[] fac = {easeF, easeF, backingEaseF, windowEaseF};
+            for (int i = 0; i < 4; i++) {
                 float d = tgt[i] - cur[i];
                 if (Math.abs(d) > 0.004f) {
-                    cur[i] += d * 0.14f;
+                    cur[i] += d * fac[i];
                     moving = true;
                 } else {
                     cur[i] = tgt[i];
@@ -3210,6 +3238,10 @@ public class PlayerActivity extends Activity {
             activeF = cur[0];
             whiteF = cur[1];
             backingF = cur[2];
+            windowF = cur[3];
+            if (Math.abs(getAlpha() - windowF) > 0.004f) {
+                setAlpha(windowF);
+            }
             float scale = 1f + 0.03f * activeF;
             // Pivot on the text edge (inside the bleed), so
             // scaling grows inward, never past the view edge.
@@ -3387,6 +3419,7 @@ public class PlayerActivity extends Activity {
     /** Three-dot interlude, inline between lyric lines. */
     class InterludeDotsView extends View {
         final int gapStartMs, gapEndMs;
+        int lineIndex = 0;
         float showF = 0f;
         private float lastLayoutF = 0f;
         float progress = 0f;
@@ -3404,11 +3437,11 @@ public class PlayerActivity extends Activity {
                     Math.round(dp(36) * showF));
         }
 
-        boolean ease(float target, float prog) {
+        boolean ease(float target, float prog, float easeF) {
             progress = prog;
             float d = target - showF;
             if (Math.abs(d) > 0.004f) {
-                showF += d * 0.14f;
+                showF += d * easeF;
                 // Height fold: relayout only on >=3dp steps
                 // since the last relayout, not every frame
                 // (whole-list remeasure).

@@ -60,6 +60,25 @@ public final class Updater {
     }
 
     /**
+     * v1.6.0 (Denny): dialog update harus muncul saat aplikasi
+     * dibuka setelah dihapus dari recent apps. Hapus recent
+     * tidak selalu membunuh proses (layanan pemutar masih
+     * hidup), jadi penjaga sekali-per-proses di atas membuat
+     * cek tidak pernah jalan lagi. Cold start = MainActivity
+     * dibuat baru tanpa savedInstanceState; di titik itu cek
+     * selalu jalan lagi dan penolakan versi sebelumnya di
+     * proses yang sama tidak menahannya. Resume dari recent
+     * tanpa hapus tidak membuat activity baru, jadi dialog
+     * tidak muncul setiap saat.
+     */
+    public static void checkColdStart(Activity activity) {
+        if (activity == null || dialogShowing) return;
+        checkedThisLaunch = true;
+        dismissedVersion = "";
+        check(activity);
+    }
+
+    /**
      * v1.5.7 (Denny): dialog pembaruan hanya keluar saat
      * aplikasi baru dibuka (checkOnce), jangan setiap saat.
      * Resume tidak lagi mengecek.
