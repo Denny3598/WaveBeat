@@ -198,6 +198,22 @@ public class PlayerActivity extends Activity {
     private long lyricClockBaseAt = 0;
     private float lyricScrollPos = -1f;
     private long lastLyricFrameAt = 0;
+    // v1.6.5 (Denny): fokus sorotan jangan naik-turun mencari.
+    // Akar lama: auto-scroll redaman eksponensial mengejar
+    // target yang terus bergerak (tinggi fold backing/
+    // romanisasi/interlude mengubah posisi baris), jadi blok
+    // lirik meluncur naik-turun seperti mencari baris yang
+    // disorot. Sekarang: satu animasi langsung berdurasi tetap
+    // ke baris fokus setiap fokus berganti / kembali dari
+    // scroll manual / seek jauh, lalu baris fokus DIPAKU di
+    // posisi layarnya (kompensasi perubahan tinggi di atasnya)
+    // sampai fokus berganti lagi.
+    private int lyricFocusKey = Integer.MIN_VALUE;
+    private float lyricScrollAnimFrom = 0f;
+    private long lyricScrollAnimStart = 0;
+    private int lyricScrollAnimDur = 0;
+    private boolean lyricScrollAnimActive = false;
+    private int lyricFocusTop = -1;
     private int lastQueueVersion = -1, lastQueueIndex = -1;
     private boolean queueBuiltForOpen = false;
     private boolean scrubbing = false, volumeDragging = false;
@@ -1664,6 +1680,9 @@ public class PlayerActivity extends Activity {
                     - lyricFocalPx()));
             lyricsScroll.scrollTo(0, target);
             lyricScrollPos = target;
+            lyricFocusKey = Integer.MIN_VALUE;
+            lyricScrollAnimActive = false;
+            lyricFocusTop = -1;
             applyLyricWindowInstant(idx);
         });
     }
@@ -1683,6 +1702,9 @@ public class PlayerActivity extends Activity {
             LyricLineView v = lineViews.get(i);
             v.windowF = 1f;
             v.setAlpha(1f);
+            // v1.6.5: romanisasi hanya keluar kalau diperlukan
+            // (baris aktif), seperti backing vocal/interlude.
+            v.setRomInstant(i == idx ? 1f : 0f);
             if (i != idx) v.clearHighlight();
         }
         for (InterludeDotsView d : dotsViews) {
@@ -1799,6 +1821,9 @@ public class PlayerActivity extends Activity {
         activeLine = -1;
         previewIdx = -2;
         lyricScrollPos = -1f;
+        lyricFocusKey = Integer.MIN_VALUE;
+        lyricScrollAnimActive = false;
+        lyricFocusTop = -1;
         updateLyricsProgress(PlayerService.positionMs(), true);
         applyLyricWindowInstant(activeLine);
     }
@@ -2020,6 +2045,15 @@ public class PlayerActivity extends Activity {
             float backingTarget = line.hasBacking()
                     && pos >= line.backingStartMs - 250
                     && pos <= line.backingEndMs + 200 ? 1f : 0f;
+            // v1.6.5 (Denny): romanisasi seperti interlude &
+            // backing vocal -- keluar kalau diperlukan saja,
+            // yaitu saat barisnya aktif (muncul 250ms sebelum
+            // mulai supaya sweep kata pertama sudah terbaca,
+            // melipat lagi setelah baris habis). Baris panjang
+            // yang tumpang tindih tetap menampilkan
+            // romanisasinya berbarengan selama span-nya jalan.
+            float romTarget = pos >= line.startMs - 250
+                    && pos < spanEnd + 200 ? 1f : 0f;
             // v1.3.0: only the active line carries the white
             // sweep layer. Past lines used to keep it at 45%,
             // which made every line look equally bright
@@ -2033,7 +2067,7 @@ public class PlayerActivity extends Activity {
             if (Math.abs(i - idx) <= 8 || active) {
                 lineViews.get(i).ease(active ? 1f : 0f,
                         active ? 1f : 0f,
-                        backingTarget, pos, past,
+                        backingTarget, romTarget, pos, past,
                         easeF, backingEaseF,
                         windowTarget, windowEaseF);
             } else if (!active) {
@@ -2049,37 +2083,104 @@ public class PlayerActivity extends Activity {
                 }
             }
         }
-        // Critically damped auto-scroll toward the active line
-        // (or the inline dots during an interlude), focal
-        // sepertiga layar (v1.6.3-beta, lihat lyricFocalPx). Never while the panel itself is animating or
-        // the user just scrolled: that fight read as jerkiness.
-        if (panelMode == MODE_LYRICS && !panelAnimating
-                && !lowerAnimating
-                && System.currentTimeMillis() - lyricsUserScrollAt > 4000) {
-            int focusIdx = scrollFocusIndexAt(pos); // v1.6.4
-            View el = activeDots != null ? activeDots
-                    : focusIdx >= 0 && focusIdx < lineViews.size()
-                            ? lineViews.get(focusIdx)
-                            : lineViews.isEmpty() ? null : lineViews.get(0);
-            if (el != null) {
-                float target = Math.max(0, el.getTop()
-                        + (el instanceof LyricLineView ? dp(14) : 0)
-                        - lyricFocalPx());
-                if (lyricScrollPos < 0) {
-                    lyricScrollPos = lyricsScroll.getScrollY();
-                }
-                float delta = target - lyricScrollPos;
-                if (Math.abs(delta) > 0.5f) {
-                    // Geser berbarengan: seluruh 5 baris bergerak
-                    // bersama satu blok, berbasis waktu.
-                    float scrollF = 1f
-                            - (float) Math.exp(-dtMs / 220.0);
-                    lyricScrollPos += delta * scrollF;
-                    lyricsScroll.scrollTo(0, Math.round(lyricScrollPos));
+        // v1.6.5 (Denny): fokus ke sorotan LANGSUNG, jangan
+        // naik-turun mencari. Akar lama: redaman eksponensial
+        // (tau 220ms, ekor panjang) mengejar target yang terus
+        // bergerak karena tinggi fold backing/romanisasi/
+        // interlude di atas baris fokus berubah-ubah, dan
+        // setelah scroll manual/seek ia merayap melewati
+        // baris-baris lain seperti mencari. Sekarang:
+        // 1) fokus berganti / kembali dari scroll manual /
+        //    seek: SATU animasi langsung berdurasi tetap
+        //    (ease-out, tanpa overshoot, maks 560ms sejauh apa
+        //    pun) ke baris yang disorot;
+        // 2) selama fokus sama, baris fokus dipaku di posisi
+        //    layarnya: perubahan tinggi fold di atasnya
+        //    dikompensasi seketika pada scroll, jadi baris
+        //    yang disorot tidak naik-turun.
+        if (panelMode == MODE_LYRICS && !panelAnimating) {
+            if (System.currentTimeMillis() - lyricsUserScrollAt
+                    <= 4000) {
+                // Denny sedang scroll manual: ikuti posisinya,
+                // reset kunci fokus supaya kembalinya nanti
+                // langsung meluncur ke sorotan.
+                lyricScrollPos = lyricsScroll.getScrollY();
+                lyricFocusKey = Integer.MIN_VALUE;
+                lyricScrollAnimActive = false;
+                lyricFocusTop = -1;
+            } else {
+                int focusIdx = scrollFocusIndexAt(pos); // v1.6.4
+                View el = activeDots != null ? activeDots
+                        : focusIdx >= 0
+                                && focusIdx < lineViews.size()
+                                ? lineViews.get(focusIdx)
+                                : lineViews.isEmpty() ? null
+                                        : lineViews.get(0);
+                if (el != null) {
+                    int key = activeDots != null
+                            ? -1000 - activeDots.lineIndex
+                            : focusIdx;
+                    float target = Math.max(0, el.getTop()
+                            + (el instanceof LyricLineView
+                                    ? dp(14) : 0)
+                            - lyricFocalPx());
+                    if (lyricScrollPos < 0) {
+                        lyricScrollPos =
+                                lyricsScroll.getScrollY();
+                    }
+                    if (key != lyricFocusKey) {
+                        lyricFocusKey = key;
+                        lyricScrollAnimFrom = lyricScrollPos;
+                        lyricScrollAnimStart = nowMs;
+                        float dist = Math.abs(
+                                target - lyricScrollPos);
+                        lyricScrollAnimDur = (int) Math.max(300,
+                                Math.min(560, 300 + dist * 0.45f));
+                        lyricScrollAnimActive =
+                                dist > 0.5f;
+                        if (!lyricScrollAnimActive) {
+                            lyricScrollPos = target;
+                            lyricsScroll.scrollTo(0,
+                                    Math.round(target));
+                        }
+                    }
+                    if (lyricScrollAnimActive) {
+                        float pr = Math.min(1f,
+                                (nowMs - lyricScrollAnimStart)
+                                        / (float) Math.max(1,
+                                                lyricScrollAnimDur));
+                        float eased = 1f - (1f - pr)
+                                * (1f - pr) * (1f - pr);
+                        lyricScrollPos = lyricScrollAnimFrom
+                                + (target - lyricScrollAnimFrom)
+                                        * eased;
+                        lyricsScroll.scrollTo(0,
+                                Math.round(lyricScrollPos));
+                        if (pr >= 1f) {
+                            lyricScrollAnimActive = false;
+                        }
+                    } else if (lyricFocusTop >= 0
+                            && el.getTop() != lyricFocusTop) {
+                        // Paku baris fokus: fold romanisasi/
+                        // backing/interlude di atasnya mengubah
+                        // top-nya; kompensasi persis sebesar
+                        // itu supaya di layar ia tidak bergerak.
+                        lyricScrollPos += el.getTop()
+                                - lyricFocusTop;
+                        if (lyricScrollPos < 0) {
+                            lyricScrollPos = 0;
+                        }
+                        lyricsScroll.scrollTo(0,
+                                Math.round(lyricScrollPos));
+                    }
+                    lyricFocusTop = el.getTop();
                 }
             }
         } else if (panelMode != MODE_LYRICS) {
             lyricScrollPos = -1f;
+            lyricFocusKey = Integer.MIN_VALUE;
+            lyricScrollAnimActive = false;
+            lyricFocusTop = -1;
         }
     }
 
@@ -3273,6 +3374,8 @@ public class PlayerActivity extends Activity {
         private float lastBackingLayoutF = 0f;
         float whiteF = 0f;       // white sweep layer opacity
         float backingF = 0f;     // backing line shown fraction
+        float romF = 0f;         // v1.6.5 romanisasi shown fraction
+        private float lastRomLayoutF = 0f;
         float windowF = 1f;      // 5-line window visibility
         int posMs = 0;
         boolean past = false;
@@ -3400,8 +3503,15 @@ public class PlayerActivity extends Activity {
             width = textWidth;
             mainLayout = makeLayout(line.text, mainPaint, width);
             wordOffsets = offsets(line.text, line.words);
+            // v1.6.5 (Denny foto NEON): ujung romanisasi
+            // kepotong -- baris romanisasi lebih panjang dari
+            // aslinya sampai menyentuh tepi, lalu skala aktif
+            // 1,03 + feather sweep mendorong ujungnya keluar
+            // clip viewport. Layout romanisasi dipersempit
+            // 16dp supaya ujungnya selalu di dalam layar.
+            int romWidth = Math.max(1, width - dp(16));
             romLayout = romText == null ? null
-                    : makeLayout(romText, romPaint, width);
+                    : makeLayout(romText, romPaint, romWidth);
             romOffsets = romText == null ? null
                     : offsets(romText, romWords);
             if (line.hasBacking()) {
@@ -3411,7 +3521,7 @@ public class PlayerActivity extends Activity {
                         line.backingWords);
                 backingRomLayout = backingRomText == null ? null
                         : makeLayout(backingRomText,
-                                backingRomPaint, width);
+                                backingRomPaint, romWidth);
                 backingRomOffsets = backingRomText == null ? null
                         : offsets(backingRomText, backingRomWords);
             } else {
@@ -3446,7 +3556,8 @@ public class PlayerActivity extends Activity {
             ensureLayouts(width);
             // v1.3.0: roomy gap between lyric lines; backing
             // vocal stays tight under its main line.
-            int h = dp(14) + mainLayout.getHeight() + romHeight()
+            int h = dp(14) + mainLayout.getHeight()
+                    + Math.round(romHeight() * romF)
                     + Math.round(backingHeight() * backingF) + dp(14);
             setMeasuredDimension(width, h);
         }
@@ -3454,26 +3565,46 @@ public class PlayerActivity extends Activity {
         /** Ease toward targets; returns true when still moving. */
         /** Sorotan mati seketika (baris di luar jendela). */
         void clearHighlight() {
-            if (activeF == 0f && whiteF == 0f) return;
+            boolean fold = romF != 0f || backingF != 0f;
+            if (activeF == 0f && whiteF == 0f && !fold) return;
             activeF = 0f;
             whiteF = 0f;
+            if (fold) {
+                romF = 0f;
+                backingF = 0f;
+                lastRomLayoutF = 0f;
+                lastBackingLayoutF = 0f;
+                requestLayout();
+            }
             setScaleX(1f);
             setScaleY(1f);
             invalidate();
         }
 
+        /** Romanisasi seketika (panel baru dibuka/dirender). */
+        void setRomInstant(float f) {
+            if (romF == f) return;
+            romF = f;
+            lastRomLayoutF = f;
+            requestLayout();
+            invalidate();
+        }
+
         boolean ease(float activeTarget, float whiteTarget,
-                     float backingTarget, int pos, boolean isPast,
+                     float backingTarget, float romTarget,
+                     int pos, boolean isPast,
                      float easeF, float backingEaseF,
                      float windowTarget, float windowEaseF) {
             posMs = pos;
             past = isPast;
             boolean moving = false;
-            float[] cur = {activeF, whiteF, backingF, windowF};
+            float[] cur = {activeF, whiteF, backingF, windowF,
+                    romF};
             float[] tgt = {activeTarget, whiteTarget,
-                    backingTarget, windowTarget};
-            float[] fac = {easeF, easeF, backingEaseF, windowEaseF};
-            for (int i = 0; i < 4; i++) {
+                    backingTarget, windowTarget, romTarget};
+            float[] fac = {easeF, easeF, backingEaseF,
+                    windowEaseF, backingEaseF};
+            for (int i = 0; i < 5; i++) {
                 float d = tgt[i] - cur[i];
                 if (Math.abs(d) > 0.004f) {
                     cur[i] += d * fac[i];
@@ -3486,6 +3617,7 @@ public class PlayerActivity extends Activity {
             whiteF = cur[1];
             backingF = cur[2];
             windowF = cur[3];
+            romF = cur[4];
             if (Math.abs(getAlpha() - windowF) > 0.004f) {
                 setAlpha(windowF);
             }
@@ -3509,6 +3641,14 @@ public class PlayerActivity extends Activity {
                         || backingF == backingTarget
                                 && lastBackingLayoutF != backingTarget)) {
                 lastBackingLayoutF = backingF;
+                requestLayout();
+            }
+            if (romLayout != null
+                    && (Math.abs(romHeight()
+                            * (romF - lastRomLayoutF)) >= dp(3)
+                        || romF == romTarget
+                                && lastRomLayoutF != romTarget)) {
+                lastRomLayoutF = romF;
                 requestLayout();
             }
             if (moving || activeF > 0.01f) invalidate();
@@ -3546,11 +3686,13 @@ public class PlayerActivity extends Activity {
             canvas.restore();
             // Romanisasi: kecil/redup tepat di bawah baris
             // asli, sweep mengikuti timing kata yang sama.
-            if (romLayout != null) {
+            if (romLayout != null && romF > 0.01f) {
                 canvas.save();
-                canvas.translate(bleed(), dp(14)
-                        + mainLayout.getHeight() + dp(3));
-                int rAlpha = Math.round(255f
+                canvas.translate(bleed()
+                                + (line.singer == 2 ? dp(8) : 0),
+                        dp(14) + mainLayout.getHeight() + dp(3)
+                                + (1f - romF) * dp(7));
+                int rAlpha = Math.round(255f * romF
                         * (past ? 0.42f : 0.36f + 0.14f * activeF));
                 romPaint.setColor(Color.argb(rAlpha, 255, 255, 255));
                 romPaint.clearShadowLayer();
@@ -3558,7 +3700,7 @@ public class PlayerActivity extends Activity {
                 if (whiteF > 0.01f) {
                     drawSweep(canvas, romLayout, romPaint, romWords,
                             romOffsets, line.startMs, line.mainEndMs(),
-                            whiteF * 0.92f);
+                            whiteF * 0.92f * romF);
                 }
                 canvas.restore();
             }
@@ -3567,7 +3709,7 @@ public class PlayerActivity extends Activity {
             if (backingLayout != null && backingF > 0.01f) {
                 canvas.save();
                 canvas.translate(bleed(), dp(14) + mainLayout.getHeight()
-                        + romHeight()
+                        + Math.round(romHeight() * romF)
                         + dp(5) + (1f - backingF) * dp(7));
                 int bAlpha = Math.round(255f * 0.62f * backingF);
                 backingPaint.setColor(Color.argb(bAlpha, 255, 255, 255));
@@ -3580,7 +3722,7 @@ public class PlayerActivity extends Activity {
                 // Romanisasi backing vocal, di bawah backing-nya.
                 if (backingRomLayout != null) {
                     canvas.save();
-                    canvas.translate(0,
+                    canvas.translate(line.singer == 2 ? dp(8) : 0,
                             backingLayout.getHeight() + dp(2));
                     int brAlpha = Math.round(255f * 0.50f * backingF);
                     backingRomPaint.setColor(
