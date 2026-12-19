@@ -109,6 +109,8 @@ public class PlayerActivity extends Activity {
     private RoundedImageView bigCover, smallCover, flyCover;
     // v1.7.1 (Denny): Apple Music motion artwork over big cover.
     private TextureView motionView;
+    private View motionFade;
+    private int motionFadeColor = 0xFF1C1C1E;
     private MediaPlayer motionPlayer;
     private String motionForVid = "";
     private LinearLayout content, lower, panel, metaWrap;
@@ -391,6 +393,15 @@ public class PlayerActivity extends Activity {
         FrameLayout.LayoutParams motionLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(300), Gravity.TOP);
         stage.addView(motionView, motionLp);
+        // v1.7.3 (Denny): batas bawah cover BERGERAK menyatu
+        // latar di pemutar juga -- overlay gradasi ke warna
+        // latar blur di atas TextureView video, meniru
+        // fadeBottom cover diam (video persegi = garis keras).
+        motionFade = new View(this);
+        updateMotionFade();
+        FrameLayout.LayoutParams fadeLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(300), Gravity.TOP);
+        stage.addView(motionFade, fadeLp);
         stage.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, orr, ob) -> {
             // v1.6.2: stage memanjang saat kontrol lirik
             // hilang; cover besar tidak terlihat di mode panel,
@@ -408,6 +419,13 @@ public class PlayerActivity extends Activity {
             if (mlp.height != coverH) {
                 mlp.height = coverH;
                 motionView.setLayoutParams(mlp);
+            }
+            if (motionFade != null) {
+                ViewGroup.LayoutParams flp = motionFade.getLayoutParams();
+                if (flp.height != coverH) {
+                    flp.height = coverH;
+                    motionFade.setLayoutParams(flp);
+                }
             }
             // v1.5.7: fraksi cover terlihat berubah (layout
             // pertama/resize) -> bake ulang fade agar transparan
@@ -1576,6 +1594,37 @@ public class PlayerActivity extends Activity {
     // ---- cover + blurred background (pre-rendered once per song) ---------------
 
     /** v1.7.1: cover bergerak Apple Music, loop muted, fallback diam. */
+    /** Gradasi fade bawah cover bergerak ke latar blur. */
+    private void updateMotionFade() {
+        if (motionFade == null) return;
+        final int base = motionFadeColor;
+        final int[] colors = new int[9];
+        final float[] stops = {0f, 0.30f, 0.48f, 0.62f, 0.74f,
+                0.86f, 0.92f, 0.97f, 1f};
+        int[] alphas = {0, 0, 26, 77, 128, 179, 217, 242, 255};
+        for (int i = 0; i < colors.length; i++) {
+            colors[i] = Color.argb(alphas[i], Color.red(base),
+                    Color.green(base), Color.blue(base));
+        }
+        motionFade.setBackground(new android.graphics.drawable.Drawable() {
+            private final Paint paint = new Paint();
+            @Override public void draw(Canvas canvas) {
+                android.graphics.Rect b = getBounds();
+                paint.setShader(new LinearGradient(0, b.top, 0,
+                        b.bottom, colors, stops, Shader.TileMode.CLAMP));
+                canvas.drawRect(b, paint);
+            }
+            @Override public void setAlpha(int a) { paint.setAlpha(a); }
+            @Override public void setColorFilter(
+                    android.graphics.ColorFilter cf) {
+                paint.setColorFilter(cf);
+            }
+            @Override public int getOpacity() {
+                return android.graphics.PixelFormat.TRANSLUCENT;
+            }
+        });
+    }
+
     private void loadMotionCover(InnerTube.Song cur) {
         stopMotion();
         motionForVid = cur.videoId;
@@ -1654,6 +1703,21 @@ public class PlayerActivity extends Activity {
             if (!vid.equals(coverForVid) || finishing) return;
             if (bmp == null) return;
             rawCover = bmp;
+            // Warna latar blur bawah cover untuk fade video.
+            try {
+                Bitmap small = Bitmap.createScaledBitmap(bmp, 24, 24, true);
+                long r = 0, g = 0, b = 0; int n = 0;
+                for (int y = 14; y < 24; y++) for (int x = 0; x < 24; x++) {
+                    int c = small.getPixel(x, y);
+                    r += Color.red(c); g += Color.green(c);
+                    b += Color.blue(c); n++;
+                }
+                // blurredBg menggelapkan 0.90x
+                motionFadeColor = Color.rgb(
+                        (int) (r / n * 0.90f), (int) (g / n * 0.90f),
+                        (int) (b / n * 0.90f));
+                updateMotionFade();
+            } catch (Throwable ignored) {}
             extractDynamicColors(bmp);
             fadedCover = fadeBottom(bmp);
             bigCover.setImageBitmap(fadedCover);
@@ -2703,6 +2767,7 @@ public class PlayerActivity extends Activity {
                 dp(26) + dp(52), insetTop + dp(16) + dp(52));
         bigCover.setVisibility(View.INVISIBLE);
         if (motionView != null) motionView.setVisibility(View.INVISIBLE);
+                    if (motionFade != null) motionFade.setVisibility(View.INVISIBLE);
         // v1.5.9: final panel layout applied ONCE here, before
         // the first animated frame (panel alpha 0, meta drawn
         // translated up by exactly its height, seekbar at the
@@ -2791,6 +2856,7 @@ public class PlayerActivity extends Activity {
         animatePanel(false, smallRect, bigRect, dp(9), 0,
                 rawCover, fadedCover, lowerFrom, lowerTo, () -> {
                     bigCover.setVisibility(View.VISIBLE);
+                    if (motionFade != null) motionFade.setVisibility(View.VISIBLE);
                     if (motionView != null) {
                         motionView.setVisibility(View.VISIBLE);
                         if (motionPlayer != null) {

@@ -55,7 +55,7 @@ public final class Ui {
                 muted = 0xFF98989F;
                 line = 0x24FFFFFF;
                 glass = 0x2EFFFFFF;
-                dockBg = 0xF72C2C2E;
+                dockBg = 0x592C2C2E; // v1.7.3 liquid glass
             } else {
                 bg = 0xFFFFFFFF;
                 surface = 0xFFF5F5F7;
@@ -64,12 +64,28 @@ public final class Ui {
                 muted = 0xFF86868B;
                 line = 0x1A000000;
                 glass = 0x14FFFFFF;
-                dockBg = 0xF7E9E9EF;
+                dockBg = 0x59FFFFFF; // v1.7.3 liquid glass
             }
         }
     }
 
     public static P palette(boolean dark) { return new P(dark); }
+
+    /** v1.7.3 (Denny): liquid glass mini/bottom bar -- latar
+     *  transparan bergradasi + tepi terang, isi di belakang
+     *  kelihatan tembus. Dipakai mini, dock, lingkaran menyusut. */
+    public static GradientDrawable liquidGlass(Context ctx, P p,
+                                               boolean oval) {
+        GradientDrawable bg = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                p.dark ? new int[]{0x66FFFFFF, 0x332C2C2E, 0x4D1C1C1E}
+                       : new int[]{0x8CFFFFFF, 0x59FFFFFF, 0x40F2F2F7});
+        if (oval) bg.setShape(GradientDrawable.OVAL);
+        else bg.setCornerRadius(dp(ctx, 999));
+        bg.setStroke(Math.max(1, dp(ctx, 1)),
+                p.dark ? 0x66FFFFFF : 0xB3FFFFFF);
+        return bg;
+    }
 
     private static final ExecutorService IO = Executors.newFixedThreadPool(4, r -> {
         Thread t = new Thread(r, "ui-io");

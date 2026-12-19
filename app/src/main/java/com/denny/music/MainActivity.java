@@ -899,11 +899,7 @@ public class MainActivity extends Activity implements Host {
         // in both themes like the YT Music reference.
         FrameLayout dockHolder = new FrameLayout(this);
         View dockBgView = new View(this);
-        GradientDrawable dockBg = new GradientDrawable();
-        dockBg.setCornerRadius(Ui.dp(this, 999));
-        dockBg.setColor(p.dockBg);
-        dockBg.setStroke(Math.max(1, Ui.dp(this, 1)), p.line);
-        dockBgView.setBackground(dockBg);
+        dockBgView.setBackground(Ui.liquidGlass(this, p, false));
         // v1.3.6: NO elevation here -- elevated bg draws
         // above pill/icons (Z-order), washing the whole
         // dock white (Denny: bottom bar pudar putih).
@@ -992,14 +988,10 @@ public class MainActivity extends Activity implements Host {
 
     private FrameLayout buildCompactCircle(Ui.P p, int iconType) {
         FrameLayout circle = new FrameLayout(this);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setShape(GradientDrawable.OVAL);
-        bg.setColor(p.dockBg);
-        bg.setStroke(Math.max(1, Ui.dp(this, 1)), p.line);
-        circle.setBackground(bg);
+        circle.setBackground(Ui.liquidGlass(this, p, true));
         circle.setElevation(Ui.dp(this, 10));
         Ui.IconView icon = new Ui.IconView(this, iconType);
-        icon.setIconColor(Ui.ACCENT);
+        icon.setIconColor(p.text); // v1.7.3 ikon hitam
         icon.setStrokeUnits(1.9f);
         circle.addView(icon, Ui.centered(Ui.dp(this, 25), Ui.dp(this, 25)));
         return circle;
@@ -1028,11 +1020,7 @@ public class MainActivity extends Activity implements Host {
 
     private FrameLayout buildMini(Ui.P p) {
         FrameLayout bar = new FrameLayout(this);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(Ui.dp(this, 999));
-        bg.setColor(p.dockBg);
-        bg.setStroke(Math.max(1, Ui.dp(this, 1)), p.line);
-        bar.setBackground(bg);
+        bar.setBackground(Ui.liquidGlass(this, p, false));
         bar.setElevation(Ui.dp(this, 10));
 
         LinearLayout row = new LinearLayout(this);
@@ -1214,8 +1202,9 @@ public class MainActivity extends Activity implements Host {
         for (int i = 0; i < 5; i++) {
             boolean active = i == tab;
             int inactive = dark ? 0xFFD1D1D6 : 0xFF3A3A3C;
-            dockIcons[i].setIconColor(active ? Ui.ACCENT : inactive);
-            dockLabels[i].setTextColor(active ? Ui.ACCENT : inactive);
+            // v1.7.3 (Denny): ikon disorot hitam, bukan merah.
+            dockIcons[i].setIconColor(active ? p.text : inactive);
+            dockLabels[i].setTextColor(active ? p.text : inactive);
         }
         if (compactActiveIcon != null) {
             compactActiveIcon.setType(TAB_ICONS[tab]);

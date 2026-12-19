@@ -97,7 +97,9 @@ public class DetailActivity extends Activity implements Host {
     private Ui.RoundImage miniCover;
     private String miniForVid = "";
     private int originTab = 0;
-    private int dynamicText = 0, dynamicMuted = 0;
+    private int dynamicText = 0, dynamicMuted = 0, dynamicAccent = 0;
+    private View heroFade;
+    private int heroFadeColor = 0;
     private final android.os.Handler mainHandler =
             new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable miniPoll = new Runnable() {
@@ -454,7 +456,8 @@ public class DetailActivity extends Activity implements Host {
             String artistLine = firstNonEmpty(d.artist, item.artist);
             if (!artistLine.isEmpty()) {
                 TextView a = Ui.text(this, artistLine, 19, false,
-                        Ui.ACCENT);
+                        dynamicAccent != 0 ? dynamicAccent : p.muted);
+                a.setTag("dynamicAccent");
                 a.setGravity(Gravity.CENTER);
                 a.setPadding(Ui.dp(this, 20), Ui.dp(this, 4),
                         Ui.dp(this, 20), 0);
@@ -573,6 +576,17 @@ public class DetailActivity extends Activity implements Host {
             hero.addView(heroMotion, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT));
+            // v1.7.3 (Denny): batas bawah cover BERGERAK menyatu
+            // latar. TextureView video persegi menimpa cover diam
+            // yang sudah fade, jadi garis batasnya keras; overlay
+            // gradasi ke warna latar dinamis di atas video
+            // meniru fadeBottom cover diam persis.
+            heroFade = new View(this);
+            heroFade.setTag("heroFade");
+            updateHeroFade();
+            hero.addView(heroFade, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT));
         }
         if (isArtist) {
             TextView name = Ui.text(this, title, 36, true, Color.WHITE);
@@ -679,6 +693,40 @@ public class DetailActivity extends Activity implements Host {
 
     // ---- v1.7.2 album/artist seperti BitChord (foto DRIP Denny) ----
 
+    /** Gradasi fade bawah hero ke warna latar dinamis. */
+    private void updateHeroFade() {
+        if (heroFade == null) return;
+        Ui.P p = Ui.palette(darkTheme);
+        int base = dynamicAccent != 0 && heroFadeColor != 0
+                ? heroFadeColor : p.bg;
+        int[] colors = new int[9];
+        float[] stops = {0f, 0.30f, 0.48f, 0.62f, 0.74f, 0.86f,
+                0.92f, 0.97f, 1f};
+        int[] alphas = {0, 0, 26, 77, 128, 179, 217, 242, 255};
+        for (int i = 0; i < colors.length; i++) {
+            colors[i] = withAlpha(base, alphas[i]);
+        }
+        heroFade.setBackground(new android.graphics.drawable.Drawable() {
+            private final android.graphics.Paint paint =
+                    new android.graphics.Paint();
+            @Override public void draw(Canvas canvas) {
+                android.graphics.Rect b = getBounds();
+                paint.setShader(new android.graphics.LinearGradient(
+                        0, b.top, 0, b.bottom, colors, stops,
+                        android.graphics.Shader.TileMode.CLAMP));
+                canvas.drawRect(b, paint);
+            }
+            @Override public void setAlpha(int a) { paint.setAlpha(a); }
+            @Override public void setColorFilter(
+                    android.graphics.ColorFilter cf) {
+                paint.setColorFilter(cf);
+            }
+            @Override public int getOpacity() {
+                return android.graphics.PixelFormat.TRANSLUCENT;
+            }
+        });
+    }
+
     private void loadHeroMotion(String album, String artist) {
         stopHeroMotion();
         final String key = album + "|" + artist;
@@ -755,7 +803,8 @@ public class DetailActivity extends Activity implements Host {
     private View playRowBitChord(Ui.P p, boolean isArtist) {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setGravity(isArtist ? Gravity.CENTER
+                : Gravity.CENTER_VERTICAL);
         row.setPadding(Ui.dp(this, 20), Ui.dp(this, 20),
                 Ui.dp(this, 20), Ui.dp(this, 20));
         FrameLayout shuffle = circleBtn(p, null, v -> {
@@ -767,28 +816,51 @@ public class DetailActivity extends Activity implements Host {
                 Ui.centered(Ui.dp(this, 24), Ui.dp(this, 24)));
         row.addView(shuffle, new LinearLayout.LayoutParams(
                 Ui.dp(this, 56), Ui.dp(this, 56)));
-        LinearLayout play = new LinearLayout(this);
-        play.setOrientation(LinearLayout.HORIZONTAL);
-        play.setGravity(Gravity.CENTER);
-        play.setBackground(Ui.rounded(
-                darkTheme ? 0xFFF5F5F7 : 0xFFFFFFFF, Ui.dp(this, 28)));
-        Ui.IconView playIcon = new Ui.IconView(this, Ui.IconView.PLAY);
-        playIcon.setIconColor(0xFF1D1D1F);
-        play.addView(playIcon, new LinearLayout.LayoutParams(
-                Ui.dp(this, 22), Ui.dp(this, 22)));
-        TextView playTv = Ui.text(this, "Putar", 17, true, 0xFF1D1D1F);
-        playTv.setTag("keepColor");
-        LinearLayout.LayoutParams ptLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        ptLp.leftMargin = Ui.dp(this, 8);
-        play.addView(playTv, ptLp);
-        play.setOnClickListener(v -> playItems(displayedSongs, 0));
-        LinearLayout.LayoutParams playLp = new LinearLayout.LayoutParams(
-                0, Ui.dp(this, 56), 1f);
-        playLp.leftMargin = Ui.dp(this, 16);
-        playLp.rightMargin = Ui.dp(this, 16);
-        row.addView(play, playLp);
+        if (isArtist) {
+            // v1.7.3 (Denny): halaman artis SAJA tombol Putar
+            // hanya simbol, lingkaran membesar sendiri dari
+            // acak/bintang kanan-kiri (seperti foto DJ Emps).
+            FrameLayout play = new FrameLayout(this);
+            GradientDrawable playBg = new GradientDrawable();
+            playBg.setShape(GradientDrawable.OVAL);
+            playBg.setColor(darkTheme ? 0xFFF5F5F7 : 0xFFFFFFFF);
+            play.setBackground(playBg);
+            Ui.IconView playIcon = new Ui.IconView(this,
+                    Ui.IconView.PLAY);
+            playIcon.setIconColor(0xFF1D1D1F);
+            play.addView(playIcon, Ui.centered(Ui.dp(this, 34),
+                    Ui.dp(this, 34)));
+            play.setOnClickListener(v -> playItems(displayedSongs, 0));
+            LinearLayout.LayoutParams playLp =
+                    new LinearLayout.LayoutParams(
+                            Ui.dp(this, 76), Ui.dp(this, 76));
+            playLp.leftMargin = Ui.dp(this, 20);
+            playLp.rightMargin = Ui.dp(this, 20);
+            row.addView(play, playLp);
+        } else {
+            LinearLayout play = new LinearLayout(this);
+            play.setOrientation(LinearLayout.HORIZONTAL);
+            play.setGravity(Gravity.CENTER);
+            play.setBackground(Ui.rounded(
+                    darkTheme ? 0xFFF5F5F7 : 0xFFFFFFFF, Ui.dp(this, 28)));
+            Ui.IconView playIcon = new Ui.IconView(this, Ui.IconView.PLAY);
+            playIcon.setIconColor(0xFF1D1D1F);
+            play.addView(playIcon, new LinearLayout.LayoutParams(
+                    Ui.dp(this, 22), Ui.dp(this, 22)));
+            TextView playTv = Ui.text(this, "Putar", 17, true, 0xFF1D1D1F);
+            playTv.setTag("keepColor");
+            LinearLayout.LayoutParams ptLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            ptLp.leftMargin = Ui.dp(this, 8);
+            play.addView(playTv, ptLp);
+            play.setOnClickListener(v -> playItems(displayedSongs, 0));
+            LinearLayout.LayoutParams playLp = new LinearLayout.LayoutParams(
+                    0, Ui.dp(this, 56), 1f);
+            playLp.leftMargin = Ui.dp(this, 16);
+            playLp.rightMargin = Ui.dp(this, 16);
+            row.addView(play, playLp);
+        }
         final int iconType = isArtist
                 ? Ui.IconView.STAR : Ui.IconView.PLUS;
         final FrameLayout save = circleBtn(p, null, null);
@@ -849,7 +921,8 @@ public class DetailActivity extends Activity implements Host {
         TextView h = Ui.text(this, heading, 20, true, p.text);
         wrap.addView(h);
         final TextView tv = Ui.text(this, body, 15.5f, false,
-                Ui.ACCENT);
+                dynamicAccent != 0 ? dynamicAccent : p.muted);
+        tv.setTag("dynamicAccent");
         tv.setLineSpacing(0, 1.5f);
         tv.setMaxLines(3);
         tv.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -859,7 +932,8 @@ public class DetailActivity extends Activity implements Host {
         tvLp.topMargin = Ui.dp(this, 8);
         wrap.addView(tv, tvLp);
         final TextView more = Ui.text(this, "More", 15, false,
-                Ui.ACCENT);
+                dynamicAccent != 0 ? dynamicAccent : p.muted);
+        more.setTag("dynamicAccent");
         more.setPadding(0, Ui.dp(this, 6), 0, 0);
         final boolean[] open = {false};
         more.setOnClickListener(v -> {
@@ -1053,7 +1127,8 @@ public class DetailActivity extends Activity implements Host {
         row.setPadding(Ui.dp(this, 20), Ui.dp(this, 9),
                 Ui.dp(this, 12), Ui.dp(this, 9));
         TextView num = Ui.text(this, String.valueOf(number), 16,
-                false, Ui.ACCENT);
+                false, dynamicAccent != 0 ? dynamicAccent : p.muted);
+        num.setTag("dynamicAccent");
         num.setGravity(Gravity.CENTER);
         row.addView(num, new LinearLayout.LayoutParams(
                 Ui.dp(this, 34), ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -1065,8 +1140,11 @@ public class DetailActivity extends Activity implements Host {
         meta.addView(Ui.oneLine(Ui.text(this, song.title, 16.5f,
                 false, p.text)));
         if (!nz(song.artist).isEmpty()) {
-            meta.addView(Ui.oneLine(Ui.text(this, song.artist, 14,
-                    false, p.muted)));
+            TextView artistTv = Ui.oneLine(Ui.text(this,
+                    song.artist, 14, false,
+                    dynamicAccent != 0 ? dynamicAccent : p.muted));
+            artistTv.setTag("dynamicAccent");
+            meta.addView(artistTv);
         }
         row.addView(meta, mlp);
         FrameLayout dots = new FrameLayout(this);
@@ -1172,11 +1250,7 @@ public class DetailActivity extends Activity implements Host {
         }
         // Mini bar
         detailMini = new FrameLayout(this);
-        GradientDrawable miniBg = new GradientDrawable();
-        miniBg.setCornerRadius(Ui.dp(this, 999));
-        miniBg.setColor(p.dockBg);
-        miniBg.setStroke(Math.max(1, Ui.dp(this, 1)), p.line);
-        detailMini.setBackground(miniBg);
+        detailMini.setBackground(Ui.liquidGlass(this, p, false));
         detailMini.setElevation(Ui.dp(this, 10));
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
@@ -1258,12 +1332,12 @@ public class DetailActivity extends Activity implements Host {
             item.setGravity(Gravity.CENTER);
             Ui.IconView icon = new Ui.IconView(this, icons[i]);
             icon.setStrokeUnits(1.8f);
-            icon.setIconColor(i == originTab ? Ui.ACCENT : (darkTheme ? 0xFFD1D1D6 : 0xFF3A3A3C));
+            icon.setIconColor(i == originTab ? p.text : (darkTheme ? 0xFFD1D1D6 : 0xFF3A3A3C)); // v1.7.3 hitam
             item.addView(icon, new LinearLayout.LayoutParams(
                     Ui.dp(this, 24), Ui.dp(this, 24)));
             TextView label = Ui.oneLine(Ui.text(this, labels[i],
                     labels[i].length() > 9 ? 9.5f : 10.5f, i == originTab,
-                    i == originTab ? Ui.ACCENT : (darkTheme ? 0xFFD1D1D6 : 0xFF3A3A3C)));
+                    i == originTab ? p.text : (darkTheme ? 0xFFD1D1D6 : 0xFF3A3A3C))); // v1.7.3 hitam
             label.setGravity(Gravity.CENTER);
             item.addView(label);
             item.setOnClickListener(v -> {
@@ -1284,11 +1358,7 @@ public class DetailActivity extends Activity implements Host {
         detailDockHolder = dockHolder;
         dockHolder.setElevation(Ui.dp(this, 10));
         View dockBgView = new View(this);
-        GradientDrawable dockBg = new GradientDrawable();
-        dockBg.setCornerRadius(Ui.dp(this, 999));
-        dockBg.setColor(p.dockBg);
-        dockBg.setStroke(Math.max(1, Ui.dp(this, 1)), p.line);
-        dockBgView.setBackground(dockBg);
+        dockBgView.setBackground(Ui.liquidGlass(this, p, false));
         // v1.3.6: NO elevation here -- elevated bg draws
         // above pill/icons (Z-order), washing the whole
         // dock white (Denny: bottom bar pudar putih).
@@ -1403,14 +1473,10 @@ public class DetailActivity extends Activity implements Host {
 
     private FrameLayout buildCompactCircle(Ui.P p, int iconType) {
         FrameLayout circle = new FrameLayout(this);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setShape(GradientDrawable.OVAL);
-        bg.setColor(p.dockBg);
-        bg.setStroke(Math.max(1, Ui.dp(this, 1)), p.line);
-        circle.setBackground(bg);
+        circle.setBackground(Ui.liquidGlass(this, p, true));
         circle.setElevation(Ui.dp(this, 10));
         Ui.IconView icon = new Ui.IconView(this, iconType);
-        icon.setIconColor(Ui.ACCENT);
+        icon.setIconColor(p.text); // v1.7.3 ikon hitam
         icon.setStrokeUnits(1.9f);
         circle.addView(icon, Ui.centered(Ui.dp(this, 25),
                 Ui.dp(this, 25)));
@@ -1574,6 +1640,25 @@ public class DetailActivity extends Activity implements Host {
             boolean lightBg = lum > 0.52;
             dynamicText = lightBg ? 0xFF1D1D1F : 0xFFF5F5F7;
             dynamicMuted = lightBg ? 0xFF5A5A5E : 0xFFC7C7CC;
+            // v1.7.3 (Denny): warna aksen dinamis mengikuti latar
+            // cover (DRIP: ungu seperti foto BitChord), bukan
+            // merah ACCENT. Hue dari rata-rata cover, lightness
+            // disesuaikan kontras latar terang/gelap.
+            float[] hsv = new float[3];
+            Color.colorToHSV(Color.rgb((int) r, (int) g, (int) b), hsv);
+            if (hsv[1] < 0.08f) {
+                dynamicAccent = dynamicMuted;
+            } else {
+                hsv[1] = Math.max(0.45f, Math.min(0.85f, hsv[1] * 1.6f));
+                hsv[2] = lightBg ? 0.42f : 0.88f;
+                dynamicAccent = Color.HSVToColor(hsv);
+            }
+            // Warna latar di tepi bawah hero: rata-rata cover
+            // dibaur overlay tema lebih tipis dari daftar lagu.
+            // r/g/b di atas sudah dibaur 55%; pakai itu sebagai
+            // pendekatan latar bawah hero (blur + fade tema).
+            heroFadeColor = Color.rgb((int) r, (int) g, (int) b);
+            updateHeroFade();
             recolorContent(content);
         } catch (Throwable ignored) {}
     }
@@ -1584,7 +1669,9 @@ public class DetailActivity extends Activity implements Host {
             TextView t = (TextView) v;
             // Keep accent (Acak) and hero artist name (white+shadow).
             int cur = t.getCurrentTextColor();
-            if (cur != Ui.ACCENT && !"keepWhite".equals(t.getTag()) && !"artistName".equals(t.getTag())
+            if ("dynamicAccent".equals(t.getTag())) {
+                if (dynamicAccent != 0) t.setTextColor(dynamicAccent);
+            } else if (cur != Ui.ACCENT && !"keepWhite".equals(t.getTag()) && !"artistName".equals(t.getTag())
                     && !"keepColor".equals(t.getTag())) {
                 boolean muted = (cur & 0xFFFFFF) == 0x98989F
                         || (cur & 0xFFFFFF) == 0x86868B;
