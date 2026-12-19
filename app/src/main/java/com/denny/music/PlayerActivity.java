@@ -3672,26 +3672,41 @@ public class PlayerActivity extends Activity {
         private final TextPaint paint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
         private final TextPaint backingPaint =
                 new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        // v1.6.9 (Denny): romanisasi di bawah preview lirik,
+        // ikut kata per kata; backing vocal preview juga
+        // kata per kata. Simbol musik kanan-kiri dihilangkan.
+        private final TextPaint romPaint =
+                new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        private final TextPaint backingRomPaint =
+                new TextPaint(Paint.ANTI_ALIAS_FLAG);
         private LyricsEngine.Line line;
         private String text = "";
         private int posMs = 0;
-        private StaticLayout layout;
+        private StaticLayout layout, romLayout;
+        private StaticLayout backingLayout, backingRomLayout;
         private int layoutWidth = -1;
-        private int[] offs;
+        private int[] offs, romOffs, backingOffs, backingRomOffs;
+        private String romText, backingRomText;
+        private List<LyricsEngine.Word> romWords, backingRomWords;
         private int col1 = 0xFFFF9EC6, col2 = 0xFFB388FF;
 
         PreviewLyricView() {
             super(PlayerActivity.this);
             // v1.6.7 ekspresif: besar, miring, tengah, glow
             // warna dinamis cover.
+            float sp = getResources().getDisplayMetrics().scaledDensity;
             paint.setTypeface(Ui.font(getContext(), 700));
-            paint.setTextSize(20.5f * getResources()
-                    .getDisplayMetrics().scaledDensity);
+            paint.setTextSize(20.5f * sp);
             paint.setTextSkewX(-0.14f);
             backingPaint.setTypeface(Ui.font(getContext(), 400));
-            backingPaint.setTextSize(13.5f * getResources()
-                    .getDisplayMetrics().scaledDensity);
+            backingPaint.setTextSize(13.5f * sp);
             backingPaint.setTextSkewX(-0.14f);
+            romPaint.setTypeface(Ui.font(getContext(), 400));
+            romPaint.setTextSize(12.5f * sp);
+            romPaint.setTextSkewX(-0.14f);
+            backingRomPaint.setTypeface(Ui.font(getContext(), 400));
+            backingRomPaint.setTextSize(11.5f * sp);
+            backingRomPaint.setTextSkewX(-0.14f);
         }
 
         String text() { return text; }
@@ -3700,25 +3715,85 @@ public class PlayerActivity extends Activity {
             col1 = c1; col2 = c2; invalidate();
         }
 
+        private int[] wordOffsets(String t,
+                                  List<LyricsEngine.Word> words) {
+            if (words == null || words.isEmpty()) return null;
+            int[] out = new int[words.size() * 2];
+            int cursor = 0;
+            for (int i = 0; i < words.size(); i++) {
+                String w = words.get(i).text;
+                int at = t.indexOf(w, cursor);
+                if (at < 0) at = Math.min(cursor, t.length());
+                out[i * 2] = at;
+                out[i * 2 + 1] = Math.min(t.length(), at + w.length());
+                cursor = out[i * 2 + 1];
+            }
+            return out;
+        }
+
+        // Romanisasi per kata timed (sweep sinkron persis),
+        // sama seperti halaman lirik; null = tidak perlu.
+        private String[] buildRom(String t,
+                                  List<LyricsEngine.Word> words,
+                                  List<LyricsEngine.Word>[] wordsOut) {
+            wordsOut[0] = null;
+            if (t == null || t.trim().isEmpty()
+                    || !Romanizer.needsRomanization(t)) {
+                return null;
+            }
+            if (words != null && !words.isEmpty()) {
+                StringBuilder orig = new StringBuilder();
+                StringBuilder rom = new StringBuilder();
+                List<LyricsEngine.Word> rw = new ArrayList<>();
+                for (LyricsEngine.Word w : words) {
+                    String r = Romanizer.romanize(w.text);
+                    if (r == null || r.trim().isEmpty()) r = w.text;
+                    if (orig.length() > 0) {
+                        orig.append(' ');
+                        rom.append(' ');
+                    }
+                    orig.append(w.text);
+                    rom.append(r);
+                    rw.add(new LyricsEngine.Word(w.startMs, w.endMs, r));
+                }
+                if (Romanizer.needsRomanization(orig.toString())
+                        && Romanizer.shouldShow(t, rom.toString())) {
+                    wordsOut[0] = rw;
+                    return new String[]{rom.toString()};
+                }
+            }
+            String r = Romanizer.romanize(t);
+            if (!Romanizer.shouldShow(t, r)) return null;
+            return new String[]{r};
+        }
+
         void setLine(LyricsEngine.Line l, String t) {
             line = l;
             text = t == null ? "" : t;
             layout = null;
+            romLayout = null;
+            backingLayout = null;
+            backingRomLayout = null;
             layoutWidth = -1;
-            offs = null;
-            if (l != null && l.words != null && !l.words.isEmpty()) {
-                offs = new int[l.words.size() * 2];
-                int cursor = 0;
-                for (int i = 0; i < l.words.size(); i++) {
-                    String w = l.words.get(i).text;
-                    int at = text.indexOf(w, cursor);
-                    if (at < 0) at = Math.min(cursor, text.length());
-                    offs[i * 2] = at;
-                    offs[i * 2 + 1] = Math.min(text.length(),
-                            at + w.length());
-                    cursor = offs[i * 2 + 1];
-                }
-            }
+            offs = l == null ? null : wordOffsets(text, l.words);
+            @SuppressWarnings("unchecked")
+            List<LyricsEngine.Word>[] rw = new List[1];
+            String[] rom = l == null ? null
+                    : buildRom(text, l.words, rw);
+            romText = rom == null ? null : rom[0];
+            romWords = rw[0];
+            romOffs = romText == null ? null
+                    : wordOffsets(romText, romWords);
+            @SuppressWarnings("unchecked")
+            List<LyricsEngine.Word>[] brw = new List[1];
+            String[] brom = l == null || !l.hasBacking() ? null
+                    : buildRom(l.backingText.trim(), l.backingWords, brw);
+            backingRomText = brom == null ? null : brom[0];
+            backingRomWords = brw[0];
+            backingRomOffs = backingRomText == null ? null
+                    : wordOffsets(backingRomText, backingRomWords);
+            backingOffs = l == null || !l.hasBacking() ? null
+                    : wordOffsets(l.backingText.trim(), l.backingWords);
             invalidate();
         }
 
@@ -3728,23 +3803,31 @@ public class PlayerActivity extends Activity {
             if (line != null) invalidate();
         }
 
-        private String displayText() {
-            return text.isEmpty() ? "" : "\u266A " + text + " \u266A";
+        private StaticLayout makeLayout(String t, TextPaint tp,
+                                        int width, int maxLines) {
+            return StaticLayout.Builder
+                    .obtain(t, 0, t.length(), tp, Math.max(1, width))
+                    .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                    .setMaxLines(maxLines)
+                    .setEllipsize(TextUtils.TruncateAt.END)
+                    .setIncludePad(true)
+                    .setLineSpacing(0, 1.12f)
+                    .build();
         }
 
         private void ensureLayout(int width) {
             if (layout != null && width == layoutWidth) return;
             layoutWidth = width;
-            String dt = displayText();
-            layout = StaticLayout.Builder
-                    .obtain(dt, 0, dt.length(), paint,
-                            Math.max(1, width - dp(16)))
-                    .setAlignment(Layout.Alignment.ALIGN_CENTER)
-                    .setMaxLines(2)
-                    .setEllipsize(TextUtils.TruncateAt.END)
-                    .setIncludePad(true)
-                    .setLineSpacing(0, 1.12f)
-                    .build();
+            int w = Math.max(1, width - dp(16));
+            // v1.6.9: tanpa simbol musik kanan-kiri.
+            layout = makeLayout(text, paint, w, 2);
+            romLayout = romText == null ? null
+                    : makeLayout(romText, romPaint, w, 2);
+            backingLayout = line == null || !line.hasBacking() ? null
+                    : makeLayout("(" + line.backingText.trim() + ")",
+                            backingPaint, w, 1);
+            backingRomLayout = backingRomText == null ? null
+                    : makeLayout(backingRomText, backingRomPaint, w, 1);
         }
 
         @Override
@@ -3763,9 +3846,9 @@ public class PlayerActivity extends Activity {
             if (layout == null || text.isEmpty()) return;
             int save = canvas.save();
             canvas.translate(dp(8), dp(2));
+            int w = Math.max(1, getWidth() - dp(16));
             // Dasar: gradien dinamis redup + glow.
-            paint.setShader(new LinearGradient(0, 0,
-                    Math.max(1, getWidth() - dp(16)), 0,
+            paint.setShader(new LinearGradient(0, 0, w, 0,
                     new int[]{withAlpha(lighten(col1, 0.25f), 0.55f),
                             withAlpha(lighten(col2, 0.25f), 0.55f)},
                     null, Shader.TileMode.CLAMP));
@@ -3774,13 +3857,14 @@ public class PlayerActivity extends Activity {
                     withAlpha(col2, 0.28f));
             layout.draw(canvas);
             paint.clearShadowLayer();
+
+            boolean active = false;
             if (line != null) {
                 int spanEnd = line.effectiveEndMs();
                 if (spanEnd <= line.startMs) spanEnd = line.startMs + 4000;
-                boolean active = posMs >= line.startMs && posMs < spanEnd;
+                active = posMs >= line.startMs && posMs < spanEnd;
                 if (active) {
-                    paint.setShader(new LinearGradient(0, 0,
-                            Math.max(1, getWidth() - dp(16)), 0,
+                    paint.setShader(new LinearGradient(0, 0, w, 0,
                             new int[]{lighten(col1, 0.55f),
                                     lighten(col2, 0.55f)},
                             null, Shader.TileMode.CLAMP));
@@ -3788,58 +3872,130 @@ public class PlayerActivity extends Activity {
                             withAlpha(col1, 0.38f));
                     if (line.words == null || line.words.isEmpty()
                             || offs == null) {
-                        layout.draw(canvas); // bait per bait putih/terang semua
+                        layout.draw(canvas); // bait per bait terang semua
                     } else {
-                        drawSweep(canvas);
+                        drawSweep(canvas, layout, line.words, offs, 0, 0);
                     }
                     paint.clearShadowLayer();
                 }
-                // Backing vocal kecil di bawah baris utama,
-                // kelihatan saat baris/backing berjalan.
-                if (line.hasBacking()) {
-                    boolean bActive = posMs >= line.backingStartMs - 250
-                            && posMs < Math.max(line.backingEndMs,
-                                    line.backingStartMs + 1200);
-                    if (bActive || active) {
-                        String bt = "(" + line.backingText.trim() + ")";
+            }
+            paint.setShader(null);
+
+            int y = layout.getHeight();
+            // v1.6.9: romanisasi di bawah preview, kata per kata.
+            if (romLayout != null) {
+                y += dp(2);
+                romPaint.setColor(withAlpha(lighten(col2, 0.35f), 0.55f));
+                romPaint.setShadowLayer(dp(3), 0, 0,
+                        withAlpha(col2, 0.25f));
+                int cs = canvas.save();
+                canvas.translate(0, y);
+                romLayout.draw(canvas);
+                if (active) {
+                    romPaint.setColor(withAlpha(
+                            lighten(col2, 0.55f), 0.98f));
+                    if (romWords == null || romWords.isEmpty()
+                            || romOffs == null) {
+                        romLayout.draw(canvas);
+                    } else {
+                        drawSweep(canvas, romLayout, romWords,
+                                romOffs, 0, 0);
+                    }
+                }
+                canvas.restoreToCount(cs);
+                romPaint.clearShadowLayer();
+                y += romLayout.getHeight();
+            }
+
+            // Backing vocal kecil di bawah, kata per kata
+            // (v1.6.9), kelihatan saat baris/backing berjalan.
+            if (line != null && line.hasBacking()
+                    && backingLayout != null) {
+                boolean bActive = posMs >= line.backingStartMs - 250
+                        && posMs < Math.max(line.backingEndMs,
+                                line.backingStartMs + 1200);
+                if (bActive || active) {
+                    // Jarak jelas dari baris di atasnya (v1.6.8),
+                    // dipadatkan bila romanisasi ikut tampil
+                    // supaya tetap di ruang tetap 96dp.
+                    y += romLayout != null ? dp(4) : dp(12);
+                    boolean bSweep = bActive
+                            && line.backingWords != null
+                            && !line.backingWords.isEmpty()
+                            && backingOffs != null;
+                    // Dasar redup bila sweep jalan, supaya kata
+                    // yang belum dinyanyikan kelihatan beda.
+                    backingPaint.setColor(withAlpha(
+                            lighten(col2, 0.45f),
+                            bSweep ? 0.45f : bActive ? 0.95f : 0.55f));
+                    backingPaint.setShadowLayer(dp(3), 0, 0,
+                            withAlpha(col2, 0.30f));
+                    int cs = canvas.save();
+                    canvas.translate(0, y);
+                    backingLayout.draw(canvas);
+                    if (bSweep) {
                         backingPaint.setColor(withAlpha(
-                                lighten(col2, 0.45f), bActive ? 0.95f : 0.55f));
-                        backingPaint.setShadowLayer(dp(3), 0, 0,
-                                withAlpha(col2, 0.30f));
-                        float bw = backingPaint.measureText(bt);
-                        float bx = Math.max(0,
-                                (getWidth() - dp(16) - bw) / 2f);
-                        // v1.6.8: jarak jelas dari baris utama,
-                        // tidak nempel lagi.
-                        float by = Math.min(dp(90),
-                                layout.getHeight() + dp(30));
-                        canvas.drawText(bt, bx, by, backingPaint);
-                        backingPaint.clearShadowLayer();
+                                lighten(col2, 0.60f), 0.98f));
+                        drawSweep(canvas, backingLayout,
+                                line.backingWords, backingOffs, 1, 0);
+                    }
+                    canvas.restoreToCount(cs);
+                    backingPaint.clearShadowLayer();
+                    y += backingLayout.getHeight();
+                    // Romanisasi backing vocal di bawahnya,
+                    // kata per kata, bila muat di ruang tetap.
+                    if (backingRomLayout != null
+                            && y + dp(2) + backingRomLayout.getHeight()
+                                    <= dp(94)) {
+                        y += dp(2);
+                        boolean brSweep = bActive
+                                && backingRomWords != null
+                                && !backingRomWords.isEmpty()
+                                && backingRomOffs != null;
+                        backingRomPaint.setColor(withAlpha(
+                                lighten(col2, 0.35f),
+                                brSweep ? 0.40f
+                                        : bActive ? 0.85f : 0.50f));
+                        int cs2 = canvas.save();
+                        canvas.translate(0, y);
+                        backingRomLayout.draw(canvas);
+                        if (brSweep) {
+                            backingRomPaint.setColor(withAlpha(
+                                    lighten(col2, 0.60f), 0.98f));
+                            drawSweep(canvas, backingRomLayout,
+                                    backingRomWords, backingRomOffs,
+                                    0, 0);
+                        }
+                        canvas.restoreToCount(cs2);
                     }
                 }
             }
-            paint.setShader(null);
             canvas.restoreToCount(save);
         }
 
-        /** Sweep kata per kata melintasi maks 2 baris. */
-        private void drawSweep(Canvas canvas) {
-            int shift = 2; // "\u266A " di depan
-            for (int i = 0; i < line.words.size(); i++) {
-                LyricsEngine.Word w = line.words.get(i);
+        /**
+         * Sweep kata per kata melintasi maks 2 baris layout
+         * mana pun (utama/romanisasi/backing). shift = awalan
+         * non-kata di teks layout (mis. "(" backing).
+         * Paint pemanggil sudah diset terang.
+         */
+        private void drawSweep(Canvas canvas, StaticLayout lay,
+                               List<LyricsEngine.Word> words,
+                               int[] wOffs, int shift, int yOff) {
+            for (int i = 0; i < words.size(); i++) {
+                LyricsEngine.Word w = words.get(i);
                 int wEnd = w.endMs > w.startMs ? w.endMs
-                        : i + 1 < line.words.size()
-                                ? line.words.get(i + 1).startMs
-                                : Math.max(line.mainEndMs(),
-                                        w.startMs + 400);
+                        : i + 1 < words.size()
+                                ? words.get(i + 1).startMs
+                                : w.startMs + 400;
                 if (posMs >= wEnd) continue;
-                int at = Math.min(offs[i * 2] + shift,
-                        layout.getText().length());
-                int ln = layout.getLineForOffset(at);
-                float x0 = layout.getPrimaryHorizontal(at);
-                int endAt = Math.min(offs[i * 2 + 1] + shift,
-                        layout.getLineEnd(ln));
-                float x1 = layout.getPrimaryHorizontal(endAt);
+                int at = Math.min(wOffs[i * 2] + shift,
+                        lay.getText().length());
+                int ln = lay.getLineForOffset(at);
+                float x0 = lay.getPrimaryHorizontal(at);
+                int endAt = Math.min(wOffs[i * 2 + 1] + shift,
+                        lay.getLineEnd(ln));
+                float x1 = lay.getPrimaryHorizontal(endAt);
                 float frac = posMs <= w.startMs ? 0f
                         : Math.min(1f, (posMs - w.startMs)
                                 / (float) Math.max(1, wEnd - w.startMs));
@@ -3848,21 +4004,24 @@ public class PlayerActivity extends Activity {
                 // Baris sebelumnya terang penuh, baris ini
                 // terang sampai sweep.
                 if (ln > 0) {
-                    canvas.clipRect(-dp(12), -dp(8),
-                            getWidth(), layout.getLineTop(ln));
-                    layout.draw(canvas);
+                    canvas.clipRect(-dp(12), yOff - dp(8),
+                            getWidth(), yOff + lay.getLineTop(ln));
+                    lay.draw(canvas);
                     canvas.restoreToCount(cs);
                     cs = canvas.save();
                 }
                 // Feather: tepi sweep memudar, bukan potongan keras.
                 float feather = dp(18);
                 int layer = canvas.saveLayer(-dp(12),
-                        layout.getLineTop(ln) - dp(8),
-                        sweepX + feather, layout.getLineBottom(ln) + dp(8),
+                        yOff + lay.getLineTop(ln) - dp(8),
+                        sweepX + feather,
+                        yOff + lay.getLineBottom(ln) + dp(8),
                         null);
-                canvas.clipRect(-dp(12), layout.getLineTop(ln) - dp(8),
-                        sweepX + feather, layout.getLineBottom(ln) + dp(8));
-                layout.draw(canvas);
+                canvas.clipRect(-dp(12),
+                        yOff + lay.getLineTop(ln) - dp(8),
+                        sweepX + feather,
+                        yOff + lay.getLineBottom(ln) + dp(8));
+                lay.draw(canvas);
                 Paint fade = new Paint();
                 fade.setShader(new LinearGradient(
                         sweepX - feather, 0, sweepX + feather, 0,
@@ -3871,13 +4030,14 @@ public class PlayerActivity extends Activity {
                 fade.setXfermode(new android.graphics.PorterDuffXfermode(
                         android.graphics.PorterDuff.Mode.DST_OUT));
                 canvas.drawRect(sweepX - feather,
-                        layout.getLineTop(ln) - dp(8), sweepX + feather,
-                        layout.getLineBottom(ln) + dp(8), fade);
+                        yOff + lay.getLineTop(ln) - dp(8),
+                        sweepX + feather,
+                        yOff + lay.getLineBottom(ln) + dp(8), fade);
                 canvas.restoreToCount(layer);
                 canvas.restoreToCount(cs);
                 return;
             }
-            layout.draw(canvas); // semua kata selesai
+            lay.draw(canvas); // semua kata selesai
         }
     }
 

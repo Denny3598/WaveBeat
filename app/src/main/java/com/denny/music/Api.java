@@ -1693,44 +1693,117 @@ public final class Api {
     }
 
     /** Long playlists (incl. Musik yang Disukai) continue in stages. */
+    // v1.6.9 (Denny): lagu playlist di atas 100 tidak keluar.
+    // Akar terbukti probe: format continuation server berubah --
+    // token sekarang di item terakhir contents
+    // (continuationItemRenderer...continuationCommand.token),
+    // hasil halaman berikut di
+    // onResponseReceivedActions[0].appendContinuationItemsAction
+    // .continuationItems. Format lama tetap diterima fallback.
+    private static String playlistContToken(JSONArray contents,
+                                            JSONObject shelf) {
+        if (contents != null && contents.length() > 0) {
+            JSONObject last = contents.optJSONObject(
+                    contents.length() - 1);
+            JSONObject cir = last == null ? null
+                    : obj(last, "continuationItemRenderer");
+            JSONObject ep = cir == null ? null
+                    : obj(cir, "continuationEndpoint");
+            JSONObject cmd = ep == null ? null
+                    : obj(ep, "continuationCommand");
+            String tok = cmd == null ? "" : str(cmd, "token");
+            if (!tok.isEmpty()) return tok;
+        }
+        JSONArray conts = shelf == null ? null
+                : arr(shelf, "continuations");
+        JSONObject first = conts == null || conts.length() == 0
+                ? null : conts.optJSONObject(0);
+        JSONObject next = first == null ? null
+                : obj(first, "nextContinuationData");
+        return next == null ? "" : str(next, "continuation");
+    }
+
+    private static boolean isContinuationItem(Object item) {
+        return item instanceof JSONObject
+                && ((JSONObject) item).has("continuationItemRenderer");
+    }
+
     private static void loadPlaylistContinuation(JSONObject root) {
         try {
             List<JSONObject> shelves = findAll(root, "musicPlaylistShelfRenderer");
             if (shelves.isEmpty()) return;
             JSONObject shelf = shelves.get(0);
-            for (int page = 0; page < 6; page++) {
-                JSONArray conts = arr(shelf, "continuations");
-                JSONObject first = conts == null || conts.length() == 0
-                        ? null : conts.optJSONObject(0);
-                JSONObject next = first == null ? null
-                        : obj(first, "nextContinuationData");
-                String cont = next == null ? "" : str(next, "continuation");
+            for (int page = 0; page < 10; page++) {
+                JSONArray contents = arr(shelf, "contents");
+                String cont = playlistContToken(contents, shelf);
                 if (cont.isEmpty()) break;
                 JSONObject more = InnerTube.postYtm("browse",
                         payload("continuation", cont));
-                List<JSONObject> contShelves =
-                        findAll(more, "musicPlaylistShelfContinuation");
-                if (contShelves.isEmpty()) break;
-                JSONObject contShelf = contShelves.get(0);
-                JSONArray moreContents = arr(contShelf, "contents");
+                if (more == null) break;
+                // Format baru: appendContinuationItemsAction.
+                JSONArray moreContents = null;
+                JSONObject contShelf = null;
+                JSONArray actions = arr(more, "onResponseReceivedActions");
+                if (actions != null) {
+                    for (int i = 0; i < actions.length(); i++) {
+                        JSONObject a = actions.optJSONObject(i);
+                        JSONObject append = a == null ? null
+                                : obj(a, "appendContinuationItemsAction");
+                        JSONArray items = append == null ? null
+                                : arr(append, "continuationItems");
+                        if (items != null && items.length() > 0) {
+                            moreContents = items;
+                            break;
+                        }
+                    }
+                }
+                if (moreContents == null) {
+                    // Format lama: musicPlaylistShelfContinuation.
+                    List<JSONObject> contShelves =
+                            findAll(more, "musicPlaylistShelfContinuation");
+                    if (contShelves.isEmpty()) break;
+                    contShelf = contShelves.get(0);
+                    moreContents = arr(contShelf, "contents");
+                }
                 if (moreContents == null || moreContents.length() == 0) break;
-                JSONArray contents = arr(shelf, "contents");
                 JSONArray merged = new JSONArray();
                 if (contents != null) {
                     for (int i = 0; i < contents.length(); i++) {
-                        merged.put(contents.opt(i));
+                        Object it = contents.opt(i);
+                        if (!isContinuationItem(it)) merged.put(it);
                     }
                 }
+                int added = 0;
                 for (int i = 0; i < moreContents.length(); i++) {
-                    merged.put(moreContents.opt(i));
+                    Object it = moreContents.opt(i);
+                    merged.put(it);
+                    if (!isContinuationItem(it)) added++;
                 }
                 shelf.put("contents", merged);
-                Object nextConts = contShelf.opt("continuations");
-                if (nextConts == null || nextConts == JSONObject.NULL) {
-                    shelf.remove("continuations");
+                if (contShelf != null) {
+                    Object nextConts = contShelf.opt("continuations");
+                    if (nextConts == null || nextConts == JSONObject.NULL) {
+                        shelf.remove("continuations");
+                    } else {
+                        shelf.put("continuations", nextConts);
+                    }
                 } else {
-                    shelf.put("continuations", nextConts);
+                    shelf.remove("continuations");
                 }
+                if (added == 0) break;
+            }
+            // Buang continuation item sisa (halaman terakhir /
+            // cap tercapai) supaya tidak ikut terparse.
+            JSONArray contents = arr(shelf, "contents");
+            if (contents != null && contents.length() > 0
+                    && isContinuationItem(
+                            contents.opt(contents.length() - 1))) {
+                JSONArray cleaned = new JSONArray();
+                for (int i = 0; i < contents.length(); i++) {
+                    Object it = contents.opt(i);
+                    if (!isContinuationItem(it)) cleaned.put(it);
+                }
+                shelf.put("contents", cleaned);
             }
         } catch (Throwable ignored) {}
     }
