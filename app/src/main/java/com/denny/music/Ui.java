@@ -811,11 +811,15 @@ public final class Ui {
             row.addView(dots, dlp);
         }
         row.setOnClickListener(v -> host.playItem(item, context));
-        // v1.3.0 (Denny): long-press opens the same pop-up.
-        row.setOnLongClickListener(v -> {
-            host.songMenuLong(item.toSong());
-            return true;
-        });
+        // v1.7.0 (Denny): rows that already have a three-dot open
+        // the pop-up from the dots only, no long-press. Long-press
+        // pop-up stays only where there is no three-dot.
+        if (!showDots) {
+            row.setOnLongClickListener(v -> {
+                host.songMenuLong(item.toSong());
+                return true;
+            });
+        }
         return row;
     }
 

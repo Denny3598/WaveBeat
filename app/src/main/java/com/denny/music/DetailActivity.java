@@ -384,7 +384,12 @@ public class DetailActivity extends Activity implements Host {
             }
             // Lagu album sering tanpa cover/album: warisi dari header.
             for (Api.Item s : originalSongs) {
-                if (nz(s.thumbnail).isEmpty()) s.thumbnail = cover;
+                // v1.7.0 (Denny): album tracks keep the album cover.
+                if ("album".equals(kindOf(d)) && !cover.isEmpty()) {
+                    s.thumbnail = cover;
+                } else if (nz(s.thumbnail).isEmpty()) {
+                    s.thumbnail = cover;
+                }
                 if (nz(s.album).isEmpty() && !isArtist) s.album = title;
                 if (nz(s.artist).isEmpty() && !isArtist) {
                     s.artist = nz(item.artist);
@@ -395,6 +400,9 @@ public class DetailActivity extends Activity implements Host {
         List<Api.Section> ordered = new ArrayList<>();
         List<Api.Section> rilis = new ArrayList<>();
         for (Api.Section s : shelves) {
+            if (isArtist && nz(s.title).trim().equalsIgnoreCase("Video")) {
+                continue;
+            }
             if (RILIS.matcher(nz(s.title)).find()) rilis.add(s);
             else ordered.add(s);
         }
@@ -451,17 +459,23 @@ public class DetailActivity extends Activity implements Host {
         if (!originalSongs.isEmpty()) {
             content.addView(playRow(p));
             String heading = mainTitle;
-            if (heading.isEmpty() && isArtist) heading = "Lagu teratas";
+            if (isArtist) heading = "Top songs";
             if (!heading.isEmpty() && !heading.equals(title)) {
                 TextView h = Ui.text(this, heading, 22, true, p.text);
                 h.setPadding(Ui.dp(this, 20), Ui.dp(this, 4),
                         Ui.dp(this, 20), Ui.dp(this, 6));
                 content.addView(Ui.oneLine(h));
             }
-            songListBox = new LinearLayout(this);
-            songListBox.setOrientation(LinearLayout.VERTICAL);
-            content.addView(songListBox);
-            renderSongList();
+            if (isArtist) {
+                // v1.7.0 (Denny): Top songs 4 rows per page, swipe
+                // sideways like DJ Emps reference.
+                content.addView(Ui.pagedSongs(this, displayedSongs));
+            } else {
+                songListBox = new LinearLayout(this);
+                songListBox.setOrientation(LinearLayout.VERTICAL);
+                content.addView(songListBox);
+                renderSongList();
+            }
         }
 
         for (Api.Section s : ordered) {

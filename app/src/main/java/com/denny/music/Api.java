@@ -1824,9 +1824,62 @@ public final class Api {
 
     private static final Pattern TOP_SONGS_RE =
             Pattern.compile("teratas|top songs", Pattern.CASE_INSENSITIVE);
+    private static final Pattern VIDEO_SHELF_RE = Pattern.compile(
+            "^video$|video musik|music videos", Pattern.CASE_INSENSITIVE);
     private static final Pattern RILIS_UNTUKMU_RE = Pattern.compile(
             "rilis untuk (anda|kamu)|rilis untukmu|new releases for you",
             Pattern.CASE_INSENSITIVE);
+
+    /**
+     * v1.7.0 (Denny): artist first section is Top songs, audio only.
+     * The "Lagu teratas" shelf only carries 5 rows; its bottom/title
+     * endpoint is the full top-songs playlist (official audio), so
+     * fetch that (cap 20 for the 4-row swipe pages) and swap any
+     * video track to ATV. Falls back to the shelf rows themselves.
+     */
+    private static List<Item> artistTopSongs(JSONObject root,
+                                             List<Section> shelves) {
+        try {
+            for (JSONObject sh : findAll(root, "musicShelfRenderer")) {
+                if (!TOP_SONGS_RE.matcher(
+                        runsText(obj(sh, "title"))).find()) continue;
+                Nav nav = navInfo(obj(sh, "bottomEndpoint"));
+                if (nav.browseId.isEmpty()) {
+                    JSONArray runs = arr(obj(sh, "title"), "runs");
+                    if (runs != null) {
+                        for (int i = 0; i < runs.length(); i++) {
+                            JSONObject r = runs.optJSONObject(i);
+                            if (r == null) continue;
+                            nav = navInfo(obj(r, "navigationEndpoint"));
+                            if (!nav.browseId.isEmpty()) break;
+                        }
+                    }
+                }
+                if (nav.browseId.isEmpty()) break;
+                JSONObject page = browseRoot(nav.browseId, nav.params);
+                if (page == null) break;
+                List<Item> all = songsOf(parseShelves(page));
+                if (all.size() > 24) all = new ArrayList<>(all.subList(0, 24));
+                List<Item> top = swapVideoSongs(all);
+                if (top.size() > 20) top = new ArrayList<>(top.subList(0, 20));
+                if (top.size() >= 4) return top;
+                break;
+            }
+        } catch (Throwable ignored) {}
+        for (Section sh : shelves) {
+            if (TOP_SONGS_RE.matcher(nz(sh.title)).find()
+                    && !sh.items.isEmpty()) {
+                List<Item> top = new ArrayList<>();
+                for (Item i : sh.items) {
+                    if ("song".equals(i.kind)
+                            && !nz(i.videoId).isEmpty()) top.add(i);
+                    if (top.size() >= 20) break;
+                }
+                if (!top.isEmpty()) return top;
+            }
+        }
+        return new ArrayList<>();
+    }
 
     /**
      * Album/artist/playlist/mix/podcast page data: header, main song
@@ -1866,15 +1919,37 @@ public final class Api {
                     ? head.thumbnail : nz(item.thumbnail);
             String headTitle = head != null && !head.title.isEmpty()
                     ? head.title : nz(item.title);
+            // v1.7.0 (Denny): no Video section on artist pages.
+            if (isArtist) {
+                shelves.removeIf(sh -> VIDEO_SHELF_RE.matcher(
+                        nz(sh.title).trim()).find());
+            }
             // Audio-only: video tracks swap to ATV audio or drop.
             for (Section sh : shelves) {
                 sh.items = swapVideoSongs(sh.items);
             }
             shelves.removeIf(sh -> sh.items.isEmpty());
-            List<Item> songs = songsOf(shelves);
+            List<Item> songs;
+            if (isArtist) {
+                songs = artistTopSongs(root, shelves);
+                if (songs.isEmpty()) {
+                    songs = songsOf(shelves);
+                    if (songs.size() > 20) {
+                        songs = new ArrayList<>(songs.subList(0, 20));
+                    }
+                }
+            } else {
+                songs = songsOf(shelves);
+            }
+            boolean isAlbum = "album".equals(item.kind);
             for (Item s : songs) {
-                if (nz(s.thumbnail).isEmpty()) s.thumbnail = cover;
+                // v1.7.0 (Denny): album tracks keep the album cover
+                // even when swapped to the official audio version
+                // (whose own cover can differ, e.g. Barbie singles).
+                if (isAlbum && !cover.isEmpty()) s.thumbnail = cover;
+                else if (nz(s.thumbnail).isEmpty()) s.thumbnail = cover;
                 if (nz(s.album).isEmpty() && !isArtist) s.album = headTitle;
+                if (nz(s.artist).isEmpty() && isArtist) s.artist = headTitle;
                 sanitize(s);
             }
             Detail d = new Detail();
@@ -1929,7 +2004,11 @@ public final class Api {
             String cover = head != null && !head.thumbnail.isEmpty()
                     ? head.thumbnail : nz(item.thumbnail);
             for (Item s : songs) {
-                if (nz(s.thumbnail).isEmpty()) s.thumbnail = cover;
+                if ("album".equals(item.kind) && !cover.isEmpty()) {
+                    s.thumbnail = cover;
+                } else if (nz(s.thumbnail).isEmpty()) {
+                    s.thumbnail = cover;
+                }
                 sanitize(s);
             }
             return songs;
