@@ -594,13 +594,14 @@ public final class TabsExploreRadio {
     // ==================================================================
 
     /** Fallback tile gradients (from the approved RADIO_TILES defs). */
+    // v1.6.7 gradien contoh disetujui Denny, urut 6 kartu.
     private static final int[][] TILE_GRADS = {
-            {0xFF8A8D93, 0xFF4C4F55},
-            {0xFF7B6FD6, 0xFF3D348B},
-            {0xFFA05A44, 0xFF5F2D20},
-            {0xFF5B4A8A, 0xFF241B45},
-            {0xFF3F6B4F, 0xFF17301F},
-            {0xFFC94F8C, 0xFF6D1D4E},
+            {0xFFFF2E88, 0xFFFF8A00},
+            {0xFF5B2EE5, 0xFF1E6BFF},
+            {0xFFFF2E2E, 0xFFFF7A00},
+            {0xFFFF2EA6, 0xFF7B2EE5},
+            {0xFF00C9A7, 0xFF2EE56B},
+            {0xFFFF7A00, 0xFFD81F3E},
     };
 
     private static class RadioPage implements Host.TabPage {
@@ -729,112 +730,116 @@ public final class TabsExploreRadio {
             }
         }
 
-        /** 3-column square tiles, only those Api returned (dynamic). */
+        /** v1.6.7: 6 kartu sama besar semua, 3x2. */
         private void renderTiles() {
             tilesBox.removeAllViews();
             if (tiles == null || tiles.isEmpty()) return;
             int pad = Ui.dp(ctx, 20);
             int gap = Ui.dp(ctx, 12);
             int tileW = (screenW(ctx) - pad * 2 - gap * 2) / 3;
+            int tileH = Math.round(tileW * 1.38f);
             for (int i = 0; i < tiles.size(); i += 3) {
                 LinearLayout row = new LinearLayout(ctx);
                 row.setOrientation(LinearLayout.HORIZONTAL);
                 row.setPadding(pad, 0, pad, 0);
                 LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, tileW);
+                        ViewGroup.LayoutParams.MATCH_PARENT, tileH);
                 rowLp.topMargin = Ui.dp(ctx, i == 0 ? 14 : 12);
                 row.setLayoutParams(rowLp);
                 for (int c = 0; c < 3 && i + c < tiles.size(); c++) {
                     LinearLayout.LayoutParams lp =
-                            new LinearLayout.LayoutParams(tileW, tileW);
+                            new LinearLayout.LayoutParams(tileW, tileH);
                     if (c > 0) lp.leftMargin = gap;
-                    row.addView(radioTile(tiles.get(i + c), tileW), lp);
+                    row.addView(radioTile(tiles.get(i + c), tileW, i + c), lp);
                 }
                 tilesBox.addView(row);
             }
         }
 
-        private View radioTile(final Api.Item item, int tileW) {
+        private View radioTile(final Api.Item item, int tileW, int index) {
             String label = nz(item.title).isEmpty() ? "Radio" : item.title;
-            ClipFrame tile = new ClipFrame(ctx, 16);
-            int[] grad = TILE_GRADS[
-                    Math.abs(label.hashCode()) % TILE_GRADS.length];
+            ClipFrame tile = new ClipFrame(ctx, 18);
+            int[] grad = TILE_GRADS[Math.abs(index) % TILE_GRADS.length];
             GradientDrawable bg = new GradientDrawable(
                     GradientDrawable.Orientation.TL_BR, grad);
-            bg.setCornerRadius(Ui.dp(ctx, 16));
+            bg.setCornerRadius(Ui.dp(ctx, 18));
             tile.setBackground(bg);
             tile.setElevation(Ui.dp(ctx, 5));
-            tile.setForeground(whiteRipple(ctx, 16));
+            tile.setForeground(whiteRipple(ctx, 18));
             tile.setClickable(true);
             tile.setContentDescription(label);
 
-            // blurred cover background (gradient stays as fallback)
-            if (!nz(item.thumbnail).isEmpty()) {
-                final ImageView bgImg = new ImageView(ctx);
-                bgImg.setScaleType(ImageView.ScaleType.CENTER_CROP);
-                ColorMatrix sat = new ColorMatrix();
-                sat.setSaturation(1.2f);
-                ColorMatrix bright = new ColorMatrix(new float[]{
-                        1.06f, 0, 0, 0, 0,
-                        0, 1.06f, 0, 0, 0,
-                        0, 0, 1.06f, 0, 0,
-                        0, 0, 0, 1f, 0});
-                sat.postConcat(bright);
-                bgImg.setColorFilter(new ColorMatrixColorFilter(sat));
-                bgImg.setAlpha(0f);
-                int big = Math.round(tileW * 1.3f); // CSS inset:-22% scale
-                FrameLayout.LayoutParams bgLp =
-                        new FrameLayout.LayoutParams(big, big);
-                bgLp.gravity = Gravity.CENTER;
-                tile.addView(bgImg, bgLp);
-                Img.load(Img.thumb(item.thumbnail, 340), 340, bmp -> {
-                    if (bmp == null) return;
-                    Ui.io(() -> {
-                        Bitmap blurred = Img.blurBg(bmp);
-                        final Bitmap out = blurred != null ? blurred : bmp;
-                        Ui.main(() -> {
-                            bgImg.setImageBitmap(out);
-                            bgImg.animate().alpha(1f).setDuration(300).start();
-                        });
-                    });
-                });
-            }
+            // Lingkaran lembut dekoratif seperti contoh.
+            View deco = new View(ctx) {
+                @Override protected void onDraw(Canvas canvas) {
+                    super.onDraw(canvas);
+                    Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+                    paint.setColor(0x22FFFFFF);
+                    canvas.drawCircle(getWidth() * 0.92f,
+                            getHeight() * 0.16f, getWidth() * 0.52f, paint);
+                    paint.setColor(0x18FFFFFF);
+                    canvas.drawCircle(getWidth() * 0.78f,
+                            getHeight() * 0.30f, getWidth() * 0.42f, paint);
+                }
+            };
+            tile.addView(deco, Ui.matchParent());
 
-            // shade: rgba(0,0,0,.05) -> rgba(0,0,0,.30)
-            tile.addView(new Shade(ctx,
-                    new int[]{0x0D000000, 0x4D000000},
-                    new float[]{0f, 1f}), Ui.matchParent());
-
-            // white wave icon, centre, unchanged from approved design
             Ui.IconView wave = new Ui.IconView(ctx, Ui.IconView.WAVE);
-            wave.setIconColor(0xEBFFFFFF);
+            wave.setIconColor(0xF2FFFFFF);
             wave.setStrokeUnits(2.6f);
-            int waveSize = Math.round(tileW * 0.44f);
+            int waveSize = Math.round(tileW * 0.52f);
             FrameLayout.LayoutParams waveLp =
                     new FrameLayout.LayoutParams(waveSize, waveSize);
-            waveLp.gravity = Gravity.CENTER;
-            waveLp.bottomMargin = Ui.dp(ctx, 18);
+            waveLp.gravity = Gravity.TOP | Gravity.START;
+            waveLp.leftMargin = Ui.dp(ctx, 10);
+            waveLp.topMargin = Ui.dp(ctx, 16);
             tile.addView(wave, waveLp);
 
-            TextView labelView = Ui.oneLine(
-                    Ui.text(ctx, label, 13.5f, false, Color.WHITE));
-            labelView.setTypeface(Ui.font(ctx, 700));
+            LinearLayout meta = new LinearLayout(ctx);
+            meta.setOrientation(LinearLayout.VERTICAL);
+            TextView labelView = Ui.text(ctx, label, 15, true, Color.WHITE);
+            labelView.setMaxLines(2);
+            labelView.setEllipsize(TextUtils.TruncateAt.END);
             labelView.setShadowLayer(Ui.dp(ctx, 5), 0, Ui.dp(ctx, 1),
                     0x66000000);
-            FrameLayout.LayoutParams labelLp = new FrameLayout.LayoutParams(
+            meta.addView(labelView);
+            if (!nz(item.subtitle).isEmpty()) {
+                TextView sub = Ui.text(ctx, item.subtitle, 11.5f, false,
+                        0xE6FFFFFF);
+                sub.setMaxLines(1);
+                sub.setEllipsize(TextUtils.TruncateAt.END);
+                LinearLayout.LayoutParams subLp =
+                        new LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.WRAP_CONTENT);
+                subLp.topMargin = Ui.dp(ctx, 2);
+                meta.addView(sub, subLp);
+            }
+            FrameLayout.LayoutParams metaLp = new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT);
-            labelLp.gravity = Gravity.BOTTOM | Gravity.START;
-            labelLp.leftMargin = Ui.dp(ctx, 11);
-            labelLp.rightMargin = Ui.dp(ctx, 8);
-            labelLp.bottomMargin = Ui.dp(ctx, 10);
-            tile.addView(labelView, labelLp);
+            metaLp.gravity = Gravity.BOTTOM | Gravity.START;
+            metaLp.leftMargin = Ui.dp(ctx, 12);
+            metaLp.rightMargin = Ui.dp(ctx, 9);
+            metaLp.bottomMargin = Ui.dp(ctx, 12);
+            tile.addView(meta, metaLp);
 
-            // tiles play their songs; mixes (below) open
-            tile.setOnClickListener(v -> host.playItem(item, null));
-            tile.setOnLongClickListener(v -> {
-                host.songMenuLong(item.toSong());
-                return true;
+            // Klik: cari lagu segar hari ini lalu putar;
+            // fallback berlapis di Api.radioDailySongs.
+            tile.setOnClickListener(v -> {
+                host.toast("Memuat " + label + "\u2026");
+                Ui.io(() -> {
+                    List<Api.Item> found = Api.radioDailySongs(item);
+                    List<InnerTube.Song> songs = new ArrayList<>();
+                    for (Api.Item c : found) songs.add(c.toSong());
+                    Ui.main(() -> {
+                        if (songs.isEmpty()) {
+                            host.toast("Tidak bisa memuat, periksa koneksi");
+                        } else {
+                            host.playSongs(songs, 0);
+                        }
+                    });
+                });
             });
             return tile;
         }

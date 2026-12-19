@@ -123,9 +123,15 @@ public final class LyricsEngine {
             return;
         }
         String vid = song.videoId == null ? "" : song.videoId;
+        // v1.6.7: cache otomatis tidak boleh menimpa pilihan
+        // sumber Denny untuk lagu ini.
+        String pref = NativeData.lyricSource(ctx, vid);
         Result cached = CACHE.get(vid);
+        if (cached != null && !pref.isEmpty()
+                && !pref.equals(cached.source)) cached = null;
         if (cached != null) {
-            MAIN.post(() -> cb.onResult(cached));
+            final Result hit = cached;
+            MAIN.post(() -> cb.onResult(hit));
             return;
         }
         synchronized (IN_FLIGHT) {
@@ -168,10 +174,42 @@ public final class LyricsEngine {
         return videoId == null ? null : CACHE.get(videoId);
     }
 
+    /** Cache yang menghormati pilihan sumber per lagu. */
+    public static Result cached(Context ctx, String videoId) {
+        Result r = cached(videoId);
+        if (r == null) return null;
+        String pref = NativeData.lyricSource(ctx, videoId);
+        return pref.isEmpty() || pref.equals(r.source) ? r : null;
+    }
+
+    /**
+     * v1.6.7 (Denny): sumber lirik diingat setelah mini bar
+     * ditutup dibuka lagi. Akar lama pilihan hanya disimpan
+     * di PlayerActivity, CACHE tetap hasil otomatis, jadi
+     * buka lagi balik ke awal. Sekarang pilihan dipersist
+     * per lagu + CACHE diganti hasil pilihan itu.
+     */
+    public static void rememberSource(Context ctx, String videoId,
+                                      String source, Result result) {
+        if (videoId == null || videoId.isEmpty()) return;
+        NativeData.setLyricSource(ctx, videoId, source);
+        if (usable(result)) {
+            CACHE.put(videoId, result);
+            SOURCE_CACHE.put(videoId + "|" + source, result);
+        }
+    }
+
     /** Blocking fetch through the provider chain. Call off-main. */
     public static Result fetchSync(Context ctx, InnerTube.Song song) {
         if (song == null) return null;
         Result r;
+        // Pilihan sumber Denny untuk lagu ini didahulukan;
+        // kalau sumber itu kini kosong, rantai otomatis jalan.
+        String pref = NativeData.lyricSource(ctx, song.videoId);
+        if (!pref.isEmpty()) {
+            r = fetchSourceSync(ctx, song, pref);
+            if (usable(r)) return r;
+        }
         try { r = providerLrcRed(song); if (usable(r)) return r; }
         catch (Exception ignored) {}
         try { r = providerBetterLyrics(song); if (usable(r)) return r; }

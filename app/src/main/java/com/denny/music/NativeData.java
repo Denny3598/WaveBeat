@@ -65,6 +65,32 @@ public final class NativeData {
      * could merge an empty/stale copy back over a good one.
      */
     public static final String KEY_HOME_CACHE = "__home_sections_cache__";
+    /** v1.6.7 pilihan sumber lirik per videoId (JSON object).
+     *  Bukan "music-*": di luar export/import WebView. */
+    public static final String KEY_LYRIC_SOURCES = "__lyric_sources__";
+
+    public static String lyricSource(Context ctx, String videoId) {
+        if (ctx == null || videoId == null || videoId.isEmpty()) return "";
+        Object v = parse(prefs(ctx).getString(KEY_LYRIC_SOURCES, null));
+        return v instanceof JSONObject
+                ? ((JSONObject) v).optString(videoId, "") : "";
+    }
+
+    public static void setLyricSource(Context ctx, String videoId,
+                                      String source) {
+        if (ctx == null || videoId == null || videoId.isEmpty()) return;
+        Object v = parse(prefs(ctx).getString(KEY_LYRIC_SOURCES, null));
+        JSONObject o = v instanceof JSONObject ? (JSONObject) v
+                : new JSONObject();
+        try {
+            if (source == null || source.isEmpty()) o.remove(videoId);
+            else o.put(videoId, source);
+        } catch (Exception ignored) {}
+        // commit: pilihan harus tersimpan sebelum mini bar
+        // ditutup / proses dimatikan.
+        prefs(ctx).edit().putString(KEY_LYRIC_SOURCES, o.toString())
+                .commit();
+    }
 
     /** Pending handback action(s) for the WebView; null when none. */
     public static volatile String pendingWebAction = null;

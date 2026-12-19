@@ -41,6 +41,7 @@ public final class Api {
         public String videoId = "", title = "", artist = "", artistId = "";
         public String album = "", albumId = "", thumbnail = "";
         public String browseId = "", playlistId = "", subtitle = "";
+        public String query = ""; // v1.6.7 kartu Radio harian
         public int durationSec = 0;
         // v1.1.2 audio-only: MUSIC_VIDEO_TYPE_ATV = audio track;
         // OMV/UGC/etc = video. "" when the renderer carries none.
@@ -1398,80 +1399,62 @@ public final class Api {
     }
 
     /**
-     * Dynamic Radio tiles: only tiles that truly exist / have content
-     * (account mixes matched in the library, Musik yang Disukai only
-     * when it has songs, Rilis Baru only when its page has shelves).
+     * v1.6.7 (Denny contoh disetujui): Radio atas 6 kartu
+     * sama besar -- Rilis Baru, Musik yang lagi naik, Top
+     * Indonesia, K-Pop Hits, Santai, Workout. Isinya dicari
+     * segar saat kartu diklik (query trending/harian, bukan
+     * cache lama), jadi update tiap hari dan tidak kosong:
+     * klik mencari lagu query itu, fallback label lalu
+     * "lagu populer" (lihat TabsExploreRadio).
      */
-    public static List<Item> radioTiles() {
-        try {
-            final boolean signedIn = loggedIn();
-            List<Callable<Object>> tasks = new ArrayList<>();
-            tasks.add(new Callable<Object>() { // library playlists
-                @Override public Object call() {
-                    return signedIn ? libraryItems("playlist")
-                            : new ArrayList<Item>();
-                }
-            });
-            tasks.add(new Callable<Object>() { // Musik yang Disukai (VLLM)
-                @Override public Object call() {
-                    return signedIn ? browseRoot("VLLM", null) : null;
-                }
-            });
-            tasks.add(new Callable<Object>() { // Rilis Baru
-                @Override public Object call() {
-                    return browseRoot("FEmusic_new_releases", null);
-                }
-            });
-            List<Object> res = parallel(tasks, 15000);
-            @SuppressWarnings("unchecked")
-            List<Item> lib = res.get(0) instanceof List
-                    ? (List<Item>) res.get(0) : new ArrayList<Item>();
-            JSONObject vllmRoot = res.get(1) instanceof JSONObject
-                    ? (JSONObject) res.get(1) : null;
-            JSONObject newRoot = res.get(2) instanceof JSONObject
-                    ? (JSONObject) res.get(2) : null;
+    private static final String[][] RADIO_DAILY = {
+            {"Rilis Baru", "Lagu baru tiap hari",
+                    "rilis baru lagu terbaru"},
+            {"Musik yang lagi naik", "Sedang tren",
+                    "lagu viral trending hari ini"},
+            {"Top Indonesia", "50 teratas",
+                    "top lagu Indonesia terpopuler"},
+            {"K-Pop Hits", "Update tiap hari",
+                    "kpop hits terbaru"},
+            {"Santai", "Chill & akustik",
+                    "lagu santai akustik Indonesia"},
+            {"Workout", "Energi penuh",
+                    "lagu workout semangat olahraga"},
+    };
 
-            List<Item> tiles = new ArrayList<>();
-            for (RadioTileDef def : RADIO_TILES) {
-                Item tile = null;
-                if (def.match != null) {
-                    for (Item i : lib) {
-                        if (def.match.matcher(nz(i.title)).find()) {
-                            tile = tileItem(i.title, i.browseId, i.thumbnail,
-                                    i.subtitle);
-                            break;
-                        }
-                    }
-                } else if ("VLLM".equals(def.browseId)) {
-                    if (signedIn && vllmRoot != null) {
-                        List<Item> songs = songsOf(parseShelves(vllmRoot));
-                        if (!songs.isEmpty()) {
-                            tile = tileItem(def.label, "VLLM",
-                                    songs.get(0).thumbnail, "");
-                        }
-                    }
-                } else if (def.browseId != null) {
-                    List<Section> shelves = parseShelves(newRoot);
-                    boolean hasContent = false;
-                    String thumb = "";
-                    for (Section sh : shelves) {
-                        if (!sh.items.isEmpty()) hasContent = true;
-                        for (Item i : sh.items) {
-                            if (thumb.isEmpty() && !nz(i.thumbnail).isEmpty()) {
-                                thumb = i.thumbnail;
-                            }
-                        }
-                    }
-                    if (hasContent) {
-                        tile = tileItem(def.label, def.browseId, thumb, "");
-                    }
-                }
-                if (tile != null && !tile.browseId.isEmpty()) tiles.add(tile);
-            }
-            return tiles;
-        } catch (Throwable t) {
-            return new ArrayList<>();
+    public static List<Item> radioTiles() {
+        List<Item> tiles = new ArrayList<>();
+        for (String[] def : RADIO_DAILY) {
+            Item i = new Item();
+            i.kind = "tile";
+            i.title = def[0];
+            i.subtitle = def[1];
+            i.query = def[2];
+            tiles.add(i);
         }
+        return tiles;
+    }
+
+    /** Lagu segar untuk kartu Radio harian; fallback berlapis
+     *  supaya klik tidak pernah kosong selama ada koneksi. */
+    public static List<Item> radioDailySongs(Item tile) {
+        String[] tries = {nz(tile == null ? "" : tile.query),
+                nz(tile == null ? "" : tile.title),
+                "lagu populer Indonesia"};
+        for (String q : tries) {
+            if (q.isEmpty()) continue;
+            List<Item> songs = new ArrayList<>();
+            for (Section sec : search(q)) {
+                if (!"Lagu".equals(sec.title)) continue;
+                for (Item i : sec.items) {
+                    if ("song".equals(i.kind)
+                            && !nz(i.videoId).isEmpty()) songs.add(i);
+                }
+            }
+            songs = swapVideoSongs(songs);
+            if (!songs.isEmpty()) return songs;
+        }
+        return new ArrayList<>();
     }
 
     private static final String[][] RADIO_MIX_SHELVES = {
