@@ -87,6 +87,201 @@ public final class Ui {
         return bg;
     }
 
+
+    /** v1.7.4 (Denny): oval bottom bar ala liquid glass --
+     *  gradasi kaca transparan + sorotan atas + tepi terang. */
+    public static GradientDrawable liquidGlassPill(Context ctx, P p,
+                                                   boolean dragging) {
+        GradientDrawable bg = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                p.dark ? new int[]{dragging ? 0x80FFFFFF : 0x59FFFFFF,
+                        0x33FFFFFF, 0x1AFFFFFF}
+                       : new int[]{dragging ? 0xCCFFFFFF : 0xB3FFFFFF,
+                        0x66FFFFFF, 0x26000000});
+        bg.setCornerRadius(dp(ctx, 999));
+        bg.setStroke(Math.max(1, dp(ctx, 1)),
+                p.dark ? 0x99FFFFFF : 0xE6FFFFFF);
+        return bg;
+    }
+
+    /** v1.7.4 (Denny): fade cover bergerak HARUS menyatu.
+     *  Akar garis kasar v1.7.3: overlay gradasi berakhir warna
+     *  solid tepat di tepi bawah video, sedangkan latar di
+     *  bawahnya gradasi blur beda warna -> garis keras.
+     *  Sekarang overlay memanjang MELEWATI tepi bawah cover:
+     *  alpha naik smoothstep panjang sampai solid tepat di
+     *  tepi (edgeFraction, garis video tertutup penuh), lalu
+     *  alpha turun lagi smoothstep sampai nol di bawahnya,
+     *  jadi warna meleleh ke latar blur tanpa batas. */
+    public static android.graphics.drawable.Drawable meltFade(
+            final int base, final float edgeFraction) {
+        final int n = 33;
+        final int[] colors = new int[n];
+        final float[] stops = new float[n];
+        float edge = Math.max(0.3f, Math.min(0.9f, edgeFraction));
+        float start = edge * 0.28f;
+        for (int i = 0; i < n; i++) {
+            float y = i / (float) (n - 1);
+            stops[i] = y;
+            float a;
+            if (y <= edge) {
+                float t = Math.max(0f, Math.min(1f,
+                        (y - start) / (edge - start)));
+                a = t * t * (3f - 2f * t);
+            } else {
+                float t = Math.max(0f, Math.min(1f,
+                        (y - edge) / (1f - edge)));
+                a = 1f - t * t * (3f - 2f * t);
+            }
+            colors[i] = Color.argb(Math.round(a * 255f),
+                    Color.red(base), Color.green(base), Color.blue(base));
+        }
+        return new android.graphics.drawable.Drawable() {
+            private final Paint paint = new Paint();
+            @Override public void draw(Canvas canvas) {
+                android.graphics.Rect b = getBounds();
+                paint.setShader(new android.graphics.LinearGradient(
+                        0, b.top, 0, b.bottom, colors, stops,
+                        android.graphics.Shader.TileMode.CLAMP));
+                canvas.drawRect(b, paint);
+            }
+            @Override public void setAlpha(int a) { paint.setAlpha(a); }
+            @Override public void setColorFilter(
+                    android.graphics.ColorFilter cf) {
+                paint.setColorFilter(cf);
+            }
+            @Override public int getOpacity() {
+                return android.graphics.PixelFormat.TRANSLUCENT;
+            }
+        };
+    }
+
+    public interface PillDrag {
+        int currentTab();
+        void onHover(int tab);
+        void onTab(int tab);
+    }
+
+    /** v1.7.4 (Denny): oval bottom bar bisa diseret kiri-kanan
+     *  drag-drop seperti BitChord -- mengikuti jari, membesar
+     *  sedikit + kaca lebih terang saat diseret, lepas pindah
+     *  tab tujuan dengan animasi mulus. Tap biasa tetap jalan
+     *  (langsung, tanpa delay). Holder menangani sentuhan;
+     *  item tab tidak clickable sendiri. */
+    public static void attachPillDrag(final Context ctx,
+            final View holder, final View pill,
+            final View[] items, final P palette,
+            final PillDrag cb) {
+        final float slop = dp(ctx, 8);
+        final float[] downX = {0f};
+        final float[] startTx = {0f};
+        final boolean[] dragging = {false};
+        holder.setOnTouchListener((v, e) -> {
+            try {
+                if (items[0] == null || items[0].getWidth() <= 0)
+                    return false;
+                float x = e.getX();
+                switch (e.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        downX[0] = x;
+                        startTx[0] = pill.getTranslationX();
+                        dragging[0] = false;
+                        pill.animate().cancel();
+                        return true;
+                    case MotionEvent.ACTION_MOVE: {
+                        float dx = x - downX[0];
+                        if (!dragging[0] && Math.abs(dx) > slop) {
+                            dragging[0] = true;
+                            pill.setBackground(liquidGlassPill(
+                                    ctx, palette, true));
+                            pill.animate().scaleX(1.14f).scaleY(1.14f)
+                                    .setDuration(160).start();
+                            v.getParent().requestDisallowInterceptTouchEvent(true);
+                        }
+                        if (dragging[0]) {
+                            float min = slotTx(items, pill, 0);
+                            float max = slotTx(items, pill,
+                                    items.length - 1);
+                            float tx = Math.max(min, Math.min(max,
+                                    startTx[0] + dx));
+                            pill.setTranslationX(tx);
+                            if (cb != null) cb.onHover(
+                                    nearestTab(items, pill, tx));
+                        }
+                        return true;
+                    }
+                    case MotionEvent.ACTION_UP:
+                    case MotionEvent.ACTION_CANCEL: {
+                        boolean wasDrag = dragging[0];
+                        dragging[0] = false;
+                        pill.setBackground(liquidGlassPill(
+                                ctx, palette, false));
+                        pill.animate().scaleX(1f).scaleY(1f)
+                                .setDuration(200).start();
+                        if (e.getActionMasked()
+                                == MotionEvent.ACTION_CANCEL) {
+                            animatePill(pill, slotTx(items, pill,
+                                    cb.currentTab()), null);
+                            if (cb != null) cb.onHover(cb.currentTab());
+                            return true;
+                        }
+                        if (!wasDrag) {
+                            int tab = tabAtX(items, x);
+                            if (cb != null) cb.onTab(tab);
+                            return true;
+                        }
+                        final int tab = nearestTab(items, pill,
+                                pill.getTranslationX());
+                        animatePill(pill, slotTx(items, pill, tab),
+                                () -> { if (cb != null) cb.onTab(tab); });
+                        return true;
+                    }
+                    default:
+                        return false;
+                }
+            } catch (Throwable t) { return false; }
+        });
+    }
+
+    private static float slotTx(View[] items, View pill, int tab) {
+        View item = items[tab];
+        return item.getLeft() + (item.getWidth() - pill.getWidth()) / 2f;
+    }
+
+    private static int nearestTab(View[] items, View pill, float tx) {
+        int best = 0; float bestD = Float.MAX_VALUE;
+        for (int i = 0; i < items.length; i++) {
+            float d = Math.abs(slotTx(items, pill, i) - tx);
+            if (d < bestD) { bestD = d; best = i; }
+        }
+        return best;
+    }
+
+    private static int tabAtX(View[] items, float x) {
+        for (int i = 0; i < items.length; i++) {
+            if (x < items[i].getRight()) return i;
+        }
+        return items.length - 1;
+    }
+
+    private static void animatePill(View pill, float target,
+                                    Runnable end) {
+        android.animation.ValueAnimator anim =
+                android.animation.ValueAnimator.ofFloat(
+                        pill.getTranslationX(), target);
+        anim.setDuration(240);
+        anim.setInterpolator(
+                new android.view.animation.DecelerateInterpolator(1.6f));
+        anim.addUpdateListener(a -> pill.setTranslationX(
+                (Float) a.getAnimatedValue()));
+        if (end != null) anim.addListener(
+                new android.animation.AnimatorListenerAdapter() {
+                    @Override public void onAnimationEnd(
+                            android.animation.Animator a) { end.run(); }
+                });
+        anim.start();
+    }
+
     private static final ExecutorService IO = Executors.newFixedThreadPool(4, r -> {
         Thread t = new Thread(r, "ui-io");
         t.setDaemon(true);

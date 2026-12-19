@@ -111,6 +111,7 @@ public class PlayerActivity extends Activity {
     private TextureView motionView;
     private View motionFade;
     private int motionFadeColor = 0xFF1C1C1E;
+    private int motionCoverH = 0;
     private MediaPlayer motionPlayer;
     private String motionForVid = "";
     private LinearLayout content, lower, panel, metaWrap;
@@ -398,9 +399,14 @@ public class PlayerActivity extends Activity {
         // latar blur di atas TextureView video, meniru
         // fadeBottom cover diam (video persegi = garis keras).
         motionFade = new View(this);
+        stage.setClipChildren(false);
+        stage.setClipToPadding(false);
         updateMotionFade();
+        // v1.7.4 (Denny): fade memanjang 150dp melewati tepi
+        // bawah cover, meleleh ke latar (bukan garis kasar).
         FrameLayout.LayoutParams fadeLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(300), Gravity.TOP);
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(300) + dp(150), Gravity.TOP);
         stage.addView(motionFade, fadeLp);
         stage.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, orr, ob) -> {
             // v1.6.2: stage memanjang saat kontrol lirik
@@ -422,9 +428,11 @@ public class PlayerActivity extends Activity {
             }
             if (motionFade != null) {
                 ViewGroup.LayoutParams flp = motionFade.getLayoutParams();
-                if (flp.height != coverH) {
-                    flp.height = coverH;
+                if (flp.height != coverH + dp(150)) {
+                    flp.height = coverH + dp(150);
                     motionFade.setLayoutParams(flp);
+                    motionCoverH = coverH;
+                    updateMotionFade();
                 }
             }
             // v1.5.7: fraksi cover terlihat berubah (layout
@@ -1594,35 +1602,12 @@ public class PlayerActivity extends Activity {
     // ---- cover + blurred background (pre-rendered once per song) ---------------
 
     /** v1.7.1: cover bergerak Apple Music, loop muted, fallback diam. */
-    /** Gradasi fade bawah cover bergerak ke latar blur. */
+    /** Gradasi fade cover bergerak meleleh ke latar (v1.7.4). */
     private void updateMotionFade() {
         if (motionFade == null) return;
-        final int base = motionFadeColor;
-        final int[] colors = new int[9];
-        final float[] stops = {0f, 0.30f, 0.48f, 0.62f, 0.74f,
-                0.86f, 0.92f, 0.97f, 1f};
-        int[] alphas = {0, 0, 26, 77, 128, 179, 217, 242, 255};
-        for (int i = 0; i < colors.length; i++) {
-            colors[i] = Color.argb(alphas[i], Color.red(base),
-                    Color.green(base), Color.blue(base));
-        }
-        motionFade.setBackground(new android.graphics.drawable.Drawable() {
-            private final Paint paint = new Paint();
-            @Override public void draw(Canvas canvas) {
-                android.graphics.Rect b = getBounds();
-                paint.setShader(new LinearGradient(0, b.top, 0,
-                        b.bottom, colors, stops, Shader.TileMode.CLAMP));
-                canvas.drawRect(b, paint);
-            }
-            @Override public void setAlpha(int a) { paint.setAlpha(a); }
-            @Override public void setColorFilter(
-                    android.graphics.ColorFilter cf) {
-                paint.setColorFilter(cf);
-            }
-            @Override public int getOpacity() {
-                return android.graphics.PixelFormat.TRANSLUCENT;
-            }
-        });
+        int coverH = motionCoverH > 0 ? motionCoverH : dp(300);
+        float edge = coverH / (float) (coverH + dp(150));
+        motionFade.setBackground(Ui.meltFade(motionFadeColor, edge));
     }
 
     private void loadMotionCover(InnerTube.Song cur) {

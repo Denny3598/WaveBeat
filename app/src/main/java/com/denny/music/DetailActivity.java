@@ -100,6 +100,7 @@ public class DetailActivity extends Activity implements Host {
     private int dynamicText = 0, dynamicMuted = 0, dynamicAccent = 0;
     private View heroFade;
     private int heroFadeColor = 0;
+    private float heroFadeEdge = 0.7f;
     private final android.os.Handler mainHandler =
             new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable miniPoll = new Runnable() {
@@ -252,6 +253,11 @@ public class DetailActivity extends Activity implements Host {
         scroll.setFillViewport(true);
         content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
+        // v1.7.4: fade cover meleleh melewati batas hero.
+        content.setClipChildren(false);
+        content.setClipToPadding(false);
+        scroll.setClipChildren(false);
+        scroll.setClipToPadding(false);
         scroll.addView(content, new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -583,10 +589,19 @@ public class DetailActivity extends Activity implements Host {
             // meniru fadeBottom cover diam persis.
             heroFade = new View(this);
             heroFade.setTag("heroFade");
+            heroFadeEdge = height / (float) (height + Ui.dp(this, 150));
             updateHeroFade();
-            hero.addView(heroFade, new FrameLayout.LayoutParams(
+            // v1.7.4 (Denny): fade memanjang 150dp MELEWATI tepi
+            // bawah cover dan meleleh ke latar di bawahnya,
+            // tidak berhenti solid di tepi (garis kasar).
+            hero.setClipChildren(false);
+            hero.setClipToPadding(false);
+            FrameLayout.LayoutParams fadeLp =
+                    new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT));
+                    height + Ui.dp(this, 150));
+            fadeLp.gravity = Gravity.TOP;
+            hero.addView(heroFade, fadeLp);
         }
         if (isArtist) {
             TextView name = Ui.text(this, title, 36, true, Color.WHITE);
@@ -693,38 +708,13 @@ public class DetailActivity extends Activity implements Host {
 
     // ---- v1.7.2 album/artist seperti BitChord (foto DRIP Denny) ----
 
-    /** Gradasi fade bawah hero ke warna latar dinamis. */
+    /** Gradasi fade bawah hero meleleh ke latar (v1.7.4). */
     private void updateHeroFade() {
         if (heroFade == null) return;
         Ui.P p = Ui.palette(darkTheme);
         int base = dynamicAccent != 0 && heroFadeColor != 0
                 ? heroFadeColor : p.bg;
-        int[] colors = new int[9];
-        float[] stops = {0f, 0.30f, 0.48f, 0.62f, 0.74f, 0.86f,
-                0.92f, 0.97f, 1f};
-        int[] alphas = {0, 0, 26, 77, 128, 179, 217, 242, 255};
-        for (int i = 0; i < colors.length; i++) {
-            colors[i] = withAlpha(base, alphas[i]);
-        }
-        heroFade.setBackground(new android.graphics.drawable.Drawable() {
-            private final android.graphics.Paint paint =
-                    new android.graphics.Paint();
-            @Override public void draw(Canvas canvas) {
-                android.graphics.Rect b = getBounds();
-                paint.setShader(new android.graphics.LinearGradient(
-                        0, b.top, 0, b.bottom, colors, stops,
-                        android.graphics.Shader.TileMode.CLAMP));
-                canvas.drawRect(b, paint);
-            }
-            @Override public void setAlpha(int a) { paint.setAlpha(a); }
-            @Override public void setColorFilter(
-                    android.graphics.ColorFilter cf) {
-                paint.setColorFilter(cf);
-            }
-            @Override public int getOpacity() {
-                return android.graphics.PixelFormat.TRANSLUCENT;
-            }
-        });
+        heroFade.setBackground(Ui.meltFade(base, heroFadeEdge));
     }
 
     private void loadHeroMotion(String album, String artist) {
@@ -1320,6 +1310,7 @@ public class DetailActivity extends Activity implements Host {
                 Ui.dp(this, 8), Ui.dp(this, 6));
         // v1.3.3: dock background is its own bottom layer so
         // the oval pill above it stays visible (see Main).
+        final View[] dockItemsArr = new View[5];
         String[] labels = {"Beranda", "Jelajahi", "Radio",
                 "Perpus", "Cari"};
         int[] icons = {Ui.IconView.HOME, Ui.IconView.EXPLORE,
@@ -1340,14 +1331,8 @@ public class DetailActivity extends Activity implements Host {
                     i == originTab ? p.text : (darkTheme ? 0xFFD1D1D6 : 0xFF3A3A3C))); // v1.7.3 hitam
             label.setGravity(Gravity.CENTER);
             item.addView(label);
-            item.setOnClickListener(v -> {
-                Intent in = new Intent(this, MainActivity.class);
-                in.putExtra("tab", tab);
-                in.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP
-                        | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-                startActivity(in);
-                finish();
-            });
+            dockItemsArr[i] = item;
+            // v1.7.4: tap+seret oval ditangani dockHolder.
             dock.addView(item, new LinearLayout.LayoutParams(0,
                     Ui.dp(this, 52), 1f));
         }
@@ -1366,19 +1351,30 @@ public class DetailActivity extends Activity implements Host {
         dockHolder.addView(dockBgView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 64)));
         View pill = new View(this);
-        GradientDrawable pillBg = new GradientDrawable();
-        pillBg.setCornerRadius(Ui.dp(this, 999));
-        // v1.3.3: stronger oval contrast, both themes.
-        pillBg.setColor(darkTheme ? 0x33FFFFFF : 0x1F000000);
-        pillBg.setStroke(Math.max(2, Ui.dp(this, 1)),
-                darkTheme ? 0x8CFFFFFF : 0x73000000);
-        pill.setBackground(pillBg);
+        // v1.7.4 (Denny): oval ala liquid glass juga.
+        pill.setBackground(Ui.liquidGlassPill(this, p, false));
         FrameLayout.LayoutParams pillLp = new FrameLayout.LayoutParams(
                 Ui.dp(this, 74), Ui.dp(this, 52));
         pillLp.gravity = Gravity.CENTER_VERTICAL;
         dockHolder.addView(pill, pillLp);
         dockHolder.addView(dock, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 64)));
+        // v1.7.4 (Denny): oval bisa diseret seperti BitChord,
+        // tap biasa tetap jalan, di halaman detail juga.
+        Ui.attachPillDrag(this, dockHolder, pill, dockItemsArr, p,
+                new Ui.PillDrag() {
+            @Override public int currentTab() { return originTab; }
+            @Override public void onHover(int tab) {}
+            @Override public void onTab(int tab) {
+                Intent in = new Intent(DetailActivity.this,
+                        MainActivity.class);
+                in.putExtra("tab", tab);
+                in.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP
+                        | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                startActivity(in);
+                finish();
+            }
+        });
         dockHolder.post(() -> {
             int slotW = (dockHolder.getWidth() - Ui.dp(this, 16)) / 5;
             // v1.3.8: oval a bit wider than the slot so the

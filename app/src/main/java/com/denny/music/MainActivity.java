@@ -907,12 +907,9 @@ public class MainActivity extends Activity implements Host {
         dockHolder.addView(dockBgView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 64)));
         dockPill = new View(this);
-        GradientDrawable pillBg = new GradientDrawable();
-        pillBg.setCornerRadius(Ui.dp(this, 999));
-        pillBg.setColor(dark ? 0x33FFFFFF : 0x1F000000);
-        pillBg.setStroke(Math.max(2, Ui.dp(this, 1)),
-                dark ? 0x8CFFFFFF : 0x73000000);
-        dockPill.setBackground(pillBg);
+        // v1.7.4 (Denny): oval ala liquid glass juga.
+        dockPill.setBackground(Ui.liquidGlassPill(this,
+                Ui.palette(dark), false));
         FrameLayout.LayoutParams pillLp = new FrameLayout.LayoutParams(
                 Ui.dp(this, 74), Ui.dp(this, 52));
         pillLp.gravity = Gravity.CENTER_VERTICAL;
@@ -939,7 +936,7 @@ public class MainActivity extends Activity implements Host {
                     false, dark ? 0xFFD1D1D6 : 0xFF3A3A3C));
             label.setGravity(Gravity.CENTER);
             item.addView(label);
-            item.setOnClickListener(v -> selectTab(tab, true));
+            // v1.7.4: tap+seret oval ditangani dockHolder.
             dockItems[i] = item;
             dockIcons[i] = icon;
             dockLabels[i] = label;
@@ -958,6 +955,23 @@ public class MainActivity extends Activity implements Host {
         dockHolder.setElevation(Ui.dp(this, 10));
         dockHolder.setTag("dockHolder");
         dockWrap.addView(dockHolder);
+        // v1.7.4 (Denny): oval bisa diseret kiri-kanan seperti
+        // BitChord, tap biasa tetap jalan.
+        Ui.attachPillDrag(this, dockHolder, dockPill, dockItems,
+                Ui.palette(dark), new Ui.PillDrag() {
+            @Override public int currentTab() { return activeTab; }
+            @Override public void onHover(int tab) {
+                Ui.P pp = Ui.palette(dark);
+                int inactive = dark ? 0xFFD1D1D6 : 0xFF3A3A3C;
+                for (int i = 0; i < 5; i++) {
+                    dockIcons[i].setIconColor(i == tab ? pp.text : inactive);
+                    dockLabels[i].setTextColor(i == tab ? pp.text : inactive);
+                }
+            }
+            @Override public void onTab(int tab) {
+                selectTab(tab, true);
+            }
+        });
 
         FrameLayout.LayoutParams wrapLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
