@@ -128,6 +128,7 @@ public class PlayerActivity extends Activity {
     // v1.3.3: mini-bar <-> full-player bounds morph.
     private ValueAnimator sheetAnimator;
     private boolean sheetMorphing = false;
+    private float sheetFraction = 0f; // v1.7.9 interupsi spring
     private float sheetRadius = 0f;
     private int sheetAnimToken = 0;
     private final Rect sheetClip = new Rect();
@@ -896,7 +897,11 @@ public class PlayerActivity extends Activity {
                 seekToMs(Math.round(p * PlayerService.durationMs()));
             }
         });
-        lower.addView(flexSpacer(0.6f)); // v1.7.8 seekbar naik
+        // v1.7.9: spacer berbobot v1.7.8 kolaps (sisa ruang
+        // lower cuma ~11dp) jadi perubahan tidak kelihatan.
+        // Jarak tetap: transport naik, volume turun, tombol
+        // pemutar pas di tengah seekbar-volume.
+        lower.addView(fixedSpacer(dp(0)));
 
         // Transport ikon sekarang; prev/next sama persis mirror.
         LinearLayout transport = new LinearLayout(this);
@@ -905,7 +910,7 @@ public class PlayerActivity extends Activity {
         LinearLayout.LayoutParams trLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        trLp.topMargin = dp(4);
+        trLp.topMargin = dp(0); // v1.7.9 transport naik
         prevIcon = new IconView(this, IconView.PREV);
         prevIcon.setIconColor(Color.WHITE);
         FrameLayout prevBtn = transportButton(prevIcon, dp(58), dp(38),
@@ -930,9 +935,9 @@ public class PlayerActivity extends Activity {
                 v -> { bounceTransport(v, 1); next(); });
         transport.addView(nextBtn, new LinearLayout.LayoutParams(dp(76), dp(60)));
         lower.addView(transport, trLp);
-        // v1.7.8: transport pas di tengah seekbar-volume,
-        // volume bar turun (spacer sama 0.6 di kedua sisi).
-        lower.addView(flexSpacer(0.6f));
+        // v1.7.9: jarak tetap besar di bawah transport =
+        // volume bar turun kelihatan, transport di tengah.
+        lower.addView(fixedSpacer(dp(16)));
 
         // v1.6.8: tulisan audio berkualitas dihilangkan.
         LinearLayout volRow = new LinearLayout(this);
@@ -941,7 +946,7 @@ public class PlayerActivity extends Activity {
         LinearLayout.LayoutParams volLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        volLp.topMargin = dp(6);
+        volLp.topMargin = dp(8); // v1.7.9 volume turun
         volLoIcon = new IconView(this, IconView.SPEAKER_LO);
         volLoIcon.setIconColor(argb(0.85f));
         volRow.addView(volLoIcon, new LinearLayout.LayoutParams(dp(17), dp(17)));
@@ -1035,6 +1040,13 @@ public class PlayerActivity extends Activity {
         btn.animate().translationX(0f).setDuration(320)
                 .setInterpolator(new OvershootInterpolator(2.2f))
                 .start();
+    }
+
+    private View fixedSpacer(int h) {
+        View v = new View(this);
+        v.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, h));
+        return v;
     }
 
     /** Weighted slack distributor for the lower block (D). */
@@ -1438,7 +1450,10 @@ public class PlayerActivity extends Activity {
             motionView.animate().cancel();
             motionView.setAlpha(0f);
         }
-        final float from = open ? 0f : 1f;
+        // v1.7.9 ala BitChord: interupsi buka/tutup mulai
+        // dari posisi berjalan, bukan restart dari ujung.
+        final float from = sheetMorphing ? sheetFraction
+                : open ? 0f : 1f;
         final float to = open ? 1f : 0f;
         applySheetFraction(from, screenW, screenH);
         sheet.setVisibility(View.VISIBLE);
@@ -1448,16 +1463,18 @@ public class PlayerActivity extends Activity {
         // sigap, mendarat makin pelan tanpa akhir tegas.
         // Cover ikut morph dari minibar ke besar (clip yang
         // sama menggerakkan semuanya, satu gerakan).
-        sheetAnimator.setDuration(650);
+        sheetAnimator.setDuration(560);
         sheetAnimator.setInterpolator(x -> {
-            double t = x * 0.65, w = Math.sqrt(195.0);
+            // stiffness 160: v1.7.8 (195/650ms) berangkat
+            // terlalu snap lalu ekor creep panjang.
+            double t = x * 0.56, w = Math.sqrt(160.0);
             double f = 1.0 - (1.0 + w * t) * Math.exp(-w * t);
-            return (float) Math.min(1.0, f / 0.998);
+            return (float) Math.min(1.0, f / 0.9933);
         });
         sheetAnimator.addUpdateListener(a -> {
             if (token != sheetAnimToken) return;
-            applySheetFraction(
-                    (Float) a.getAnimatedValue(), screenW, screenH);
+            sheetFraction = (Float) a.getAnimatedValue();
+            applySheetFraction(sheetFraction, screenW, screenH);
         });
         sheetAnimator.addListener(new AnimatorListenerAdapter() {
             @Override public void onAnimationEnd(Animator a) {
@@ -1994,25 +2011,59 @@ public class PlayerActivity extends Activity {
         Bitmap blurred = boxBlur(small, 10);
         blurred = boxBlur(blurred, 10);
         blurred = boxBlur(blurred, 10);
-        // v1.7.8 seam BitChord: baris bawah backdrop = warna
-        // baris bawah cover, tanpa lompatan di batas cover.
-        try {
-            int[] bottom = new int[size];
-            small.getPixels(bottom, 0, size, 0, size - 1, size, 1);
-            blurred.setPixels(bottom, 0, size, 0, size - 1, size, 1);
-            blurred.setPixels(bottom, 0, size, 0, size - 2, size, 1);
-        } catch (Throwable ignored) {}
+        // v1.7.9 seam BitChord ASLI: v1.7.8 menaruh baris
+        // bawah cover di baris bawah BITMAP backdrop, padahal
+        // backdrop direntangkan se-layar -- baris itu jatuh di
+        // dasar layar, bukan di tepi cover, jadi tidak ada
+        // efek menyatu sama sekali. Sekarang backdrop dibake
+        // per baris layar: di atas tepi cover (seam, cover
+        // persegi selebar layar) warna = baris bawah cover
+        // apa adanya (fade cover meleleh ke warna persis
+        // itu), di bawah seam cover dicerminkan ke atas
+        // seperti mesh BitChord. x dipetakan dari crop
+        // CENTER_CROP + overscale 1,18 backdrop.
+        float seam = (float) getResources().getDisplayMetrics().widthPixels
+                / Math.max(1, getResources().getDisplayMetrics().heightPixels);
+        float r = seam;
+        int[] srcPx = new int[size * size];
+        blurred.getPixels(srcPx, 0, size, 0, 0, size, size);
+        int[] botPx = new int[size];
+        small.getPixels(botPx, 0, size, 0, size - 1, size, 1);
+        int[] outPx = new int[size * size];
+        for (int by = 0; by < size; by++) {
+            float f = (by / (float) (size - 1) - 0.5f) * 1.18f + 0.5f;
+            for (int bx = 0; bx < size; bx++) {
+                float sx = ((bx / (float) (size - 1) - 0.5f) * 1.18f
+                        + 0.5f - (1f - r) / 2f) / Math.max(0.1f, r);
+                int ix = Math.max(0, Math.min(size - 1,
+                        Math.round(sx * (size - 1))));
+                if (f <= seam) {
+                    outPx[by * size + bx] = botPx[ix];
+                } else {
+                    float coverF = 1f - (f - seam)
+                            / Math.max(0.1f, 1f - seam) * 0.85f;
+                    int iy = Math.max(0, Math.min(size - 1,
+                            Math.round(coverF * (size - 1))));
+                    outPx[by * size + bx] = srcPx[iy * size + ix];
+                }
+            }
+        }
+        Bitmap seamed = Bitmap.createBitmap(size, size,
+                Bitmap.Config.ARGB_8888);
+        seamed.setPixels(outPx, 0, size, 0, 0, size, size);
         Bitmap out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(out);
         Paint p = new Paint();
         android.graphics.ColorMatrix cm = new android.graphics.ColorMatrix();
-        cm.setSaturation(1.18f);
+        cm.setSaturation(1.12f);
+        // Dim lebih ringan (0,90 -> 0,96): geseran warna di
+        // seam kecil, shade bawah tetap menggelapkan kontrol.
         android.graphics.ColorMatrix dim = new android.graphics.ColorMatrix(
-                new float[]{0.90f, 0, 0, 0, 0, 0, 0.90f, 0, 0, 0,
-                        0, 0, 0.90f, 0, 0, 0, 0, 0, 1f, 0});
+                new float[]{0.96f, 0, 0, 0, 0, 0, 0.96f, 0, 0, 0,
+                        0, 0, 0.96f, 0, 0, 0, 0, 0, 1f, 0});
         cm.postConcat(dim);
         p.setColorFilter(new android.graphics.ColorMatrixColorFilter(cm));
-        c.drawBitmap(blurred, 0, 0, p);
+        c.drawBitmap(seamed, 0, 0, p);
         return out;
     }
 
@@ -2384,16 +2435,17 @@ public class PlayerActivity extends Activity {
         clockTargetPos = posMs;
         clockTargetAt = nowC;
         if (clockAt == 0) clockAt = nowC;
+        int clocked = lyricClockPos();
         if (lyrics == null || !lyrics.hasLines()) {
-            updatePreview(posMs);
+            updatePreview(clocked);
             return;
         }
-        int idx = activeIndexAt(posMs);
+        int idx = activeIndexAt(clocked);
         if (idx != activeLine || force) {
             activeLine = idx;
             if (force) lyricScrollPos = -1f; // snap once, then damp
         }
-        updatePreview(posMs);
+        updatePreview(clocked);
     }
 
     // ---- smooth per-frame lyrics (Music space system) ----
@@ -2421,15 +2473,22 @@ public class PlayerActivity extends Activity {
         }
         long dt = Math.max(0, Math.min(250, now - clockAt));
         clockAt = now;
-        if (PlayerService.playing && dt > 0) {
+        // v1.7.9: v1.7.8 jam tetap maju saat buffering dan
+        // boleh lari 750ms di depan posisi asli -- kata
+        // menyala sebelum dinyanyikan (sinkron rusak).
+        // Sekarang: buffering = jam diam, ekstrapolasi poll
+        // maks 300ms, jam tidak pernah >120ms di depan
+        // target, slew lebih lembut supaya kecepatan kata
+        // tidak berdenyut.
+        if (PlayerService.playing && !PlayerService.buffering
+                && dt > 0) {
             double target = clockTargetPos
-                    + Math.min(750, now - clockTargetAt);
+                    + Math.min(300, now - clockTargetAt);
             double err = target - clockPos;
-            double rate = Math.max(0.5, Math.min(1.25,
-                    1.0 + err / 800.0));
-            if (err >= 300) rate = 1.25;
+            double rate = Math.max(0.7, Math.min(1.15,
+                    1.0 + err / 1200.0));
             clockPos += dt * rate;
-            if (clockPos > target + 750) clockPos = target + 750;
+            if (clockPos > target + 120) clockPos = target + 120;
         }
         return (int) Math.round(clockPos) + lyricOffsetMs;
     }
@@ -5167,36 +5226,6 @@ public class PlayerActivity extends Activity {
         private LyricsEngine.Word curWord;
         private float curWordX0, curWordX1;
         private int curWordRow;
-        /** Fraksi sweep per suku kata (kelompok vokal). */
-        private float syllableFrac(String text, float frac) {
-            if (text == null || text.length() < 4) return frac;
-            java.util.List<Float> bounds = new java.util.ArrayList<>();
-            boolean inVowel = false;
-            for (int i = 0; i < text.length(); i++) {
-                char c = Character.toLowerCase(text.charAt(i));
-                boolean v = "aiueo".indexOf(c) >= 0;
-                if (inVowel && !v && i > 0 && i < text.length() - 1)
-                    bounds.add(i / (float) text.length());
-                inVowel = v;
-            }
-            if (bounds.isEmpty()) return frac;
-            bounds.add(1f);
-            float prev = 0f;
-            int n = bounds.size();
-            for (int i = 0; i < n; i++) {
-                float segStart = i / (float) n;
-                float segEnd = (i + 1) / (float) n;
-                if (frac <= segEnd) {
-                    float t = (frac - segStart)
-                            / Math.max(0.001f, segEnd - segStart);
-                    t = t * t * (3f - 2f * t);
-                    return prev + (bounds.get(i) - prev) * t;
-                }
-                prev = bounds.get(i);
-            }
-            return frac;
-        }
-
         /**
          * Draw the layout in solid white, masked so only the sung
          * part shows: earlier wrapped rows fully, the current row
@@ -5237,9 +5266,14 @@ public class PlayerActivity extends Activity {
                         float frac = posMs <= w.startMs ? 0f
                                 : Math.min(1f, (posMs - w.startMs)
                                         / (float) Math.max(1, wEnd - w.startMs));
-                        // v1.7.8 ReChord: sweep mengikuti suku
-                        // kata, berhenti di batas suku kata.
-                        frac = syllableFrac(w.text, frac);
+                        // v1.7.9: suku kata karangan v1.7.8
+                        // (tebakan vokal + smoothstep) membuat
+                        // sweep berhenti-berdenyut di batas
+                        // suku kata = sinkron terasa rusak.
+                        // ReChord memakai timing suku kata ASLI
+                        // dari TTML; tanpa data itu sweep kata
+                        // linear seperti sebelum v1.7.8 yang
+                        // sudah terbukti di HP Denny.
                         sweepX = x0 + (x1 - x0) * frac;
                         curWord = w; curWordX0 = x0; curWordX1 = x1;
                         curWordRow = sweepRow;
@@ -5325,16 +5359,16 @@ public class PlayerActivity extends Activity {
                     && curWord.text.length() <= 7) {
                 float prog = (posMs - curWord.startMs)
                         / (float) (curWord.endMs - curWord.startMs);
-                float lift = dp(4) * (float) Math.sin(
+                float lift = dp(3) * (float) Math.sin(
                         Math.min(1f, prog) * Math.PI);
                 int base = layout.getLineBaseline(curWordRow);
                 float cx = (curWordX0 + curWordX1) / 2f;
                 int sv = canvas.save();
                 canvas.translate(cx, base - lift);
-                float sc = 1f + 0.10f * (float) Math.sin(
+                float sc = 1f + 0.05f * (float) Math.sin(
                         Math.min(1f, prog) * Math.PI);
                 canvas.scale(sc, sc);
-                paint.setShadowLayer(dp(6), 0, 0, 0x99FFFFFF);
+                paint.setShadowLayer(dp(3), 0, 0, 0x55FFFFFF);
                 paint.setColor(Color.WHITE);
                 canvas.drawText(curWord.text,
                         -paint.measureText(curWord.text) / 2f, 0, paint);
@@ -5808,14 +5842,16 @@ public class PlayerActivity extends Activity {
             if (arc) {
                 // v1.6.7 seekbar melengkung: ujung rendah,
                 // tengah naik; gradien warna dinamis cover.
-                float y0 = getHeight() - 24f * d;
-                float yPeak = 11f * d; // v1.7.8 sedikit lebih lengkung
+                float y0 = getHeight() - 28f * d; // v1.7.9 arc naik di wrap
+                // v1.7.9: arc naik + sedikit lebih lengkung
+                // kelihatan (v1.7.8 cuma +3,7dp, tidak terasa).
+                float yPeak = 4f * d;
                 paint.setStyle(Paint.Style.STROKE);
                 paint.setStrokeCap(Paint.Cap.ROUND);
                 paint.setStrokeWidth(trackH);
                 Path full = new Path();
                 full.moveTo(2f * d, y0);
-                full.quadTo(w / 2f, yPeak - (y0 - yPeak) * 0.62f,
+                full.quadTo(w / 2f, yPeak - (y0 - yPeak) * 0.70f,
                         w - 2f * d, y0);
                 paint.setShader(null);
                 paint.setColor(Color.argb(Math.round(bgAlpha * 255),

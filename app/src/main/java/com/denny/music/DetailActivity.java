@@ -685,7 +685,12 @@ public class DetailActivity extends Activity implements Host {
             if (bmp == null || destroyed) return;
             Ui.io(() -> {
                 Bitmap faded = Img.fadeBottom(bmp, 1f, shortFade);
-                Bitmap blurred = Img.blurBg(bmp);
+                float seamF = (float) getResources()
+                        .getDisplayMetrics().widthPixels
+                        / Math.max(1, getResources()
+                                .getDisplayMetrics().heightPixels);
+                Bitmap blurred = Img.blurBg(bmp,
+                        shortFade ? seamF : seamF * 1.1f);
                 Ui.main(() -> {
                     if (destroyed || gen != heroGen) return;
                     ImageView hero = findHeroImage();

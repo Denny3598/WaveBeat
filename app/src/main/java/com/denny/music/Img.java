@@ -264,8 +264,17 @@ public final class Img {
         }
     }
 
-    /** Small blurred version for dynamic backgrounds; call off-main. */
     public static Bitmap blurBg(Bitmap src) {
+        return blurBg(src, 0.46f);
+    }
+
+    /** Small blurred version for dynamic backgrounds; call off-main.
+     *  v1.7.9 seam ala BitChord: backdrop dibake per baris
+     *  layar, warna di tepi bawah cover (seamFraction tinggi
+     *  layar) = baris bawah cover apa adanya, di bawahnya
+     *  cover dicerminkan. v1.7.8 menaruh baris itu di dasar
+     *  bitmap = dasar layar, tidak menyatu di tepi cover. */
+    public static Bitmap blurBg(Bitmap src, float seamFraction) {
         if (src == null || src.isRecycled()) return null;
         try {
             int size = 64;
@@ -277,27 +286,46 @@ public final class Img {
             Bitmap small = Bitmap.createScaledBitmap(cropped, size, size, true);
             if (cropped != src && cropped != small) cropped.recycle();
             Bitmap blurred = boxBlur(boxBlur(small, 7), 7);
-            // v1.7.8 seam ala BitChord: baris bawah backdrop =
-            // warna baris bawah cover apa adanya, jadi tepat di
-            // bawah cover tidak ada lompatan warna.
-            try {
-                int[] bottom = new int[size];
-                small.getPixels(bottom, 0, size, 0, size - 1, size, 1);
-                blurred.setPixels(bottom, 0, size, 0, size - 1, size, 1);
-                blurred.setPixels(bottom, 0, size, 0, size - 2, size, 1);
-            } catch (Throwable ignored) {}
+            float seam = Math.max(0.15f, Math.min(0.8f, seamFraction));
+            float r = Math.min(0.9f, seam);
+            int[] srcPx = new int[size * size];
+            blurred.getPixels(srcPx, 0, size, 0, 0, size, size);
+            int[] botPx = new int[size];
+            small.getPixels(botPx, 0, size, 0, size - 1, size, 1);
+            int[] outPx = new int[size * size];
+            for (int by = 0; by < size; by++) {
+                float f = (by / (float) (size - 1) - 0.5f) * 1.18f + 0.5f;
+                for (int bx = 0; bx < size; bx++) {
+                    float sx = ((bx / (float) (size - 1) - 0.5f) * 1.18f
+                            + 0.5f - (1f - r) / 2f) / Math.max(0.1f, r);
+                    int ix = Math.max(0, Math.min(size - 1,
+                            Math.round(sx * (size - 1))));
+                    if (f <= seam) {
+                        outPx[by * size + bx] = botPx[ix];
+                    } else {
+                        float coverF = 1f - (f - seam)
+                                / Math.max(0.1f, 1f - seam) * 0.85f;
+                        int iy = Math.max(0, Math.min(size - 1,
+                                Math.round(coverF * (size - 1))));
+                        outPx[by * size + bx] = srcPx[iy * size + ix];
+                    }
+                }
+            }
+            Bitmap seamed = Bitmap.createBitmap(size, size,
+                    Bitmap.Config.ARGB_8888);
+            seamed.setPixels(outPx, 0, size, 0, 0, size, size);
             if (small != blurred) small.recycle();
             Bitmap out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
             Canvas c = new Canvas(out);
             Paint p = new Paint();
             android.graphics.ColorMatrix cm = new android.graphics.ColorMatrix();
-            cm.setSaturation(1.12f);
+            cm.setSaturation(1.08f);
             android.graphics.ColorMatrix dim = new android.graphics.ColorMatrix(
-                    new float[]{0.94f, 0, 0, 0, 0, 0, 0.94f, 0, 0, 0,
-                            0, 0, 0.94f, 0, 0, 0, 0, 0, 1f, 0});
+                    new float[]{0.97f, 0, 0, 0, 0, 0, 0.97f, 0, 0, 0,
+                            0, 0, 0.97f, 0, 0, 0, 0, 0, 1f, 0});
             cm.postConcat(dim);
             p.setColorFilter(new android.graphics.ColorMatrixColorFilter(cm));
-            c.drawBitmap(blurred, 0, 0, p);
+            c.drawBitmap(seamed, 0, 0, p);
             if (blurred != out) blurred.recycle();
             return out;
         } catch (Throwable t) {

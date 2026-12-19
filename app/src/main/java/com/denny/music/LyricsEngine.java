@@ -210,10 +210,17 @@ public final class LyricsEngine {
             r = fetchSourceSync(ctx, song, pref);
             if (usable(r)) return r;
         }
-        // v1.7.8 (Denny, ala ReChord): semua sumber balapan
-        // bersamaan, pemenang dipilih ranking kualitas --
-        // kata-per-kata > baris > polos, kekayaan vokal
-        // (duet/backing), urutan Denny penentu seri.
+        // v1.7.9 (Denny: sinkron kata per kata rusak di
+        // v1.7.8): ranking balapan v1.7.8 bisa memilih sumber
+        // di bawah urutan Denny yang timing-nya bergeser,
+        // dan menunggu SEMUA sumber (s.d. 15 dtk) membuat
+        // lirik telat. Sekarang sumber tetap ditanya
+        // bersamaan (cepat), tapi pemenang = urutan ketat
+        // Denny (lrc.red > Better Lyrics > LRCLIB >
+        // LyricsPlus > YouTube Music) seperti sebelum
+        // v1.7.8; sumber bawah hanya dipakai bila yang di
+        // atasnya kosong. Hasil sumber bawah yang sudah
+        // terlanjur jalan tetap masuk SOURCE_CACHE.
         java.util.Map<String, Result> all =
                 new java.util.concurrent.ConcurrentHashMap<>();
         java.util.List<java.util.concurrent.Future<?>> fs = new ArrayList<>();
@@ -223,34 +230,16 @@ public final class LyricsEngine {
                 if (usable(x)) all.put(src, x);
             }));
         }
-        for (java.util.concurrent.Future<?> f : fs) {
-            try { f.get(15, java.util.concurrent.TimeUnit.SECONDS); }
-            catch (Exception ignored) {}
-        }
-        Result best = null; int bestScore = -1;
         for (int i = 0; i < SOURCES.length; i++) {
+            try {
+                fs.get(i).get(12, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (Exception ignored) {}
             Result x = all.get(SOURCES[i]);
-            if (x == null) continue;
-            int score = rankScore(x) * 10 + (SOURCES.length - i);
-            if (score > bestScore) { bestScore = score; best = x; }
+            if (usable(x)) return x;
         }
-        if (best != null) return best;
         return null;
     }
 
-    private static int rankScore(Result r) {
-        if (r == null || !r.hasLines()) return 0;
-        int wordLines = 0, singers = 0, backing = 0;
-        java.util.Set<Integer> seen = new java.util.HashSet<>();
-        for (Line l : r.lines) {
-            if (l.words != null && !l.words.isEmpty()) wordLines++;
-            if (seen.add(l.singer)) singers++;
-            if (l.hasBacking()) backing++;
-        }
-        int timing = wordLines > r.lines.size() / 3 ? 2 : 1;
-        int vocal = singers > 1 ? 2 : backing > 0 ? 1 : 0;
-        return timing * 3 + vocal;
-    }
 
     public static final String[] SOURCES = {"lrc.red", "Better Lyrics",
             "LRCLIB", "LyricsPlus", "YouTube Music"};
