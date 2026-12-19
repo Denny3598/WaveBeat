@@ -9,6 +9,8 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -95,32 +97,188 @@ public final class AppleArt {
 
     // ---- motion album artwork -------------------------------------------
 
-    public static void motionUrl(Context ctx, String album, String artist,
-                                 String title, Callback cb) {
-        final String key = "motion:" + norm(album) + "|" + norm(artist)
+    /**
+     * v1.7.2 (Denny): motion artwork as a LOCAL mp4 file.
+     * Root cause v1.7.1 tidak bergerak di HP: editorialVideo is
+     * HLS v7 fMP4 (EXT-X-MAP + byte ranges); Android MediaPlayer
+     * (NuPlayer) cannot play that playlist, while BitChord uses
+     * ExoPlayer. The variant playlist points at ONE fragmented
+     * mp4 via byte ranges, so download init+segments (ranges)
+     * concatenated to cache and play the file looped instead.
+     * Callback receives the file path, or "" for still cover.
+     */
+    public static void motionFile(Context ctx, String album,
+                                  String artist, String title,
+                                  Callback cb) {
+        final String key = "motion2:" + norm(album) + "|" + norm(artist)
                 + "|" + norm(title);
         IO.execute(() -> {
-            String url = "";
+            String path = "";
             try {
-                SharedPreferences p = prefs(ctx);
-                String cached = p.getString(key, null);
-                if (cached != null) {
-                    if (!cached.isEmpty()) url = cached;
-                    else if (System.currentTimeMillis()
-                            - p.getLong(key + ":at", 0) < NEG_MS) {
+                File dir = new File(ctx.getApplicationContext()
+                        .getCacheDir(), "apple_motion");
+                if (!dir.exists()) dir.mkdirs();
+                File out = new File(dir,
+                        Integer.toHexString(key.hashCode()) + ".mp4");
+                if (out.length() > 100000) {
+                    path = out.getAbsolutePath();
+                } else {
+                    SharedPreferences p = prefs(ctx);
+                    long negAt = p.getLong(key + ":neg", 0);
+                    if (System.currentTimeMillis() - negAt
+                            < 24L * 3600 * 1000 && negAt > 0) {
                         deliver(cb, "");
                         return;
                     }
-                }
-                if (url.isEmpty()) {
-                    url = fetchMotion(album, artist, title);
-                    p.edit().putString(key, url)
-                            .putLong(key + ":at", System.currentTimeMillis())
-                            .apply();
+                    String m3u8 = fetchMotion(album, artist, title);
+                    if (!m3u8.isEmpty() && downloadMotion(m3u8, out)) {
+                        path = out.getAbsolutePath();
+                        pruneMotion(dir);
+                    } else {
+                        p.edit().putLong(key + ":neg",
+                                System.currentTimeMillis()).apply();
+                    }
                 }
             } catch (Throwable ignored) {}
-            deliver(cb, url);
+            deliver(cb, path);
         });
+    }
+
+    /** Player error: drop the cached file so next open retries. */
+    public static void invalidateMotion(String path) {
+        try {
+            if (path != null && !path.isEmpty()) {
+                new File(path).delete();
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static void pruneMotion(File dir) {
+        try {
+            File[] fs = dir.listFiles();
+            if (fs == null || fs.length <= 12) return;
+            java.util.Arrays.sort(fs,
+                    (a, b) -> Long.compare(a.lastModified(),
+                            b.lastModified()));
+            for (int i = 0; i < fs.length - 12; i++) fs[i].delete();
+        } catch (Throwable ignored) {}
+    }
+
+    /** Master m3u8 -> avc1 variant -> init+segment ranges -> file. */
+    private static boolean downloadMotion(String masterUrl, File out) {
+        try {
+            String master = get(masterUrl, null, 512 * 1024);
+            if (!master.contains("#EXTM3U")) return false;
+            String variant = pickVariant(master, masterUrl);
+            if (variant.isEmpty()) return false;
+            String playlist = get(variant, null, 512 * 1024);
+            if (!playlist.contains("#EXTM3U")) return false;
+            java.util.List<String[]> parts = new java.util.ArrayList<>();
+            String pendingRange = "";
+            for (String raw : playlist.split("\\n")) {
+                String line = raw.trim();
+                if (line.startsWith("#EXT-X-MAP:")) {
+                    String uri = attr(line, "URI");
+                    if (!uri.isEmpty()) {
+                        parts.add(new String[]{resolve(variant, uri),
+                                attr(line, "BYTERANGE")});
+                    }
+                } else if (line.startsWith("#EXT-X-BYTERANGE:")) {
+                    pendingRange = line.substring(17).trim();
+                } else if (!line.isEmpty() && !line.startsWith("#")) {
+                    parts.add(new String[]{resolve(variant, line),
+                            pendingRange});
+                    pendingRange = "";
+                }
+            }
+            if (parts.isEmpty()) return false;
+            File tmp = new File(out.getAbsolutePath() + ".tmp");
+            long total = 0;
+            try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                for (String[] part : parts) {
+                    byte[] data = getRange(part[0], part[1]);
+                    if (data.length == 0) { tmp.delete(); return false; }
+                    fos.write(data);
+                    total += data.length;
+                    if (total > 14L * 1024 * 1024) {
+                        tmp.delete();
+                        return false;
+                    }
+                }
+            }
+            if (total < 100000) { tmp.delete(); return false; }
+            if (out.exists()) out.delete();
+            return tmp.renameTo(out);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static String attr(String line, String name) {
+        Matcher m = Pattern.compile(name + "=\"([^\"]+)\"").matcher(line);
+        if (m.find()) return m.group(1);
+        m = Pattern.compile(name + "=([^,]+)").matcher(line);
+        return m.find() ? m.group(1).trim() : "";
+    }
+
+    private static String resolve(String base, String uri) {
+        try { return new URL(new URL(base), uri).toString(); }
+        catch (Throwable t) { return uri; }
+    }
+
+    /** avc1 only (HEVC not on every phone), width near 720. */
+    private static String pickVariant(String master, String base) {
+        String best = "";
+        int bestScore = Integer.MAX_VALUE;
+        String[] lines = master.split("\\n");
+        for (int i = 0; i < lines.length - 1; i++) {
+            String line = lines[i].trim();
+            if (!line.startsWith("#EXT-X-STREAM-INF:")) continue;
+            if (!line.contains("avc1")) continue;
+            String uri = lines[i + 1].trim();
+            if (uri.isEmpty() || uri.startsWith("#")) continue;
+            int width = 0;
+            Matcher m = Pattern.compile("RESOLUTION=(\\d+)x").matcher(line);
+            if (m.find()) width = Integer.parseInt(m.group(1));
+            int score = Math.abs(width - 720);
+            if (width > 0 && width < 486) score += 400;
+            if (score < bestScore) {
+                bestScore = score;
+                best = resolve(base, uri);
+            }
+        }
+        return best;
+    }
+
+    private static byte[] getRange(String url, String range) {
+        HttpURLConnection c = null;
+        try {
+            c = (HttpURLConnection) new URL(url).openConnection();
+            c.setConnectTimeout(10000);
+            c.setReadTimeout(30000);
+            c.setRequestProperty("User-Agent",
+                    "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36");
+            if (range != null && range.contains("@")) {
+                String[] ab = range.split("@");
+                long len = Long.parseLong(ab[0].trim());
+                long off = Long.parseLong(ab[1].trim());
+                c.setRequestProperty("Range",
+                        "bytes=" + off + "-" + (off + len - 1));
+            }
+            int code = c.getResponseCode();
+            if (code != 200 && code != 206) return new byte[0];
+            InputStream in = c.getInputStream();
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[32768];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            in.close();
+            return out.toByteArray();
+        } catch (Throwable t) {
+            return new byte[0];
+        } finally {
+            if (c != null) c.disconnect();
+        }
     }
 
     private static void deliver(Callback cb, String url) {
@@ -178,7 +336,7 @@ public final class AppleArt {
                 JSONObject ev = data.optJSONObject(0)
                         .optJSONObject("attributes")
                         .optJSONObject("editorialVideo");
-                if (ev == null) return "";
+                if (ev == null) continue;
                 for (String k : new String[]{"motionDetailSquare",
                         "motionSquareVideo1x1", "motionDetailTall",
                         "motionTallVideo3x4"}) {
@@ -188,7 +346,6 @@ public final class AppleArt {
                         if (video.startsWith("https://")) return video;
                     }
                 }
-                return "";
             } catch (Throwable ignored) {}
         }
         return "";
@@ -201,7 +358,15 @@ public final class AppleArt {
             for (int i = 0; i < rs.length(); i++) {
                 JSONObject r = rs.optJSONObject(i);
                 if (r == null) continue;
-                if (norm(r.optString("collectionName")).equals(norm(album))
+                String cn = norm(r.optString("collectionName"));
+                String an = norm(album);
+                // v1.7.2: YT "Feel My Rhythm" vs Apple "The ReVe
+                // Festival 2022 - Feel My Rhythm" - containment with
+                // strict artist, never title alone.
+                boolean titleOk = cn.equals(an)
+                        || (an.length() >= 4 && cn.endsWith(" " + an))
+                        || (cn.length() >= 4 && an.endsWith(" " + cn));
+                if (titleOk
                         && artistMatches(r.optString("artistName"), artist)) {
                     return r.optLong("collectionId");
                 }

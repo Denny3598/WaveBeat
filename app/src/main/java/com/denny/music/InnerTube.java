@@ -2150,6 +2150,7 @@ public class InnerTube {
             String nal = norm(album);
             Song best = null;
             int bestScore = -1;
+            int bestDiff = Integer.MAX_VALUE;
             for (JSONObject it : items) {
                 Song s = parseSearchSong(it);
                 if (s == null || s.videoId.isEmpty()
@@ -2168,26 +2169,47 @@ public class InnerTube {
                 else if (st2.contains(nt) || nt.contains(st2)) score += 55;
                 else continue;
                 String saClean = sa.replaceAll(" topic$", "").trim();
-                if (!na.isEmpty() && (saClean.equals(na)
-                        || saClean.contains(na) || na.contains(saClean))) {
+                boolean artistOk = !na.isEmpty() && !saClean.isEmpty()
+                        && (saClean.equals(na)
+                        || saClean.contains(na) || na.contains(saClean));
+                // v1.7.2 (Denny, DRIP): kandidat artis beda ditolak
+                // mutlak, bukan sekadar -50 (judul generik + durasi
+                // mirip dulu lolos 140). Artis kandidat kosong hanya
+                // boleh bila albumnya persis sama. Tanpa artis asal,
+                // wajib album persis - judul+durasi saja tidak cukup.
+                String sal0 = norm(s.album);
+                boolean albumExact = !nal.isEmpty()
+                        && sal0.equals(nal);
+                if (!na.isEmpty() && !saClean.isEmpty()
+                        && !artistOk) continue;
+                if (!na.isEmpty() && saClean.isEmpty()
+                        && !albumExact) continue;
+                if (na.isEmpty() && !albumExact) continue;
+                if (artistOk) {
                     score += 60;
                     if (sa.endsWith(" topic")) score += 15;
-                } else if (!na.isEmpty() && !sa.isEmpty()) {
-                    score -= 50;
                 }
                 if (!nal.isEmpty() && !s.album.isEmpty()) {
                     String sal = norm(s.album);
                     if (sal.equals(nal)) score += 40;
                     else if (sal.contains(nal) || nal.contains(sal)) score += 20;
                 }
+                int diff = Integer.MAX_VALUE;
                 if (durationSec > 0 && s.durationSec > 0) {
-                    int diff = Math.abs(s.durationSec - durationSec);
+                    diff = Math.abs(s.durationSec - durationSec);
                     if (diff <= 3) score += 40;
                     else if (diff <= 8) score += 25;
                     else if (diff <= 20) score += 8;
                     else score -= 30;
                 }
-                if (score > bestScore) { bestScore = score; best = s; }
+                // Seri skor: durasi paling persis menang, bukan
+                // urutan hasil search (v1.7.2 DRIP).
+                if (score > bestScore
+                        || (score == bestScore && diff < bestDiff)) {
+                    bestScore = score;
+                    bestDiff = diff;
+                    best = s;
+                }
             }
             return bestScore >= 140 ? best : null;
         } catch (Exception e) { return null; }

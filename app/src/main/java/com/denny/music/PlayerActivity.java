@@ -1580,7 +1580,7 @@ public class PlayerActivity extends Activity {
         stopMotion();
         motionForVid = cur.videoId;
         final String vid = cur.videoId;
-        AppleArt.motionUrl(this, cur.album, cur.artist, cur.title, url -> {
+        AppleArt.motionFile(this, cur.album, cur.artist, cur.title, url -> {
             if (finishing || url.isEmpty() || !vid.equals(motionForVid)) return;
             try {
                 motionPlayer = new MediaPlayer();
@@ -1597,6 +1597,7 @@ public class PlayerActivity extends Activity {
                     motionView.animate().alpha(1f).setDuration(500).start();
                 });
                 motionPlayer.setOnErrorListener((mp, w, e) -> {
+                    AppleArt.invalidateMotion(url);
                     stopMotion();
                     return true;
                 });

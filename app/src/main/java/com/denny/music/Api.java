@@ -99,6 +99,7 @@ public final class Api {
     public static class Detail {
         public String kind = "", title = "", subtitle = "", thumbnail = "";
         public String description = "", browseId = "", playlistId = "";
+        public String artist = "", meta = "";
         public List<Item> songs = new ArrayList<>();
         public List<Section> shelves = new ArrayList<>();
     }
@@ -1676,7 +1677,7 @@ public final class Api {
 
     private static class Header {
         String title = "", subtitle = "", second = "", description = "";
-        String thumbnail = "";
+        String thumbnail = "", strapline = "";
     }
 
     private static Header headerInfo(JSONObject root) {
@@ -1691,7 +1692,29 @@ public final class Api {
         head.title = runsText(obj(h, "title"));
         head.subtitle = runsText(obj(h, "subtitle"));
         head.second = runsText(obj(h, "secondSubtitle"));
-        head.description = runsText(obj(h, "description"));
+        head.strapline = runsText(obj(h, "straplineTextOne"));
+        if (head.strapline.isEmpty()) {
+            head.strapline = runsText(obj(h, "strapline"));
+        }
+        // v1.7.2: album/artist About lives nested in
+        // description.musicDescriptionShelfRenderer.description
+        // (probe DRIP) - plain runsText(description) was empty,
+        // so About never showed.
+        JSONObject desc = obj(h, "description");
+        head.description = runsText(desc);
+        if (head.description.isEmpty() && desc != null) {
+            JSONObject shelf = obj(desc, "musicDescriptionShelfRenderer");
+            if (shelf != null) {
+                head.description = runsText(obj(shelf, "description"));
+            }
+        }
+        if (head.description.isEmpty()) {
+            List<JSONObject> ds = findAll(root,
+                    "musicDescriptionShelfRenderer");
+            if (!ds.isEmpty()) {
+                head.description = runsText(obj(ds.get(0), "description"));
+            }
+        }
         head.thumbnail = thumbOf(h);
         return head;
     }
@@ -1842,7 +1865,8 @@ public final class Api {
      * video track to ATV. Falls back to the shelf rows themselves.
      */
     private static List<Item> artistTopSongs(JSONObject root,
-                                             List<Section> shelves) {
+                                             List<Section> shelves,
+                                             String artistName) {
         try {
             for (JSONObject sh : findAll(root, "musicShelfRenderer")) {
                 if (!TOP_SONGS_RE.matcher(
@@ -1863,6 +1887,9 @@ public final class Api {
                 JSONObject page = browseRoot(nav.browseId, nav.params);
                 if (page == null) break;
                 List<Item> all = songsOf(parseShelves(page));
+                for (Item i : all) {
+                    if (nz(i.artist).isEmpty()) i.artist = nz(artistName);
+                }
                 if (all.size() > 24) all = new ArrayList<>(all.subList(0, 24));
                 List<Item> top = swapVideoSongs(all);
                 if (top.size() > 20) top = new ArrayList<>(top.subList(0, 20));
@@ -1929,6 +1956,24 @@ public final class Api {
                 shelves.removeIf(sh -> VIDEO_SHELF_RE.matcher(
                         nz(sh.title).trim()).find());
             }
+            // v1.7.2 (Denny, album DRIP lagu salah): album tracks
+            // carry no artist/album subtitle, so swap searched
+            // title only and generic titles (DRIP/FOREVER) matched
+            // other artists. Fill header artist (straplineTextOne)
+            // + album title BEFORE swap, in every shelf.
+            final boolean isAlbumPage = "album".equals(item.kind)
+                    || nz(item.browseId).startsWith("MPRE");
+            final String headArtist = head != null
+                    && !head.strapline.isEmpty()
+                    ? head.strapline : nz(item.artist);
+            if (isAlbumPage) {
+                for (Section sh : shelves) {
+                    for (Item i : sh.items) {
+                        if (nz(i.artist).isEmpty()) i.artist = headArtist;
+                        if (nz(i.album).isEmpty()) i.album = headTitle;
+                    }
+                }
+            }
             // Audio-only: video tracks swap to ATV audio or drop.
             for (Section sh : shelves) {
                 sh.items = swapVideoSongs(sh.items);
@@ -1936,7 +1981,7 @@ public final class Api {
             shelves.removeIf(sh -> sh.items.isEmpty());
             List<Item> songs;
             if (isArtist) {
-                songs = artistTopSongs(root, shelves);
+                songs = artistTopSongs(root, shelves, headTitle);
                 if (songs.isEmpty()) {
                     songs = songsOf(shelves);
                     if (songs.size() > 20) {
@@ -1955,6 +2000,9 @@ public final class Api {
                 else if (nz(s.thumbnail).isEmpty()) s.thumbnail = cover;
                 if (nz(s.album).isEmpty() && !isArtist) s.album = headTitle;
                 if (nz(s.artist).isEmpty() && isArtist) s.artist = headTitle;
+                if (nz(s.artist).isEmpty() && !isArtist) {
+                    s.artist = headArtist;
+                }
                 sanitize(s);
             }
             Detail d = new Detail();
@@ -1970,6 +2018,20 @@ public final class Api {
             d.subtitle = sub.isEmpty() ? nz(item.subtitle) : sub;
             d.thumbnail = cover;
             d.description = head == null ? "" : head.description;
+            d.artist = headArtist;
+            // Album • 2024 • 9 lagu (subtitle + secondSubtitle head)
+            if (head != null) {
+                String meta = head.subtitle;
+                String second = head.second;
+                if (!second.isEmpty()) {
+                    String first = second.split("\\u2022")[0].trim();
+                    if (!first.isEmpty()) {
+                        meta = meta.isEmpty() ? first
+                                : meta + " \u2022 " + first;
+                    }
+                }
+                d.meta = meta;
+            }
             d.browseId = nz(item.browseId);
             d.playlistId = nz(item.playlistId);
             if (d.playlistId.isEmpty() && d.browseId.startsWith("VL")) {
@@ -2004,8 +2066,21 @@ public final class Api {
             JSONObject root = browseRoot(browseId, null);
             if (root == null) return new ArrayList<>();
             loadPlaylistContinuation(root);
-            List<Item> songs = swapVideoSongs(songsOf(parseShelves(root)));
             Header head = headerInfo(root);
+            List<Item> raw = songsOf(parseShelves(root));
+            // v1.7.2: same DRIP fix on direct-play path.
+            if ("album".equals(item.kind)
+                    || browseId.startsWith("MPRE")) {
+                String ha = head != null && !head.strapline.isEmpty()
+                        ? head.strapline : nz(item.artist);
+                String ht = head != null && !head.title.isEmpty()
+                        ? head.title : nz(item.title);
+                for (Item i : raw) {
+                    if (nz(i.artist).isEmpty()) i.artist = ha;
+                    if (nz(i.album).isEmpty()) i.album = ht;
+                }
+            }
+            List<Item> songs = swapVideoSongs(raw);
             String cover = head != null && !head.thumbnail.isEmpty()
                     ? head.thumbnail : nz(item.thumbnail);
             for (Item s : songs) {

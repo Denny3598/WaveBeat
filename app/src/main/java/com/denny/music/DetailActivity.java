@@ -11,6 +11,10 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.SurfaceTexture;
+import android.media.MediaPlayer;
+import android.view.Surface;
+import android.view.TextureView;
 import android.animation.ValueAnimator;
 import android.os.Build;
 import android.os.Bundle;
@@ -66,6 +70,11 @@ public class DetailActivity extends Activity implements Host {
     private boolean destroyed;
     private int loadGen;
     private int heroGen;
+    // v1.7.2: Apple motion cover on album hero.
+    private TextureView heroMotion;
+    private MediaPlayer heroMotionPlayer;
+    private String heroMotionFor = "";
+    private boolean albumNumbered;
 
     private FrameLayout root;
     private ImageView bgBlur;
@@ -144,6 +153,7 @@ public class DetailActivity extends Activity implements Host {
         destroyed = true;
         mainHandler.removeCallbacks(miniPoll);
         loadGen++;
+        stopHeroMotion();
         super.onDestroy();
     }
 
@@ -338,6 +348,9 @@ public class DetailActivity extends Activity implements Host {
         songListBox = null;
 
         boolean isArtist = "artist".equals(kindOf(d));
+        boolean isAlbum = "album".equals(kindOf(d))
+                || nz(item.browseId).startsWith("MPRE");
+        if (isArtist) isAlbum = false;
         String cover = firstNonEmpty(d == null ? "" : d.thumbnail,
                 item.thumbnail);
         String title = firstNonEmpty(d == null ? "" : d.title, item.title);
@@ -392,7 +405,8 @@ public class DetailActivity extends Activity implements Host {
                 }
                 if (nz(s.album).isEmpty() && !isArtist) s.album = title;
                 if (nz(s.artist).isEmpty() && !isArtist) {
-                    s.artist = nz(item.artist);
+                    s.artist = firstNonEmpty(
+                            d == null ? "" : d.artist, item.artist);
                 }
             }
         }
@@ -408,12 +422,17 @@ public class DetailActivity extends Activity implements Host {
         }
 
         displayedSongs = sortedSongs();
+        albumNumbered = isAlbum;
 
         // Hero + judul.
         if (!cover.isEmpty()) {
             content.addView(heroView(p, cover, isArtist, title));
             loadHeroBitmaps(cover);
             if (isArtist) loadArtistLogo(title);
+            if (isAlbum && d != null) {
+                loadHeroMotion(title, firstNonEmpty(d.artist,
+                        item.artist));
+            }
         } else {
             View spacer = new View(this);
             content.addView(spacer, new LinearLayout.LayoutParams(
@@ -422,13 +441,35 @@ public class DetailActivity extends Activity implements Host {
             bgBlur.setAlpha(0f);
         }
         if (!isArtist) {
-            TextView t = Ui.text(this, title, 25, true, p.text);
+            TextView t = Ui.text(this, title, isAlbum ? 28 : 25,
+                    true, p.text);
             t.setGravity(Gravity.CENTER);
             t.setPadding(Ui.dp(this, 20), Ui.dp(this, 18),
                     Ui.dp(this, 20), 0);
             content.addView(t);
         }
-        if (!subtitle.isEmpty()) {
+        if (isAlbum && d != null) {
+            // v1.7.2 foto DRIP: artis di bawah judul, lalu
+            // Album \u2022 tahun \u2022 jumlah lagu.
+            String artistLine = firstNonEmpty(d.artist, item.artist);
+            if (!artistLine.isEmpty()) {
+                TextView a = Ui.text(this, artistLine, 19, false,
+                        Ui.ACCENT);
+                a.setGravity(Gravity.CENTER);
+                a.setPadding(Ui.dp(this, 20), Ui.dp(this, 4),
+                        Ui.dp(this, 20), 0);
+                content.addView(a);
+            }
+            String meta = nz(d.meta);
+            if (meta.isEmpty()) meta = subtitle;
+            if (!meta.isEmpty()) {
+                TextView m = Ui.text(this, meta, 14, false, p.muted);
+                m.setGravity(Gravity.CENTER);
+                m.setPadding(Ui.dp(this, 20), Ui.dp(this, 3),
+                        Ui.dp(this, 20), 0);
+                content.addView(m);
+            }
+        } else if (!subtitle.isEmpty()) {
             TextView sub = Ui.text(this, subtitle, 15, false, p.muted);
             sub.setGravity(Gravity.CENTER);
             sub.setLineSpacing(0, 1.45f);
@@ -458,9 +499,22 @@ public class DetailActivity extends Activity implements Host {
         }
 
         if (!originalSongs.isEmpty()) {
-            content.addView(playRow(p));
+            content.addView(isAlbum || isArtist
+                    ? playRowBitChord(p, isArtist) : playRow(p));
+            if (isAlbum) {
+                String about = d == null ? "" : nz(d.description);
+                if (!about.isEmpty()) {
+                    content.addView(aboutView(p, "About the album",
+                            about));
+                }
+            }
+            if (isArtist) {
+                View latest = latestReleaseView(p, ordered);
+                if (latest != null) content.addView(latest);
+            }
             String heading = mainTitle;
             if (isArtist) heading = "Top songs";
+            if (isAlbum) heading = "";
             if (!heading.isEmpty() && !heading.equals(title)) {
                 TextView h = Ui.text(this, heading, 22, true, p.text);
                 h.setPadding(Ui.dp(this, 20), Ui.dp(this, 4),
@@ -484,12 +538,10 @@ public class DetailActivity extends Activity implements Host {
         }
 
         String bio = d == null ? "" : nz(d.description);
-        if (!bio.isEmpty() && !bio.equals(subtitle)) {
-            TextView bioTv = Ui.text(this, bio, 15, false, p.muted);
-            bioTv.setLineSpacing(0, 1.55f);
-            bioTv.setPadding(Ui.dp(this, 20), Ui.dp(this, 22),
-                    Ui.dp(this, 20), 0);
-            content.addView(bioTv);
+        if (!bio.isEmpty() && !bio.equals(subtitle) && !isAlbum) {
+            // v1.7.2: section About artis (album About di atas
+            // daftar lagu seperti foto DRIP).
+            content.addView(aboutView(p, "About", bio));
         }
 
         for (Api.Section s : rilis) {
@@ -512,6 +564,16 @@ public class DetailActivity extends Activity implements Host {
         hero.addView(img, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
+        if (!isArtist) {
+            // v1.7.2: cover album bergerak Apple di hero album.
+            heroMotion = new TextureView(this);
+            heroMotion.setOpaque(false);
+            heroMotion.setAlpha(0f);
+            heroMotion.setTag("heroMotion");
+            hero.addView(heroMotion, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT));
+        }
         if (isArtist) {
             TextView name = Ui.text(this, title, 36, true, Color.WHITE);
             name.setGravity(Gravity.CENTER);
@@ -614,6 +676,269 @@ public class DetailActivity extends Activity implements Host {
         return null;
     }
 
+
+    // ---- v1.7.2 album/artist seperti BitChord (foto DRIP Denny) ----
+
+    private void loadHeroMotion(String album, String artist) {
+        stopHeroMotion();
+        final String key = album + "|" + artist;
+        heroMotionFor = key;
+        AppleArt.motionFile(this, album, artist, "", path -> {
+            if (destroyed || path.isEmpty()
+                    || !key.equals(heroMotionFor)
+                    || heroMotion == null) return;
+            try {
+                heroMotionPlayer = new MediaPlayer();
+                heroMotionPlayer.setVolume(0f, 0f);
+                heroMotionPlayer.setLooping(true);
+                heroMotionPlayer.setDataSource(path);
+                heroMotionPlayer.setOnPreparedListener(mp -> {
+                    if (destroyed || !key.equals(heroMotionFor)) return;
+                    if (heroMotion != null && heroMotion.isAvailable()) {
+                        mp.setSurface(new Surface(
+                                heroMotion.getSurfaceTexture()));
+                    }
+                    mp.start();
+                    if (heroMotion != null) {
+                        heroMotion.animate().alpha(1f)
+                                .setDuration(500).start();
+                    }
+                });
+                heroMotionPlayer.setOnErrorListener((mp, w, e) -> {
+                    AppleArt.invalidateMotion(path);
+                    stopHeroMotion();
+                    return true;
+                });
+                if (heroMotion != null) {
+                    heroMotion.setSurfaceTextureListener(
+                            new TextureView.SurfaceTextureListener() {
+                        @Override public void onSurfaceTextureAvailable(
+                                SurfaceTexture st, int w, int h) {
+                            if (heroMotionPlayer != null) {
+                                try {
+                                    heroMotionPlayer.setSurface(
+                                            new Surface(st));
+                                } catch (Throwable ignored) {}
+                            }
+                        }
+                        @Override public void onSurfaceTextureSizeChanged(
+                                SurfaceTexture st, int w, int h) {}
+                        @Override public boolean
+                                onSurfaceTextureDestroyed(
+                                        SurfaceTexture st) {
+                            return true;
+                        }
+                        @Override public void onSurfaceTextureUpdated(
+                                SurfaceTexture st) {}
+                    });
+                }
+                heroMotionPlayer.prepareAsync();
+            } catch (Throwable t) {
+                stopHeroMotion();
+            }
+        });
+    }
+
+    private void stopHeroMotion() {
+        if (heroMotion != null) {
+            heroMotion.animate().cancel();
+            heroMotion.setAlpha(0f);
+        }
+        if (heroMotionPlayer != null) {
+            try { heroMotionPlayer.release(); }
+            catch (Throwable ignored) {}
+            heroMotionPlayer = null;
+        }
+    }
+
+    /** Acak simbol saja lingkaran + Putar pill besar + bintang/+. */
+    private View playRowBitChord(Ui.P p, boolean isArtist) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(Ui.dp(this, 20), Ui.dp(this, 20),
+                Ui.dp(this, 20), Ui.dp(this, 20));
+        FrameLayout shuffle = circleBtn(p, null, v -> {
+            List<Api.Item> list = new ArrayList<>(displayedSongs);
+            Collections.shuffle(list, new Random());
+            playItems(list, 0);
+        });
+        shuffle.addView(new ShuffleIcon(this, p.text),
+                Ui.centered(Ui.dp(this, 24), Ui.dp(this, 24)));
+        row.addView(shuffle, new LinearLayout.LayoutParams(
+                Ui.dp(this, 56), Ui.dp(this, 56)));
+        LinearLayout play = new LinearLayout(this);
+        play.setOrientation(LinearLayout.HORIZONTAL);
+        play.setGravity(Gravity.CENTER);
+        play.setBackground(Ui.rounded(
+                darkTheme ? 0xFFF5F5F7 : 0xFFFFFFFF, Ui.dp(this, 28)));
+        Ui.IconView playIcon = new Ui.IconView(this, Ui.IconView.PLAY);
+        playIcon.setIconColor(0xFF1D1D1F);
+        play.addView(playIcon, new LinearLayout.LayoutParams(
+                Ui.dp(this, 22), Ui.dp(this, 22)));
+        TextView playTv = Ui.text(this, "Putar", 17, true, 0xFF1D1D1F);
+        playTv.setTag("keepColor");
+        LinearLayout.LayoutParams ptLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        ptLp.leftMargin = Ui.dp(this, 8);
+        play.addView(playTv, ptLp);
+        play.setOnClickListener(v -> playItems(displayedSongs, 0));
+        LinearLayout.LayoutParams playLp = new LinearLayout.LayoutParams(
+                0, Ui.dp(this, 56), 1f);
+        playLp.leftMargin = Ui.dp(this, 16);
+        playLp.rightMargin = Ui.dp(this, 16);
+        row.addView(play, playLp);
+        final int iconType = isArtist
+                ? Ui.IconView.STAR : Ui.IconView.PLUS;
+        final FrameLayout save = circleBtn(p, null, null);
+        final Ui.IconView saveIcon = new Ui.IconView(this, iconType);
+        saveIcon.setIconColor(savedPage() ? Ui.ACCENT : p.text);
+        save.addView(saveIcon,
+                Ui.centered(Ui.dp(this, 24), Ui.dp(this, 24)));
+        save.setOnClickListener(v -> {
+            boolean now = toggleSavedPage();
+            saveIcon.setIconColor(now ? Ui.ACCENT : p.text);
+            saveIcon.invalidate();
+            toast(now ? "Disimpan di HP ini"
+                    : "Dihapus dari simpanan HP ini");
+        });
+        row.addView(save, new LinearLayout.LayoutParams(
+                Ui.dp(this, 56), Ui.dp(this, 56)));
+        return row;
+    }
+
+    private FrameLayout circleBtn(Ui.P p, View icon,
+                                  View.OnClickListener click) {
+        FrameLayout b = new FrameLayout(this);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setShape(GradientDrawable.OVAL);
+        bg.setColor(0x1AFFFFFF);
+        bg.setStroke(Ui.dp(this, 1), 0x66FFFFFF);
+        b.setBackground(bg);
+        if (icon != null) b.addView(icon);
+        if (click != null) b.setOnClickListener(click);
+        return b;
+    }
+
+    private boolean savedPage() {
+        try {
+            JSONObject o = new JSONObject(NativeData.getRaw(this,
+                    "__saved_pages__", "{}"));
+            return o.optBoolean(nz(item.browseId), false);
+        } catch (Throwable t) { return false; }
+    }
+
+    private boolean toggleSavedPage() {
+        try {
+            JSONObject o = new JSONObject(NativeData.getRaw(this,
+                    "__saved_pages__", "{}"));
+            boolean now = !o.optBoolean(nz(item.browseId), false);
+            o.put(nz(item.browseId), now);
+            NativeData.setRaw(this, "__saved_pages__", o.toString());
+            return now;
+        } catch (Throwable t) { return false; }
+    }
+
+    /** About + More/Lebih sedikit, teks awal 3 baris. */
+    private View aboutView(Ui.P p, String heading, String body) {
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        wrap.setPadding(Ui.dp(this, 20), Ui.dp(this, 6),
+                Ui.dp(this, 20), Ui.dp(this, 18));
+        TextView h = Ui.text(this, heading, 20, true, p.text);
+        wrap.addView(h);
+        final TextView tv = Ui.text(this, body, 15.5f, false,
+                Ui.ACCENT);
+        tv.setLineSpacing(0, 1.5f);
+        tv.setMaxLines(3);
+        tv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams tvLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        tvLp.topMargin = Ui.dp(this, 8);
+        wrap.addView(tv, tvLp);
+        final TextView more = Ui.text(this, "More", 15, false,
+                Ui.ACCENT);
+        more.setPadding(0, Ui.dp(this, 6), 0, 0);
+        final boolean[] open = {false};
+        more.setOnClickListener(v -> {
+            open[0] = !open[0];
+            tv.setMaxLines(open[0] ? Integer.MAX_VALUE : 3);
+            more.setText(open[0] ? "Lebih sedikit" : "More");
+        });
+        wrap.addView(more);
+        return wrap;
+    }
+
+    /** Kartu rilisan terbaru artis (album/single pertama di rak). */
+    private View latestReleaseView(Ui.P p, List<Api.Section> shelves) {
+        Api.Item found = null;
+        for (Api.Section s : shelves) {
+            String t = nz(s.title).toLowerCase(Locale.ROOT);
+            if (!(t.contains("album") || t.contains("single")
+                    || t.contains("rilis") || t.contains("ep"))) {
+                continue;
+            }
+            for (Api.Item i : s.items) {
+                if (!"song".equals(nz(i.kind))
+                        && !nz(i.browseId).isEmpty()) {
+                    found = i;
+                    break;
+                }
+            }
+            if (found != null) break;
+        }
+        if (found == null) return null;
+        final Api.Item rel = found;
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.HORIZONTAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setBackground(Ui.rounded(0x24FFFFFF, Ui.dp(this, 20)));
+        card.setPadding(Ui.dp(this, 14), Ui.dp(this, 14),
+                Ui.dp(this, 14), Ui.dp(this, 14));
+        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        cardLp.leftMargin = Ui.dp(this, 20);
+        cardLp.rightMargin = Ui.dp(this, 20);
+        cardLp.bottomMargin = Ui.dp(this, 18);
+        card.setLayoutParams(cardLp);
+        Ui.RoundImage cover = new Ui.RoundImage(this, 14);
+        cover.setBackgroundColor(p.surface2);
+        Img.load(cover, rel.thumbnail, 240);
+        card.addView(cover, new LinearLayout.LayoutParams(
+                Ui.dp(this, 92), Ui.dp(this, 92)));
+        LinearLayout meta = new LinearLayout(this);
+        meta.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        mlp.leftMargin = Ui.dp(this, 16);
+        String year = "";
+        java.util.regex.Matcher ym = Pattern.compile("(19|20)\\d{2}")
+                .matcher(nz(rel.subtitle));
+        if (ym.find()) year = ym.group();
+        if (!year.isEmpty()) {
+            meta.addView(Ui.text(this, year, 14, false, p.muted));
+        }
+        TextView t = Ui.text(this, rel.title, 19, true, p.text);
+        t.setMaxLines(2);
+        meta.addView(t);
+        meta.addView(Ui.text(this, "Rilisan terbaru", 14, false,
+                p.muted));
+        card.addView(meta, mlp);
+        FrameLayout plus = circleBtn(p, null,
+                v -> openItem(rel));
+        Ui.IconView plusIcon = new Ui.IconView(this, Ui.IconView.PLUS);
+        plusIcon.setIconColor(p.text);
+        plus.addView(plusIcon,
+                Ui.centered(Ui.dp(this, 20), Ui.dp(this, 20)));
+        card.addView(plus, new LinearLayout.LayoutParams(
+                Ui.dp(this, 44), Ui.dp(this, 44)));
+        card.setOnClickListener(v -> openItem(rel));
+        return card;
+    }
+
     private View playRow(Ui.P p) {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
@@ -710,8 +1035,50 @@ public class DetailActivity extends Activity implements Host {
             if (shown++ >= MAX_ROWS) break;
             // Konteks = daftar yang tampil (hasil sortir), jadi
             // antrean mengikuti urutan ini persis.
-            songListBox.addView(Ui.songRow(this, song, displayedSongs, true));
+            if (albumNumbered) {
+                songListBox.addView(numberedRow(song, shown));
+            } else {
+                songListBox.addView(Ui.songRow(this, song,
+                        displayedSongs, true));
+            }
         }
+    }
+
+    /** v1.7.2 foto DRIP: track bernomor, tanpa cover kecil. */
+    private View numberedRow(Api.Item song, int number) {
+        Ui.P p = Ui.palette(darkTheme);
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(Ui.dp(this, 20), Ui.dp(this, 9),
+                Ui.dp(this, 12), Ui.dp(this, 9));
+        TextView num = Ui.text(this, String.valueOf(number), 16,
+                false, Ui.ACCENT);
+        num.setGravity(Gravity.CENTER);
+        row.addView(num, new LinearLayout.LayoutParams(
+                Ui.dp(this, 34), ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout meta = new LinearLayout(this);
+        meta.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        mlp.leftMargin = Ui.dp(this, 10);
+        meta.addView(Ui.oneLine(Ui.text(this, song.title, 16.5f,
+                false, p.text)));
+        if (!nz(song.artist).isEmpty()) {
+            meta.addView(Ui.oneLine(Ui.text(this, song.artist, 14,
+                    false, p.muted)));
+        }
+        row.addView(meta, mlp);
+        FrameLayout dots = new FrameLayout(this);
+        Ui.IconView icon = new Ui.IconView(this, Ui.IconView.DOTS);
+        icon.setIconColor(p.muted);
+        dots.addView(icon, Ui.centered(Ui.dp(this, 20), Ui.dp(this, 20)));
+        dots.setOnClickListener(v -> songMenu(song.toSong()));
+        row.addView(dots, new LinearLayout.LayoutParams(
+                Ui.dp(this, 40), Ui.dp(this, 44)));
+        row.setOnClickListener(v -> playItem(song, displayedSongs));
+        // Ada titik tiga: popup hanya dari titik tiga (v1.7.0).
+        return row;
     }
 
     // ---- sort --------------------------------------------------------------
