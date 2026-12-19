@@ -209,22 +209,29 @@ public final class Img {
             Paint p = new Paint();
             p.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_IN));
             float end = Math.max(0.4f, Math.min(1f, endFraction));
-            if (shortFade && end >= 0.999f) {
-                p.setShader(new LinearGradient(0, 0, 0, h,
-                        new int[]{Color.BLACK, Color.BLACK, 0xE6000000,
-                                0x99000000, 0x4D000000, 0x1A000000,
-                                Color.TRANSPARENT},
-                        new float[]{0f, 0.80f, 0.88f, 0.93f,
-                                0.97f, 0.99f, 1f},
-                        Shader.TileMode.CLAMP));
-            } else if (shortFade) {
-                p.setShader(new LinearGradient(0, 0, 0, h,
-                        new int[]{Color.BLACK, Color.BLACK, 0xE6000000,
-                                0x99000000, 0x4D000000, 0x1A000000,
-                                Color.TRANSPARENT, Color.TRANSPARENT},
-                        new float[]{0f, 0.80f * end, 0.88f * end,
-                                0.93f * end, 0.97f * end, 0.99f * end,
-                                end, 1f},
+            if (shortFade) {
+                // v1.7.8 (Denny, seperti BitChord): fade panjang
+                // 42% bawah cover, kurva smootherstep 17 stop --
+                // kemiringan nol di kedua ujung, tidak ada garis
+                // di titik fade mulai/selesai. Fade pendek 20%
+                // v1.7.7 terbaca dipotong, kurang menyatu.
+                int n = 19;
+                int[] cols = new int[n];
+                float[] stops = new float[n];
+                float fadeStart = 0.58f * end;
+                for (int i = 0; i < n; i++) {
+                    float y = i / (float) (n - 1);
+                    stops[i] = y;
+                    float a;
+                    if (y <= fadeStart) a = 1f;
+                    else if (y >= end) a = 0f;
+                    else {
+                        float t = (y - fadeStart) / (end - fadeStart);
+                        a = 1f - t * t * t * (t * (t * 6f - 15f) + 10f);
+                    }
+                    cols[i] = Color.argb(Math.round(a * 255f), 0, 0, 0);
+                }
+                p.setShader(new LinearGradient(0, 0, 0, h, cols, stops,
                         Shader.TileMode.CLAMP));
             } else if (end >= 0.999f) {
                 // Stop lama persis (halaman detail tidak berubah).
@@ -270,6 +277,15 @@ public final class Img {
             Bitmap small = Bitmap.createScaledBitmap(cropped, size, size, true);
             if (cropped != src && cropped != small) cropped.recycle();
             Bitmap blurred = boxBlur(boxBlur(small, 7), 7);
+            // v1.7.8 seam ala BitChord: baris bawah backdrop =
+            // warna baris bawah cover apa adanya, jadi tepat di
+            // bawah cover tidak ada lompatan warna.
+            try {
+                int[] bottom = new int[size];
+                small.getPixels(bottom, 0, size, 0, size - 1, size, 1);
+                blurred.setPixels(bottom, 0, size, 0, size - 1, size, 1);
+                blurred.setPixels(bottom, 0, size, 0, size - 2, size, 1);
+            } catch (Throwable ignored) {}
             if (small != blurred) small.recycle();
             Bitmap out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
             Canvas c = new Canvas(out);

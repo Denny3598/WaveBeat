@@ -93,7 +93,7 @@ public class PlayerActivity extends Activity {
 
     private static final int MODE_NONE = 0, MODE_LYRICS = 1, MODE_QUEUE = 2;
     private static final int ACCENT = 0xFFFA2D55;
-    private static final long PANEL_ANIM_MS = 520;
+    private static final long PANEL_ANIM_MS = 420; // v1.7.8 BitChord
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private AudioManager audioManager;
@@ -213,6 +213,14 @@ public class PlayerActivity extends Activity {
     private boolean lyricFrameRunning = false;
     private int lyricClockBasePos = 0;
     private long lyricClockBaseAt = 0;
+    // v1.7.8 LyricClock ala ReChord: jam jalan sendiri,
+    // bacaan poll menyetir; tidak pernah mundur kecuali
+    // lompatan seek besar.
+    private double clockPos = -1;
+    private long clockAt = 0;
+    private int clockTargetPos = 0;
+    private long clockTargetAt = 0;
+    private int lyricOffsetMs = 0;
     private float lyricScrollPos = -1f;
     private long lastLyricFrameAt = 0;
     // v1.6.5 (Denny): fokus sorotan jangan naik-turun mencari.
@@ -888,7 +896,7 @@ public class PlayerActivity extends Activity {
                 seekToMs(Math.round(p * PlayerService.durationMs()));
             }
         });
-        lower.addView(flexSpacer(0.95f));
+        lower.addView(flexSpacer(0.6f)); // v1.7.8 seekbar naik
 
         // Transport ikon sekarang; prev/next sama persis mirror.
         LinearLayout transport = new LinearLayout(this);
@@ -922,7 +930,9 @@ public class PlayerActivity extends Activity {
                 v -> { bounceTransport(v, 1); next(); });
         transport.addView(nextBtn, new LinearLayout.LayoutParams(dp(76), dp(60)));
         lower.addView(transport, trLp);
-        lower.addView(flexSpacer(0.35f));
+        // v1.7.8: transport pas di tengah seekbar-volume,
+        // volume bar turun (spacer sama 0.6 di kedua sisi).
+        lower.addView(flexSpacer(0.6f));
 
         // v1.6.8: tulisan audio berkualitas dihilangkan.
         LinearLayout volRow = new LinearLayout(this);
@@ -1001,7 +1011,7 @@ public class PlayerActivity extends Activity {
         actions.addView(actShuffle, actionLp(false));
         actions.addView(actRepeat, actionLp(false));
         actions.addView(actQueue, actionLp(false));
-        lower.addView(flexSpacer(0.35f));
+        lower.addView(flexSpacer(0.15f));
         lower.addView(actions, actLp);
 
         deviceView = text("Denny's Phone", 13.5f, false, argb(0.62f));
@@ -1011,9 +1021,9 @@ public class PlayerActivity extends Activity {
         LinearLayout.LayoutParams devLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        lower.addView(flexSpacer(0.35f));
+        lower.addView(flexSpacer(0.15f));
         lower.addView(deviceView, devLp);
-        lower.addView(flexSpacer(0.35f));
+        lower.addView(flexSpacer(0.15f));
         applyDynamicColors();
     }
 
@@ -1433,9 +1443,17 @@ public class PlayerActivity extends Activity {
         applySheetFraction(from, screenW, screenH);
         sheet.setVisibility(View.VISIBLE);
         sheetAnimator = ValueAnimator.ofFloat(from, to);
-        sheetAnimator.setDuration(open ? 480 : 400);
-        sheetAnimator.setInterpolator(
-                new PathInterpolator(0.32f, 0.72f, 0.24f, 1f));
+        // v1.7.8 (Denny, ala BitChord): spring critically
+        // damped stiffness 195, tanpa bounce -- berangkat
+        // sigap, mendarat makin pelan tanpa akhir tegas.
+        // Cover ikut morph dari minibar ke besar (clip yang
+        // sama menggerakkan semuanya, satu gerakan).
+        sheetAnimator.setDuration(650);
+        sheetAnimator.setInterpolator(x -> {
+            double t = x * 0.65, w = Math.sqrt(195.0);
+            double f = 1.0 - (1.0 + w * t) * Math.exp(-w * t);
+            return (float) Math.min(1.0, f / 0.998);
+        });
         sheetAnimator.addUpdateListener(a -> {
             if (token != sheetAnimToken) return;
             applySheetFraction(
@@ -1601,6 +1619,8 @@ public class PlayerActivity extends Activity {
     private void onSongChanged(InnerTube.Song cur, boolean first) {
         song = cur;
         songVid = cur.videoId;
+        lyricOffsetMs = NativeData.lyricOffset(this, songVid);
+        clockPos = -1; clockAt = 0;
         titleView.setText(cur.title);
         artistView.setText(cur.artist == null ? "" : cur.artist);
         String from = cur.album != null && !cur.album.isEmpty()
@@ -1974,6 +1994,14 @@ public class PlayerActivity extends Activity {
         Bitmap blurred = boxBlur(small, 10);
         blurred = boxBlur(blurred, 10);
         blurred = boxBlur(blurred, 10);
+        // v1.7.8 seam BitChord: baris bawah backdrop = warna
+        // baris bawah cover, tanpa lompatan di batas cover.
+        try {
+            int[] bottom = new int[size];
+            small.getPixels(bottom, 0, size, 0, size - 1, size, 1);
+            blurred.setPixels(bottom, 0, size, 0, size - 1, size, 1);
+            blurred.setPixels(bottom, 0, size, 0, size - 2, size, 1);
+        } catch (Throwable ignored) {}
         Bitmap out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(out);
         Paint p = new Paint();
@@ -2240,7 +2268,12 @@ public class PlayerActivity extends Activity {
                     && idx + 1 < lines.size()
                     && lines.get(idx + 1).startMs
                             - lines.get(idx).effectiveEndMs() >= 3000) {
-                idx = idx + 1; // interlude: preview the next line
+                // v1.7.8 interlude: tiga titik besar berdenyut
+                // di tengah preview, bukan baris berikutnya.
+                preview.setInterlude(true);
+                preview.setPos(posMs);
+                previewIdx = -3;
+                return;
             }
             idx = Math.min(idx, lines.size() - 1);
             previewLine = lines.get(idx);
@@ -2255,6 +2288,7 @@ public class PlayerActivity extends Activity {
             idx = -1;
             next = "Menelusuri buku lagu";
         }
+        preview.setInterlude(false);
         if (idx == previewIdx && next.equals(preview.text())) {
             // v1.6.6: baris sama, sweep kata tetap jalan live.
             preview.setPos(posMs);
@@ -2339,9 +2373,17 @@ public class PlayerActivity extends Activity {
     }
 
     private void updateLyricsProgress(int posMs, boolean force) {
-        // Resync the interpolated lyric clock on every poll.
         lyricClockBasePos = posMs;
         lyricClockBaseAt = SystemClock.elapsedRealtime();
+        long nowC = SystemClock.elapsedRealtime();
+        if (clockPos < 0 || force
+                || Math.abs(posMs - clockPos) > 3000
+                || posMs < clockPos - 1500) {
+            clockPos = posMs; // seek/skip/ganti lagu: lompat
+        }
+        clockTargetPos = posMs;
+        clockTargetAt = nowC;
+        if (clockAt == 0) clockAt = nowC;
         if (lyrics == null || !lyrics.hasLines()) {
             updatePreview(posMs);
             return;
@@ -2368,14 +2410,28 @@ public class PlayerActivity extends Activity {
         });
     }
 
-    /** Interpolated playback position, capped 750ms past last poll. */
+    /** v1.7.8 LyricClock: maju sendiri, koreksi slew
+     *  maks +25%/-50%, tidak mundur tanpa seek. + offset. */
     private int lyricClockPos() {
-        int pos = lyricClockBasePos;
-        if (PlayerService.playing && lyricClockBaseAt > 0) {
-            long ahead = SystemClock.elapsedRealtime() - lyricClockBaseAt;
-            pos += (int) Math.min(ahead, 750);
+        long now = SystemClock.elapsedRealtime();
+        if (clockPos < 0) {
+            clockPos = PlayerService.positionMs();
+            clockTargetPos = (int) clockPos;
+            clockTargetAt = now; clockAt = now;
         }
-        return pos;
+        long dt = Math.max(0, Math.min(250, now - clockAt));
+        clockAt = now;
+        if (PlayerService.playing && dt > 0) {
+            double target = clockTargetPos
+                    + Math.min(750, now - clockTargetAt);
+            double err = target - clockPos;
+            double rate = Math.max(0.5, Math.min(1.25,
+                    1.0 + err / 800.0));
+            if (err >= 300) rate = 1.25;
+            clockPos += dt * rate;
+            if (clockPos > target + 750) clockPos = target + 750;
+        }
+        return (int) Math.round(clockPos) + lyricOffsetMs;
     }
 
     private void lyricFrame() {
@@ -2843,8 +2899,12 @@ public class PlayerActivity extends Activity {
         animatePanel(true, bigRect, smallRect, 0, dp(9),
                 fadedCover, rawCover, lowerFrom, lowerTo, () -> {
                     smallCover.setAlpha(1f);
-                    panel.setAlpha(1f);
-                    panel.setTranslationY(0f);
+                    panel.setAlpha(0f);
+                    panel.setTranslationY(dp(10));
+                    panel.animate().alpha(1f).translationY(0f)
+                            .setDuration(200)
+                            .setInterpolator(new PathInterpolator(
+                                    0.4f, 0f, 0.2f, 1f)).start();
                     metaWrap.setVisibility(View.INVISIBLE);
                     metaWrap.setAlpha(0f);
                     metaWrap.setTranslationY(0f);
@@ -3033,7 +3093,7 @@ public class PlayerActivity extends Activity {
         panelAnimator = ValueAnimator.ofFloat(0f, 1f);
         panelAnimator.setDuration(PANEL_ANIM_MS);
         panelAnimator.setInterpolator(
-                new PathInterpolator(0.32f, 0.72f, 0.24f, 1f));
+                new PathInterpolator(0.4f, 0f, 0.2f, 1f)); // FastOutSlowIn
         panelAnimator.addUpdateListener(a -> {
             if (token != panelAnimToken) return;
             float f = (Float) a.getAnimatedValue();
@@ -3046,17 +3106,18 @@ public class PlayerActivity extends Activity {
             // Sekarang fase tumpang-tindih crossfade mulus dan
             // smallCover ikut crossfade di ujung morph.
             if (opening) {
-                float pf = Math.max(0f, Math.min(1f,
-                        (f - 0.15f) / 0.6f));
-                panel.setAlpha(pf * pf * (3f - 2f * pf));
-                panel.setTranslationY(dp(10) * (1f - pf));
+                // v1.7.8 BitChord: panel ditahan sampai cover
+                // selesai menyusut jadi thumbnail, baru fade-in
+                // 200ms di onLand -- tidak dobel/patah.
+                panel.setAlpha(0f);
+                panel.setTranslationY(dp(10));
                 float mf = Math.max(0f, Math.min(1f, f / 0.5f));
                 metaWrap.setAlpha(1f - mf * mf * (3f - 2f * mf));
                 float sf = Math.max(0f, Math.min(1f,
                         (f - 0.7f) / 0.3f));
                 smallCover.setAlpha(sf * sf * (3f - 2f * sf));
             } else {
-                float pf = Math.max(0f, Math.min(1f, f / 0.55f));
+                float pf = Math.max(0f, Math.min(1f, f / 0.3f)); // panel pergi duluan
                 panel.setAlpha(1f - pf * pf * (3f - 2f * pf));
                 panel.setTranslationY(dp(10) * pf);
                 float mf = Math.max(0f, Math.min(1f,
@@ -3565,6 +3626,37 @@ public class PlayerActivity extends Activity {
         LinearLayout rows = new LinearLayout(this);
         rows.setOrientation(LinearLayout.VERTICAL);
         panelView.addView(rows);
+        // v1.7.8 offset sinkron per lagu ala ReChord.
+        LinearLayout offRow = new LinearLayout(this);
+        offRow.setOrientation(LinearLayout.HORIZONTAL);
+        offRow.setGravity(Gravity.CENTER_VERTICAL);
+        offRow.setPadding(dp(14), dp(10), dp(14), dp(12));
+        final TextView offLabel = text("", 15, false, pal.text);
+        java.util.function.IntConsumer showOff = ms ->
+                offLabel.setText("Offset lirik: "
+                        + (ms > 0 ? "+" : "")
+                        + String.format(java.util.Locale.US,
+                                "%.1f", ms / 1000f) + " dtk");
+        showOff.accept(lyricOffsetMs);
+        offRow.addView(offLabel, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView minus = text("\u2212", 22, true, pal.text);
+        minus.setPadding(dp(16), dp(4), dp(16), dp(4));
+        minus.setOnClickListener(v -> {
+            lyricOffsetMs = Math.max(-5000, lyricOffsetMs - 100);
+            NativeData.setLyricOffset(this, cur.videoId, lyricOffsetMs);
+            showOff.accept(lyricOffsetMs);
+        });
+        TextView plus = text("+", 22, true, pal.text);
+        plus.setPadding(dp(16), dp(4), dp(16), dp(4));
+        plus.setOnClickListener(v -> {
+            lyricOffsetMs = Math.min(5000, lyricOffsetMs + 100);
+            NativeData.setLyricOffset(this, cur.videoId, lyricOffsetMs);
+            showOff.accept(lyricOffsetMs);
+        });
+        offRow.addView(minus);
+        offRow.addView(plus);
+        panelView.addView(offRow);
         String active = lyrics == null ? "" : lyrics.source;
         String[][] desc = {
                 {"lrc.red", "Sumber komunitas \u2022 sinkronisasi presisi"},
@@ -4407,10 +4499,14 @@ public class PlayerActivity extends Activity {
             invalidate();
         }
 
+        private boolean interlude = false;
+        void setInterlude(boolean v) {
+            if (v != interlude) { interlude = v; invalidate(); }
+        }
         void setPos(int pos) {
             if (pos == posMs) return;
             posMs = pos;
-            if (line != null) invalidate();
+            if (line != null || interlude) invalidate();
         }
 
         private StaticLayout makeLayout(String t, TextPaint tp,
@@ -4452,6 +4548,22 @@ public class PlayerActivity extends Activity {
         @Override
         protected void onDraw(Canvas canvas) {
             super.onDraw(canvas);
+            if (interlude) {
+                // v1.7.8 tiga titik besar tengah berdenyut.
+                Paint dp2 = new Paint(Paint.ANTI_ALIAS_FLAG);
+                float cx = getWidth() / 2f, cy = dp(52);
+                for (int i = 0; i < 3; i++) {
+                    double ph = (posMs % 1200) / 1200.0 * Math.PI * 2
+                            - i * 0.9;
+                    float pulse = (float) (0.55 + 0.45
+                            * Math.max(0, Math.sin(ph)));
+                    dp2.setColor(withAlpha(
+                            i == 1 ? col1 : col2, 0.35f + 0.6f * pulse));
+                    canvas.drawCircle(cx + (i - 1) * dp(34), cy,
+                            dp(9) * (0.7f + 0.45f * pulse), dp2);
+                }
+                return;
+            }
             if (layout == null) ensureLayout(getWidth());
             if (layout == null || text.isEmpty()) return;
             int save = canvas.save();
@@ -4463,8 +4575,8 @@ public class PlayerActivity extends Activity {
                             withAlpha(lighten(col2, 0.25f), 0.55f)},
                     null, Shader.TileMode.CLAMP));
             // v1.6.8: cahaya lembut hanya di huruf, bukan balok.
-            paint.setShadowLayer(dp(3), 0, 0,
-                    withAlpha(col2, 0.28f));
+            paint.setShadowLayer(dp(1), 0, 0, // v1.7.8 cahaya hanya huruf
+                    withAlpha(col2, 0.18f));
             layout.draw(canvas);
             paint.clearShadowLayer();
 
@@ -4478,8 +4590,8 @@ public class PlayerActivity extends Activity {
                             new int[]{lighten(col1, 0.55f),
                                     lighten(col2, 0.55f)},
                             null, Shader.TileMode.CLAMP));
-                    paint.setShadowLayer(dp(4), 0, 0,
-                            withAlpha(col1, 0.38f));
+                    paint.setShadowLayer(dp(1), 0, 0,
+                            withAlpha(col1, 0.22f));
                     if (line.words == null || line.words.isEmpty()
                             || offs == null) {
                         layout.draw(canvas); // bait per bait terang semua
@@ -4496,8 +4608,8 @@ public class PlayerActivity extends Activity {
             if (romLayout != null) {
                 y += dp(2);
                 romPaint.setColor(withAlpha(lighten(col2, 0.35f), 0.55f));
-                romPaint.setShadowLayer(dp(3), 0, 0,
-                        withAlpha(col2, 0.25f));
+                romPaint.setShadowLayer(dp(1), 0, 0,
+                        withAlpha(col2, 0.15f));
                 int cs = canvas.save();
                 canvas.translate(0, y);
                 romLayout.draw(canvas);
@@ -4538,8 +4650,8 @@ public class PlayerActivity extends Activity {
                     backingPaint.setColor(withAlpha(
                             lighten(col2, 0.45f),
                             bSweep ? 0.45f : bActive ? 0.95f : 0.55f));
-                    backingPaint.setShadowLayer(dp(3), 0, 0,
-                            withAlpha(col2, 0.30f));
+                    backingPaint.setShadowLayer(dp(1), 0, 0,
+                            withAlpha(col2, 0.18f));
                     int cs = canvas.save();
                     canvas.translate(0, y);
                     backingLayout.draw(canvas);
@@ -5052,6 +5164,39 @@ public class PlayerActivity extends Activity {
             }
         }
 
+        private LyricsEngine.Word curWord;
+        private float curWordX0, curWordX1;
+        private int curWordRow;
+        /** Fraksi sweep per suku kata (kelompok vokal). */
+        private float syllableFrac(String text, float frac) {
+            if (text == null || text.length() < 4) return frac;
+            java.util.List<Float> bounds = new java.util.ArrayList<>();
+            boolean inVowel = false;
+            for (int i = 0; i < text.length(); i++) {
+                char c = Character.toLowerCase(text.charAt(i));
+                boolean v = "aiueo".indexOf(c) >= 0;
+                if (inVowel && !v && i > 0 && i < text.length() - 1)
+                    bounds.add(i / (float) text.length());
+                inVowel = v;
+            }
+            if (bounds.isEmpty()) return frac;
+            bounds.add(1f);
+            float prev = 0f;
+            int n = bounds.size();
+            for (int i = 0; i < n; i++) {
+                float segStart = i / (float) n;
+                float segEnd = (i + 1) / (float) n;
+                if (frac <= segEnd) {
+                    float t = (frac - segStart)
+                            / Math.max(0.001f, segEnd - segStart);
+                    t = t * t * (3f - 2f * t);
+                    return prev + (bounds.get(i) - prev) * t;
+                }
+                prev = bounds.get(i);
+            }
+            return frac;
+        }
+
         /**
          * Draw the layout in solid white, masked so only the sung
          * part shows: earlier wrapped rows fully, the current row
@@ -5092,7 +5237,12 @@ public class PlayerActivity extends Activity {
                         float frac = posMs <= w.startMs ? 0f
                                 : Math.min(1f, (posMs - w.startMs)
                                         / (float) Math.max(1, wEnd - w.startMs));
+                        // v1.7.8 ReChord: sweep mengikuti suku
+                        // kata, berhenti di batas suku kata.
+                        frac = syllableFrac(w.text, frac);
                         sweepX = x0 + (x1 - x0) * frac;
+                        curWord = w; curWordX0 = x0; curWordX1 = x1;
+                        curWordRow = sweepRow;
                         break;
                     }
                 }
@@ -5165,6 +5315,33 @@ public class PlayerActivity extends Activity {
                 }
                 canvas.restoreToCount(save);
             }
+            // v1.7.8 ReChord: kata ditahan lama (>=900ms)
+            // naik + membesar + glow huruf per huruf.
+            if (curWord != null && alphaF > 0.5f
+                    && curWord.endMs - curWord.startMs >= 900
+                    && posMs >= curWord.startMs
+                    && posMs < curWord.endMs
+                    && curWord.text != null
+                    && curWord.text.length() <= 7) {
+                float prog = (posMs - curWord.startMs)
+                        / (float) (curWord.endMs - curWord.startMs);
+                float lift = dp(4) * (float) Math.sin(
+                        Math.min(1f, prog) * Math.PI);
+                int base = layout.getLineBaseline(curWordRow);
+                float cx = (curWordX0 + curWordX1) / 2f;
+                int sv = canvas.save();
+                canvas.translate(cx, base - lift);
+                float sc = 1f + 0.10f * (float) Math.sin(
+                        Math.min(1f, prog) * Math.PI);
+                canvas.scale(sc, sc);
+                paint.setShadowLayer(dp(6), 0, 0, 0x99FFFFFF);
+                paint.setColor(Color.WHITE);
+                canvas.drawText(curWord.text,
+                        -paint.measureText(curWord.text) / 2f, 0, paint);
+                paint.clearShadowLayer();
+                canvas.restoreToCount(sv);
+            }
+            curWord = null;
         }
     }
 
@@ -5632,13 +5809,13 @@ public class PlayerActivity extends Activity {
                 // v1.6.7 seekbar melengkung: ujung rendah,
                 // tengah naik; gradien warna dinamis cover.
                 float y0 = getHeight() - 24f * d;
-                float yPeak = 15f * d;
+                float yPeak = 11f * d; // v1.7.8 sedikit lebih lengkung
                 paint.setStyle(Paint.Style.STROKE);
                 paint.setStrokeCap(Paint.Cap.ROUND);
                 paint.setStrokeWidth(trackH);
                 Path full = new Path();
                 full.moveTo(2f * d, y0);
-                full.quadTo(w / 2f, yPeak - (y0 - yPeak) * 0.55f,
+                full.quadTo(w / 2f, yPeak - (y0 - yPeak) * 0.62f,
                         w - 2f * d, y0);
                 paint.setShader(null);
                 paint.setColor(Color.argb(Math.round(bgAlpha * 255),

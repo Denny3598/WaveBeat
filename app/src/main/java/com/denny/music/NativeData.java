@@ -68,6 +68,7 @@ public final class NativeData {
     /** v1.6.7 pilihan sumber lirik per videoId (JSON object).
      *  Bukan "music-*": di luar export/import WebView. */
     public static final String KEY_LYRIC_SOURCES = "__lyric_sources__";
+    public static final String KEY_LYRIC_OFFSETS = "__lyric_offsets__";
     /** v1.6.8 sort by per halaman playlist/album (JSON object). */
     public static final String KEY_PLAYLIST_SORTS = "__playlist_sorts__";
 
@@ -111,6 +112,21 @@ public final class NativeData {
         // ditutup / proses dimatikan.
         prefs(ctx).edit().putString(KEY_LYRIC_SOURCES, o.toString())
                 .commit();
+    }
+
+    /** v1.7.8 offset sinkron lirik per lagu (ms), ala ReChord. */
+    public static int lyricOffset(Context ctx, String videoId) {
+        if (ctx == null || videoId == null || videoId.isEmpty()) return 0;
+        Object v = parse(prefs(ctx).getString(KEY_LYRIC_OFFSETS, null));
+        return v instanceof JSONObject ? ((JSONObject) v).optInt(videoId, 0) : 0;
+    }
+    public static void setLyricOffset(Context ctx, String videoId, int ms) {
+        if (ctx == null || videoId == null || videoId.isEmpty()) return;
+        Object v = parse(prefs(ctx).getString(KEY_LYRIC_OFFSETS, null));
+        JSONObject o = v instanceof JSONObject ? (JSONObject) v : new JSONObject();
+        try { if (ms == 0) o.remove(videoId); else o.put(videoId, ms); }
+        catch (Exception ignored) {}
+        prefs(ctx).edit().putString(KEY_LYRIC_OFFSETS, o.toString()).commit();
     }
 
     /** Pending handback action(s) for the WebView; null when none. */

@@ -122,7 +122,7 @@ public final class Ui {
         final float[] stops = new float[n];
         float edge = Math.max(0.3f, Math.min(0.9f, edgeFraction));
         // v1.7.7: fade pendek, solid sampai 80% cover.
-        float start = edge * 0.80f;
+        float start = edge * 0.58f; // v1.7.8 BitChord 42%
         for (int i = 0; i < n; i++) {
             float y = i / (float) (n - 1);
             stops[i] = y;
@@ -130,11 +130,11 @@ public final class Ui {
             if (y <= edge) {
                 float t = Math.max(0f, Math.min(1f,
                         (y - start) / (edge - start)));
-                a = t * t * (3f - 2f * t);
+                a = t * t * t * (t * (t * 6f - 15f) + 10f);
             } else {
                 float t = Math.max(0f, Math.min(1f,
                         (y - edge) / (1f - edge)));
-                a = 1f - t * t * (3f - 2f * t);
+                a = 1f - t * t * t * (t * (t * 6f - 15f) + 10f);
             }
             colors[i] = Color.argb(Math.round(a * 255f),
                     Color.red(base), Color.green(base), Color.blue(base));
