@@ -718,7 +718,7 @@ public class PlayerActivity extends Activity {
         preview = new PreviewLyricView();
         preview.setLine(null, "Menelusuri buku lagu");
         LinearLayout.LayoutParams prevLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(80));
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(96));
         prevLp.topMargin = dp(2);
         metaWrap.addView(preview, prevLp);
 
@@ -748,18 +748,20 @@ public class PlayerActivity extends Activity {
         pm.addView(playingFrom, pfLp);
         meta.addView(pm, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        // v1.6.8: bintang (sama semua tempat) + titik tiga
+        // sejajar ke samping, buletan kaca sama besar persis.
         LinearLayout sideBtns = new LinearLayout(this);
-        sideBtns.setOrientation(LinearLayout.VERTICAL);
-        sideBtns.setGravity(Gravity.END);
-        starIcon = new IconView(this, IconView.HEART);
+        sideBtns.setOrientation(LinearLayout.HORIZONTAL);
+        sideBtns.setGravity(Gravity.CENTER_VERTICAL);
+        starIcon = new IconView(this, IconView.STAR);
         starBtn = glassButton(starIcon, v -> toggleFavorite());
         starBtn.setLayoutParams(new LinearLayout.LayoutParams(dp(46), dp(46)));
         sideBtns.addView(starBtn);
         dotsIcon = new IconView(this, IconView.DOTS);
         dotsBtn = glassButton(dotsIcon, v -> showSongMenu());
         LinearLayout.LayoutParams dotsLp =
-                new LinearLayout.LayoutParams(dp(52), dp(42));
-        dotsLp.topMargin = dp(8);
+                new LinearLayout.LayoutParams(dp(46), dp(46));
+        dotsLp.leftMargin = dp(10);
         sideBtns.addView(dotsBtn, dotsLp);
         LinearLayout.LayoutParams sideLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -784,15 +786,15 @@ public class PlayerActivity extends Activity {
         // tidak terlalu nempel, atas huruf tidak kepotong.
         lyricsSourceChip = text("Lirik oleh \u2026", 15, false,
                 argb(0.78f));
-        lyricsSourceChip.setGravity(Gravity.START);
-        lyricsSourceChip.setPadding(0, dp(3), dp(14), 0);
+        lyricsSourceChip.setGravity(Gravity.CENTER);
+        lyricsSourceChip.setPadding(dp(14), dp(3), dp(14), 0);
         lyricsSourceChip.setIncludeFontPadding(true);
         lyricsSourceChip.setPaintFlags(
                 lyricsSourceChip.getPaintFlags() | Paint.UNDERLINE_TEXT_FLAG);
         lyricsSourceChip.setVisibility(View.INVISIBLE);
         lyricsSourceChip.setOnClickListener(v -> showLyricsSourcePicker());
         LinearLayout chipRow = new LinearLayout(this);
-        chipRow.setGravity(Gravity.START);
+        chipRow.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -820,7 +822,7 @@ public class PlayerActivity extends Activity {
         trmLp.gravity = Gravity.TOP | Gravity.END;
         seekWrap.addView(tRem, trmLp);
         lower.addView(seekWrap, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(48)));
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(60)));
         scrubber.setListener(new ScrubberView.Listener() {
             @Override public void onScrub(float p) {
                 scrubbing = true;
@@ -834,7 +836,7 @@ public class PlayerActivity extends Activity {
                 seekToMs(Math.round(p * PlayerService.durationMs()));
             }
         });
-        lower.addView(flexSpacer(0.55f));
+        lower.addView(flexSpacer(0.95f));
 
         // Transport ikon sekarang; prev/next sama persis mirror.
         LinearLayout transport = new LinearLayout(this);
@@ -868,25 +870,19 @@ public class PlayerActivity extends Activity {
                 v -> { bounceTransport(v, 1); next(); });
         transport.addView(nextBtn, new LinearLayout.LayoutParams(dp(76), dp(66)));
         lower.addView(transport, trLp);
-        lower.addView(flexSpacer(0.8f));
+        lower.addView(flexSpacer(0.35f));
 
-        infoView = text("Audio berkualitas tinggi \u2022 Stereo",
-                12.5f, false, argb(0.6f));
-        infoView.setGravity(Gravity.CENTER);
-        lower.addView(infoView, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
-
+        // v1.6.8: tulisan audio berkualitas dihilangkan.
         LinearLayout volRow = new LinearLayout(this);
         volRow.setOrientation(LinearLayout.HORIZONTAL);
         volRow.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams volLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        volLp.topMargin = dp(6);
+        volLp.topMargin = dp(10);
         volLoIcon = new IconView(this, IconView.SPEAKER_LO);
         volLoIcon.setIconColor(argb(0.85f));
-        volRow.addView(volLoIcon, new LinearLayout.LayoutParams(dp(14), dp(14)));
+        volRow.addView(volLoIcon, new LinearLayout.LayoutParams(dp(17), dp(17)));
         volumeSlider = new ScrubberView(this, 4, 0.28f, 0.92f);
         LinearLayout.LayoutParams vsLp = new LinearLayout.LayoutParams(0, dp(24), 1f);
         vsLp.leftMargin = dp(12);
@@ -895,6 +891,7 @@ public class PlayerActivity extends Activity {
         volHiIcon = new IconView(this, IconView.SPEAKER_HI);
         volHiIcon.setIconColor(argb(0.85f));
         volRow.addView(volHiIcon, new LinearLayout.LayoutParams(dp(19), dp(19)));
+        volumeSlider.setThumbVisible(false); // tanpa buletan cahaya
         lower.addView(volRow, volLp);
         volumeSlider.setListener(new ScrubberView.Listener() {
             @Override public void onScrub(float p) {
@@ -952,17 +949,19 @@ public class PlayerActivity extends Activity {
         actions.addView(actShuffle, actionLp(false));
         actions.addView(actRepeat, actionLp(false));
         actions.addView(actQueue, actionLp(false));
-        lower.addView(flexSpacer(0.55f));
+        lower.addView(flexSpacer(0.35f));
         lower.addView(actions, actLp);
 
         deviceView = text("Denny's Phone", 13.5f, false, argb(0.62f));
         deviceView.setGravity(Gravity.CENTER);
+        deviceView.setPadding(dp(16), dp(10), dp(16), dp(10));
+        deviceView.setOnClickListener(v -> showAudioOutput());
         LinearLayout.LayoutParams devLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        devLp.topMargin = dp(8);
+        lower.addView(flexSpacer(0.35f));
         lower.addView(deviceView, devLp);
-        lower.addView(flexSpacer(0.45f));
+        lower.addView(flexSpacer(0.35f));
         applyDynamicColors();
     }
 
@@ -1441,6 +1440,8 @@ public class PlayerActivity extends Activity {
 
         boolean playing = PlayerService.playing;
         boolean buffering = PlayerService.buffering;
+        if (scrubber != null) scrubber.setEqState(playing && !buffering,
+                songVid == null ? 0 : songVid.hashCode());
         if (playing != lastPlaying || buffering != lastBuffering) {
             boolean playingChanged = playing != lastPlaying;
             lastPlaying = playing;
@@ -3504,6 +3505,120 @@ public class PlayerActivity extends Activity {
         return row;
     }
 
+    /**
+     * v1.6.8 (Denny gambar): klik Denny's Phone -> popup
+     * Audio output. Denny's Phone + volume nyata; Cast dan
+     * Audio Pipeline belum ada di WaveBeat, ditampilkan
+     * nonaktif jujur, bukan palsu.
+     */
+    private void showAudioOutput() {
+        boolean dark = "dark".equals(NativeData.theme(this));
+        Ui.P pal = Ui.palette(dark);
+        LinearLayout panelView = SongMenu.newPanel(this, pal);
+        TextView head = text("Audio output", 20, true, pal.text);
+        head.setPadding(dp(16), dp(14), dp(16), dp(10));
+        panelView.addView(head);
+
+        panelView.addView(audioRow(pal, IconView.PHONE,
+                "Denny's Phone", "Playing here", true, true,
+                () -> toast("Memutar di HP ini")));
+        panelView.addView(audioRow(pal, IconView.CAST,
+                "Cast", "Belum tersedia di WaveBeat", false, false,
+                () -> toast("Cast belum tersedia di WaveBeat")));
+
+        LinearLayout volCard = audioCard(pal);
+        LinearLayout volRow = new LinearLayout(this);
+        volRow.setOrientation(LinearLayout.HORIZONTAL);
+        volRow.setGravity(Gravity.CENTER_VERTICAL);
+        volRow.setPadding(dp(16), dp(12), dp(16), dp(12));
+        IconView spk = new IconView(this, IconView.SPEAKER_HI);
+        spk.setIconColor(pal.text);
+        volRow.addView(spk, new LinearLayout.LayoutParams(dp(20), dp(20)));
+        ScrubberView vol = new ScrubberView(this, 4, 0.28f, 0.92f);
+        vol.setColors(dyn1, dyn2);
+        vol.setThumbVisible(false);
+        int max = audioManager.getStreamMaxVolume(
+                AudioManager.STREAM_MUSIC);
+        int curVol = audioManager.getStreamVolume(
+                AudioManager.STREAM_MUSIC);
+        vol.setProgress(max > 0 ? (float) curVol / max : 0f);
+        vol.setListener(new ScrubberView.Listener() {
+            @Override public void onScrub(float pf) {
+                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC,
+                        Math.round(pf * max), 0);
+            }
+            @Override public void onRelease(float pf) {}
+        });
+        LinearLayout.LayoutParams vLp = new LinearLayout.LayoutParams(
+                0, dp(28), 1f);
+        vLp.leftMargin = dp(14);
+        volRow.addView(vol, vLp);
+        volCard.addView(volRow);
+        panelView.addView(volCard);
+
+        panelView.addView(audioRow(pal, IconView.WAVE_EQ,
+                "Audio Pipeline",
+                "Info pipeline tidak tersedia di WaveBeat",
+                false, false,
+                () -> toast("Audio Pipeline tidak tersedia di WaveBeat")));
+        SongMenu.showPopup(this, insetBottom, panelView, false);
+    }
+
+    private LinearLayout audioCard(Ui.P pal) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(pal.dark ? 0x24FFFFFF : 0x14000000);
+        bg.setCornerRadius(dp(20));
+        card.setBackground(bg);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.leftMargin = dp(8); lp.rightMargin = dp(8);
+        lp.bottomMargin = dp(10);
+        card.setLayoutParams(lp);
+        return card;
+    }
+
+    private View audioRow(Ui.P pal, int iconType, String title,
+                          String sub, boolean check, boolean enabled,
+                          Runnable action) {
+        LinearLayout card = audioCard(pal);
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(14), dp(13), dp(16), dp(13));
+        FrameLayout circle = new FrameLayout(this);
+        GradientDrawable cbg = new GradientDrawable();
+        cbg.setShape(GradientDrawable.OVAL);
+        cbg.setColor(pal.dark ? 0x2EFFFFFF : 0x1A000000);
+        circle.setBackground(cbg);
+        IconView icon = new IconView(this, iconType);
+        icon.setIconColor(pal.text);
+        icon.setStrokeWidthUnits(1.7f);
+        circle.addView(icon, centered(dp(22), dp(22)));
+        row.addView(circle, new LinearLayout.LayoutParams(dp(46), dp(46)));
+        LinearLayout meta = new LinearLayout(this);
+        meta.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams mLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        mLp.leftMargin = dp(14);
+        meta.addView(text(title, 16.5f, false, pal.text));
+        TextView subTv = text(sub, 13.5f, false, pal.muted);
+        LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        sLp.topMargin = dp(2);
+        meta.addView(subTv, sLp);
+        row.addView(meta, mLp);
+        if (check) row.addView(text("\u2713", 20, true, pal.text));
+        else row.addView(text("\u203A", 22, false, pal.muted));
+        card.addView(row);
+        if (!enabled) card.setAlpha(0.5f);
+        card.setOnClickListener(v -> action.run());
+        return card;
+    }
+
     /** Queue a handback action for the WebView and return to it. */
     private void handBack(String type, InnerTube.Song cur, Dialog dialog) {
         try {
@@ -3638,7 +3753,7 @@ public class PlayerActivity extends Activity {
             if (width <= 0) width = dp(300);
             ensureLayout(width);
             // Ruang tetap: 2 baris utama + backing vocal.
-            setMeasuredDimension(width, dp(80));
+            setMeasuredDimension(width, dp(96));
         }
 
         @Override
@@ -3654,8 +3769,9 @@ public class PlayerActivity extends Activity {
                     new int[]{withAlpha(lighten(col1, 0.25f), 0.55f),
                             withAlpha(lighten(col2, 0.25f), 0.55f)},
                     null, Shader.TileMode.CLAMP));
-            paint.setShadowLayer(dp(9), 0, 0,
-                    withAlpha(col2, 0.55f));
+            // v1.6.8: cahaya lembut hanya di huruf, bukan balok.
+            paint.setShadowLayer(dp(3), 0, 0,
+                    withAlpha(col2, 0.28f));
             layout.draw(canvas);
             paint.clearShadowLayer();
             if (line != null) {
@@ -3668,8 +3784,8 @@ public class PlayerActivity extends Activity {
                             new int[]{lighten(col1, 0.55f),
                                     lighten(col2, 0.55f)},
                             null, Shader.TileMode.CLAMP));
-                    paint.setShadowLayer(dp(11), 0, 0,
-                            withAlpha(col1, 0.75f));
+                    paint.setShadowLayer(dp(4), 0, 0,
+                            withAlpha(col1, 0.38f));
                     if (line.words == null || line.words.isEmpty()
                             || offs == null) {
                         layout.draw(canvas); // bait per bait putih/terang semua
@@ -3688,13 +3804,15 @@ public class PlayerActivity extends Activity {
                         String bt = "(" + line.backingText.trim() + ")";
                         backingPaint.setColor(withAlpha(
                                 lighten(col2, 0.45f), bActive ? 0.95f : 0.55f));
-                        backingPaint.setShadowLayer(dp(7), 0, 0,
-                                withAlpha(col2, 0.6f));
+                        backingPaint.setShadowLayer(dp(3), 0, 0,
+                                withAlpha(col2, 0.30f));
                         float bw = backingPaint.measureText(bt);
                         float bx = Math.max(0,
                                 (getWidth() - dp(16) - bw) / 2f);
-                        float by = Math.min(dp(74),
-                                layout.getHeight() + dp(17));
+                        // v1.6.8: jarak jelas dari baris utama,
+                        // tidak nempel lagi.
+                        float by = Math.min(dp(90),
+                                layout.getHeight() + dp(30));
                         canvas.drawText(bt, bx, by, backingPaint);
                         backingPaint.clearShadowLayer();
                     }
@@ -3736,9 +3854,26 @@ public class PlayerActivity extends Activity {
                     canvas.restoreToCount(cs);
                     cs = canvas.save();
                 }
+                // Feather: tepi sweep memudar, bukan potongan keras.
+                float feather = dp(18);
+                int layer = canvas.saveLayer(-dp(12),
+                        layout.getLineTop(ln) - dp(8),
+                        sweepX + feather, layout.getLineBottom(ln) + dp(8),
+                        null);
                 canvas.clipRect(-dp(12), layout.getLineTop(ln) - dp(8),
-                        sweepX + dp(6), layout.getLineBottom(ln) + dp(8));
+                        sweepX + feather, layout.getLineBottom(ln) + dp(8));
                 layout.draw(canvas);
+                Paint fade = new Paint();
+                fade.setShader(new LinearGradient(
+                        sweepX - feather, 0, sweepX + feather, 0,
+                        new int[]{0x00000000, 0xFF000000}, null,
+                        Shader.TileMode.CLAMP));
+                fade.setXfermode(new android.graphics.PorterDuffXfermode(
+                        android.graphics.PorterDuff.Mode.DST_OUT));
+                canvas.drawRect(sweepX - feather,
+                        layout.getLineTop(ln) - dp(8), sweepX + feather,
+                        layout.getLineBottom(ln) + dp(8), fade);
+                canvas.restoreToCount(layer);
                 canvas.restoreToCount(cs);
                 return;
             }
@@ -4338,7 +4473,7 @@ public class PlayerActivity extends Activity {
                 STAR = 5, DOTS = 6, INFINITY = 7, SPEAKER_LO = 8,
                 SPEAKER_HI = 9, PLAY = 10, PAUSE = 11, PREV = 12, NEXT = 13,
                 PLAYLIST_ADD = 14, RADIO = 15, SHARE = 16, ARTIST = 17,
-                ALBUM = 18, HEART = 19;
+                ALBUM = 18, HEART = 19, PHONE = 20, CAST = 21, WAVE_EQ = 22;
 
         private int type;
         private int color = Color.WHITE;
@@ -4399,6 +4534,27 @@ public class PlayerActivity extends Activity {
                     canvas.drawPath(p, stroke);
                     break;
                 }
+                case PHONE:
+                    canvas.drawRoundRect(new RectF(7, 2.5f, 17, 21.5f),
+                            2.2f, 2.2f, stroke);
+                    canvas.drawLine(10.5f, 18.8f, 13.5f, 18.8f, stroke);
+                    break;
+                case CAST:
+                    canvas.drawRoundRect(new RectF(3, 5, 21, 19),
+                            2f, 2f, stroke);
+                    canvas.drawArc(new RectF(4.5f, 12.5f, 11, 19),
+                            -90, 90, false, stroke);
+                    canvas.drawArc(new RectF(4.5f, 9.5f, 14, 19),
+                            -90, 90, false, stroke);
+                    canvas.drawCircle(6.2f, 17.2f, 1.1f, fill);
+                    break;
+                case WAVE_EQ:
+                    canvas.drawLine(4, 10, 4, 14, stroke);
+                    canvas.drawLine(8, 6, 8, 18, stroke);
+                    canvas.drawLine(12, 9, 12, 15, stroke);
+                    canvas.drawLine(16, 4.5f, 16, 19.5f, stroke);
+                    canvas.drawLine(20, 10.5f, 20, 13.5f, stroke);
+                    break;
                 case SPEAKER_LO: drawSpeaker(canvas, false); break;
                 case SPEAKER_HI: drawSpeaker(canvas, true); break;
                 case PLAY: {
@@ -4643,8 +4799,17 @@ public class PlayerActivity extends Activity {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private ValueAnimator thumbAnim;
         private boolean arc = false;
+        private boolean thumbVisible = true;
+        private boolean eqPlaying = false;
+        private int eqSeed = 0;
         private int col1 = 0xFFFF9EC6, col2 = 0xFFB388FF;
         void setArc(boolean a) { arc = a; invalidate(); }
+        void setThumbVisible(boolean v) { thumbVisible = v; invalidate(); }
+        void setEqState(boolean playing, int seed) {
+            if (playing != eqPlaying || seed != eqSeed) {
+                eqPlaying = playing; eqSeed = seed; invalidate();
+            }
+        }
         void setColors(int c1, int c2) { col1 = c1; col2 = c2; invalidate(); }
 
         ScrubberView(android.content.Context ctx, float trackDp,
@@ -4674,8 +4839,8 @@ public class PlayerActivity extends Activity {
             if (arc) {
                 // v1.6.7 seekbar melengkung: ujung rendah,
                 // tengah naik; gradien warna dinamis cover.
-                float y0 = getHeight() - 9f * d;
-                float yPeak = 17f * d;
+                float y0 = getHeight() - 24f * d;
+                float yPeak = 15f * d;
                 paint.setStyle(Paint.Style.STROKE);
                 paint.setStrokeCap(Paint.Cap.ROUND);
                 paint.setStrokeWidth(trackH);
@@ -4706,6 +4871,45 @@ public class PlayerActivity extends Activity {
                     canvas.drawCircle(pos[0], pos[1],
                             (4.2f + 3.3f * thumbFrac) * d, paint);
                 }
+                // v1.6.8 equalizer: garis kecil nempel di bawah
+                // arc mengikuti lengkungan (video Denny).
+                // Simulasi mengikuti lagu: benih dari videoId,
+                // bergerak hanya saat lagu jalan, diam saat
+                // pause. Visualizer nyata butuh izin
+                // RECORD_AUDIO + audio session PlayerService
+                // terkunci, jadi tidak dipakai.
+                {
+                    android.graphics.PathMeasure pm2 =
+                            new android.graphics.PathMeasure(full, false);
+                    float len = pm2.getLength();
+                    int bars = 72;
+                    long now = System.currentTimeMillis();
+                    paint.setStyle(Paint.Style.STROKE);
+                    paint.setStrokeCap(Paint.Cap.ROUND);
+                    paint.setStrokeWidth(1.6f * d);
+                    paint.setShader(new LinearGradient(0, 0, w, 0,
+                            new int[]{col1, col2}, null,
+                            Shader.TileMode.CLAMP));
+                    float[] pos = new float[2];
+                    for (int i = 0; i < bars; i++) {
+                        float f = (i + 0.5f) / bars;
+                        pm2.getPosTan(len * f, pos, null);
+                        double ph = eqSeed * 0.001 + i * 1.37;
+                        double t = eqPlaying ? now / 160.0 : 0;
+                        double amp = eqPlaying
+                                ? 0.25 + 0.75 * Math.abs(Math.sin(t + ph)
+                                        * Math.sin(t * 0.37 + ph * 2.1))
+                                : 0.18;
+                        float h = (float) (3f + 9f * amp) * d;
+                        paint.setAlpha(f <= progress ? 235 : 110);
+                        canvas.drawLine(pos[0], pos[1] + 3.5f * d,
+                                pos[0], pos[1] + 3.5f * d + h, paint);
+                    }
+                    paint.setAlpha(255);
+                    paint.setShader(null);
+                    if (eqPlaying && getVisibility() == View.VISIBLE)
+                        postInvalidateDelayed(90);
+                }
                 paint.setStyle(Paint.Style.FILL);
                 return;
             }
@@ -4725,9 +4929,11 @@ public class PlayerActivity extends Activity {
                         cy + trackH / 2f), trackH / 2f, trackH / 2f, paint);
                 paint.setShader(null);
             }
-            float r = (3.2f + 4.3f * thumbFrac) * d;
-            paint.setColor(Color.WHITE);
-            canvas.drawCircle(progress * w, cy, r, paint);
+            if (thumbVisible) {
+                float r = (3.2f + 4.3f * thumbFrac) * d;
+                paint.setColor(Color.WHITE);
+                canvas.drawCircle(progress * w, cy, r, paint);
+            }
         }
 
         @Override

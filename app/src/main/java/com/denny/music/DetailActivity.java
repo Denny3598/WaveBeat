@@ -111,6 +111,10 @@ public class DetailActivity extends Activity implements Host {
             darkTheme = "dark".equals(NativeData.theme(this));
         } catch (Throwable ignored) {}
         item = itemFromIntent(getIntent());
+        // v1.6.8 (Denny): sort by diingat per playlist, keluar
+        // masuk halaman tidak balik ke urutan asli lagi.
+        String savedSort = NativeData.playlistSort(this, sortKey());
+        if (!savedSort.isEmpty()) sortMode = savedSort;
         originTab = getIntent() == null ? 0
                 : Math.max(0, Math.min(4,
                         getIntent().getIntExtra("tab", 0)));
@@ -589,6 +593,10 @@ public class DetailActivity extends Activity implements Host {
         b.addView(icon, new LinearLayout.LayoutParams(
                 Ui.dp(this, 20), Ui.dp(this, 20)));
         TextView tv = Ui.text(this, label, 17, true, fgColor);
+        // v1.6.8: label tombol besar (Putar/Acak) warnanya
+        // tetap kontras tombolnya, jangan di-recolor dinamis
+        // (akar tulisan Putar hilang/hitam di tombol hitam).
+        tv.setTag("keepColor");
         LinearLayout.LayoutParams tvLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -682,6 +690,14 @@ public class DetailActivity extends Activity implements Host {
         return list;
     }
 
+    private String sortKey() {
+        String id = nz(item.playlistId);
+        if (id.isEmpty()) id = nz(item.browseId);
+        if (id.isEmpty()) id = nz(item.albumId);
+        if (id.isEmpty()) id = nz(item.kind) + ":" + nz(item.title);
+        return id;
+    }
+
     private void showSortMenu() {
         Ui.P p = Ui.palette(darkTheme);
         // v1.6.6: popup di luar pemutar tanpa header.
@@ -703,6 +719,8 @@ public class DetailActivity extends Activity implements Host {
             panel.addView(SongMenu.menuRow(this, Ui.IconView.SORT, label,
                     mode.equals(sortMode), () -> {
                         sortMode = mode;
+                        NativeData.setPlaylistSort(
+                                DetailActivity.this, sortKey(), mode);
                         displayedSongs = sortedSongs();
                         renderSongList();
                         toast(label);
@@ -1141,7 +1159,8 @@ public class DetailActivity extends Activity implements Host {
             TextView t = (TextView) v;
             // Keep accent (Acak) and hero artist name (white+shadow).
             int cur = t.getCurrentTextColor();
-            if (cur != Ui.ACCENT && !"keepWhite".equals(t.getTag())) {
+            if (cur != Ui.ACCENT && !"keepWhite".equals(t.getTag())
+                    && !"keepColor".equals(t.getTag())) {
                 boolean muted = (cur & 0xFFFFFF) == 0x98989F
                         || (cur & 0xFFFFFF) == 0x86868B;
                 t.setTextColor(muted ? dynamicMuted : dynamicText);

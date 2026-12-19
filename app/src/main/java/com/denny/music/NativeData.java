@@ -68,6 +68,27 @@ public final class NativeData {
     /** v1.6.7 pilihan sumber lirik per videoId (JSON object).
      *  Bukan "music-*": di luar export/import WebView. */
     public static final String KEY_LYRIC_SOURCES = "__lyric_sources__";
+    /** v1.6.8 sort by per halaman playlist/album (JSON object). */
+    public static final String KEY_PLAYLIST_SORTS = "__playlist_sorts__";
+
+    public static String playlistSort(Context ctx, String key) {
+        if (ctx == null || key == null || key.isEmpty()) return "";
+        Object v = parse(prefs(ctx).getString(KEY_PLAYLIST_SORTS, null));
+        return v instanceof JSONObject
+                ? ((JSONObject) v).optString(key, "") : "";
+    }
+
+    public static void setPlaylistSort(Context ctx, String key,
+                                       String mode) {
+        if (ctx == null || key == null || key.isEmpty()) return;
+        Object v = parse(prefs(ctx).getString(KEY_PLAYLIST_SORTS, null));
+        JSONObject o = v instanceof JSONObject ? (JSONObject) v
+                : new JSONObject();
+        try { o.put(key, mode == null ? "asli" : mode); }
+        catch (Exception ignored) {}
+        prefs(ctx).edit().putString(KEY_PLAYLIST_SORTS, o.toString())
+                .commit();
+    }
 
     public static String lyricSource(Context ctx, String videoId) {
         if (ctx == null || videoId == null || videoId.isEmpty()) return "";
