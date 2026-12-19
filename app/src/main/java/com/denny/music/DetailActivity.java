@@ -865,6 +865,35 @@ public class DetailActivity extends Activity implements Host {
             toast(now ? "Disimpan di HP ini"
                     : "Dihapus dari simpanan HP ini");
         });
+        if (!isArtist) {
+            // v1.7.5 (Denny): unduh album buat offline.
+            FrameLayout dl = circleBtn(p, null, null);
+            Ui.IconView dlIcon = new Ui.IconView(this,
+                    Ui.IconView.DOWNLOAD);
+            dlIcon.setIconColor(p.text);
+            dl.addView(dlIcon, Ui.centered(Ui.dp(this, 24),
+                    Ui.dp(this, 24)));
+            dl.setOnClickListener(v -> {
+                List<InnerTube.Song> songs = new ArrayList<>();
+                for (Api.Item it : displayedSongs) {
+                    if (it != null && !nz(it.videoId).isEmpty()) {
+                        songs.add(it.toSong());
+                    }
+                }
+                if (songs.isEmpty()) {
+                    toast("Tidak ada lagu untuk diunduh");
+                    return;
+                }
+                toast("Mengunduh album…");
+                Downloads.downloadAll(this, songs,
+                        (ok, msg) -> toast(msg));
+            });
+            LinearLayout.LayoutParams dlLp =
+                    new LinearLayout.LayoutParams(
+                            Ui.dp(this, 56), Ui.dp(this, 56));
+            dlLp.rightMargin = Ui.dp(this, 12);
+            row.addView(dl, dlLp);
+        }
         row.addView(save, new LinearLayout.LayoutParams(
                 Ui.dp(this, 56), Ui.dp(this, 56)));
         return row;

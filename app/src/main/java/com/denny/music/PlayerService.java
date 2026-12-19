@@ -73,6 +73,10 @@ public class PlayerService extends Service {
     public static final String ACTION_APPEND = "com.denny.music.APPEND";
     public static final String ACTION_JUMP = "com.denny.music.JUMP";
     public static final String ACTION_PLAY_NEXT = "com.denny.music.PLAY_NEXT";
+    // v1.7.5 (Denny): timer tidur di popup pemutar.
+    public static final String ACTION_SLEEP_TIMER = "com.denny.music.SLEEP_TIMER";
+    /** Epoch ms timer tidur berakhir; 0 = mati. */
+    public static volatile long sleepTimerEndMs = 0;
 
     private static final String CHANNEL_ID = "pemutaran";
     private static final int NOTIF_ID = 1001;
@@ -476,6 +480,9 @@ public class PlayerService extends Service {
                 case ACTION_JUMP:
                     jumpToInternal(intent.getIntExtra("index", -1));
                     break;
+                case ACTION_SLEEP_TIMER:
+                    setSleepTimer(intent.getIntExtra("minutes", 0));
+                    break;
             }
         }
         return START_STICKY;
@@ -571,7 +578,29 @@ public class PlayerService extends Service {
         updateSessionAndNotification();
         emit("track");
         emit("state");
-        resolveAndPlay(song, hasAuthSession(), false);
+        // v1.7.5 (Denny): lagu terunduh diputar dari file
+        // lokal langsung (offline), tanpa resolve jaringan.
+        // Jalur resolve/HLS terkunci tidak diubah; file rusak
+        // jatuh ke jalur lama lewat onError/onCompletion.
+        java.io.File downloaded = Downloads.fileFor(this, song.videoId);
+        if (downloaded != null
+                && validCacheFile(downloaded,
+                        downloaded.getName().endsWith(".aac"),
+                        song.durationSec)) {
+            InnerTube.Stream local = new InnerTube.Stream();
+            local.url = "";
+            local.mime = downloaded.getName().endsWith(".aac")
+                    ? "audio/mp4" : "audio/mp4";
+            local.isHls = true; // gagal file -> re-resolve segar
+            local.clientLabel = "Unduhan offline";
+            local.contentLength = downloaded.length();
+            local.videoId = song.videoId;
+            currentCandidates = new ArrayList<>();
+            candidateIdx = 0;
+            startPlayerInternal(song, local, downloaded);
+        } else {
+            resolveAndPlay(song, hasAuthSession(), false);
+        }
         maybeExtendRadio();
     }
 
@@ -1930,6 +1959,78 @@ public class PlayerService extends Service {
         } else if (index >= 0) {
             loadAndPlay(index);
         }
+    }
+
+    // ---- v1.7.5 aditif: timer tidur + info pipeline/output ----
+    private Runnable sleepTimerRunnable;
+
+    /** minutes <= 0 mematikan timer. Berakhir = pause. */
+    public void setSleepTimer(int minutes) {
+        if (sleepTimerRunnable != null) {
+            main.removeCallbacks(sleepTimerRunnable);
+            sleepTimerRunnable = null;
+        }
+        if (minutes <= 0) {
+            sleepTimerEndMs = 0;
+            return;
+        }
+        sleepTimerEndMs = System.currentTimeMillis()
+                + minutes * 60000L;
+        sleepTimerRunnable = () -> {
+            sleepTimerEndMs = 0;
+            sleepTimerRunnable = null;
+            pause();
+        };
+        main.postDelayed(sleepTimerRunnable, minutes * 60000L);
+    }
+
+    /** Stream lagu sekarang (read-only, buat Audio Pipeline). */
+    public InnerTube.Stream currentStreamInfo() {
+        return currentStream;
+    }
+
+    /** File lokal lagu sekarang, atau null bila streaming. */
+    public java.io.File currentLocalFileInfo() {
+        return currentLocalFile;
+    }
+
+    /** Nama device output yang sedang dipakai pemutar. */
+    public String routedDeviceName() {
+        try {
+            if (player != null
+                    && android.os.Build.VERSION.SDK_INT >= 28) {
+                android.media.AudioDeviceInfo d =
+                        player.getRoutedDevice();
+                if (d != null && d.getProductName() != null) {
+                    return d.getProductName().toString();
+                }
+            }
+        } catch (Throwable ignored) {}
+        return "";
+    }
+
+    public int routedDeviceId() {
+        try {
+            if (player != null
+                    && android.os.Build.VERSION.SDK_INT >= 28) {
+                android.media.AudioDeviceInfo d =
+                        player.getRoutedDevice();
+                if (d != null) return d.getId();
+            }
+        } catch (Throwable ignored) {}
+        return -1;
+    }
+
+    /** Pilih output (speaker/Bluetooth/kabel) buat pemutar. */
+    public boolean setPreferredOutput(
+            android.media.AudioDeviceInfo device) {
+        try {
+            if (player != null
+                    && android.os.Build.VERSION.SDK_INT >= 28) {
+                return player.setPreferredDevice(device);
+            }
+        } catch (Throwable ignored) {}
+        return false;
     }
 
     public void pause() {

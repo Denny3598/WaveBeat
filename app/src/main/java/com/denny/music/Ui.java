@@ -424,7 +424,9 @@ public final class Ui {
                 // v1.5.9 (Denny): glyph setting yang bersih --
                 // SUN/AUTOPLAY khusus Pengaturan supaya SHUFFLE
                 // pemutar yang sudah disetujui tidak berubah.
-                SUN = 42, AUTOPLAY = 43;
+                SUN = 42, AUTOPLAY = 43,
+                // v1.7.5 (Denny): unduh offline.
+                DOWNLOAD = 44;
 
         private int type;
         private int color = Color.BLACK;
@@ -517,6 +519,16 @@ public final class Ui {
                     c.drawCircle(12, 12, 1.7f, fill);
                     c.drawCircle(12, 19, 1.7f, fill);
                     break;
+                case DOWNLOAD: {
+                    Path p = new Path();
+                    p.moveTo(12, 3.5f); p.lineTo(12, 15);
+                    p.moveTo(6.5f, 10); p.lineTo(12, 15.5f);
+                    p.lineTo(17.5f, 10);
+                    p.moveTo(4.5f, 17.5f); p.lineTo(4.5f, 20.5f);
+                    p.lineTo(19.5f, 20.5f); p.lineTo(19.5f, 17.5f);
+                    c.drawPath(p, stroke);
+                    break;
+                }
                 case CLOCK:
                     c.drawCircle(12, 12, 8.5f, stroke);
                     path(c, new float[][]{{12, 7.5f}, {12, 12}, {15.5f, 14}}, false, stroke);

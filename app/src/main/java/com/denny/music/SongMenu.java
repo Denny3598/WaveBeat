@@ -68,6 +68,25 @@ public final class SongMenu {
             panel.addView(divider(ctx, p));
             panel.addView(menuRow(host, Ui.IconView.PLUS, "Tambah ke playlist",
                     false, () -> showPlaylists(host, song, center)));
+            // v1.7.5 (Denny): unduh lagu buat offline.
+            panel.addView(divider(ctx, p));
+            boolean downloaded = Downloads.isDownloaded(ctx, song.videoId);
+            panel.addView(menuRow(host, Ui.IconView.DOWNLOAD,
+                    downloaded ? "Hapus unduhan"
+                            : Downloads.isDownloading(song.videoId)
+                                    ? "Sedang diunduh…"
+                                    : "Unduh untuk offline",
+                    downloaded, () -> {
+                        if (Downloads.isDownloaded(ctx, song.videoId)) {
+                            Downloads.delete(ctx, song.videoId);
+                            host.toast("Unduhan dihapus");
+                        } else {
+                            host.toast("Mengunduh "
+                                    + nz(song.title) + "…");
+                            Downloads.download(ctx, song,
+                                    (ok, msg) -> host.toast(msg));
+                        }
+                    }));
             panel.addView(divider(ctx, p));
             panel.addView(menuRow(host, Ui.IconView.SHARE, "Bagikan",
                     false, () -> share(host, song)));
@@ -339,6 +358,7 @@ public final class SongMenu {
             case Ui.IconView.HEART: return 0xFFFF375F;
             case Ui.IconView.TRASH: return 0xFFFF453A;
             case Ui.IconView.CHECK: return 0xFF30D158;
+            case Ui.IconView.DOWNLOAD: return 0xFF0A84FF;
             default: return Ui.ACCENT;
         }
     }

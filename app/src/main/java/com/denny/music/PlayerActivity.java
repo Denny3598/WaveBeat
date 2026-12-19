@@ -341,6 +341,10 @@ public class PlayerActivity extends Activity {
         root.setBackgroundColor(Color.TRANSPARENT);
 
         sheet = new FrameLayout(this);
+        // v1.7.5 (Denny video): jangan gambar sheet sebelum
+        // frame pertama morph diterapkan -- frame penuh
+        // sesaat di atas Beranda = cover melayang.
+        sheet.setVisibility(View.INVISIBLE);
         root.addView(sheet, matchParent());
 
         // Blurred dynamic background, two layers for crossfade per song.
@@ -762,8 +766,11 @@ public class PlayerActivity extends Activity {
         // backing vocal supaya judul tidak lompat.
         preview = new PreviewLyricView();
         preview.setLine(null, "Menelusuri buku lagu");
+        // v1.7.5 (Denny): ruang preview diperbesar supaya
+        // romanisasi backing vocal muat, tidak kepotong/
+        // dilewati (96dp lama tidak muat 4 baris).
         LinearLayout.LayoutParams prevLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(96));
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(124));
         prevLp.topMargin = dp(2);
         metaWrap.addView(preview, prevLp);
 
@@ -1082,7 +1089,7 @@ public class PlayerActivity extends Activity {
         if (contentH <= 0) {
             contentH = getResources().getDisplayMetrics().heightPixels;
         }
-        int min = dp(512) + insetBottom; // v1.6.7 pemutar baru
+        int min = dp(536) + insetBottom; // v1.7.5 preview 124dp
         int desired = Math.round(contentH * 0.625f);
         int h = Math.max(min, desired);
         int cap = Math.max(min, contentH - dp(235));
@@ -1112,7 +1119,7 @@ public class PlayerActivity extends Activity {
         // seekbar/transport/ikon letaknya persis sama
         // (offset seekbar dari atas lower berkurang sebesar
         // meta, atas lower turun sebesar meta).
-        int meta = metaWrapFullHeight > 0 ? metaWrapFullHeight : dp(196);
+        int meta = metaWrapFullHeight > 0 ? metaWrapFullHeight : dp(224);
         return Math.max(dp(240), lowerHeightForNone() - meta);
     }
 
@@ -1396,9 +1403,20 @@ public class PlayerActivity extends Activity {
         });
         sheet.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         sheetMorphing = true;
+        // v1.7.5 (Denny video): TextureView cover bergerak
+        // tidak ikut ter-clip morph sheet, jadi cover tampil
+        // penuh melayang di atas Beranda sementara sheet
+        // masih membesar dari minibar. Tahan video selama
+        // morph (cover diam di bawahnya ikut morph), tampilkan
+        // lagi setelah morph buka selesai.
+        if (motionView != null) {
+            motionView.animate().cancel();
+            motionView.setAlpha(0f);
+        }
         final float from = open ? 0f : 1f;
         final float to = open ? 1f : 0f;
         applySheetFraction(from, screenW, screenH);
+        sheet.setVisibility(View.VISIBLE);
         sheetAnimator = ValueAnimator.ofFloat(from, to);
         sheetAnimator.setDuration(open ? 480 : 400);
         sheetAnimator.setInterpolator(
@@ -1431,11 +1449,28 @@ public class PlayerActivity extends Activity {
                                     content.getLayoutParams();
                     c.height = ViewGroup.LayoutParams.MATCH_PARENT;
                     content.setLayoutParams(c);
+                    // Morph selesai: cover bergerak boleh tampil.
+                    if (motionView != null && motionPlayer != null
+                            && panelMode == MODE_NONE) {
+                        motionView.animate().alpha(1f)
+                                .setDuration(400).start();
+                    }
                 }
                 if (end != null) end.run();
             }
         });
-        sheetAnimator.start();
+        if (open && sheet.getWidth() == 0) {
+            // Tunggu layout pertama supaya clip frame awal
+            // benar-benar terpasang sebelum frame pertama
+            // digambar (akar cover melayang v1.7.4).
+            sheet.post(() -> {
+                if (token != sheetAnimToken) return;
+                applySheetFraction(from, screenW, screenH);
+                sheetAnimator.start();
+            });
+        } else {
+            sheetAnimator.start();
+        }
     }
 
     private void applySheetFraction(float f, int screenW, int screenH) {
@@ -1628,7 +1663,13 @@ public class PlayerActivity extends Activity {
                                 motionView.getSurfaceTexture()));
                     }
                     mp.start();
-                    motionView.animate().alpha(1f).setDuration(500).start();
+                    // v1.7.5: selama morph buka/tutup video
+                    // ditahan (tidak ter-clip), fade-in setelah
+                    // morph selesai di morphSheet.
+                    if (!sheetMorphing) {
+                        motionView.animate().alpha(1f)
+                                .setDuration(500).start();
+                    }
                 });
                 motionPlayer.setOnErrorListener((mp, w, e) -> {
                     AppleArt.invalidateMotion(url);
@@ -2795,7 +2836,7 @@ public class PlayerActivity extends Activity {
                         Math.max(dp(120),
                                 stage.getHeight() - metaWrapFullHeight));
         int metaFull = metaWrapFullHeight > 0
-                ? metaWrapFullHeight : dp(196);
+                ? metaWrapFullHeight : dp(224);
         // Controls auto-hidden (lower height 0): restore the
         // panel geometry in one layout step, keep the active
         // lyric line at its screen Y, and fade/slide the
@@ -3612,6 +3653,38 @@ public class PlayerActivity extends Activity {
         panelView.addView(divider(lineColor));
         panelView.addView(menuItem(IconView.ALBUM, "Lihat Album",
                 textColor, () -> handBack("album", cur, dialogBox[0])));
+        // v1.7.5 (Denny): unduh offline + timer tidur.
+        panelView.addView(divider(lineColor));
+        boolean downloaded = Downloads.isDownloaded(this, cur.videoId);
+        panelView.addView(menuItem(IconView.DOWNLOAD,
+                downloaded ? "Hapus unduhan"
+                        : Downloads.isDownloading(cur.videoId)
+                                ? "Sedang diunduh…"
+                                : "Unduh untuk offline",
+                textColor, () -> {
+                    if (dialogBox[0] != null) dialogBox[0].dismiss();
+                    if (Downloads.isDownloaded(this, cur.videoId)) {
+                        Downloads.delete(this, cur.videoId);
+                        toast("Unduhan dihapus");
+                    } else {
+                        toast("Mengunduh " + cur.title + "…");
+                        Downloads.download(this, cur,
+                                (ok, msg) -> toast(msg));
+                    }
+                }));
+        panelView.addView(divider(lineColor));
+        long remainMs = PlayerService.sleepTimerEndMs
+                - System.currentTimeMillis();
+        panelView.addView(menuItem(IconView.MOON,
+                remainMs > 0
+                        ? "Timer tidur • "
+                                + Math.max(1, remainMs / 60000)
+                                + " menit lagi"
+                        : "Timer tidur",
+                textColor, () -> {
+                    if (dialogBox[0] != null) dialogBox[0].dismiss();
+                    showSleepTimer();
+                }));
 
         dialogBox[0] = SongMenu.showPopup(this, insetBottom,
                 panelView, true);
@@ -3639,6 +3712,8 @@ public class PlayerActivity extends Activity {
                 : iconType == IconView.SHARE ? 0xFF64D2FF
                 : iconType == IconView.ARTIST ? 0xFFFF375F
                 : iconType == IconView.ALBUM ? 0xFFFF6482
+                : iconType == IconView.DOWNLOAD ? 0xFF0A84FF
+                : iconType == IconView.MOON ? 0xFF5E5CE6
                 : Ui.ACCENT);
         row.addView(icon, new LinearLayout.LayoutParams(dp(22), dp(22)));
         TextView tv = text(label, 16.5f, false, textColor);
@@ -3650,11 +3725,47 @@ public class PlayerActivity extends Activity {
         return row;
     }
 
+    /** v1.7.5 (Denny): timer tidur di popup pemutar. */
+    private void showSleepTimer() {
+        boolean dark = "dark".equals(NativeData.theme(this));
+        Ui.P pal = Ui.palette(dark);
+        LinearLayout panelView = SongMenu.newPanel(this, pal);
+        TextView head = text("Timer tidur", 20, true, pal.text);
+        head.setPadding(dp(16), dp(14), dp(16), dp(10));
+        panelView.addView(head);
+        final Dialog[] dialogBox = new Dialog[1];
+        int[] options = {0, 5, 15, 30, 45, 60};
+        for (int i = 0; i < options.length; i++) {
+            final int minutes = options[i];
+            if (i > 0) panelView.addView(divider(pal.line));
+            panelView.addView(menuItem(IconView.MOON,
+                    minutes == 0 ? "Mati" : minutes + " menit",
+                    pal.text, () -> {
+                        if (dialogBox[0] != null) {
+                            dialogBox[0].dismiss();
+                        }
+                        try {
+                            startService(new Intent(this,
+                                    PlayerService.class)
+                                    .setAction(PlayerService
+                                            .ACTION_SLEEP_TIMER)
+                                    .putExtra("minutes", minutes));
+                        } catch (Throwable ignored) {}
+                        toast(minutes == 0
+                                ? "Timer tidur mati"
+                                : "Musik berhenti dalam "
+                                        + minutes + " menit");
+                    }));
+        }
+        dialogBox[0] = SongMenu.showPopup(this, insetBottom,
+                panelView, true);
+    }
+
     /**
-     * v1.6.8 (Denny gambar): klik Denny's Phone -> popup
-     * Audio output. Denny's Phone + volume nyata; Cast dan
-     * Audio Pipeline belum ada di WaveBeat, ditampilkan
-     * nonaktif jujur, bukan palsu.
+     * v1.7.5 (Denny): popup Audio output -- Cast dihilangkan,
+     * output yang ada otomatis muncul di daftar (speaker HP,
+     * Bluetooth, kabel) tinggal pilih; volume nyata; Audio
+     * Pipeline aktif dengan info nyata lagu yang jalan.
      */
     private void showAudioOutput() {
         boolean dark = "dark".equals(NativeData.theme(this));
@@ -3664,12 +3775,48 @@ public class PlayerActivity extends Activity {
         head.setPadding(dp(16), dp(14), dp(16), dp(10));
         panelView.addView(head);
 
-        panelView.addView(audioRow(pal, IconView.PHONE,
-                "Denny's Phone", "Playing here", true, true,
-                () -> toast("Memutar di HP ini")));
-        panelView.addView(audioRow(pal, IconView.CAST,
-                "Cast", "Belum tersedia di WaveBeat", false, false,
-                () -> toast("Cast belum tersedia di WaveBeat")));
+        final Dialog[] dialogBox = new Dialog[1];
+        int routedId = PlayerService.instance == null ? -1
+                : PlayerService.instance.routedDeviceId();
+        java.util.List<android.media.AudioDeviceInfo> outputs =
+                new ArrayList<>();
+        try {
+            android.media.AudioDeviceInfo[] devs = audioManager
+                    .getDevices(AudioManager.GET_DEVICES_OUTPUTS);
+            java.util.Set<String> seen = new java.util.HashSet<>();
+            for (android.media.AudioDeviceInfo d : devs) {
+                if (!d.isSink()) continue;
+                String key = d.getType() + "|"
+                        + d.getProductName();
+                if (seen.add(key)) outputs.add(d);
+            }
+        } catch (Throwable ignored) {}
+        if (outputs.isEmpty()) {
+            panelView.addView(audioRow(pal, IconView.PHONE,
+                    "Denny's Phone", "Playing here", true, true,
+                    () -> toast("Memutar di HP ini")));
+        }
+        for (final android.media.AudioDeviceInfo dev : outputs) {
+            boolean active = dev.getId() == routedId
+                    || (routedId < 0 && dev.getType()
+                            == android.media.AudioDeviceInfo
+                                    .TYPE_BUILTIN_SPEAKER);
+            panelView.addView(audioRow(pal,
+                    outputIcon(dev.getType()),
+                    outputName(dev),
+                    active ? "Playing here" : outputKind(dev.getType()),
+                    active, true, () -> {
+                        boolean ok = PlayerService.instance != null
+                                && PlayerService.instance
+                                        .setPreferredOutput(dev);
+                        toast(ok ? "Output: " + outputName(dev)
+                                : "Output dipilih: "
+                                        + outputName(dev));
+                        if (dialogBox[0] != null) {
+                            dialogBox[0].dismiss();
+                        }
+                    }));
+        }
 
         LinearLayout volCard = audioCard(pal);
         LinearLayout volRow = new LinearLayout(this);
@@ -3702,11 +3849,257 @@ public class PlayerActivity extends Activity {
         panelView.addView(volCard);
 
         panelView.addView(audioRow(pal, IconView.WAVE_EQ,
-                "Audio Pipeline",
-                "Info pipeline tidak tersedia di WaveBeat",
-                false, false,
-                () -> toast("Audio Pipeline tidak tersedia di WaveBeat")));
-        SongMenu.showPopup(this, insetBottom, panelView, false);
+                "Audio Pipeline", pipelineSummary(),
+                false, true, () -> {
+                    if (dialogBox[0] != null) dialogBox[0].dismiss();
+                    showAudioPipeline();
+                }));
+        dialogBox[0] = SongMenu.showPopup(this, insetBottom,
+                panelView, false);
+    }
+
+    private int outputIcon(int type) {
+        if (type == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
+                || type == android.media.AudioDeviceInfo
+                        .TYPE_BLUETOOTH_SCO
+                || type == android.media.AudioDeviceInfo
+                        .TYPE_BLE_HEADSET
+                || type == android.media.AudioDeviceInfo
+                        .TYPE_BLE_SPEAKER) {
+            return IconView.RADIO;
+        }
+        if (type == android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET
+                || type == android.media.AudioDeviceInfo
+                        .TYPE_WIRED_HEADPHONES
+                || type == android.media.AudioDeviceInfo
+                        .TYPE_USB_HEADSET
+                || type == android.media.AudioDeviceInfo
+                        .TYPE_USB_DEVICE) {
+            return IconView.SPEAKER_HI;
+        }
+        return IconView.PHONE;
+    }
+
+    private String outputName(android.media.AudioDeviceInfo dev) {
+        int type = dev.getType();
+        if (type == android.media.AudioDeviceInfo
+                .TYPE_BUILTIN_SPEAKER) {
+            return "Denny's Phone";
+        }
+        CharSequence name = dev.getProductName();
+        if (name != null && name.toString().trim().length() > 0
+                && !name.toString().equalsIgnoreCase("unknown")) {
+            return name.toString();
+        }
+        return outputKind(type);
+    }
+
+    private String outputKind(int type) {
+        switch (type) {
+            case android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER:
+                return "Speaker HP";
+            case android.media.AudioDeviceInfo.TYPE_BUILTIN_EARPIECE:
+                return "Earpiece";
+            case android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP:
+            case android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO:
+            case android.media.AudioDeviceInfo.TYPE_BLE_HEADSET:
+            case android.media.AudioDeviceInfo.TYPE_BLE_SPEAKER:
+                return "Bluetooth";
+            case android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET:
+            case android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES:
+                return "Headset kabel";
+            case android.media.AudioDeviceInfo.TYPE_USB_HEADSET:
+            case android.media.AudioDeviceInfo.TYPE_USB_DEVICE:
+                return "USB audio";
+            case android.media.AudioDeviceInfo.TYPE_HDMI:
+                return "HDMI";
+            default:
+                return "Output audio";
+        }
+    }
+
+    /** Ringkasan pipeline nyata buat subjudul barisnya. */
+    private String pipelineSummary() {
+        try {
+            InnerTube.Stream st = PlayerService.instance == null
+                    ? null
+                    : PlayerService.instance.currentStreamInfo();
+            java.io.File local = PlayerService.instance == null
+                    ? null
+                    : PlayerService.instance.currentLocalFileInfo();
+            StringBuilder b = new StringBuilder();
+            if (local != null) {
+                b.append(local.getAbsolutePath().contains("downloads")
+                        ? "Unduhan offline" : "File lokal");
+            } else if (st != null && st.isHls) {
+                b.append("HLS");
+            } else {
+                b.append("Streaming");
+            }
+            if (st != null && st.mime != null && !st.mime.isEmpty()) {
+                b.append(" • ").append(shortMime(st.mime));
+            }
+            String routed = PlayerService.instance == null ? ""
+                    : PlayerService.instance.routedDeviceName();
+            if (!routed.isEmpty()) b.append(" • ").append(routed);
+            return b.toString();
+        } catch (Throwable t) {
+            return "Info lagu yang sedang jalan";
+        }
+    }
+
+    private String shortMime(String mime) {
+        String m = mime.split(";")[0].trim();
+        if (m.contains("mp4")) return "AAC";
+        if (m.contains("webm") || m.contains("opus")) return "Opus";
+        if (m.contains("mpegURL")) return "HLS";
+        return m;
+    }
+
+    /** Detail Audio Pipeline: sumber -> decoder -> output nyata. */
+    private void showAudioPipeline() {
+        boolean dark = "dark".equals(NativeData.theme(this));
+        Ui.P pal = Ui.palette(dark);
+        LinearLayout panelView = SongMenu.newPanel(this, pal);
+        TextView head = text("Audio Pipeline", 20, true, pal.text);
+        head.setPadding(dp(16), dp(14), dp(16), dp(10));
+        panelView.addView(head);
+
+        InnerTube.Stream st = PlayerService.instance == null ? null
+                : PlayerService.instance.currentStreamInfo();
+        java.io.File local = PlayerService.instance == null ? null
+                : PlayerService.instance.currentLocalFileInfo();
+        InnerTube.Song cur = PlayerService.currentSong();
+
+        StringBuilder src = new StringBuilder();
+        if (local != null) {
+            src.append(local.getAbsolutePath().contains("downloads")
+                    ? "Unduhan offline" : "Cache lokal");
+            src.append(" • ").append(
+                    String.format(java.util.Locale.US, "%.1f MB",
+                            local.length() / 1048576f));
+        } else if (st != null) {
+            src.append(st.isHls ? "HLS (diunduh utuh)"
+                    : "Streaming progressive");
+        } else {
+            src.append("Streaming");
+        }
+        if (st != null) {
+            if (st.mime != null && !st.mime.isEmpty()) {
+                src.append("\nFormat: ").append(st.mime);
+            }
+            if (st.itag > 0) src.append("\nitag ").append(st.itag);
+            if (st.clientLabel != null
+                    && !st.clientLabel.isEmpty()) {
+                src.append(" • ").append(st.clientLabel);
+            } else if (st.clientName != null
+                    && !st.clientName.isEmpty()) {
+                src.append(" • ").append(st.clientName);
+            }
+            long bytes = local != null ? local.length()
+                    : st.contentLength;
+            if (bytes > 0 && cur != null && cur.durationSec > 0) {
+                long kbps = bytes * 8 / cur.durationSec / 1000;
+                src.append("\nBitrate ±").append(kbps)
+                        .append(" kbps");
+            }
+        }
+        // Metadata file lokal nyata (sample rate/bitrate).
+        if (local != null) {
+            try {
+                android.media.MediaMetadataRetriever r =
+                        new android.media.MediaMetadataRetriever();
+                try {
+                    r.setDataSource(local.getAbsolutePath());
+                    String sr = r.extractMetadata(android.media
+                            .MediaMetadataRetriever
+                            .METADATA_KEY_SAMPLERATE);
+                    String br = r.extractMetadata(android.media
+                            .MediaMetadataRetriever
+                            .METADATA_KEY_BITRATE);
+                    if (sr != null) {
+                        src.append("\nSample rate: ")
+                                .append(Integer.parseInt(sr) / 1000)
+                                .append(" kHz");
+                    }
+                    if (br != null) {
+                        src.append(" • ")
+                                .append(Integer.parseInt(br) / 1000)
+                                .append(" kbps");
+                    }
+                } finally {
+                    r.release();
+                }
+            } catch (Throwable ignored) {}
+        }
+        panelView.addView(pipelineRow(pal, "Sumber", src.toString()));
+
+        String decoder = "-";
+        try {
+            String mime = st != null && st.mime != null
+                    ? st.mime.split(";")[0].trim() : "audio/mp4";
+            if (mime.contains("mpegURL")) mime = "audio/mp4";
+            android.media.MediaCodecList list =
+                    new android.media.MediaCodecList(
+                            android.media.MediaCodecList
+                                    .REGULAR_CODECS);
+            for (android.media.MediaCodecInfo info
+                    : list.getCodecInfos()) {
+                if (info.isEncoder()) continue;
+                for (String t : info.getSupportedTypes()) {
+                    if (t.equalsIgnoreCase(mime)) {
+                        decoder = info.getName();
+                        break;
+                    }
+                }
+                if (!decoder.equals("-")) break;
+            }
+        } catch (Throwable ignored) {}
+        panelView.addView(pipelineRow(pal, "Decoder", decoder));
+
+        StringBuilder out = new StringBuilder();
+        String routed = PlayerService.instance == null ? ""
+                : PlayerService.instance.routedDeviceName();
+        out.append(routed.isEmpty() ? "Speaker HP" : routed);
+        try {
+            String sr = audioManager.getProperty(
+                    AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE);
+            String frames = audioManager.getProperty(
+                    AudioManager.PROPERTY_OUTPUT_FRAMES_PER_BUFFER);
+            if (sr != null) {
+                out.append("\nOutput ").append(
+                        Integer.parseInt(sr) / 1000).append(" kHz");
+            }
+            if (frames != null) {
+                out.append(" • buffer ").append(frames)
+                        .append(" frame");
+            }
+        } catch (Throwable ignored) {}
+        int max = audioManager.getStreamMaxVolume(
+                AudioManager.STREAM_MUSIC);
+        int curVol = audioManager.getStreamVolume(
+                AudioManager.STREAM_MUSIC);
+        out.append("\nVolume ").append(curVol).append("/")
+                .append(max);
+        panelView.addView(pipelineRow(pal, "Output", out.toString()));
+
+        SongMenu.showPopup(this, insetBottom, panelView, true);
+    }
+
+    private View pipelineRow(Ui.P pal, String title, String body) {
+        LinearLayout card = audioCard(pal);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(dp(16), dp(12), dp(16), dp(12));
+        col.addView(text(title, 15, true, pal.text));
+        TextView b = text(body, 13.5f, false, pal.muted);
+        LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        bLp.topMargin = dp(3);
+        col.addView(b, bLp);
+        card.addView(col);
+        return card;
     }
 
     private LinearLayout audioCard(Ui.P pal) {
@@ -3981,7 +4374,7 @@ public class PlayerActivity extends Activity {
             if (width <= 0) width = dp(300);
             ensureLayout(width);
             // Ruang tetap: 2 baris utama + backing vocal.
-            setMeasuredDimension(width, dp(96));
+            setMeasuredDimension(width, dp(124));
         }
 
         @Override
@@ -4063,7 +4456,7 @@ public class PlayerActivity extends Activity {
                     // Jarak jelas dari baris di atasnya (v1.6.8),
                     // dipadatkan bila romanisasi ikut tampil
                     // supaya tetap di ruang tetap 96dp.
-                    y += romLayout != null ? dp(4) : dp(12);
+                    y += romLayout != null ? dp(3) : dp(12);
                     boolean bSweep = bActive
                             && line.backingWords != null
                             && !line.backingWords.isEmpty()
@@ -4091,7 +4484,7 @@ public class PlayerActivity extends Activity {
                     // kata per kata, bila muat di ruang tetap.
                     if (backingRomLayout != null
                             && y + dp(2) + backingRomLayout.getHeight()
-                                    <= dp(94)) {
+                                    <= dp(122)) {
                         y += dp(2);
                         boolean brSweep = bActive
                                 && backingRomWords != null
@@ -4778,7 +5171,8 @@ public class PlayerActivity extends Activity {
                 STAR = 5, DOTS = 6, INFINITY = 7, SPEAKER_LO = 8,
                 SPEAKER_HI = 9, PLAY = 10, PAUSE = 11, PREV = 12, NEXT = 13,
                 PLAYLIST_ADD = 14, RADIO = 15, SHARE = 16, ARTIST = 17,
-                ALBUM = 18, HEART = 19, PHONE = 20, CAST = 21, WAVE_EQ = 22;
+                ALBUM = 18, HEART = 19, PHONE = 20, CAST = 21, WAVE_EQ = 22,
+                DOWNLOAD = 23, MOON = 24;
 
         private int type;
         private int color = Color.WHITE;
@@ -4853,6 +5247,27 @@ public class PlayerActivity extends Activity {
                             -90, 90, false, stroke);
                     canvas.drawCircle(6.2f, 17.2f, 1.1f, fill);
                     break;
+                case DOWNLOAD: {
+                    Path p = new Path();
+                    p.moveTo(12, 3.5f); p.lineTo(12, 15);
+                    p.moveTo(6.5f, 10); p.lineTo(12, 15.5f);
+                    p.lineTo(17.5f, 10);
+                    p.moveTo(4.5f, 17.5f); p.lineTo(4.5f, 20.5f);
+                    p.lineTo(19.5f, 20.5f); p.lineTo(19.5f, 17.5f);
+                    canvas.drawPath(p, stroke);
+                    break;
+                }
+                case MOON: {
+                    Path outer = new Path();
+                    outer.addCircle(11.5f, 12.5f, 8.2f,
+                            Path.Direction.CW);
+                    Path cut = new Path();
+                    cut.addCircle(16.2f, 8f, 6.9f,
+                            Path.Direction.CW);
+                    outer.op(cut, Path.Op.DIFFERENCE);
+                    canvas.drawPath(outer, fill);
+                    break;
+                }
                 case WAVE_EQ:
                     canvas.drawLine(4, 10, 4, 14, stroke);
                     canvas.drawLine(8, 6, 8, 18, stroke);
