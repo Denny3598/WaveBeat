@@ -121,7 +121,8 @@ public final class Ui {
         final int[] colors = new int[n];
         final float[] stops = new float[n];
         float edge = Math.max(0.3f, Math.min(0.9f, edgeFraction));
-        float start = edge * 0.28f;
+        // v1.7.7: fade pendek, solid sampai 80% cover.
+        float start = edge * 0.80f;
         for (int i = 0; i < n; i++) {
             float y = i / (float) (n - 1);
             stops[i] = y;

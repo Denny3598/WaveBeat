@@ -93,7 +93,7 @@ public class PlayerActivity extends Activity {
 
     private static final int MODE_NONE = 0, MODE_LYRICS = 1, MODE_QUEUE = 2;
     private static final int ACCENT = 0xFFFA2D55;
-    private static final long PANEL_ANIM_MS = 560;
+    private static final long PANEL_ANIM_MS = 520;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private AudioManager audioManager;
@@ -316,7 +316,7 @@ public class PlayerActivity extends Activity {
             panel.setPadding(dp(26), insetTop + dp(16), dp(26), dp(4));
         }
         if (lower != null) {
-            lower.setPadding(dp(28), 0, dp(28), insetBottom + dp(24)); // v1.4.7 raise bottom block, 4 icons cut off in lyrics/queue
+            lower.setPadding(dp(28), 0, dp(28), insetBottom + dp(14)); // v1.4.7 raise bottom block, 4 icons cut off in lyrics/queue
             if (panelMode == MODE_NONE) {
                 applyLowerNoneHeight();
             } else if (!lowerHidden && !lowerAnimating
@@ -407,7 +407,7 @@ public class PlayerActivity extends Activity {
         // bawah cover, meleleh ke latar (bukan garis kasar).
         FrameLayout.LayoutParams fadeLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(300) + dp(150), Gravity.TOP);
+                dp(300) + dp(56), Gravity.TOP);
         stage.addView(motionFade, fadeLp);
         stage.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, orr, ob) -> {
             // v1.6.2: stage memanjang saat kontrol lirik
@@ -429,8 +429,8 @@ public class PlayerActivity extends Activity {
             }
             if (motionFade != null) {
                 ViewGroup.LayoutParams flp = motionFade.getLayoutParams();
-                if (flp.height != coverH + dp(150)) {
-                    flp.height = coverH + dp(150);
+                if (flp.height != coverH + dp(56)) {
+                    flp.height = coverH + dp(56);
                     motionFade.setLayoutParams(flp);
                     motionCoverH = coverH;
                     updateMotionFade();
@@ -850,7 +850,7 @@ public class PlayerActivity extends Activity {
         LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        chipLp.bottomMargin = dp(6);
+        chipLp.bottomMargin = dp(4);
         chipRow.addView(lyricsSourceChip, chipLp);
         lower.addView(chipRow);
 
@@ -874,7 +874,7 @@ public class PlayerActivity extends Activity {
         trmLp.gravity = Gravity.TOP | Gravity.END;
         seekWrap.addView(tRem, trmLp);
         lower.addView(seekWrap, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(60)));
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(52)));
         scrubber.setListener(new ScrubberView.Listener() {
             @Override public void onScrub(float p) {
                 scrubbing = true;
@@ -897,12 +897,12 @@ public class PlayerActivity extends Activity {
         LinearLayout.LayoutParams trLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        trLp.topMargin = dp(8);
+        trLp.topMargin = dp(4);
         prevIcon = new IconView(this, IconView.PREV);
         prevIcon.setIconColor(Color.WHITE);
         FrameLayout prevBtn = transportButton(prevIcon, dp(58), dp(38),
                 v -> { bounceTransport(v, -1); prev(); });
-        transport.addView(prevBtn, new LinearLayout.LayoutParams(dp(76), dp(66)));
+        transport.addView(prevBtn, new LinearLayout.LayoutParams(dp(76), dp(60)));
         playIcon = new IconView(this, IconView.PAUSE);
         playIcon.setIconColor(Color.WHITE);
         spinner = new SpinnerView(this);
@@ -912,7 +912,7 @@ public class PlayerActivity extends Activity {
         playBtn.addView(spinner, centered(dp(54), dp(54)));
         playBtn.setOnClickListener(v -> togglePlay());
         addPressAnimation(playBtn);
-        LinearLayout.LayoutParams playLp = new LinearLayout.LayoutParams(dp(76), dp(66));
+        LinearLayout.LayoutParams playLp = new LinearLayout.LayoutParams(dp(76), dp(60));
         playLp.leftMargin = dp(30);
         playLp.rightMargin = dp(30);
         transport.addView(playBtn, playLp);
@@ -920,7 +920,7 @@ public class PlayerActivity extends Activity {
         nextIcon.setIconColor(Color.WHITE);
         FrameLayout nextBtn = transportButton(nextIcon, dp(58), dp(38),
                 v -> { bounceTransport(v, 1); next(); });
-        transport.addView(nextBtn, new LinearLayout.LayoutParams(dp(76), dp(66)));
+        transport.addView(nextBtn, new LinearLayout.LayoutParams(dp(76), dp(60)));
         lower.addView(transport, trLp);
         lower.addView(flexSpacer(0.35f));
 
@@ -931,7 +931,7 @@ public class PlayerActivity extends Activity {
         LinearLayout.LayoutParams volLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        volLp.topMargin = dp(10);
+        volLp.topMargin = dp(6);
         volLoIcon = new IconView(this, IconView.SPEAKER_LO);
         volLoIcon.setIconColor(argb(0.85f));
         volRow.addView(volLoIcon, new LinearLayout.LayoutParams(dp(17), dp(17)));
@@ -961,8 +961,8 @@ public class PlayerActivity extends Activity {
         actions.setGravity(Gravity.CENTER_VERTICAL);
         actions.setPadding(dp(2), 0, dp(2), 0);
         LinearLayout.LayoutParams actLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(58));
-        actLp.topMargin = dp(8);
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(54));
+        actLp.topMargin = dp(4);
         icoLyrics = actionIcon(IconView.LYRICS);
         actLyrics = actionButton(icoLyrics, "Lirik", v -> {
             if (panelMode == MODE_LYRICS) closePanel();
@@ -1006,7 +1006,7 @@ public class PlayerActivity extends Activity {
 
         deviceView = text("Denny's Phone", 13.5f, false, argb(0.62f));
         deviceView.setGravity(Gravity.CENTER);
-        deviceView.setPadding(dp(16), dp(10), dp(16), dp(10));
+        deviceView.setPadding(dp(16), dp(7), dp(16), dp(7));
         deviceView.setOnClickListener(v -> showAudioOutput());
         LinearLayout.LayoutParams devLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1089,11 +1089,13 @@ public class PlayerActivity extends Activity {
         if (contentH <= 0) {
             contentH = getResources().getDisplayMetrics().heightPixels;
         }
-        int min = dp(536) + insetBottom; // v1.7.5 preview 124dp
-        int desired = Math.round(contentH * 0.625f);
-        int h = Math.max(min, desired);
-        int cap = Math.max(min, contentH - dp(235));
-        return Math.min(h, cap);
+        // v1.7.7 (Denny): cover full 1:1 tidak kepotong --
+        // stage setinggi lebar layar, judul+lirik turun di
+        // bawahnya. Lower = sisa layar; baris tetap dipadatkan
+        // (seek/transport/ikon) supaya muat tanpa kepotong.
+        int width = getResources().getDisplayMetrics().widthPixels;
+        int min = dp(500) + insetBottom;
+        return Math.max(min, contentH - width);
     }
 
     /**
@@ -1654,7 +1656,7 @@ public class PlayerActivity extends Activity {
     private void updateMotionFade() {
         if (motionFade == null) return;
         int coverH = motionCoverH > 0 ? motionCoverH : dp(300);
-        float edge = coverH / (float) (coverH + dp(150));
+        float edge = coverH / (float) (coverH + dp(56));
         motionFade.setBackground(Ui.meltFade(motionFadeColor, edge));
     }
 
@@ -1911,7 +1913,7 @@ public class PlayerActivity extends Activity {
                 ? Math.min(w, stage.getHeight()) : 0;
         float end = coverFadeEnd(src, w, coverH);
         bakedFadeEnd = end;
-        return Img.fadeBottom(src, end);
+        return Img.fadeBottom(src, end, true); // v1.7.7 fade pendek
     }
 
     /**
@@ -2395,7 +2397,7 @@ public class PlayerActivity extends Activity {
         float backingEaseF = 1f - (float) Math.exp(-dtMs / 140.0);
         float windowEaseF = 1f - (float) Math.exp(-dtMs / 160.0);
         if (sheetMorphing) return;
-        if (panelAnimating) { updatePreview(pos); return; }
+        if (panelAnimating) return; // v1.7.7 preview redraw per frame = patah
         int idx = activeIndexAt(pos);
         if (idx != activeLine) {
             activeLine = idx;
@@ -2960,9 +2962,14 @@ public class PlayerActivity extends Activity {
         flyCover.setScaleY(scale);
         flyCover.setTranslationX(cx - layoutW * scale / 2f - layoutLeft);
         flyCover.setTranslationY(cy - layoutH * scale / 2f - layoutTop);
-        flyRadiusPx = (radiusFrom + (radiusTo - radiusFrom) * f)
+        float r = (radiusFrom + (radiusTo - radiusFrom) * f)
                 / Math.max(0.05f, scale);
-        flyCover.invalidateOutline();
+        // v1.7.7: invalidateOutline tiap frame memaksa
+        // layer cover digambar ulang = patah; kuantisasi.
+        if (Math.abs(r - flyRadiusPx) > 0.75f || f <= 0f || f >= 1f) {
+            flyRadiusPx = r;
+            flyCover.invalidateOutline();
+        }
     }
 
     private void animatePanel(boolean opening, Rect from, Rect to,
@@ -3019,8 +3026,10 @@ public class PlayerActivity extends Activity {
                 layoutW, layoutH, 0f, radiusFrom, radiusTo);
         flyCover.setAlpha(1f);
         flyCover.setVisibility(View.VISIBLE);
-        panel.setLayerType(View.LAYER_TYPE_HARDWARE, null);
-        lower.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        // v1.7.7: TANPA hardware layer paksa di panel/lower --
+        // alpha anak (smallCover/meta) menginvalidasi layer
+        // besar tiap frame. Alpha/translation node HW sudah
+        // transform/alpha saja tanpa redraw subtree.
         panelAnimator = ValueAnimator.ofFloat(0f, 1f);
         panelAnimator.setDuration(PANEL_ANIM_MS);
         panelAnimator.setInterpolator(
@@ -3067,8 +3076,6 @@ public class PlayerActivity extends Activity {
         panelAnimator.addListener(new AnimatorListenerAdapter() {
             @Override public void onAnimationEnd(Animator animation) {
                 if (token != panelAnimToken) return;
-                panel.setLayerType(View.LAYER_TYPE_NONE, null);
-                lower.setLayerType(View.LAYER_TYPE_NONE, null);
                 if (onLand != null) onLand.run();
                 // Same-frame swap onto the landed cover: the
                 // old 90ms crossfade drew feathered+solid
@@ -3084,7 +3091,12 @@ public class PlayerActivity extends Activity {
                 flyCover.setTranslationY(0f);
             }
         });
-        panelAnimator.start();
+        // v1.7.7: mulai frame berikutnya, layout panel/lower
+        // yang diterapkan sekali di tap selesai dulu --
+        // frame pertama animasi tidak drop (patah di awal).
+        flyCover.postOnAnimation(() -> {
+            if (token == panelAnimToken) panelAnimator.start();
+        });
     }
 
     private void switchPanel(int mode) {
@@ -3093,6 +3105,10 @@ public class PlayerActivity extends Activity {
         // konten lama hilang seketika + baru fade dari kosong
         // = flash patah. Sekarang crossfade keluar 130ms lalu
         // masuk, header cover/judul tetap diam.
+        // v1.7.7: bangun konten tujuan SEBELUM fade keluar,
+        // bukan di tengah crossfade (hitch buildQueue/render).
+        if (mode == MODE_QUEUE) buildQueue(true);
+        else if (lineViews.isEmpty()) renderLyrics();
         panelAnimating = true;
         panelContent.animate().cancel();
         panelContent.animate().alpha(0f).translationY(dp(8))

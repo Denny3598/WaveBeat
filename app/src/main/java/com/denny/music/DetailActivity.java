@@ -448,7 +448,7 @@ public class DetailActivity extends Activity implements Host {
         // Hero + judul.
         if (!cover.isEmpty()) {
             content.addView(heroView(p, cover, isArtist, title));
-            loadHeroBitmaps(cover);
+            loadHeroBitmaps(cover, isAlbum);
             if (isArtist) loadArtistLogo(title);
             if (isAlbum && d != null) {
                 loadHeroMotion(title, firstNonEmpty(d.artist,
@@ -602,7 +602,7 @@ public class DetailActivity extends Activity implements Host {
             // meniru fadeBottom cover diam persis.
             heroFade = new View(this);
             heroFade.setTag("heroFade");
-            heroFadeEdge = height / (float) (height + Ui.dp(this, 150));
+            heroFadeEdge = height / (float) (height + Ui.dp(this, 56));
             updateHeroFade();
             // v1.7.4 (Denny): fade memanjang 150dp MELEWATI tepi
             // bawah cover dan meleleh ke latar di bawahnya,
@@ -612,7 +612,7 @@ public class DetailActivity extends Activity implements Host {
             FrameLayout.LayoutParams fadeLp =
                     new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
-                    height + Ui.dp(this, 150));
+                    height + Ui.dp(this, 56));
             fadeLp.gravity = Gravity.TOP;
             hero.addView(heroFade, fadeLp);
         }
@@ -679,12 +679,12 @@ public class DetailActivity extends Activity implements Host {
     }
 
     /** Cover memudar di bawah + latar blur, diproses off-main. */
-    private void loadHeroBitmaps(final String cover) {
+    private void loadHeroBitmaps(final String cover, final boolean shortFade) {
         final int gen = ++heroGen;
         Img.load(Img.thumb(cover, 800), 800, bmp -> {
             if (bmp == null || destroyed) return;
             Ui.io(() -> {
-                Bitmap faded = Img.fadeBottom(bmp);
+                Bitmap faded = Img.fadeBottom(bmp, 1f, shortFade);
                 Bitmap blurred = Img.blurBg(bmp);
                 Ui.main(() -> {
                     if (destroyed || gen != heroGen) return;

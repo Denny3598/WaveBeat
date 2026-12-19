@@ -175,6 +175,14 @@ public final class Img {
      * lama (detail, endFraction=1) memakai stop persis lama.
      */
     public static Bitmap fadeBottom(Bitmap src, float endFraction) {
+        return fadeBottom(src, endFraction, false);
+    }
+
+    /** v1.7.7 (Denny): fade pendek -- solid sampai ~80%,
+     *  meleleh hanya di ujung bawah (album + pemutar,
+     *  seperti gambar Aladdin terakhir). */
+    public static Bitmap fadeBottom(Bitmap src, float endFraction,
+                                    boolean shortFade) {
         if (src == null || src.isRecycled()) return src;
         try {
             // v1.4.10 (Denny koreksi): yang pudar HANYA bawah.
@@ -201,7 +209,24 @@ public final class Img {
             Paint p = new Paint();
             p.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_IN));
             float end = Math.max(0.4f, Math.min(1f, endFraction));
-            if (end >= 0.999f) {
+            if (shortFade && end >= 0.999f) {
+                p.setShader(new LinearGradient(0, 0, 0, h,
+                        new int[]{Color.BLACK, Color.BLACK, 0xE6000000,
+                                0x99000000, 0x4D000000, 0x1A000000,
+                                Color.TRANSPARENT},
+                        new float[]{0f, 0.80f, 0.88f, 0.93f,
+                                0.97f, 0.99f, 1f},
+                        Shader.TileMode.CLAMP));
+            } else if (shortFade) {
+                p.setShader(new LinearGradient(0, 0, 0, h,
+                        new int[]{Color.BLACK, Color.BLACK, 0xE6000000,
+                                0x99000000, 0x4D000000, 0x1A000000,
+                                Color.TRANSPARENT, Color.TRANSPARENT},
+                        new float[]{0f, 0.80f * end, 0.88f * end,
+                                0.93f * end, 0.97f * end, 0.99f * end,
+                                end, 1f},
+                        Shader.TileMode.CLAMP));
+            } else if (end >= 0.999f) {
                 // Stop lama persis (halaman detail tidak berubah).
                 p.setShader(new LinearGradient(0, 0, 0, h,
                         new int[]{Color.BLACK, Color.BLACK, 0xE6000000,
