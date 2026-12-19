@@ -1343,7 +1343,11 @@ public final class Api {
                 String k = !nz(i.videoId).isEmpty() ? i.videoId
                         : !nz(i.browseId).isEmpty() ? i.browseId : i.title;
                 if (!seen.add(k)) continue;
-                if ("artis".equals(sec.id)) {
+                if ("artis".equals(sec.id)
+                        || nz(i.browseId).startsWith("UC")) {
+                    // v1.7.1 (Denny): subscribe items are artists
+                    // (UC channel id); forcing playlist made their
+                    // page keep the Video section.
                     i.kind = "artist";
                 } else if ("subscribe".equals(sec.id) && !"song".equals(i.kind)) {
                     i.kind = "playlist"; // square cards, as approved
@@ -1898,7 +1902,8 @@ public final class Api {
             for (Section s : parseShelves(root)) {
                 if (!s.items.isEmpty()) shelves.add(s);
             }
-            final boolean isArtist = "artist".equals(item.kind);
+            final boolean isArtist = "artist".equals(item.kind)
+                    || nz(item.browseId).startsWith("UC");
             if (isArtist) {
                 Collections.sort(shelves, new Comparator<Section>() {
                     @Override public int compare(Section a, Section b) {
@@ -1953,7 +1958,7 @@ public final class Api {
                 sanitize(s);
             }
             Detail d = new Detail();
-            d.kind = nz(item.kind);
+            d.kind = isArtist ? "artist" : nz(item.kind);
             d.title = headTitle;
             String sub = "";
             if (head != null) {

@@ -22,6 +22,10 @@ import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.media.AudioManager;
+import android.media.MediaPlayer;
+import android.graphics.SurfaceTexture;
+import android.view.Surface;
+import android.view.TextureView;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -103,6 +107,10 @@ public class PlayerActivity extends Activity {
     private boolean bgAFront = true;
     private View grabber, grabTouch;
     private RoundedImageView bigCover, smallCover, flyCover;
+    // v1.7.1 (Denny): Apple Music motion artwork over big cover.
+    private TextureView motionView;
+    private MediaPlayer motionPlayer;
+    private String motionForVid = "";
     private LinearLayout content, lower, panel, metaWrap;
     private TextView titleView, artistView, panelTitle, panelArtist;
     private TextView playingFrom, infoView, deviceView;
@@ -377,6 +385,12 @@ public class PlayerActivity extends Activity {
         // closePanel (0,0,...) kini persis posisi cover asli.
         coverLp.topMargin = 0;
         stage.addView(bigCover, coverLp);
+        motionView = new TextureView(this);
+        motionView.setOpaque(false);
+        motionView.setAlpha(0f);
+        FrameLayout.LayoutParams motionLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(300), Gravity.TOP);
+        stage.addView(motionView, motionLp);
         stage.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, orr, ob) -> {
             // v1.6.2: stage memanjang saat kontrol lirik
             // hilang; cover besar tidak terlihat di mode panel,
@@ -389,6 +403,11 @@ public class PlayerActivity extends Activity {
             if (lp.height != coverH) {
                 lp.height = coverH;
                 bigCover.setLayoutParams(lp);
+            }
+            ViewGroup.LayoutParams mlp = motionView.getLayoutParams();
+            if (mlp.height != coverH) {
+                mlp.height = coverH;
+                motionView.setLayoutParams(mlp);
             }
             // v1.5.7: fraksi cover terlihat berubah (layout
             // pertama/resize) -> bake ulang fade agar transparan
@@ -1260,6 +1279,9 @@ public class PlayerActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (motionPlayer != null && panelMode == MODE_NONE) {
+            try { motionPlayer.start(); } catch (Throwable ignored) {}
+        }
         handler.removeCallbacks(poll);
         handler.post(poll);
         startLyricFrames();
@@ -1272,6 +1294,9 @@ public class PlayerActivity extends Activity {
 
     @Override
     protected void onPause() {
+        if (motionPlayer != null) {
+            try { motionPlayer.pause(); } catch (Throwable ignored) {}
+        }
         handler.removeCallbacks(poll);
         handler.removeCallbacks(hideControlsRunnable);
         lyricFrameRunning = false;
@@ -1550,8 +1575,68 @@ public class PlayerActivity extends Activity {
 
     // ---- cover + blurred background (pre-rendered once per song) ---------------
 
+    /** v1.7.1: cover bergerak Apple Music, loop muted, fallback diam. */
+    private void loadMotionCover(InnerTube.Song cur) {
+        stopMotion();
+        motionForVid = cur.videoId;
+        final String vid = cur.videoId;
+        AppleArt.motionUrl(this, cur.album, cur.artist, cur.title, url -> {
+            if (finishing || url.isEmpty() || !vid.equals(motionForVid)) return;
+            try {
+                motionPlayer = new MediaPlayer();
+                motionPlayer.setVolume(0f, 0f);
+                motionPlayer.setLooping(true);
+                motionPlayer.setDataSource(url);
+                motionPlayer.setOnPreparedListener(mp -> {
+                    if (finishing || !vid.equals(motionForVid)) return;
+                    if (motionView.isAvailable()) {
+                        mp.setSurface(new Surface(
+                                motionView.getSurfaceTexture()));
+                    }
+                    mp.start();
+                    motionView.animate().alpha(1f).setDuration(500).start();
+                });
+                motionPlayer.setOnErrorListener((mp, w, e) -> {
+                    stopMotion();
+                    return true;
+                });
+                motionView.setSurfaceTextureListener(
+                        new TextureView.SurfaceTextureListener() {
+                    @Override public void onSurfaceTextureAvailable(
+                            SurfaceTexture st, int w, int h) {
+                        if (motionPlayer != null) {
+                            try { motionPlayer.setSurface(new Surface(st)); }
+                            catch (Throwable ignored) {}
+                        }
+                    }
+                    @Override public void onSurfaceTextureSizeChanged(
+                            SurfaceTexture st, int w, int h) {}
+                    @Override public boolean onSurfaceTextureDestroyed(
+                            SurfaceTexture st) { return true; }
+                    @Override public void onSurfaceTextureUpdated(
+                            SurfaceTexture st) {}
+                });
+                motionPlayer.prepareAsync();
+            } catch (Throwable t) {
+                stopMotion();
+            }
+        });
+    }
+
+    private void stopMotion() {
+        if (motionView != null) {
+            motionView.animate().cancel();
+            motionView.setAlpha(0f);
+        }
+        if (motionPlayer != null) {
+            try { motionPlayer.release(); } catch (Throwable ignored) {}
+            motionPlayer = null;
+        }
+    }
+
     private void loadCover(InnerTube.Song cur) {
         coverForVid = cur.videoId;
+        loadMotionCover(cur);
         String url = thumbUrl(cur.thumbnail, 800);
         if (url.isEmpty()) {
             dyn1 = 0xFFFF9EC6; dyn2 = 0xFFB388FF;
@@ -2616,6 +2701,7 @@ public class PlayerActivity extends Activity {
         Rect smallRect = new Rect(dp(26), insetTop + dp(16),
                 dp(26) + dp(52), insetTop + dp(16) + dp(52));
         bigCover.setVisibility(View.INVISIBLE);
+        if (motionView != null) motionView.setVisibility(View.INVISIBLE);
         // v1.5.9: final panel layout applied ONCE here, before
         // the first animated frame (panel alpha 0, meta drawn
         // translated up by exactly its height, seekbar at the
@@ -2704,6 +2790,13 @@ public class PlayerActivity extends Activity {
         animatePanel(false, smallRect, bigRect, dp(9), 0,
                 rawCover, fadedCover, lowerFrom, lowerTo, () -> {
                     bigCover.setVisibility(View.VISIBLE);
+                    if (motionView != null) {
+                        motionView.setVisibility(View.VISIBLE);
+                        if (motionPlayer != null) {
+                            try { motionPlayer.start(); }
+                            catch (Throwable ignored) {}
+                        }
+                    }
                     panel.setVisibility(View.INVISIBLE);
                     panel.setAlpha(0f);
                     panel.setTranslationY(0f);

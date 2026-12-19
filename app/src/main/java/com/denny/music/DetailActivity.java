@@ -413,6 +413,7 @@ public class DetailActivity extends Activity implements Host {
         if (!cover.isEmpty()) {
             content.addView(heroView(p, cover, isArtist, title));
             loadHeroBitmaps(cover);
+            if (isArtist) loadArtistLogo(title);
         } else {
             View spacer = new View(this);
             content.addView(spacer, new LinearLayout.LayoutParams(
@@ -516,7 +517,7 @@ public class DetailActivity extends Activity implements Host {
             name.setGravity(Gravity.CENTER);
             name.setShadowLayer(Ui.dp(this, 9), 0, Ui.dp(this, 2),
                     0x8C000000);
-            name.setTag("keepWhite");
+            name.setTag("artistName");
             name.setPadding(Ui.dp(this, 20), 0, Ui.dp(this, 20), 0);
             FrameLayout.LayoutParams nameLp = new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -524,10 +525,53 @@ public class DetailActivity extends Activity implements Host {
             nameLp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
             nameLp.bottomMargin = Math.round(height * 0.09f);
             hero.addView(name, nameLp);
+            // v1.7.1 (Denny): Apple Music artist logo over the
+            // still hero photo; hidden until a logo is found.
+            ImageView logo = new ImageView(this);
+            logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            logo.setTag("artistLogo");
+            logo.setVisibility(View.GONE);
+            FrameLayout.LayoutParams logoLp = new FrameLayout.LayoutParams(
+                    Math.round(width * 0.72f), Ui.dp(this, 84));
+            logoLp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+            logoLp.bottomMargin = Math.round(height * 0.07f);
+            hero.addView(logo, logoLp);
         }
         hero.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, height));
         return hero;
+    }
+
+    /** v1.7.1: logo nama artis Apple Music, foto tetap diam. */
+    private void loadArtistLogo(String title) {
+        List<String> titles = new ArrayList<>();
+        for (Api.Item s : originalSongs) {
+            if (!nz(s.title).isEmpty()) titles.add(s.title);
+            if (!nz(s.album).isEmpty()) titles.add(s.album);
+        }
+        AppleArt.artistLogo(this, title, titles, url -> {
+            if (destroyed || url.isEmpty()) return;
+            if (content.getChildCount() == 0) return;
+            View first = content.getChildAt(0);
+            if (!(first instanceof FrameLayout)) return;
+            FrameLayout hero = (FrameLayout) first;
+            ImageView logo = null;
+            View name = null;
+            for (int i = 0; i < hero.getChildCount(); i++) {
+                View c = hero.getChildAt(i);
+                if ("artistLogo".equals(c.getTag())) logo = (ImageView) c;
+                if ("artistName".equals(c.getTag())) name = c;
+            }
+            if (logo == null) return;
+            final ImageView lg = logo;
+            final View nm = name;
+            Img.load(url, 1000, bmp -> {
+                if (bmp == null || destroyed) return;
+                lg.setImageBitmap(bmp);
+                lg.setVisibility(View.VISIBLE);
+                if (nm != null) nm.setVisibility(View.GONE);
+            });
+        });
     }
 
     /** Cover memudar di bawah + latar blur, diproses off-main. */
@@ -1173,7 +1217,7 @@ public class DetailActivity extends Activity implements Host {
             TextView t = (TextView) v;
             // Keep accent (Acak) and hero artist name (white+shadow).
             int cur = t.getCurrentTextColor();
-            if (cur != Ui.ACCENT && !"keepWhite".equals(t.getTag())
+            if (cur != Ui.ACCENT && !"keepWhite".equals(t.getTag()) && !"artistName".equals(t.getTag())
                     && !"keepColor".equals(t.getTag())) {
                 boolean muted = (cur & 0xFFFFFF) == 0x98989F
                         || (cur & 0xFFFFFF) == 0x86868B;
@@ -1192,7 +1236,11 @@ public class DetailActivity extends Activity implements Host {
 
     private String kindOf(Api.Detail d) {
         String k = d == null ? "" : nz(d.kind);
-        return k.isEmpty() ? nz(item.kind) : k;
+        if (k.isEmpty()) k = nz(item.kind);
+        // v1.7.1 (Denny): UC browseId = artist on every path
+        // (subscribe included), never a playlist page.
+        if (nz(item.browseId).startsWith("UC")) k = "artist";
+        return k;
     }
 
     private List<Api.Section> cleanShelves(List<Api.Section> in) {
