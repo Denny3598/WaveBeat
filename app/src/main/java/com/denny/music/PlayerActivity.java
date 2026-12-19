@@ -114,7 +114,8 @@ public class PlayerActivity extends Activity {
     private int motionCoverH = 0;
     private MediaPlayer motionPlayer;
     private String motionForVid = "";
-    private LinearLayout content, lower, panel, metaWrap;
+    private LinearLayout content, lower, panel, metaWrap, panelHead;
+    private int metaOverlapPx = 0; // v1.8.0 preview overlap fade cover
     private TextView titleView, artistView, panelTitle, panelArtist;
     private TextView playingFrom, infoView, deviceView;
     private final List<TextView> actionLabels = new ArrayList<>();
@@ -409,6 +410,7 @@ public class PlayerActivity extends Activity {
         // latar blur di atas TextureView video, meniru
         // fadeBottom cover diam (video persegi = garis keras).
         motionFade = new View(this);
+        motionFade.setVisibility(View.INVISIBLE); // v1.8.0
         stage.setClipChildren(false);
         stage.setClipToPadding(false);
         updateMotionFade();
@@ -532,6 +534,7 @@ public class PlayerActivity extends Activity {
         panel.setAlpha(0f);
 
         LinearLayout head = new LinearLayout(this);
+        panelHead = head; // v1.8.0 fade header terpisah panelContent
         head.setOrientation(LinearLayout.HORIZONTAL);
         head.setGravity(Gravity.CENTER_VERTICAL);
         smallCover = new RoundedImageView(this);
@@ -883,7 +886,7 @@ public class PlayerActivity extends Activity {
         trmLp.gravity = Gravity.TOP | Gravity.END;
         seekWrap.addView(tRem, trmLp);
         lower.addView(seekWrap, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(52)));
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(48))); // v1.8.0
         scrubber.setListener(new ScrubberView.Listener() {
             @Override public void onScrub(float p) {
                 scrubbing = true;
@@ -1037,7 +1040,10 @@ public class PlayerActivity extends Activity {
     private void bounceTransport(View btn, int dir) {
         btn.animate().cancel();
         btn.setTranslationX(dp(7) * dir);
-        btn.animate().translationX(0f).setDuration(320)
+        // v1.8.0: scale/alpha press ikut kembali, tidak
+        // tertinggal menyusut setelah ditekan.
+        btn.animate().translationX(0f).scaleX(1f).scaleY(1f)
+                .alpha(1f).setDuration(320)
                 .setInterpolator(new OvershootInterpolator(2.2f))
                 .start();
     }
@@ -1116,8 +1122,22 @@ public class PlayerActivity extends Activity {
         // bawahnya. Lower = sisa layar; baris tetap dipadatkan
         // (seek/transport/ikon) supaya muat tanpa kepotong.
         int width = getResources().getDisplayMetrics().widthPixels;
-        int min = dp(500) + insetBottom;
-        return Math.max(min, contentH - width);
+        // v1.8.0 (Denny: tata letak tidak berubah dari mock,
+        // cover tidak 1:1): lantai dp(500)+inset lama membuat
+        // stage = layar-500-inset, LEBIH PENDEK dari lebar
+        // layar, jadi coverH=min(lebar,stage) selalu kepotong
+        // bawah dan geometri mock tidak pernah terjadi.
+        // Sekarang lower = sisa layar persis (stage = lebar,
+        // cover 1:1 utuh). Baris tetap ~dp(495)+inset; bila
+        // lower lebih pendek, meta (preview lirik) naik
+        // menimpa zona fade bawah cover sebesar defisitnya
+        // (maks 72dp) seperti mock -- judul/seekbar/transport/
+        // volume naik kelihatan, tidak ada yang kepotong.
+        int lower = Math.max(dp(320), contentH - width);
+        int fixed = dp(497) + insetBottom;
+        metaOverlapPx = Math.max(0,
+                Math.min(dp(72), fixed - lower));
+        return lower;
     }
 
     /**
@@ -1144,7 +1164,9 @@ public class PlayerActivity extends Activity {
         // (offset seekbar dari atas lower berkurang sebesar
         // meta, atas lower turun sebesar meta).
         int meta = metaWrapFullHeight > 0 ? metaWrapFullHeight : dp(224);
-        return Math.max(dp(240), lowerHeightForNone() - meta);
+        // +overlap: seekbar absolut sama persis mode cover/panel.
+        return Math.max(dp(240),
+                lowerHeightForNone() - meta + metaOverlapPx);
     }
 
     private void applyLowerNoneHeight() {
@@ -1156,6 +1178,16 @@ public class PlayerActivity extends Activity {
         if (lp.height != h) {
             lp.height = h;
             lower.setLayoutParams(lp);
+        }
+        if (metaWrap != null && panelMode == MODE_NONE
+                && !panelAnimating) {
+            LinearLayout.LayoutParams mlp =
+                    (LinearLayout.LayoutParams)
+                            metaWrap.getLayoutParams();
+            if (mlp != null && mlp.topMargin != -metaOverlapPx) {
+                mlp.topMargin = -metaOverlapPx;
+                metaWrap.setLayoutParams(mlp);
+            }
         }
     }
 
@@ -1340,6 +1372,9 @@ public class PlayerActivity extends Activity {
         if (motionPlayer != null && panelMode == MODE_NONE) {
             try { motionPlayer.start(); } catch (Throwable ignored) {}
         }
+        // v1.8.0: resync clock sekembalinya dari background
+        // (poll+frame berhenti di onPause, jam basi).
+        clockPos = -1;
         handler.removeCallbacks(poll);
         handler.post(poll);
         startLyricFrames();
@@ -1364,7 +1399,8 @@ public class PlayerActivity extends Activity {
     @Override
     public void onBackPressed() {
         // Same as the WebView player: back leaves the panel first.
-        if (panelMode != MODE_NONE && !panelAnimating) closePanel();
+        if (panelAnimating) return; // v1.8.0 back saat morph panel != keluar pemutar
+        if (panelMode != MODE_NONE) closePanel();
         else closeToPrevious();
     }
 
@@ -1463,7 +1499,8 @@ public class PlayerActivity extends Activity {
         // sigap, mendarat makin pelan tanpa akhir tegas.
         // Cover ikut morph dari minibar ke besar (clip yang
         // sama menggerakkan semuanya, satu gerakan).
-        sheetAnimator.setDuration(560);
+        sheetAnimator.setDuration(Math.max(220,
+                Math.round(560 * Math.abs(to - from)))); // v1.8.0 proporsional jarak
         sheetAnimator.setInterpolator(x -> {
             // stiffness 160: v1.7.8 (195/650ms) berangkat
             // terlalu snap lalu ekor creep panjang.
@@ -1570,7 +1607,18 @@ public class PlayerActivity extends Activity {
         }
         // No poll work mid sheet-morph: scrubber/text updates
         // would repaint the full-screen hardware layer.
-        if (sheetMorphing) return;
+        if (sheetMorphing) {
+            // v1.8.0: target clock tetap diperbarui selama
+            // morph (tanpa repaint) -- dulu jam membeku
+            // 340-420ms lalu kata tertinggal berdetik-detik.
+            int p0 = PlayerService.positionMs();
+            if (!(p0 == 0 && clockPos > 3000
+                    && PlayerService.buffering)) {
+                clockTargetPos = p0;
+                clockTargetAt = SystemClock.elapsedRealtime();
+            }
+            return;
+        }
         if (!cur.videoId.equals(songVid)) onSongChanged(cur, false);
         else song = cur;
 
@@ -1665,7 +1713,7 @@ public class PlayerActivity extends Activity {
             lineViews.clear();
             dotsViews.clear();
         }
-        updatePreview(PlayerService.positionMs());
+        updatePreview(lyricClockPos()); // v1.8.0 clock+offset
         if (lyrics == null) {
             final String vid = songVid;
             LyricsEngine.fetch(this, cur, result -> {
@@ -1678,7 +1726,7 @@ public class PlayerActivity extends Activity {
                     lineViews.clear();
                     dotsViews.clear();
                 }
-                updatePreview(PlayerService.positionMs());
+                updatePreview(lyricClockPos()); // v1.8.0 clock+offset
                 updateLyricsProgress(PlayerService.positionMs(), true);
                 updateLyricsSourceChip();
             });
@@ -1715,6 +1763,8 @@ public class PlayerActivity extends Activity {
                                 motionView.getSurfaceTexture()));
                     }
                     mp.start();
+                    if (motionFade != null && panelMode == MODE_NONE)
+                        motionFade.setVisibility(View.VISIBLE);
                     // v1.7.5: selama morph buka/tutup video
                     // ditahan (tidak ter-clip), fade-in setelah
                     // morph selesai di morphSheet.
@@ -1752,6 +1802,9 @@ public class PlayerActivity extends Activity {
     }
 
     private void stopMotion() {
+        // v1.8.0: overlay fade hanya saat video motion ada;
+        // dulu selalu tampil mencuci cover diam 42% bawah.
+        if (motionFade != null) motionFade.setVisibility(View.INVISIBLE);
         if (motionView != null) {
             motionView.animate().cancel();
             motionView.setAlpha(0f);
@@ -1968,7 +2021,7 @@ public class PlayerActivity extends Activity {
         float scale = Math.max((float) viewW / src.getWidth(),
                 (float) viewH / src.getHeight());
         float visible = viewH / (src.getHeight() * scale);
-        return Math.max(0.55f, Math.min(0.98f, visible));
+        return Math.max(0.55f, Math.min(1f, visible)); // v1.8.0 fade selesai di tepi
     }
 
     /**
@@ -2033,8 +2086,11 @@ public class PlayerActivity extends Activity {
         for (int by = 0; by < size; by++) {
             float f = (by / (float) (size - 1) - 0.5f) * 1.18f + 0.5f;
             for (int bx = 0; bx < size; bx++) {
-                float sx = ((bx / (float) (size - 1) - 0.5f) * 1.18f
-                        + 0.5f - (1f - r) / 2f) / Math.max(0.1f, r);
+                // v1.8.0: x layar piksel bitmap bx (CENTER_CROP
+                // + overscale 1,18) = .5+(bx-.5)*1,18/r; rumus
+                // lama terbalik, seam tidak sejajar cover.
+                float sx = 0.5f + (bx / (float) (size - 1) - 0.5f)
+                        * 1.18f / Math.max(0.1f, r);
                 int ix = Math.max(0, Math.min(size - 1,
                         Math.round(sx * (size - 1))));
                 if (f <= seam) {
@@ -2313,6 +2369,13 @@ public class PlayerActivity extends Activity {
         if (lyrics != null && lyrics.hasLines()) {
             List<LyricsEngine.Line> lines = lyrics.lines;
             idx = activeIndexAt(posMs); // v1.4.6 live: from pos, not stale activeLine
+            if (idx < 0 && !lines.isEmpty()
+                    && lines.get(0).startMs - posMs >= 3000) {
+                preview.setInterlude(true); // v1.8.0 intro dots
+                preview.setPos(posMs);
+                previewIdx = -3;
+                return;
+            }
             if (idx < 0) {
                 idx = 0;
             } else if (posMs >= lines.get(idx).effectiveEndMs()
@@ -2427,9 +2490,15 @@ public class PlayerActivity extends Activity {
         lyricClockBasePos = posMs;
         lyricClockBaseAt = SystemClock.elapsedRealtime();
         long nowC = SystemClock.elapsedRealtime();
+        // v1.8.0: posisi 0 saat re-prepare/buffering tengah
+        // lagu bukan seek ke awal -- abaikan, jangan reset.
+        if (posMs == 0 && clockPos > 3000
+                && PlayerService.buffering && !force) return;
+        // Ambang snap 600ms: seek kecil dulu dikejar slew
+        // 1,15 = tertinggal belasan detik. Pause: snap persis.
         if (clockPos < 0 || force
-                || Math.abs(posMs - clockPos) > 3000
-                || posMs < clockPos - 1500) {
+                || Math.abs(posMs - clockPos) > 600
+                || !PlayerService.playing) {
             clockPos = posMs; // seek/skip/ganti lagu: lompat
         }
         clockTargetPos = posMs;
@@ -2471,7 +2540,7 @@ public class PlayerActivity extends Activity {
             clockTargetPos = (int) clockPos;
             clockTargetAt = now; clockAt = now;
         }
-        long dt = Math.max(0, Math.min(250, now - clockAt));
+        long dt = Math.max(0, Math.min(1000, now - clockAt));
         clockAt = now;
         // v1.7.9: v1.7.8 jam tetap maju saat buffering dan
         // boleh lari 750ms di depan posisi asli -- kata
@@ -2485,10 +2554,16 @@ public class PlayerActivity extends Activity {
             double target = clockTargetPos
                     + Math.min(300, now - clockTargetAt);
             double err = target - clockPos;
-            double rate = Math.max(0.7, Math.min(1.15,
-                    1.0 + err / 1200.0));
+            // Deadband 40ms: jitter poll tidak membuat
+            // kecepatan kata berdenyut.
+            double rate = Math.abs(err) < 40 ? 1.0
+                    : Math.max(0.7, Math.min(1.15,
+                            1.0 + err / 1200.0));
+            double before = clockPos;
             clockPos += dt * rate;
-            if (clockPos > target + 120) clockPos = target + 120;
+            // Cap depan tidak boleh MEMUNDURKAN jam.
+            if (clockPos > target + 120)
+                clockPos = Math.max(before, target + 120);
         }
         return (int) Math.round(clockPos) + lyricOffsetMs;
     }
@@ -2916,8 +2991,15 @@ public class PlayerActivity extends Activity {
         else if (lineViews.isEmpty()) renderLyrics();
         panel.setClipBounds(null);
         panel.setVisibility(View.VISIBLE);
-        panel.setAlpha(0f);
-        panel.setTranslationY(dp(10));
+        // v1.8.0: panel alpha 0 lama ikut menyembunyikan
+        // smallCover (anak panel) sepanjang morph, thumbnail
+        // blink muncul di akhir. Sekarang header+konten
+        // fade terpisah, thumbnail crossfade dari flyCover.
+        panel.setAlpha(1f);
+        panel.setTranslationY(0f);
+        if (panelHead != null) panelHead.setAlpha(0f);
+        panelContent.setAlpha(0f);
+        panelContent.setTranslationY(dp(10));
         smallCover.setAlpha(0f);
         Rect smallRect = new Rect(dp(26), insetTop + dp(16),
                 dp(26) + dp(52), insetTop + dp(16) + dp(52));
@@ -2946,7 +3028,7 @@ public class PlayerActivity extends Activity {
         metaWrap.setLayoutParams(mlp);
         metaWrap.setVisibility(View.VISIBLE);
         metaWrap.setAlpha(1f);
-        metaWrap.setTranslationY(-metaWrapFullHeight);
+        metaWrap.setTranslationY(-metaWrapFullHeight + metaOverlapPx); // v1.8.0
         ViewGroup.LayoutParams llp = lower.getLayoutParams();
         llp.height = lowerTo;
         lower.setLayoutParams(llp);
@@ -2958,9 +3040,10 @@ public class PlayerActivity extends Activity {
         animatePanel(true, bigRect, smallRect, 0, dp(9),
                 fadedCover, rawCover, lowerFrom, lowerTo, () -> {
                     smallCover.setAlpha(1f);
-                    panel.setAlpha(0f);
-                    panel.setTranslationY(dp(10));
-                    panel.animate().alpha(1f).translationY(0f)
+                    if (panelHead != null) panelHead.setAlpha(1f);
+                    panelContent.setAlpha(0f);
+                    panelContent.setTranslationY(dp(10));
+                    panelContent.animate().alpha(1f).translationY(0f)
                             .setDuration(200)
                             .setInterpolator(new PathInterpolator(
                                     0.4f, 0f, 0.2f, 1f)).start();
@@ -3021,14 +3104,14 @@ public class PlayerActivity extends Activity {
         metaWrap.setLayoutParams(mlp);
         metaWrap.setVisibility(View.VISIBLE);
         metaWrap.setAlpha(0f);
-        metaWrap.setTranslationY(-metaFull);
+        metaWrap.setTranslationY(-metaFull + metaOverlapPx); // v1.8.0
         panelAnimating = true;
         // v1.7.6: smallCover memudar di fase awal animator,
         // tidak pop hilang saat tap tutup.
         animatePanel(false, smallRect, bigRect, dp(9), 0,
                 rawCover, fadedCover, lowerFrom, lowerTo, () -> {
                     bigCover.setVisibility(View.VISIBLE);
-                    if (motionFade != null) motionFade.setVisibility(View.VISIBLE);
+                    if (motionFade != null && motionPlayer != null) motionFade.setVisibility(View.VISIBLE); // v1.8.0
                     if (motionView != null) {
                         motionView.setVisibility(View.VISIBLE);
                         motionView.setAlpha(0f);
@@ -3041,8 +3124,10 @@ public class PlayerActivity extends Activity {
                         }
                     }
                     panel.setVisibility(View.INVISIBLE);
-                    panel.setAlpha(0f);
+                    panel.setAlpha(1f);
                     panel.setTranslationY(0f);
+                    panelContent.setAlpha(1f);
+                    panelContent.setTranslationY(0f);
                     // One layout step back to cover geometry;
                     // title/seekbar absolute positions are
                     // identical before/after, so no jump.
@@ -3060,6 +3145,7 @@ public class PlayerActivity extends Activity {
                     lower.setTranslationY(0f);
                     panelLowerReveal = false;
                     panelAnimating = false;
+                    restoreSpacers(); // v1.8.0
                     updatePreview(lyricClockPos());
                 });
     }
@@ -3074,13 +3160,15 @@ public class PlayerActivity extends Activity {
                                    int layoutW, int layoutH, float f,
                                    float radiusFrom, float radiusTo) {
         float w = from.width() + (to.width() - from.width()) * f;
+        float h = from.height() + (to.height() - from.height()) * f;
         float scale = w / Math.max(1, layoutW);
+        float scaleY = h / Math.max(1, layoutH); // v1.8.0 pas rect tujuan
         float cx = from.centerX() + (to.centerX() - from.centerX()) * f;
         float cy = from.centerY() + (to.centerY() - from.centerY()) * f;
         flyCover.setScaleX(scale);
-        flyCover.setScaleY(scale);
+        flyCover.setScaleY(scaleY);
         flyCover.setTranslationX(cx - layoutW * scale / 2f - layoutLeft);
-        flyCover.setTranslationY(cy - layoutH * scale / 2f - layoutTop);
+        flyCover.setTranslationY(cy - layoutH * scaleY / 2f - layoutTop);
         float r = (radiusFrom + (radiusTo - radiusFrom) * f)
                 / Math.max(0.05f, scale);
         // v1.7.7: invalidateOutline tiap frame memaksa
@@ -3165,25 +3253,28 @@ public class PlayerActivity extends Activity {
             // Sekarang fase tumpang-tindih crossfade mulus dan
             // smallCover ikut crossfade di ujung morph.
             if (opening) {
-                // v1.7.8 BitChord: panel ditahan sampai cover
-                // selesai menyusut jadi thumbnail, baru fade-in
-                // 200ms di onLand -- tidak dobel/patah.
-                panel.setAlpha(0f);
-                panel.setTranslationY(dp(10));
+                // v1.7.8 BitChord: konten panel ditahan sampai
+                // cover selesai menyusut, baru fade-in 200ms.
+                panelContent.setAlpha(0f);
+                panelContent.setTranslationY(dp(10));
                 float mf = Math.max(0f, Math.min(1f, f / 0.5f));
                 metaWrap.setAlpha(1f - mf * mf * (3f - 2f * mf));
                 float sf = Math.max(0f, Math.min(1f,
                         (f - 0.7f) / 0.3f));
-                smallCover.setAlpha(sf * sf * (3f - 2f * sf));
+                float sfe = sf * sf * (3f - 2f * sf);
+                smallCover.setAlpha(sfe);
+                if (panelHead != null) panelHead.setAlpha(sfe);
             } else {
-                float pf = Math.max(0f, Math.min(1f, f / 0.3f)); // panel pergi duluan
-                panel.setAlpha(1f - pf * pf * (3f - 2f * pf));
-                panel.setTranslationY(dp(10) * pf);
+                float pf = Math.max(0f, Math.min(1f, f / 0.3f)); // konten pergi duluan
+                panelContent.setAlpha(1f - pf * pf * (3f - 2f * pf));
+                panelContent.setTranslationY(dp(10) * pf);
                 float mf = Math.max(0f, Math.min(1f,
                         (f - 0.4f) / 0.55f));
                 metaWrap.setAlpha(mf * mf * (3f - 2f * mf));
                 float sf = Math.max(0f, Math.min(1f, f / 0.3f));
-                smallCover.setAlpha(1f - sf * sf * (3f - 2f * sf));
+                float sfe = 1f - sf * sf * (3f - 2f * sf);
+                smallCover.setAlpha(sfe);
+                if (panelHead != null) panelHead.setAlpha(sfe);
                 if (panelLowerReveal) {
                     float lf = Math.max(0f, Math.min(1f,
                             (f - 0.55f) / 0.45f));
@@ -3425,6 +3516,7 @@ public class PlayerActivity extends Activity {
         panel.setVisibility(View.VISIBLE);
         panel.setAlpha(1f);
         panel.setTranslationY(0f);
+        if (panelHead != null) panelHead.setAlpha(1f);
         smallCover.setAlpha(1f);
         panelContent.setAlpha(1f);
         panelContent.setTranslationY(0f);
@@ -3619,6 +3711,11 @@ public class PlayerActivity extends Activity {
     }
 
     private void seekToMs(int ms) {
+        // v1.8.0: clock snap eksplisit saat seek (termasuk
+        // tap baris lirik / seek saat pause).
+        long nowS = SystemClock.elapsedRealtime();
+        clockPos = ms; clockTargetPos = ms;
+        clockTargetAt = nowS; clockAt = nowS;
         PlayerService svc = PlayerService.instance;
         if (svc != null) svc.seekTo(ms);
         else startService(new Intent(this, PlayerService.class)
@@ -3785,7 +3882,7 @@ public class PlayerActivity extends Activity {
                         lyricsLoading = false;
                         activeLine = -1; previewIdx = -2;
                         renderLyrics();
-                        updatePreview(PlayerService.positionMs());
+                        updatePreview(lyricClockPos()); // v1.8.0 clock+offset
                         updateLyricsProgress(
                                 PlayerService.positionMs(), true);
                         updateLyricsSourceChip();
@@ -4610,7 +4707,7 @@ public class PlayerActivity extends Activity {
             if (interlude) {
                 // v1.7.8 tiga titik besar tengah berdenyut.
                 Paint dp2 = new Paint(Paint.ANTI_ALIAS_FLAG);
-                float cx = getWidth() / 2f, cy = dp(52);
+                float cx = getWidth() / 2f, cy = getHeight() / 2f; // v1.8.0 tengah
                 for (int i = 0; i < 3; i++) {
                     double ph = (posMs % 1200) / 1200.0 * Math.PI * 2
                             - i * 0.9;
@@ -4634,8 +4731,8 @@ public class PlayerActivity extends Activity {
                             withAlpha(lighten(col2, 0.25f), 0.55f)},
                     null, Shader.TileMode.CLAMP));
             // v1.6.8: cahaya lembut hanya di huruf, bukan balok.
-            paint.setShadowLayer(dp(1), 0, 0, // v1.7.8 cahaya hanya huruf
-                    withAlpha(col2, 0.18f));
+            // v1.8.0: tanpa shadow -- cahaya hanya huruf
+            // gradien terang, tidak berpencar ke bawah.
             layout.draw(canvas);
             paint.clearShadowLayer();
 
@@ -4649,8 +4746,7 @@ public class PlayerActivity extends Activity {
                             new int[]{lighten(col1, 0.55f),
                                     lighten(col2, 0.55f)},
                             null, Shader.TileMode.CLAMP));
-                    paint.setShadowLayer(dp(1), 0, 0,
-                            withAlpha(col1, 0.22f));
+
                     if (line.words == null || line.words.isEmpty()
                             || offs == null) {
                         layout.draw(canvas); // bait per bait terang semua
@@ -4667,8 +4763,7 @@ public class PlayerActivity extends Activity {
             if (romLayout != null) {
                 y += dp(2);
                 romPaint.setColor(withAlpha(lighten(col2, 0.35f), 0.55f));
-                romPaint.setShadowLayer(dp(1), 0, 0,
-                        withAlpha(col2, 0.15f));
+
                 int cs = canvas.save();
                 canvas.translate(0, y);
                 romLayout.draw(canvas);
@@ -4695,7 +4790,7 @@ public class PlayerActivity extends Activity {
                 boolean bActive = posMs >= line.backingStartMs - 250
                         && posMs < Math.max(line.backingEndMs,
                                 line.backingStartMs + 1200);
-                if (bActive || active) {
+                if (bActive) { // v1.8.0 backing hanya saat jendelanya
                     // Jarak jelas dari baris di atasnya (v1.6.8),
                     // dipadatkan bila romanisasi ikut tampil
                     // supaya tetap di ruang tetap 96dp.
@@ -4709,8 +4804,7 @@ public class PlayerActivity extends Activity {
                     backingPaint.setColor(withAlpha(
                             lighten(col2, 0.45f),
                             bSweep ? 0.45f : bActive ? 0.95f : 0.55f));
-                    backingPaint.setShadowLayer(dp(1), 0, 0,
-                            withAlpha(col2, 0.18f));
+
                     int cs = canvas.save();
                     canvas.translate(0, y);
                     backingLayout.draw(canvas);
@@ -4725,9 +4819,7 @@ public class PlayerActivity extends Activity {
                     y += backingLayout.getHeight();
                     // Romanisasi backing vocal di bawahnya,
                     // kata per kata, bila muat di ruang tetap.
-                    if (backingRomLayout != null
-                            && y + dp(2) + backingRomLayout.getHeight()
-                                    <= dp(122)) {
+                    if (backingRomLayout != null) { // v1.8.0 tidak hilang diam-diam
                         y += dp(2);
                         boolean brSweep = bActive
                                 && backingRomWords != null
@@ -4792,7 +4884,7 @@ public class PlayerActivity extends Activity {
                     cs = canvas.save();
                 }
                 // Feather: tepi sweep memudar, bukan potongan keras.
-                float feather = dp(18);
+                float feather = dp(6); // v1.8.0
                 int layer = canvas.saveLayer(-dp(12),
                         yOff + lay.getLineTop(ln) - dp(8),
                         sweepX + feather,
@@ -4805,7 +4897,7 @@ public class PlayerActivity extends Activity {
                 lay.draw(canvas);
                 Paint fade = new Paint();
                 fade.setShader(new LinearGradient(
-                        sweepX - feather, 0, sweepX + feather, 0,
+                        sweepX - feather, 0, sweepX, 0,
                         new int[]{0x00000000, 0xFF000000}, null,
                         Shader.TileMode.CLAMP));
                 fade.setXfermode(new android.graphics.PorterDuffXfermode(
@@ -4881,7 +4973,7 @@ public class PlayerActivity extends Activity {
             backingRomText = brom == null ? null : brom.text;
             backingRomWords = brom == null ? null : brom.words;
             setOnClickListener(v -> {
-                if (windowF > 0.5f) seekToMs(line.startMs);
+                if (windowF > 0.5f) seekToMs(Math.max(0, line.startMs - lyricOffsetMs)); // v1.8.0
             });
         }
 

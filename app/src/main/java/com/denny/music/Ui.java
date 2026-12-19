@@ -130,11 +130,14 @@ public final class Ui {
             if (y <= edge) {
                 float t = Math.max(0f, Math.min(1f,
                         (y - start) / (edge - start)));
-                a = t * t * t * (t * (t * 6f - 15f) + 10f);
+                // v1.8.0: overlay warna rata maks 62% --
+                // 100% menimpa gradasi backdrop jadi pita
+                // warna polos yang batasnya kelihatan.
+                a = 0.62f * t * t * t * (t * (t * 6f - 15f) + 10f);
             } else {
                 float t = Math.max(0f, Math.min(1f,
                         (y - edge) / (1f - edge)));
-                a = 1f - t * t * t * (t * (t * 6f - 15f) + 10f);
+                a = 0.62f * (1f - t * t * t * (t * (t * 6f - 15f) + 10f));
             }
             colors[i] = Color.argb(Math.round(a * 255f),
                     Color.red(base), Color.green(base), Color.blue(base));

@@ -192,20 +192,15 @@ public final class Img {
             // (2% tiap sisi) lalu diskala penuh, jadi tidak ada
             // garis hitam bawaan gambar di tepi.
             int w = src.getWidth(), h = src.getHeight();
-            int cx = Math.max(1, Math.round(w * 0.02f));
-            int cy = Math.max(1, Math.round(h * 0.02f));
-            // v1.5.6 (Denny): atas cover kepotong -- penyebabnya
-            // potongan border 2% ini ikut memotong sisi ATAS.
-            // Sekarang hanya kiri/kanan/bawah yang dipotong,
-            // atas utuh dari piksel pertama.
-            Bitmap inner = Bitmap.createBitmap(src, cx, 0,
-                    w - 2 * cx, h - cy);
+            // v1.8.0: potongan border 2% lama lalu diskala
+            // penuh = cover melar 4% horizontal / 2% vertikal,
+            // tidak 1:1 utuh. Sekarang bitmap digambar apa
+            // adanya tanpa crop/stretch; hanya alpha bawah
+            // yang difade.
             Bitmap out = Bitmap.createBitmap(w, h,
                     Bitmap.Config.ARGB_8888);
             Canvas c = new Canvas(out);
-            c.drawBitmap(inner, null,
-                    new android.graphics.Rect(0, 0, w, h), null);
-            if (inner != src) inner.recycle();
+            c.drawBitmap(src, 0, 0, null);
             Paint p = new Paint();
             p.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_IN));
             float end = Math.max(0.4f, Math.min(1f, endFraction));
@@ -296,8 +291,14 @@ public final class Img {
             for (int by = 0; by < size; by++) {
                 float f = (by / (float) (size - 1) - 0.5f) * 1.18f + 0.5f;
                 for (int bx = 0; bx < size; bx++) {
-                    float sx = ((bx / (float) (size - 1) - 0.5f) * 1.18f
-                            + 0.5f - (1f - r) / 2f) / Math.max(0.1f, r);
+                    // v1.8.0: bitmap backdrop ditampilkan
+                    // CENTER_CROP + overscale 1,18, jadi hanya
+                    // tengahnya yang terlihat; x layar untuk
+                    // piksel bitmap bx = .5+(bx-.5)*1,18/r.
+                    // Rumus lama terbalik: tepi seam clamp
+                    // streak, warna tidak sejajar cover.
+                    float sx = 0.5f + (bx / (float) (size - 1) - 0.5f)
+                            * 1.18f / Math.max(0.1f, r);
                     int ix = Math.max(0, Math.min(size - 1,
                             Math.round(sx * (size - 1))));
                     if (f <= seam) {
@@ -307,7 +308,20 @@ public final class Img {
                                 / Math.max(0.1f, 1f - seam) * 0.85f;
                         int iy = Math.max(0, Math.min(size - 1,
                                 Math.round(coverF * (size - 1))));
-                        outPx[by * size + bx] = srcPx[iy * size + ix];
+                        // v1.8.0: blend baris bawah cover ->
+                        // blur selama 8% layar di bawah seam,
+                        // tidak ada garis diskontinu warna.
+                        int bc = srcPx[iy * size + ix];
+                        float bt = Math.min(1f,
+                                (f - seam) / 0.08f);
+                        int tc = botPx[ix];
+                        outPx[by * size + bx] = Color.rgb(
+                            Math.round(Color.red(tc)
+                                + (Color.red(bc) - Color.red(tc)) * bt),
+                            Math.round(Color.green(tc)
+                                + (Color.green(bc) - Color.green(tc)) * bt),
+                            Math.round(Color.blue(tc)
+                                + (Color.blue(bc) - Color.blue(tc)) * bt));
                     }
                 }
             }

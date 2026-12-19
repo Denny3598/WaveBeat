@@ -76,7 +76,11 @@ public final class LyricsEngine {
         public int mainEndMs() {
             int end = endMs;
             if (words != null && !words.isEmpty()) {
-                int w = words.get(words.size() - 1).endMs;
+                // v1.8.0: end maksimum kata, bukan kata
+                // terakhir (kata sustained bukan-terakhir
+                // dulu terpotong).
+                int w = 0;
+                for (Word x : words) w = Math.max(w, x.endMs);
                 if (w > startMs) end = Math.min(end > startMs ? end : w, w);
             }
             return end > startMs ? end : effectiveEndMs();
@@ -85,7 +89,8 @@ public final class LyricsEngine {
         public int effectiveEndMs() {
             int end = endMs;
             if (words != null && !words.isEmpty()) {
-                int w = words.get(words.size() - 1).endMs;
+                int w = 0;
+                for (Word x : words) w = Math.max(w, x.endMs);
                 if (w > startMs) end = Math.min(end > startMs ? end : w, w);
             }
             if (backingEndMs > startMs) end = Math.max(end, backingEndMs);
@@ -109,6 +114,7 @@ public final class LyricsEngine {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final Map<String, Result> CACHE = new ConcurrentHashMap<>();
     private static final Map<String, List<Callback>> IN_FLIGHT = new HashMap<>();
+    static volatile boolean lastFetchIncomplete = false; // v1.8.0
 
     private LyricsEngine() {}
 
@@ -147,10 +153,17 @@ public final class LyricsEngine {
         final Context app = ctx == null ? null : ctx.getApplicationContext();
         IO.execute(() -> {
             Result r = null;
+            lastFetchIncomplete = false;
             try {
                 r = fetchSync(app, song);
             } catch (Throwable ignored) {}
-            if (r != null) CACHE.put(vid, r);
+            // v1.8.0: jangan timpa pilihan manual yang berubah
+            // di tengah fetch; jangan cache hasil tidak lengkap.
+            String prefNow = NativeData.lyricSource(app, vid);
+            if (r != null && !lastFetchIncomplete
+                    && (prefNow.isEmpty() || prefNow.equals(r.source))) {
+                CACHE.put(vid, r);
+            }
             final List<Callback> cbs;
             synchronized (IN_FLIGHT) { cbs = IN_FLIGHT.remove(vid); }
             if (cbs != null) {
@@ -230,14 +243,31 @@ public final class LyricsEngine {
                 if (usable(x)) all.put(src, x);
             }));
         }
+        Result plainFallback = null;
         for (int i = 0; i < SOURCES.length; i++) {
+            boolean timedOut = false;
             try {
                 fs.get(i).get(12, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (java.util.concurrent.TimeoutException e) {
+                timedOut = true;
             } catch (Exception ignored) {}
             Result x = all.get(SOURCES[i]);
-            if (usable(x)) return x;
+            if (timedOut && x == null) {
+                // v1.8.0: sumber atas timeout (bukan kosong
+                // terbukti) -- hasil bawah tidak boleh
+                // terkunci di CACHE, buka berikut coba lagi.
+                lastFetchIncomplete = true;
+            }
+            if (usable(x)) {
+                // v1.8.0: lirik synced (kata/baris) mengalahkan
+                // plain dari sumber di atasnya; plain hanya
+                // bila tidak ada synced sama sekali. Urutan
+                // Denny tetap di antara yang synced.
+                if (x.hasLines()) return x;
+                if (plainFallback == null) plainFallback = x;
+            }
         }
-        return null;
+        return plainFallback;
     }
 
 
@@ -832,7 +862,7 @@ public final class LyricsEngine {
                             mergeSyllableWords(cur);
                             mergeBackingWords(cur);
                             if (!cur.text.isEmpty() || cur.hasBacking()) {
-                                if (cur.words != null && cur.words.size() <= 1) {
+                                if (cur.words != null && cur.words.isEmpty()) { // v1.8.0 satu kata tetap timed
                                     cur.words = null;
                                 }
                                 // JS gives t=0 when <p> has no begin;
