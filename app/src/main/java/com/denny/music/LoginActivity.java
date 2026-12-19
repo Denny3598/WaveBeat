@@ -40,17 +40,26 @@ public class LoginActivity extends Activity {
     private volatile Auth.DeviceCode current;
     private Thread worker;
 
-    private static final int INK = Color.rgb(29, 29, 31);
-    private static final int GREY = Color.rgb(110, 110, 115);
+    // v1.7.6 (Denny): tema hitam di semua tempat, termasuk
+    // halaman masuk pakai kode ini (dulu selalu putih).
+    private int INK = Color.rgb(29, 29, 31);
+    private int GREY = Color.rgb(110, 110, 115);
     private static final int BLUE = Color.rgb(26, 115, 232);
-    private static final int CODE_BG = Color.rgb(242, 242, 247);
+    private int CODE_BG = Color.rgb(242, 242, 247);
+    private int pageBg = Color.WHITE;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        boolean dark = "dark".equals(NativeData.theme(this));
+        Ui.P pal = Ui.palette(dark);
+        INK = pal.text;
+        GREY = pal.muted;
+        CODE_BG = pal.surface2;
+        pageBg = pal.bg;
 
         ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(Color.WHITE);
+        scroll.setBackgroundColor(pageBg);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         int pad = dp(24);
@@ -66,7 +75,7 @@ public class LoginActivity extends Activity {
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         bar.addView(title);
         Button close = new Button(this);
-        close.setText("Tutup");
+        close.setText(Lang.t(this, "Tutup"));
         close.setTypeface(Ui.font(this, 700));
         close.setOnClickListener(v -> finish());
         bar.addView(close);
@@ -173,7 +182,7 @@ public class LoginActivity extends Activity {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setPadding(0, dp(10), 0, 0);
-        TextView num = text(number, 16, Color.WHITE, true);
+        TextView num = text(number, 16, pageBg, true);
         num.setGravity(Gravity.CENTER);
         GradientDrawable circle = new GradientDrawable();
         circle.setShape(GradientDrawable.OVAL);
@@ -192,7 +201,7 @@ public class LoginActivity extends Activity {
 
     private Button secondaryButton(String label) {
         Button b = new Button(this);
-        b.setText(label);
+        b.setText(Lang.t(this, label));
         b.setTextSize(15);
         b.setAllCaps(false);
         b.setTypeface(Ui.font(this, 700));
@@ -207,7 +216,7 @@ public class LoginActivity extends Activity {
 
     private TextView text(String s, int sp, int color, boolean bold) {
         TextView tv = new TextView(this);
-        tv.setText(s);
+        tv.setText(Lang.t(this, s));
         tv.setTextSize(sp);
         tv.setTextColor(color);
         tv.setTypeface(Ui.font(this, bold ? 700 : 400));

@@ -65,6 +65,7 @@ public class DetailActivity extends Activity implements Host {
     private Api.Item item = new Api.Item();
     private Api.Detail detail;
     private boolean darkTheme;
+    private String builtLang = "id";
     private int insetTopPx;
     private int insetBottomPx;
     private boolean destroyed;
@@ -121,6 +122,7 @@ public class DetailActivity extends Activity implements Host {
         super.onCreate(savedInstanceState);
         try {
             darkTheme = "dark".equals(NativeData.theme(this));
+            builtLang = Lang.code(this);
         } catch (Throwable ignored) {}
         item = itemFromIntent(getIntent());
         // v1.6.8 (Denny): sort by diingat per playlist, keluar
@@ -141,6 +143,14 @@ public class DetailActivity extends Activity implements Host {
     @Override
     protected void onResume() {
         super.onResume();
+        // v1.7.6: tema/bahasa diganti di Pengaturan -> halaman
+        // ini ikut berubah saat kembali, bukan tema lama.
+        boolean nowDark = "dark".equals(NativeData.theme(this));
+        if (nowDark != darkTheme
+                || !Lang.code(this).equals(builtLang)) {
+            recreate();
+            return;
+        }
         refreshDetailMini();
     }
 
@@ -241,9 +251,12 @@ public class DetailActivity extends Activity implements Host {
         View bgFade = new View(this);
         GradientDrawable fade = new GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{withAlpha(p.bg, darkTheme ? 0x14 : 0x1F),
-                        withAlpha(p.bg, darkTheme ? 0x4D : 0x66),
-                        withAlpha(p.bg, darkTheme ? 0x8C : 0xA6)});
+                // v1.7.6 (Denny): tema hitam di semua tempat --
+                // overlay gelap diperkuat, cover terang tidak
+                // lagi bikin halaman detail ikut terang.
+                new int[]{withAlpha(p.bg, darkTheme ? 0x59 : 0x1F),
+                        withAlpha(p.bg, darkTheme ? 0xA6 : 0x66),
+                        withAlpha(p.bg, darkTheme ? 0xE6 : 0xA6)});
         fade.setGradientType(GradientDrawable.LINEAR_GRADIENT);
         bgFade.setBackground(fade);
         root.addView(bgFade, Ui.matchParent());
@@ -865,8 +878,10 @@ public class DetailActivity extends Activity implements Host {
             toast(now ? "Disimpan di HP ini"
                     : "Dihapus dari simpanan HP ini");
         });
-        if (!isArtist) {
-            // v1.7.5 (Denny): unduh album buat offline.
+        // v1.7.6 (Denny): tombol unduh di halaman ALBUM
+        // dihapus; unduh lagu tetap dari popup lagu.
+        if (!isArtist && !"album".equals(item.kind)
+                && !nz(item.browseId).startsWith("MPRE")) {
             FrameLayout dl = circleBtn(p, null, null);
             Ui.IconView dlIcon = new Ui.IconView(this,
                     Ui.IconView.DOWNLOAD);
@@ -964,23 +979,45 @@ public class DetailActivity extends Activity implements Host {
         return wrap;
     }
 
-    /** Kartu rilisan terbaru artis (album/single pertama di rak). */
+    /** Kartu rilisan terbaru artis. v1.7.6 (Denny): jangan
+     *  album saja, single juga masuk. Dulu item pertama rak
+     *  pertama yang cocok (rak Album biasanya sebelum Single,
+     *  jadi single lebih baru kalah album lama). Sekarang
+     *  semua rak Album/Single/EP dipindai, kandidat dinilai
+     *  tahun rilis di subtitle-nya, tahun terbaru menang;
+     *  seri tahun single didahulukan. */
     private View latestReleaseView(Ui.P p, List<Api.Section> shelves) {
         Api.Item found = null;
+        int bestScore = -1;
         for (Api.Section s : shelves) {
             String t = nz(s.title).toLowerCase(Locale.ROOT);
-            if (!(t.contains("album") || t.contains("single")
+            boolean shelfSingle = t.contains("single");
+            if (!(t.contains("album") || shelfSingle
                     || t.contains("rilis") || t.contains("ep"))) {
                 continue;
             }
+            int pos = 0;
             for (Api.Item i : s.items) {
-                if (!"song".equals(nz(i.kind))
-                        && !nz(i.browseId).isEmpty()) {
+                if (pos++ >= 3) break; // rak urut terbaru dulu
+                if ("song".equals(nz(i.kind))
+                        || "artist".equals(nz(i.kind))
+                        || nz(i.browseId).isEmpty()) {
+                    continue;
+                }
+                String sub = nz(i.subtitle).toLowerCase(Locale.ROOT);
+                boolean single = shelfSingle
+                        || sub.startsWith("single");
+                int year = 0;
+                java.util.regex.Matcher ym = Pattern
+                        .compile("(19|20)\\d{2}").matcher(nz(i.subtitle));
+                if (ym.find()) year = Integer.parseInt(ym.group());
+                int score = year * 10 + (single ? 2
+                        : sub.startsWith("ep") ? 1 : 0) - pos;
+                if (score > bestScore) {
+                    bestScore = score;
                     found = i;
-                    break;
                 }
             }
-            if (found != null) break;
         }
         if (found == null) return null;
         final Api.Item rel = found;
@@ -1011,9 +1048,12 @@ public class DetailActivity extends Activity implements Host {
         java.util.regex.Matcher ym = Pattern.compile("(19|20)\\d{2}")
                 .matcher(nz(rel.subtitle));
         if (ym.find()) year = ym.group();
-        if (!year.isEmpty()) {
-            meta.addView(Ui.text(this, year, 14, false, p.muted));
-        }
+        String subLow = nz(rel.subtitle).toLowerCase(Locale.ROOT);
+        String type = subLow.startsWith("single") ? "Single"
+                : subLow.startsWith("ep") ? "EP" : "Album";
+        meta.addView(Ui.text(this,
+                year.isEmpty() ? type : type + " \u2022 " + year,
+                14, false, p.muted));
         TextView t = Ui.text(this, rel.title, 19, true, p.text);
         t.setMaxLines(2);
         meta.addView(t);
@@ -1907,7 +1947,7 @@ public class DetailActivity extends Activity implements Host {
         if (msg == null || msg.isEmpty()) return;
         runOnUiThread(() -> {
             try {
-                Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, Lang.t(this, msg), Toast.LENGTH_SHORT).show();
             } catch (Throwable ignored) {}
         });
     }

@@ -78,12 +78,14 @@ public final class Ui {
                                                boolean oval) {
         GradientDrawable bg = new GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                p.dark ? new int[]{0x66FFFFFF, 0x332C2C2E, 0x4D1C1C1E}
-                       : new int[]{0x8CFFFFFF, 0x59FFFFFF, 0x40F2F2F7});
+                // v1.7.6 (Denny): liquid glass lebih kelihatan
+                // frosted-nya, isi belakang tetap tembus lembut.
+                p.dark ? new int[]{0x8CFFFFFF, 0x592C2C2E, 0x661C1C1E}
+                       : new int[]{0xD9FFFFFF, 0xB3FFFFFF, 0x8CF2F2F7});
         if (oval) bg.setShape(GradientDrawable.OVAL);
         else bg.setCornerRadius(dp(ctx, 999));
         bg.setStroke(Math.max(1, dp(ctx, 1)),
-                p.dark ? 0x66FFFFFF : 0xB3FFFFFF);
+                p.dark ? 0x99FFFFFF : 0xF2FFFFFF);
         return bg;
     }
 
@@ -94,10 +96,10 @@ public final class Ui {
                                                    boolean dragging) {
         GradientDrawable bg = new GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                p.dark ? new int[]{dragging ? 0x80FFFFFF : 0x59FFFFFF,
-                        0x33FFFFFF, 0x1AFFFFFF}
-                       : new int[]{dragging ? 0xCCFFFFFF : 0xB3FFFFFF,
-                        0x66FFFFFF, 0x26000000});
+                p.dark ? new int[]{dragging ? 0x99FFFFFF : 0x73FFFFFF,
+                        0x4DFFFFFF, 0x33FFFFFF}
+                       : new int[]{dragging ? 0xE6FFFFFF : 0xD9FFFFFF,
+                        0x99FFFFFF, 0x40000000});
         bg.setCornerRadius(dp(ctx, 999));
         bg.setStroke(Math.max(1, dp(ctx, 1)),
                 p.dark ? 0x99FFFFFF : 0xE6FFFFFF);
@@ -338,7 +340,7 @@ public final class Ui {
     public static TextView text(Context ctx, String s, float sp, boolean bold,
                                 int color) {
         TextView tv = new TextView(ctx);
-        tv.setText(s == null ? "" : s);
+        tv.setText(s == null ? "" : Lang.t(ctx, s)); // v1.7.6 bahasa semua tempat
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
         tv.setTextColor(color);
         tv.setTypeface(font(ctx, bold ? 700 : 400));

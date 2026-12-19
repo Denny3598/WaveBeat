@@ -359,10 +359,7 @@ public class PlayerActivity extends Activity {
         // blur di belakang judul/kontrol lebih gelap menyatu
         // dengan tepi bawah cover (di bawah content, cover
         // solid di atas tidak ikut digelapkan).
-        GradientDrawable shadeGrad = new GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{0x00000000, 0x14000000, 0x3D000000});
-        shade.setBackground(shadeGrad);
+        applyShade(shade);
         sheet.addView(shade, matchParent());
 
         content = new LinearLayout(this);
@@ -498,7 +495,10 @@ public class PlayerActivity extends Activity {
         // center-crop, sama persis smallCover.
         flyCover.setTopCrop(true);
         flyCover.setVisibility(View.GONE);
-        flyCover.setElevation(dp(24));
+        // v1.7.6 (Denny video): elevation dibuang -- bayangan
+        // persegi bounds besar bikin cover morph kelihatan
+        // kotak kasar melayang di tengah transisi lirik/antrean.
+        flyCover.setElevation(0f);
         root.addView(flyCover, new FrameLayout.LayoutParams(dp(52), dp(52)));
 
         stage.setOnTouchListener(this::onSwipeTouch);
@@ -1292,7 +1292,7 @@ public class PlayerActivity extends Activity {
 
     private TextView text(String s, float sp, boolean bold, int color) {
         TextView tv = new TextView(this);
-        tv.setText(s);
+        tv.setText(Lang.t(this, s)); // v1.7.6 bahasa semua tempat
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
         tv.setTextColor(color);
         tv.setTypeface(Ui.font(this, bold ? 700 : 400));
@@ -1312,6 +1312,7 @@ public class PlayerActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (shadeView != null) applyShade(shadeView);
         if (motionPlayer != null && panelMode == MODE_NONE) {
             try { motionPlayer.start(); } catch (Throwable ignored) {}
         }
@@ -1341,6 +1342,18 @@ public class PlayerActivity extends Activity {
         // Same as the WebView player: back leaves the panel first.
         if (panelMode != MODE_NONE && !panelAnimating) closePanel();
         else closeToPrevious();
+    }
+
+    /** v1.7.6 (Denny): tema hitam di semua tempat -- pemutar
+     *  ikut lebih gelap saat tema hitam, cover terang tidak
+     *  bikin pemutar ikut terang. */
+    private void applyShade(View shade) {
+        boolean dark = "dark".equals(NativeData.theme(this));
+        GradientDrawable shadeGrad = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                dark ? new int[]{0x33000000, 0x66000000, 0x99000000}
+                     : new int[]{0x00000000, 0x14000000, 0x3D000000});
+        shade.setBackground(shadeGrad);
     }
 
     /**
@@ -2792,8 +2805,19 @@ public class PlayerActivity extends Activity {
         Rect smallRect = new Rect(dp(26), insetTop + dp(16),
                 dp(26) + dp(52), insetTop + dp(16) + dp(52));
         bigCover.setVisibility(View.INVISIBLE);
-        if (motionView != null) motionView.setVisibility(View.INVISIBLE);
-                    if (motionFade != null) motionFade.setVisibility(View.INVISIBLE);
+        // v1.7.6: cover bergerak memudar keluar, tidak hilang
+        // seketika (patah bergerak->diam di frame pertama).
+        if (motionView != null && motionView.getAlpha() > 0.01f) {
+            motionView.animate().cancel();
+            motionView.animate().alpha(0f).setDuration(200)
+                    .withEndAction(() -> {
+                        if (panelMode != MODE_NONE)
+                            motionView.setVisibility(View.INVISIBLE);
+                    }).start();
+        } else if (motionView != null) {
+            motionView.setVisibility(View.INVISIBLE);
+        }
+        if (motionFade != null) motionFade.setVisibility(View.INVISIBLE);
         // v1.5.9: final panel layout applied ONCE here, before
         // the first animated frame (panel alpha 0, meta drawn
         // translated up by exactly its height, seekbar at the
@@ -2878,13 +2902,18 @@ public class PlayerActivity extends Activity {
         metaWrap.setAlpha(0f);
         metaWrap.setTranslationY(-metaFull);
         panelAnimating = true;
-        smallCover.setAlpha(0f);
+        // v1.7.6: smallCover memudar di fase awal animator,
+        // tidak pop hilang saat tap tutup.
         animatePanel(false, smallRect, bigRect, dp(9), 0,
                 rawCover, fadedCover, lowerFrom, lowerTo, () -> {
                     bigCover.setVisibility(View.VISIBLE);
                     if (motionFade != null) motionFade.setVisibility(View.VISIBLE);
                     if (motionView != null) {
                         motionView.setVisibility(View.VISIBLE);
+                        motionView.setAlpha(0f);
+                        motionView.animate().cancel();
+                        motionView.animate().alpha(1f)
+                                .setDuration(260).start();
                         if (motionPlayer != null) {
                             try { motionPlayer.start(); }
                             catch (Throwable ignored) {}
@@ -3001,21 +3030,31 @@ public class PlayerActivity extends Activity {
             float f = (Float) a.getAnimatedValue();
             applyFlyTransform(from, to, layoutLeft, layoutTop,
                     layoutW, layoutH, f, radiusFrom, radiusTo);
-            // Sequential phases, nothing doubles: meta title
-            // gone by 35% before panel header/lyrics arrive;
-            // on close panel gone by 40% before meta returns.
+            // v1.7.6 (Denny video): fase lama berurutan dengan
+            // CELAH (meta hilang 35%, panel baru masuk 45%;
+            // panel hilang 40%, meta baru balik 60%) -> di
+            // tengah hanya cover kotak melayang = patah/dobel.
+            // Sekarang fase tumpang-tindih crossfade mulus dan
+            // smallCover ikut crossfade di ujung morph.
             if (opening) {
                 float pf = Math.max(0f, Math.min(1f,
-                        (f - 0.45f) / 0.45f));
+                        (f - 0.15f) / 0.6f));
                 panel.setAlpha(pf * pf * (3f - 2f * pf));
                 panel.setTranslationY(dp(10) * (1f - pf));
-                metaWrap.setAlpha(Math.max(0f, 1f - f / 0.35f));
+                float mf = Math.max(0f, Math.min(1f, f / 0.5f));
+                metaWrap.setAlpha(1f - mf * mf * (3f - 2f * mf));
+                float sf = Math.max(0f, Math.min(1f,
+                        (f - 0.7f) / 0.3f));
+                smallCover.setAlpha(sf * sf * (3f - 2f * sf));
             } else {
-                float pf = Math.max(0f, Math.min(1f, f / 0.4f));
+                float pf = Math.max(0f, Math.min(1f, f / 0.55f));
                 panel.setAlpha(1f - pf * pf * (3f - 2f * pf));
                 panel.setTranslationY(dp(10) * pf);
-                metaWrap.setAlpha(Math.max(0f, Math.min(1f,
-                        (f - 0.6f) / 0.4f)));
+                float mf = Math.max(0f, Math.min(1f,
+                        (f - 0.4f) / 0.55f));
+                metaWrap.setAlpha(mf * mf * (3f - 2f * mf));
+                float sf = Math.max(0f, Math.min(1f, f / 0.3f));
+                smallCover.setAlpha(1f - sf * sf * (3f - 2f * sf));
                 if (panelLowerReveal) {
                     float lf = Math.max(0f, Math.min(1f,
                             (f - 0.55f) / 0.45f));
@@ -3050,6 +3089,23 @@ public class PlayerActivity extends Activity {
 
     private void switchPanel(int mode) {
         if (panelAnimating) return;
+        // v1.7.6 (Denny video): ganti lirik<->antrean dulu
+        // konten lama hilang seketika + baru fade dari kosong
+        // = flash patah. Sekarang crossfade keluar 130ms lalu
+        // masuk, header cover/judul tetap diam.
+        panelAnimating = true;
+        panelContent.animate().cancel();
+        panelContent.animate().alpha(0f).translationY(dp(8))
+                .setDuration(130)
+                .setInterpolator(new PathInterpolator(
+                        0.32f, 0.72f, 0.24f, 1f))
+                .withEndAction(() -> {
+                    panelAnimating = false;
+                    switchPanelNow(mode);
+                }).start();
+    }
+
+    private void switchPanelNow(int mode) {
         panelMode = mode;
         updateActionStates();
         showPanelContent(mode);
@@ -3072,8 +3128,8 @@ public class PlayerActivity extends Activity {
         }
         panelContent.animate().cancel();
         panelContent.setAlpha(0f);
-        panelContent.setTranslationY(dp(16));
-        panelContent.animate().alpha(1f).translationY(0).setDuration(320)
+        panelContent.setTranslationY(dp(12));
+        panelContent.animate().alpha(1f).translationY(0).setDuration(260)
                 .setInterpolator(new PathInterpolator(0.32f, 0.72f, 0.24f, 1f))
                 .start();
     }
@@ -4186,7 +4242,7 @@ public class PlayerActivity extends Activity {
     }
 
     private void toast(String msg) {
-        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, Lang.t(this, msg), Toast.LENGTH_SHORT).show();
     }
 
     // ---- lyrics line + interlude dots views (v1.2.9) ---------------------------

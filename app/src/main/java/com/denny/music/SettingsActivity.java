@@ -40,12 +40,18 @@ public class SettingsActivity extends Activity {
     public static final String PREFS = "wavebeat_settings";
 
     private boolean dark;
-    private boolean en;
+    private String langCode = "id";
     private Ui.P p;
     private SharedPreferences prefs;
 
     private String t(String id, String english) {
-        return en ? english : id;
+        // v1.7.6 (Denny): bahasa dibanyakin -- selain id/en,
+        // teks Pengaturan ikut kamus Lang; yang belum ada di
+        // kamus jatuh ke English, bukan campur Indonesia.
+        if ("id".equals(langCode)) return id;
+        if ("en".equals(langCode)) return english;
+        String tr = Lang.t(this, id);
+        return tr.equals(id) ? english : tr;
     }
 
     @Override
@@ -53,7 +59,7 @@ public class SettingsActivity extends Activity {
         super.onCreate(savedInstanceState);
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
         dark = "dark".equals(NativeData.theme(this));
-        en = "en".equals(prefs.getString("language", "id"));
+        langCode = Lang.code(this);
         p = Ui.palette(dark);
         setupWindow();
         build();
@@ -158,7 +164,7 @@ public class SettingsActivity extends Activity {
         g1.addView(valueRow(Ui.IconView.GLOBE, 0xFF0EA5E9, 0xFF2563EB,
                 t("Bahasa aplikasi", "App language"),
                 t("Bahasa tampilan WaveBeat", "WaveBeat display language"),
-                en ? "English" : "Indonesia", this::pickLanguage));
+                Lang.NAMES[Lang.indexOf(langCode)], this::pickLanguage));
         col.addView(g1);
 
         // ---- PEMUTARAN ----
@@ -696,9 +702,9 @@ public class SettingsActivity extends Activity {
 
     private void pickLanguage() {
         pick(t("Bahasa aplikasi", "App language"),
-                new String[]{"Indonesia", "English"}, en ? 1 : 0, which -> {
+                Lang.NAMES, Lang.indexOf(langCode), which -> {
                     prefs.edit().putString("language",
-                            which == 1 ? "en" : "id").apply();
+                            Lang.CODES[which]).apply();
                     recreate();
                 });
     }
@@ -1227,7 +1233,7 @@ public class SettingsActivity extends Activity {
     }
 
     private void toast(String msg) {
-        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, Lang.t(this, msg), Toast.LENGTH_SHORT).show();
     }
 
     @Override

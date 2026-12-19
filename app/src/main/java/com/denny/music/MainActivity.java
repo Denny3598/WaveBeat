@@ -55,6 +55,7 @@ public class MainActivity extends Activity implements Host {
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private boolean dark = false;
+    private String builtLang = "id";
     private int insetTop = 0, insetBottom = 0;
 
     private FrameLayout root;
@@ -204,7 +205,7 @@ public class MainActivity extends Activity implements Host {
     public void toast(String msg) {
         main.post(() -> {
             try {
-                Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, Lang.t(this, msg), Toast.LENGTH_SHORT).show();
             } catch (Throwable ignored) {}
         });
     }
@@ -284,6 +285,7 @@ public class MainActivity extends Activity implements Host {
         InnerTube.authCookie = Auth.cookie(this);
         PlayerService.autoplay = SettingsActivity.savedAutoplay(this);
         dark = "dark".equals(NativeData.theme(this));
+        builtLang = Lang.code(this);
         loadAccountCache();
         setupWindow();
         buildShell();
@@ -351,6 +353,15 @@ public class MainActivity extends Activity implements Host {
     @Override
     protected void onResume() {
         super.onResume();
+        // v1.7.6: tema/bahasa dari Pengaturan diterapkan di
+        // semua tempat -- shell dibangun ulang saat berubah.
+        boolean nowDark = "dark".equals(NativeData.theme(this));
+        if (root != null && (nowDark != dark
+                || !Lang.code(this).equals(builtLang))) {
+            dark = nowDark;
+            builtLang = Lang.code(this);
+            rebuildShellForTheme();
+        }
         // v1.5.7 (Denny): dialog pembaruan hanya saat aplikasi
         // baru dibuka, jangan setiap saat -- tidak cek di resume.
         main.removeCallbacks(poll);
