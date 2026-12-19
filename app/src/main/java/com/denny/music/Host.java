@@ -30,6 +30,9 @@ public interface Host {
 
     void songMenu(InnerTube.Song song);
 
+    /** Long-press: same menu, floating centre popup (v1.6.6). */
+    default void songMenuLong(InnerTube.Song song) { songMenu(song); }
+
     void toast(String msg);
 
     String accountName();

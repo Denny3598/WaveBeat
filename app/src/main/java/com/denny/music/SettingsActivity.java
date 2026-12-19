@@ -649,16 +649,49 @@ public class SettingsActivity extends Activity {
 
     // ---- pickers ------------------------------------------------------------
 
+    // v1.6.6: semua popup frosted transparan melayang tengah.
+    private android.app.Dialog frostedPanel(LinearLayout panel) {
+        return SongMenu.showPopup(this, 0, panel, true);
+    }
+
+    private TextView popupTitle(String title) {
+        TextView tv = Ui.text(this, title, 18, true, p.text);
+        tv.setGravity(Gravity.CENTER);
+        tv.setPadding(Ui.dp(this, 16), Ui.dp(this, 16),
+                Ui.dp(this, 16), Ui.dp(this, 8));
+        return tv;
+    }
+
     private void pick(String title, String[] labels, int checked,
                       java.util.function.IntConsumer fn) {
-        new AlertDialog.Builder(this)
-                .setTitle(title)
-                .setSingleChoiceItems(labels, checked, (d, which) -> {
-                    d.dismiss();
-                    fn.accept(which);
-                })
-                .setNegativeButton(t("Batal", "Cancel"), null)
-                .show();
+        LinearLayout panel = SongMenu.newPanel(this, p);
+        panel.addView(popupTitle(title));
+        final android.app.Dialog[] dlg = new android.app.Dialog[1];
+        for (int i = 0; i < labels.length; i++) {
+            final int which = i;
+            if (i > 0) panel.addView(SongMenu.divider(this, p));
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(Ui.dp(this, 16), Ui.dp(this, 14),
+                    Ui.dp(this, 16), Ui.dp(this, 14));
+            TextView tv = Ui.text(this, labels[i], 16.5f,
+                    i == checked, p.text);
+            row.addView(tv, new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            if (i == checked) {
+                Ui.IconView ck = new Ui.IconView(this, Ui.IconView.CHECK);
+                ck.setIconColor(0xFF30D158);
+                ck.setStrokeUnits(2.6f);
+                row.addView(ck, new LinearLayout.LayoutParams(
+                        Ui.dp(this, 20), Ui.dp(this, 20)));
+            }
+            row.setOnClickListener(v -> {
+                if (dlg[0] != null) dlg[0].dismiss();
+                fn.accept(which);
+            });
+            panel.addView(row);
+        }
+        dlg[0] = frostedPanel(panel);
     }
 
     private void pickLanguage() {
@@ -766,14 +799,49 @@ public class SettingsActivity extends Activity {
         try { f.delete(); } catch (Throwable ignored) {}
     }
 
+    private void confirm(String title, String message,
+                         String positive, Runnable action) {
+        LinearLayout panel = SongMenu.newPanel(this, p);
+        panel.addView(popupTitle(title));
+        TextView msg = Ui.text(this, message, 15, false, p.muted);
+        msg.setGravity(Gravity.CENTER);
+        msg.setPadding(Ui.dp(this, 20), 0, Ui.dp(this, 20),
+                Ui.dp(this, 14));
+        panel.addView(msg);
+        LinearLayout btns = new LinearLayout(this);
+        btns.setOrientation(LinearLayout.HORIZONTAL);
+        btns.setPadding(Ui.dp(this, 12), 0, Ui.dp(this, 12),
+                Ui.dp(this, 12));
+        final android.app.Dialog[] dlg = new android.app.Dialog[1];
+        TextView cancel = Ui.text(this, t("Batal", "Cancel"),
+                16, true, p.muted);
+        cancel.setGravity(Gravity.CENTER);
+        cancel.setPadding(0, Ui.dp(this, 13), 0, Ui.dp(this, 13));
+        cancel.setOnClickListener(v -> {
+            if (dlg[0] != null) dlg[0].dismiss();
+        });
+        btns.addView(cancel, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView ok = Ui.text(this, positive, 16, true, 0xFFFF453A);
+        ok.setGravity(Gravity.CENTER);
+        ok.setPadding(0, Ui.dp(this, 13), 0, Ui.dp(this, 13));
+        ok.setOnClickListener(v -> {
+            if (dlg[0] != null) dlg[0].dismiss();
+            action.run();
+        });
+        btns.addView(ok, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        panel.addView(btns);
+        dlg[0] = frostedPanel(panel);
+    }
+
     private void confirmClearCache() {
-        new AlertDialog.Builder(this)
-                .setTitle(t("Hapus cache?", "Clear cache?"))
-                .setMessage(t("Cache lagu & gambar dihapus. "
-                                + "Lagu berikutnya dimuat ulang dari awal.",
+        confirm(t("Hapus cache?", "Clear cache?"),
+                t("Cache lagu & gambar dihapus. "
+                        + "Lagu berikutnya dimuat ulang dari awal.",
                         "Song & image cache will be deleted. "
-                                + "The next song loads from scratch."))
-                .setPositiveButton(t("Hapus", "Clear"), (d, w) -> {
+                                + "The next song loads from scratch."),
+                t("Hapus", "Clear"), () -> {
                     Ui.io(() -> {
                         File[] kids = getCacheDir().listFiles();
                         if (kids != null) for (File k : kids) deleteRec(k);
@@ -782,18 +850,15 @@ public class SettingsActivity extends Activity {
                             recreate();
                         });
                     });
-                })
-                .setNegativeButton(t("Batal", "Cancel"), null)
-                .show();
+                });
     }
 
     private void confirmLogout() {
-        new AlertDialog.Builder(this)
-                .setTitle(t("Keluar dari akun?", "Sign out?"))
-                .setMessage(t("Kamu keluar dari YouTube Music "
+        confirm(t("Keluar dari akun?", "Sign out?"),
+                t("Kamu keluar dari YouTube Music "
                                 + "di aplikasi ini.",
-                        "You will sign out of YouTube Music in this app."))
-                .setPositiveButton(t("Keluar", "Sign out"), (d, w) -> {
+                        "You will sign out of YouTube Music in this app."),
+                t("Keluar", "Sign out"), () -> {
                     Auth.clear(this);
                     InnerTube.authCookie = "";
                     try {
@@ -807,9 +872,7 @@ public class SettingsActivity extends Activity {
                             | Intent.FLAG_ACTIVITY_SINGLE_TOP);
                     startActivity(i);
                     finish();
-                })
-                .setNegativeButton(t("Batal", "Cancel"), null)
-                .show();
+                });
     }
 
     private String versionName() {
@@ -1157,13 +1220,10 @@ public class SettingsActivity extends Activity {
         tv.setTextIsSelectable(true);
         int pad = Ui.dp(this, 20);
         tv.setPadding(pad, pad, pad, pad);
-        ScrollView sv = new ScrollView(this);
-        sv.addView(tv);
-        new AlertDialog.Builder(this)
-                .setTitle(t("Diagnostik", "Diagnostics"))
-                .setView(sv)
-                .setPositiveButton(t("Tutup", "Close"), null)
-                .show();
+        LinearLayout panel = SongMenu.newPanel(this, p);
+        panel.addView(popupTitle(t("Diagnostik", "Diagnostics")));
+        panel.addView(tv);
+        frostedPanel(panel);
     }
 
     private void toast(String msg) {

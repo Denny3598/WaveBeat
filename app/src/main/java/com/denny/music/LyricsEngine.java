@@ -247,33 +247,47 @@ public final class LyricsEngine {
 
     // ---- providers (faithful ports of the JS) --------------------------------
 
+    /**
+     * v1.6.6 (Denny: liriknya ada tapi tampil tidak tersedia,
+     * NEON/A2O): akar lama hanya search q=judul -- NEON tidak
+     * masuk 24 hasil pertama (Neon Trees dll), padahal lagunya
+     * ada sebagai "NEON / A2O & A2O LITE". Sekarang cari juga
+     * q=artis dan q=album, matching artis fleksibel (satu sisi
+     * memuat sisi lain / token bersama), judul persis +
+     * durasi dekat tetap wajib supaya tidak salah lagu.
+     */
     private static Result providerLrcRed(InnerTube.Song song) throws Exception {
         String title = cleanTitle(song.title), artist = cleanArtist(song.artist);
-        HttpResult r = http("GET",
-                "https://lrc.red/search.json?q=" + enc(title),
-                headers("User-Agent", "MusicDenny/1.0"), null);
-        if (r.status != 200) return null;
-        JSONArray hits = new JSONObject(r.body).optJSONArray("hits");
-        if (hits == null) return null;
         String nt = normText(title), na = normText(artist);
-        JSONObject hit = null;
-        for (int i = 0; i < hits.length() && hit == null; i++) {
-            JSONObject x = hits.optJSONObject(i);
-            if (x == null) continue;
-            int dur = x.optInt("duration");
-            if (normText(x.optString("title")).equals(nt)
-                    && (song.durationSec == 0
-                        || Math.abs(dur - song.durationSec) <= 6)
-                    && (normText(x.optString("artist")).equals(na)
-                        || Math.abs(dur - song.durationSec) <= 3)) {
-                hit = x;
-            }
+        List<String> queries = new ArrayList<>();
+        queries.add(title);
+        if (!artist.isEmpty() && !artist.equalsIgnoreCase(title)) {
+            queries.add(artist);
         }
-        for (int i = 0; i < hits.length() && hit == null; i++) {
-            JSONObject x = hits.optJSONObject(i);
-            if (x != null && normText(x.optString("title")).equals(nt)
-                    && normText(x.optString("artist")).equals(na)) {
-                hit = x;
+        if (song.album != null && !song.album.trim().isEmpty()
+                && !song.album.equalsIgnoreCase(title)) {
+            queries.add(cleanTitle(song.album));
+        }
+        JSONObject hit = null;
+        for (String q : queries) {
+            if (hit != null) break;
+            HttpResult r = http("GET",
+                    "https://lrc.red/search.json?q=" + enc(q),
+                    headers("User-Agent", "MusicDenny/1.0"), null);
+            if (r.status != 200) continue;
+            JSONArray hits = new JSONObject(r.body).optJSONArray("hits");
+            if (hits == null) continue;
+            for (int i = 0; i < hits.length() && hit == null; i++) {
+                JSONObject x = hits.optJSONObject(i);
+                if (x == null) continue;
+                if (!normText(x.optString("title")).equals(nt)) continue;
+                double dur = x.optDouble("duration");
+                boolean durOk = song.durationSec == 0 || dur == 0
+                        || Math.abs(dur - song.durationSec) <= 6;
+                if (durOk && artistMatches(
+                        normText(x.optString("artist")), na)) {
+                    hit = x;
+                }
             }
         }
         if (hit == null || hit.optString("isrc").isEmpty()) return null;
@@ -290,13 +304,26 @@ public final class LyricsEngine {
         return res;
     }
 
+    /** "a2o" cocok dengan "a2o a2o lite"; token utuh, bukan substring acak. */
+    private static boolean artistMatches(String hitArtist, String want) {
+        if (want.isEmpty() || hitArtist.isEmpty()) return want.isEmpty();
+        if (hitArtist.equals(want)) return true;
+        java.util.Set<String> hitTokens = new java.util.HashSet<>(
+                java.util.Arrays.asList(hitArtist.split(" ")));
+        for (String tok : want.split(" ")) {
+            if (tok.length() >= 2 && hitTokens.contains(tok)) return true;
+        }
+        return false;
+    }
+
     private static Result providerBetterLyrics(InnerTube.Song song) throws Exception {
+        // v1.6.6 (terbukti NEON/A2O): parameter album membuat
+        // query tidak ter-cache -> 401 "API key required",
+        // padahal s+a+d yang sama mengembalikan TTML. Album
+        // tidak dikirim lagi.
         StringBuilder qs = new StringBuilder()
                 .append("s=").append(enc(cleanTitle(song.title)))
                 .append("&a=").append(enc(cleanArtist(song.artist)));
-        if (song.album != null && !song.album.isEmpty()) {
-            qs.append("&al=").append(enc(song.album));
-        }
         if (song.durationSec > 0) qs.append("&d=").append(song.durationSec);
         HttpResult r = http("GET",
                 "https://lyrics-api.boidu.dev/getLyrics?" + qs,
@@ -318,17 +345,29 @@ public final class LyricsEngine {
     }
 
     private static Result providerLyricsPlus(InnerTube.Song song) throws Exception {
-        StringBuilder qs = new StringBuilder()
-                .append("title=").append(enc(cleanTitle(song.title)))
-                .append("&artist=").append(enc(cleanArtist(song.artist)));
-        if (song.album != null && !song.album.isEmpty()) {
-            qs.append("&album=").append(enc(song.album));
+        // v1.6.6: coba variasi query berurutan -- album/durasi
+        // yang tidak persis bisa membuat penyedia menjawab
+        // tidak ketemu padahal liriknya ada.
+        String[][] variants = {
+                {song.album, String.valueOf(song.durationSec)},
+                {"", String.valueOf(song.durationSec)},
+                {"", "0"}};
+        HttpResult r = null;
+        for (String[] v : variants) {
+            StringBuilder qs = new StringBuilder()
+                    .append("title=").append(enc(cleanTitle(song.title)))
+                    .append("&artist=").append(enc(cleanArtist(song.artist)));
+            if (v[0] != null && !v[0].isEmpty()) {
+                qs.append("&album=").append(enc(v[0]));
+            }
+            int dur = Integer.parseInt(v[1]);
+            if (dur > 0) qs.append("&duration=").append(dur);
+            r = http("GET",
+                    "https://lyricsplus.binimum.org/v2/lyrics/get?" + qs,
+                    headers("User-Agent", "MusicDenny/1.0"), null);
+            if (r.status == 200) break;
         }
-        if (song.durationSec > 0) qs.append("&duration=").append(song.durationSec);
-        HttpResult r = http("GET",
-                "https://lyricsplus.binimum.org/v2/lyrics/get?" + qs,
-                headers("User-Agent", "MusicDenny/1.0"), null);
-        if (r.status != 200) return null;
+        if (r == null || r.status != 200) return null;
         JSONArray raw = new JSONObject(r.body).optJSONArray("lyrics");
         if (raw == null || raw.length() == 0) return null;
         List<Line> lines = new ArrayList<>();
@@ -406,9 +445,17 @@ public final class LyricsEngine {
             if (r.status == 200) {
                 try {
                     JSONArray list = new JSONArray(r.body);
+                    // v1.6.6: hasil search wajib judul persis +
+                    // artis cocok (fleksibel) -- sebelumnya hasil
+                    // synced pertama bisa lagu lain.
                     for (int i = 0; i < list.length() && data == null; i++) {
                         JSONObject x = list.optJSONObject(i);
                         if (x != null && !x.optString("syncedLyrics").isEmpty()
+                                && normText(x.optString("trackName"))
+                                        .equals(normText(title))
+                                && artistMatches(normText(
+                                        x.optString("artistName")),
+                                        normText(artist))
                                 && (song.durationSec == 0 || Math.abs(
                                     x.optInt("duration") - song.durationSec) <= 8)) {
                             data = x;
@@ -416,9 +463,15 @@ public final class LyricsEngine {
                     }
                     for (int i = 0; i < list.length() && data == null; i++) {
                         JSONObject x = list.optJSONObject(i);
-                        if (x != null && !x.optString("syncedLyrics").isEmpty()) data = x;
+                        if (x != null && !x.optString("plainLyrics").isEmpty()
+                                && normText(x.optString("trackName"))
+                                        .equals(normText(title))
+                                && artistMatches(normText(
+                                        x.optString("artistName")),
+                                        normText(artist))) {
+                            data = x;
+                        }
                     }
-                    if (data == null && list.length() > 0) data = list.optJSONObject(0);
                 } catch (Exception ignored) {}
             }
         }

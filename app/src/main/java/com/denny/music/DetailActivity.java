@@ -684,20 +684,8 @@ public class DetailActivity extends Activity implements Host {
 
     private void showSortMenu() {
         Ui.P p = Ui.palette(darkTheme);
+        // v1.6.6: popup di luar pemutar tanpa header.
         LinearLayout panel = SongMenu.newPanel(this, p);
-        LinearLayout head = new LinearLayout(this);
-        head.setOrientation(LinearLayout.VERTICAL);
-        head.setPadding(Ui.dp(this, 16), Ui.dp(this, 13),
-                Ui.dp(this, 16), Ui.dp(this, 9));
-        head.addView(Ui.text(this, "Urutkan lagu", 16, true, p.text));
-        TextView sub = Ui.text(this, "Antrean mengikuti urutan ini",
-                13.5f, false, p.muted);
-        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        subLp.topMargin = Ui.dp(this, 2);
-        head.addView(sub, subLp);
-        panel.addView(head);
 
         String[][] opts = {
                 {"asli", "Urutan asli"},
@@ -710,7 +698,8 @@ public class DetailActivity extends Activity implements Host {
         for (String[] opt : opts) {
             final String mode = opt[0];
             final String label = opt[1];
-            panel.addView(SongMenu.divider(this, p));
+            if (panel.getChildCount() > 0)
+                panel.addView(SongMenu.divider(this, p));
             panel.addView(SongMenu.menuRow(this, Ui.IconView.SORT, label,
                     mode.equals(sortMode), () -> {
                         sortMode = mode;
@@ -719,7 +708,7 @@ public class DetailActivity extends Activity implements Host {
                         toast(label);
                     }));
         }
-        SongMenu.showSheet(this, panel);
+        SongMenu.showSheet(this, panel, false);
     }
 
 
@@ -1345,7 +1334,12 @@ public class DetailActivity extends Activity implements Host {
 
     @Override
     public void songMenu(InnerTube.Song song) {
-        SongMenu.show(this, song);
+        SongMenu.show(this, song, false);
+    }
+
+    @Override
+    public void songMenuLong(InnerTube.Song song) {
+        SongMenu.show(this, song, true);
     }
 
     @Override

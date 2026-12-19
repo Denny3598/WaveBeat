@@ -188,7 +188,14 @@ public class MainActivity extends Activity implements Host {
 
     @Override
     public void songMenu(InnerTube.Song song) {
-        try { SongMenu.show(this, song); } catch (Throwable t) {
+        try { SongMenu.show(this, song, false); } catch (Throwable t) {
+            toast("Menu gagal dibuka");
+        }
+    }
+
+    @Override
+    public void songMenuLong(InnerTube.Song song) {
+        try { SongMenu.show(this, song, true); } catch (Throwable t) {
             toast("Menu gagal dibuka");
         }
     }
@@ -504,7 +511,7 @@ public class MainActivity extends Activity implements Host {
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setPadding(Ui.dp(this, 22), Ui.dp(this, 18),
                 Ui.dp(this, 22), Ui.dp(this, 14));
-        panel.setBackground(Ui.rounded(p.surface, Ui.dp(this, 22)));
+        panel.setBackground(SongMenu.frostedBg(this, dark)); // v1.6.6 frosted
 
         LinearLayout head = new LinearLayout(this);
         head.setOrientation(LinearLayout.HORIZONTAL);
@@ -530,23 +537,18 @@ public class MainActivity extends Activity implements Host {
         head.addView(meta, metaLp);
         panel.addView(head);
 
-        // Scrollable so the diagnostics block cannot clip the
-        // sheet on short screens (visual unchanged when it fits).
-        ScrollView sheetScroll = new ScrollView(this);
-        sheetScroll.addView(panel);
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setView(sheetScroll).create();
-        if (dialog.getWindow() != null) {
-            dialog.getWindow().setBackgroundDrawable(
-                    new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
-        }
+        // v1.6.6: popup akun frosted melayang di tengah
+        // (showPopup membungkus scroll sendiri). Dialog
+        // ditampilkan setelah baris-barisnya ditambahkan di
+        // bawah; add() menutup lewat dialogBox.
+        final android.app.Dialog[] dialogBox = new android.app.Dialog[1];
 
         java.util.function.BiConsumer<String, Runnable> add = (label, fn) -> {
             TextView b = Ui.text(this, label, 16.5f, false, p.text);
             b.setPadding(Ui.dp(this, 4), Ui.dp(this, 15),
                     Ui.dp(this, 4), Ui.dp(this, 15));
             b.setOnClickListener(v -> {
-                dialog.dismiss();
+                if (dialogBox[0] != null) dialogBox[0].dismiss();
                 fn.run();
             });
             panel.addView(b);
@@ -618,7 +620,7 @@ public class MainActivity extends Activity implements Host {
         diag.setPadding(Ui.dp(this, 4), Ui.dp(this, 6),
                 Ui.dp(this, 4), Ui.dp(this, 4));
         panel.addView(diag);
-        dialog.show();
+        dialogBox[0] = SongMenu.showPopup(this, insetBottom(), panel, true);
     }
 
     private String appVersion() {

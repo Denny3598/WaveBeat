@@ -685,7 +685,7 @@ public final class TabsLibrarySearch {
             cell.setOnClickListener(v -> host.openItem(item));
             // v1.3.0: long-press pop-up on cards too.
             cell.setOnLongClickListener(v -> {
-                host.songMenu(item.toSong());
+                host.songMenuLong(item.toSong());
                 return true;
             });
             return cell;

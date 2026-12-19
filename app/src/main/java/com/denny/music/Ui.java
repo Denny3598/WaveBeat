@@ -813,7 +813,7 @@ public final class Ui {
         row.setOnClickListener(v -> host.playItem(item, context));
         // v1.3.0 (Denny): long-press opens the same pop-up.
         row.setOnLongClickListener(v -> {
-            host.songMenu(item.toSong());
+            host.songMenuLong(item.toSong());
             return true;
         });
         return row;
@@ -868,7 +868,7 @@ public final class Ui {
         // v1.3.0 (Denny): cards without a three-dot can be
         // long-pressed for the same pop-up.
         col.setOnLongClickListener(v -> {
-            host.songMenu(item.toSong());
+            host.songMenuLong(item.toSong());
             return true;
         });
         return col;

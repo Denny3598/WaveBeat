@@ -104,7 +104,8 @@ public class PlayerActivity extends Activity {
     private View grabber, grabTouch;
     private RoundedImageView bigCover, smallCover, flyCover;
     private LinearLayout content, lower, panel, metaWrap;
-    private TextView titleView, artistView, panelTitle, panelArtist, preview;
+    private TextView titleView, artistView, panelTitle, panelArtist;
+    private PreviewLyricView preview; // v1.6.6 live sweep seperti halaman lirik
     private FrameLayout starBtn, dotsBtn, panelStarBtn, panelDotsBtn,
             panelShareBtn;
     private ValueAnimator panelAnimator;
@@ -214,6 +215,7 @@ public class PlayerActivity extends Activity {
     private int lyricScrollAnimDur = 0;
     private boolean lyricScrollAnimActive = false;
     private int lyricFocusTop = -1;
+    private View lyricFocusEl = null; // v1.6.6 paku fokus pasca-layout
     private int lastQueueVersion = -1, lastQueueIndex = -1;
     private boolean queueBuiltForOpen = false;
     private boolean scrubbing = false, volumeDragging = false;
@@ -550,6 +552,31 @@ public class PlayerActivity extends Activity {
         lyricsScroll.addView(lyricsBox, new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
+        // v1.6.6 (Denny video geter): kompensasi paku fokus
+        // lama dibaca di lyricFrame SEBELUM layout fold
+        // diterapkan, jadi selalu telat satu frame dan baris
+        // fokus bergetar naik-turun tiap langkah fold.
+        // Sekarang dikompensasi di pass layout yang sama,
+        // sebelum digambar: baris fokus diam persis.
+        lyricsBox.addOnLayoutChangeListener(
+                (v, l, t, r, b, ol, ot, orr, ob) -> {
+                    if (panelMode != MODE_LYRICS || panelAnimating
+                            || lyricScrollAnimActive
+                            || lyricFocusEl == null
+                            || lyricFocusTop < 0
+                            || System.currentTimeMillis()
+                                    - lyricsUserScrollAt <= 4000) {
+                        return;
+                    }
+                    int top = lyricFocusEl.getTop();
+                    if (top != lyricFocusTop) {
+                        lyricScrollPos += top - lyricFocusTop;
+                        if (lyricScrollPos < 0) lyricScrollPos = 0;
+                        lyricsScroll.scrollTo(0,
+                                Math.round(lyricScrollPos));
+                        lyricFocusTop = top;
+                    }
+                });
         lyricsScroll.setOnTouchListener((v, e) -> {
             if (e.getAction() == MotionEvent.ACTION_DOWN
                     || e.getAction() == MotionEvent.ACTION_MOVE) {
@@ -708,11 +735,9 @@ public class PlayerActivity extends Activity {
         metaLp.topMargin = dp(30); // v1.5.5 judul+penyanyi turun // v1.1.7 title row lower
         metaWrap.addView(meta, metaLp);
 
-        preview = text("Menelusuri buku lagu", 17, false, argb(0.58f));
-        preview.setTypeface(Ui.font(this, 700));
-        preview.setSingleLine(true);
-        preview.setEllipsize(TextUtils.TruncateAt.END);
-        preview.setMinHeight(dp(23));
+        preview = new PreviewLyricView();
+        preview.setLine(null, "Menelusuri buku lagu");
+        preview.setMinimumHeight(dp(23));
         LinearLayout.LayoutParams prevLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -737,8 +762,13 @@ public class PlayerActivity extends Activity {
         lyricsSourceChip = text("Lirik oleh \u2026", 15, false,
                 argb(0.75f));
         lyricsSourceChip.setGravity(Gravity.START);
-        lyricsSourceChip.setPadding(0, 0, dp(14), 0); // v1.5.3 tempel seekbar
-        lyricsSourceChip.setTranslationY(-dp(6)); // v1.6.0 Denny: naik dikit lagi
+        // v1.6.6 (Denny foto): atas "Lirik oleh" kepotong --
+        // translationY(-6) lama mengangkat huruf ke tepi clip
+        // viewport lirik. Sekarang tanpa translasi, padding
+        // atas kecil di dalam barisnya, huruf utuh; letak
+        // bawah tetap tempel seekbar (margin seekbar -14).
+        lyricsSourceChip.setPadding(0, dp(3), dp(14), 0);
+        lyricsSourceChip.setIncludeFontPadding(true);
         lyricsSourceChip.setPaintFlags(
                 lyricsSourceChip.getPaintFlags() | Paint.UNDERLINE_TEXT_FLAG);
         lyricsSourceChip.setVisibility(View.INVISIBLE); // v1.4.9 reserve height, letak sama
@@ -1837,6 +1867,7 @@ public class PlayerActivity extends Activity {
     private void updatePreview(int posMs) {
         String next;
         int idx;
+        LyricsEngine.Line previewLine = null;
         if (lyrics != null && lyrics.hasLines()) {
             List<LyricsEngine.Line> lines = lyrics.lines;
             idx = activeIndexAt(posMs); // v1.4.6 live: from pos, not stale activeLine
@@ -1849,7 +1880,8 @@ public class PlayerActivity extends Activity {
                 idx = idx + 1; // interlude: preview the next line
             }
             idx = Math.min(idx, lines.size() - 1);
-            next = lines.get(idx).text;
+            previewLine = lines.get(idx);
+            next = previewLine.text;
         } else if (lyrics != null && lyrics.plain != null) {
             idx = -1;
             next = "";
@@ -1860,14 +1892,17 @@ public class PlayerActivity extends Activity {
             idx = -1;
             next = "Menelusuri buku lagu";
         }
-        if (idx == previewIdx && next.equals(preview.getText().toString())) {
+        if (idx == previewIdx && next.equals(preview.text())) {
+            // v1.6.6: baris sama, sweep kata tetap jalan live.
+            preview.setPos(posMs);
             return;
         }
         boolean first = previewIdx == -2;
         previewIdx = idx;
         if (first || panelMode != MODE_NONE
                 || panelAnimating || sheetMorphing) {
-            preview.setText(next);
+            preview.setLine(previewLine, next);
+            preview.setPos(posMs);
             preview.setAlpha(1f);
             preview.setTranslationY(0f);
             return;
@@ -1875,7 +1910,8 @@ public class PlayerActivity extends Activity {
         // v1.4.6 live update: swap text NOW (was blank 160ms
         // fade-out first, so line lagged the song), slide/fade in.
         preview.animate().cancel();
-        preview.setText(next);
+        preview.setLine(previewLine, next);
+        preview.setPos(posMs);
         preview.setAlpha(0.25f);
         preview.setTranslationY(dp(8));
         preview.animate().alpha(1f).translationY(0f)
@@ -2174,6 +2210,7 @@ public class PlayerActivity extends Activity {
                                 Math.round(lyricScrollPos));
                     }
                     lyricFocusTop = el.getTop();
+                    lyricFocusEl = el;
                 }
             }
         } else if (panelMode != MODE_LYRICS) {
@@ -2686,8 +2723,12 @@ public class PlayerActivity extends Activity {
     private void showPanelContent(int mode) {
         lyricsScroll.setVisibility(mode == MODE_LYRICS ? View.VISIBLE : View.INVISIBLE);
         queueBox.setVisibility(mode == MODE_QUEUE ? View.VISIBLE : View.GONE);
+        // v1.6.6 (Denny foto antrean): INVISIBLE tetap makan
+        // tempat, bintang bergeser jauh dari titik tiga.
+        // GONE: bintang mepet titik tiga di antrean, dan
+        // mepet bagikan di lirik (posisi kanan sama).
         panelShareBtn.setVisibility(
-                mode == MODE_LYRICS ? View.VISIBLE : View.INVISIBLE);
+                mode == MODE_LYRICS ? View.VISIBLE : View.GONE);
         panelDotsBtn.setVisibility(
                 mode == MODE_QUEUE ? View.VISIBLE : View.GONE);
         if (lyricsSourceChip != null) {
@@ -3068,65 +3109,78 @@ public class PlayerActivity extends Activity {
         lyricsSourceChip.setText("Lirik oleh " + src);
     }
 
-    /** v1.4.5: pilih sumber lirik, ganti langsung tanpa restart. */
+    /**
+     * v1.4.5 pilih sumber lirik; v1.6.6 (Denny, contoh
+     * disetujui): melayang di tengah, frosted transparan,
+     * tanpa ikon, tulisan mepet pinggir kiri (tidak ada
+     * kolom kosong bekas ikon), judul + tulisan bawahnya,
+     * tulisan di bawah tiap item hanya di popup ini.
+     */
     private void showLyricsSourcePicker() {
         final InnerTube.Song cur = PlayerService.currentSong();
         if (cur == null) return;
         boolean dark = "dark".equals(NativeData.theme(this));
-        int panelColor = dark ? 0xFF1C1C1E : 0xFFF5F5F7;
-        int textColor = dark ? 0xFFF5F5F7 : 0xFF1D1D1F;
-        int mutedColor = dark ? 0xFF98989F : 0xFF86868B;
-        Dialog dialog = new Dialog(this,
-                android.R.style.Theme_Translucent_NoTitleBar);
-        LinearLayout panelView = new LinearLayout(this);
-        panelView.setOrientation(LinearLayout.VERTICAL);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(panelColor);
-        bg.setCornerRadius(dp(20));
-        panelView.setBackground(bg);
-        panelView.setPadding(dp(8), dp(8), dp(8), dp(8));
-        TextView head = text("Sumber lirik", 16.5f, true, textColor);
-        head.setPadding(dp(16), dp(14), dp(16), dp(4));
+        Ui.P pal = Ui.palette(dark);
+        LinearLayout panelView = SongMenu.newPanel(this, pal);
+        TextView head = text("Sumber lirik", 19, true, pal.text);
+        head.setGravity(Gravity.CENTER);
+        head.setPadding(dp(16), dp(14), dp(16), dp(2));
         panelView.addView(head);
         TextView sub = text("Memeriksa sumber yang tersedia\u2026",
-                13f, false, mutedColor);
+                13.5f, false, pal.muted);
+        sub.setGravity(Gravity.CENTER);
         sub.setPadding(dp(16), 0, dp(16), dp(10));
         panelView.addView(sub);
         LinearLayout rows = new LinearLayout(this);
         rows.setOrientation(LinearLayout.VERTICAL);
         panelView.addView(rows);
         String active = lyrics == null ? "" : lyrics.source;
-        for (String src : LyricsEngine.SOURCES) {
-            TextView row = text((src.equals(active) ? "\u2713  " : "     ")
-                    + src, 15.5f, src.equals(active), mutedColor);
-            row.setPadding(dp(16), dp(13), dp(16), dp(13));
+        String[][] desc = {
+                {"lrc.red", "Sumber komunitas \u2022 sinkronisasi presisi"},
+                {"Better Lyrics", "Lirik rapi & terjemahan otomatis"},
+                {"LRCLIB", "Database lirik terbuka \u2022 cocok untuk Indonesia"},
+                {"LyricsPlus", "Lirik lengkap + info lagu"},
+                {"YouTube Music", "Lirik dari YouTube Music"}};
+        java.util.function.BiConsumer<String, Boolean> addRow =
+                (src, ok) -> {
+            boolean isActive = src.equals(active);
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            // Mepet pinggir kiri seperti contoh Denny.
+            row.setPadding(dp(14), dp(11), dp(14), dp(11));
+            if (isActive) {
+                GradientDrawable sel = new GradientDrawable();
+                sel.setColor(dark ? 0x2E0A84FF : 0x1F0A84FF);
+                sel.setCornerRadius(dp(16));
+                row.setBackground(sel);
+            }
+            LinearLayout meta = new LinearLayout(this);
+            meta.setOrientation(LinearLayout.VERTICAL);
+            TextView name = text(src + (ok ? ""
+                    : "  \u00b7  tidak tersedia"), 16.5f, isActive,
+                    ok ? pal.text : pal.muted);
+            meta.addView(name);
+            String d = "";
+            for (String[] e : desc) if (e[0].equals(src)) d = e[1];
+            TextView dv = text(d, 13, false, pal.muted);
+            LinearLayout.LayoutParams dvLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            dvLp.topMargin = dp(1);
+            meta.addView(dv, dvLp);
+            row.addView(meta, new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            if (isActive) {
+                TextView ck = text("\u2713", 19, true, 0xFF0A84FF);
+                row.addView(ck);
+            }
             rows.addView(row);
-        }
-        FrameLayout wrap = new FrameLayout(this);
-        FrameLayout.LayoutParams wrapLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        wrapLp.gravity = Gravity.BOTTOM;
-        wrapLp.leftMargin = dp(12); wrapLp.rightMargin = dp(12);
-        wrapLp.bottomMargin = dp(12);
-        wrap.addView(panelView, wrapLp);
-        wrap.setOnClickListener(v -> dialog.dismiss());
-        panelView.setOnClickListener(v -> {});
-        dialog.setContentView(wrap, new ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT));
-        if (dialog.getWindow() != null) {
-            dialog.getWindow().setBackgroundDrawable(
-                    new android.graphics.drawable.ColorDrawable(
-                            Color.TRANSPARENT));
-            dialog.getWindow().setDimAmount(0.42f);
-            dialog.getWindow().addFlags(
-                    android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND);
-        }
-        dialog.show();
-        panelView.setTranslationY(dp(30)); panelView.setAlpha(0f);
-        panelView.animate().translationY(0).alpha(1f).setDuration(280)
-                .start();
+        };
+        for (String src : LyricsEngine.SOURCES) addRow.accept(src, false);
+        Dialog dialog = SongMenu.showPopup(this, insetBottom,
+                panelView, true);
+        if (dialog == null) return;
         final String vid = cur.videoId;
         LyricsEngine.fetchAllSources(this, cur, available -> {
             if (finishing || !vid.equals(songVid)) return;
@@ -3136,13 +3190,10 @@ public class PlayerActivity extends Activity {
             rows.removeAllViews();
             for (String src : LyricsEngine.SOURCES) {
                 boolean ok = available.containsKey(src);
-                boolean isActive = src.equals(active);
-                TextView row = text((isActive ? "\u2713  " : "     ") + src
-                        + (ok ? "" : "  \u00b7  tidak tersedia"),
-                        15.5f, isActive, ok ? textColor : mutedColor);
-                row.setPadding(dp(16), dp(13), dp(16), dp(13));
+                addRow.accept(src, ok);
                 if (ok) {
                     final LyricsEngine.Result r = available.get(src);
+                    View row = rows.getChildAt(rows.getChildCount() - 1);
                     row.setOnClickListener(v -> {
                         dialog.dismiss();
                         if (!vid.equals(songVid)) return;
@@ -3157,7 +3208,6 @@ public class PlayerActivity extends Activity {
                         toast("Lirik: " + src);
                     });
                 }
-                rows.addView(row);
             }
         });
     }
@@ -3167,20 +3217,13 @@ public class PlayerActivity extends Activity {
         final InnerTube.Song cur = PlayerService.currentSong();
         if (cur == null) return;
         boolean dark = "dark".equals(NativeData.theme(this));
-        int panelColor = dark ? 0xFF1C1C1E : 0xFFF5F5F7;
-        int textColor = dark ? 0xFFF5F5F7 : 0xFF1D1D1F;
-        int mutedColor = dark ? 0xFF98989F : 0xFF86868B;
-        int lineColor = dark ? 0x1FFFFFFF : 0x14000000;
-
-        Dialog dialog = new Dialog(this,
-                android.R.style.Theme_Translucent_NoTitleBar);
-        LinearLayout panelView = new LinearLayout(this);
-        panelView.setOrientation(LinearLayout.VERTICAL);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(panelColor);
-        bg.setCornerRadius(dp(20));
-        panelView.setBackground(bg);
-        panelView.setPadding(dp(8), dp(8), dp(8), dp(8));
+        Ui.P pal = Ui.palette(dark);
+        int textColor = pal.text;
+        int mutedColor = pal.muted;
+        int lineColor = pal.line;
+        // v1.6.6: popup pemutar melayang di tengah, frosted.
+        LinearLayout panelView = SongMenu.newPanel(this, pal);
+        final Dialog[] dialogBox = new Dialog[1];
 
         LinearLayout head = new LinearLayout(this);
         head.setOrientation(LinearLayout.HORIZONTAL);
@@ -3220,13 +3263,13 @@ public class PlayerActivity extends Activity {
         panelView.addView(divider(lineColor));
 
         panelView.addView(menuItem(IconView.PLAYLIST_ADD, "Tambah ke playlist",
-                textColor, () -> handBack("addToPlaylist", cur, dialog)));
+                textColor, () -> handBack("addToPlaylist", cur, dialogBox[0])));
         panelView.addView(divider(lineColor));
         panelView.addView(menuItem(IconView.RADIO, "Mulai radio dari lagu ini",
-                textColor, () -> handBack("radio", cur, dialog)));
+                textColor, () -> handBack("radio", cur, dialogBox[0])));
         panelView.addView(divider(lineColor));
         panelView.addView(menuItem(IconView.SHARE, "Bagikan", textColor, () -> {
-            dialog.dismiss();
+            if (dialogBox[0] != null) dialogBox[0].dismiss();
             String text = cur.title
                     + (cur.artist != null && !cur.artist.isEmpty()
                         ? " — " + cur.artist : "")
@@ -3244,39 +3287,14 @@ public class PlayerActivity extends Activity {
                 || (cur.artistId != null && !cur.artistId.isEmpty())) {
             panelView.addView(divider(lineColor));
             panelView.addView(menuItem(IconView.ARTIST, "Lihat Artis",
-                    textColor, () -> handBack("artist", cur, dialog)));
+                    textColor, () -> handBack("artist", cur, dialogBox[0])));
         }
         panelView.addView(divider(lineColor));
         panelView.addView(menuItem(IconView.ALBUM, "Lihat Album",
-                textColor, () -> handBack("album", cur, dialog)));
+                textColor, () -> handBack("album", cur, dialogBox[0])));
 
-        FrameLayout wrap = new FrameLayout(this);
-        FrameLayout.LayoutParams wrapLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        wrapLp.gravity = Gravity.BOTTOM;
-        wrapLp.leftMargin = dp(12);
-        wrapLp.rightMargin = dp(12);
-        wrapLp.bottomMargin = insetBottom + dp(12);
-        wrap.addView(panelView, wrapLp);
-        wrap.setOnClickListener(v -> dialog.dismiss());
-        panelView.setOnClickListener(v -> { /* swallow */ });
-        dialog.setContentView(wrap, new ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT));
-        Window dw = dialog.getWindow();
-        if (dw != null) {
-            dw.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-            dw.setLayout(ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT);
-            dw.setDimAmount(0.42f);
-            dw.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
-        }
-        dialog.show();
-        panelView.setTranslationY(dp(30));
-        panelView.setAlpha(0f);
-        panelView.animate().translationY(0).alpha(1f).setDuration(280)
-                .setInterpolator(new DecelerateInterpolator()).start();
+        dialogBox[0] = SongMenu.showPopup(this, insetBottom,
+                panelView, true);
     }
 
     private View divider(int color) {
@@ -3295,7 +3313,13 @@ public class PlayerActivity extends Activity {
         row.setPadding(dp(16), dp(14), dp(16), dp(14));
         IconView icon = new IconView(this, iconType);
         icon.setStrokeWidthUnits(1.8f);
-        icon.setIconColor(textColor);
+        // v1.6.6: ikon standar berwarna, jangan 3D.
+        icon.setIconColor(iconType == IconView.PLAYLIST_ADD ? 0xFF30D158
+                : iconType == IconView.RADIO ? 0xFFFF453A
+                : iconType == IconView.SHARE ? 0xFF64D2FF
+                : iconType == IconView.ARTIST ? 0xFFFF375F
+                : iconType == IconView.ALBUM ? 0xFFFF6482
+                : Ui.ACCENT);
         row.addView(icon, new LinearLayout.LayoutParams(dp(22), dp(22)));
         TextView tv = text(label, 16.5f, false, textColor);
         LinearLayout.LayoutParams tvLp = new LinearLayout.LayoutParams(0,
@@ -3347,6 +3371,148 @@ public class PlayerActivity extends Activity {
     // backing vocal as a small line under the main line that
     // appears/disappears with its own animation, singer 1 left /
     // singer 2 right, three-dot interlude inline between lines.
+
+    /**
+     * v1.6.6 (Denny): lirik di pemutar live update mengikuti
+     * halaman lirik -- kalau kata per kata ya kata per kata
+     * (sweep putih berbulu mengikuti timing kata), kalau bait
+     * per bait (tanpa timing kata) ya putih semua selama
+     * barisnya aktif. Sebelumnya teks polos redup diam.
+     */
+    class PreviewLyricView extends View {
+        private final TextPaint paint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        private LyricsEngine.Line line;
+        private String text = "";
+        private int posMs = 0;
+        private StaticLayout layout;
+        private int layoutWidth = -1;
+        private int[] offs;
+
+        PreviewLyricView() {
+            super(PlayerActivity.this);
+            paint.setTypeface(Ui.font(getContext(), 700));
+            paint.setTextSize(17f * getResources()
+                    .getDisplayMetrics().scaledDensity);
+        }
+
+        String text() { return text; }
+
+        void setLine(LyricsEngine.Line l, String t) {
+            line = l;
+            text = t == null ? "" : t;
+            layout = null;
+            layoutWidth = -1;
+            offs = null;
+            if (l != null && l.words != null && !l.words.isEmpty()) {
+                offs = new int[l.words.size() * 2];
+                int cursor = 0;
+                for (int i = 0; i < l.words.size(); i++) {
+                    String w = l.words.get(i).text;
+                    int at = text.indexOf(w, cursor);
+                    if (at < 0) at = Math.min(cursor, text.length());
+                    offs[i * 2] = at;
+                    offs[i * 2 + 1] = Math.min(text.length(),
+                            at + w.length());
+                    cursor = offs[i * 2 + 1];
+                }
+            }
+            requestLayout();
+            invalidate();
+        }
+
+        void setPos(int pos) {
+            if (pos == posMs) return;
+            posMs = pos;
+            if (line != null) invalidate();
+        }
+
+        private void ensureLayout(int width) {
+            if (layout != null && width == layoutWidth) return;
+            layoutWidth = width;
+            layout = StaticLayout.Builder
+                    .obtain(text, 0, text.length(), paint,
+                            Math.max(1, width))
+                    .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                    .setMaxLines(1)
+                    .setEllipsize(TextUtils.TruncateAt.END)
+                    .setIncludePad(true)
+                    .build();
+        }
+
+        @Override
+        protected void onMeasure(int wSpec, int hSpec) {
+            int width = MeasureSpec.getSize(wSpec);
+            if (width <= 0) width = dp(300);
+            ensureLayout(width);
+            setMeasuredDimension(width,
+                    Math.max(dp(23), layout.getHeight()));
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            if (layout == null) ensureLayout(getWidth());
+            if (layout == null || text.isEmpty()) return;
+            // Dasar redup seperti sebelumnya.
+            paint.setColor(argb(0.58f));
+            layout.draw(canvas);
+            if (line == null) return;
+            int spanEnd = line.effectiveEndMs();
+            if (spanEnd <= line.startMs) spanEnd = line.startMs + 4000;
+            boolean active = posMs >= line.startMs && posMs < spanEnd;
+            if (!active) return;
+            paint.setColor(Color.WHITE);
+            if (line.words == null || line.words.isEmpty()
+                    || offs == null) {
+                // Bait per bait: putih semua.
+                layout.draw(canvas);
+                return;
+            }
+            // Kata per kata: sweep sampai posisi kata berjalan.
+            float sweepX = 0f;
+            boolean done = true;
+            for (int i = 0; i < line.words.size(); i++) {
+                LyricsEngine.Word w = line.words.get(i);
+                int wEnd = w.endMs > w.startMs ? w.endMs
+                        : i + 1 < line.words.size()
+                                ? line.words.get(i + 1).startMs
+                                : Math.max(line.mainEndMs(),
+                                        w.startMs + 400);
+                if (posMs < wEnd) {
+                    done = false;
+                    float x0 = layout.getPrimaryHorizontal(offs[i * 2]);
+                    float x1 = layout.getPrimaryHorizontal(
+                            Math.min(offs[i * 2 + 1],
+                                    layout.getLineEnd(0)));
+                    float frac = posMs <= w.startMs ? 0f
+                            : Math.min(1f, (posMs - w.startMs)
+                                    / (float) Math.max(1,
+                                            wEnd - w.startMs));
+                    sweepX = x0 + (x1 - x0) * frac;
+                    break;
+                }
+            }
+            if (done) {
+                layout.draw(canvas);
+                return;
+            }
+            int save = canvas.saveLayer(-dp(12), -dp(10),
+                    getWidth() + dp(12), getHeight() + dp(10), null);
+            layout.draw(canvas);
+            float feather = dp(22);
+            LinearGradient grad = new LinearGradient(
+                    sweepX - feather, 0, sweepX + feather, 0,
+                    new int[]{Color.WHITE, Color.TRANSPARENT},
+                    new float[]{0.5f, 1f}, Shader.TileMode.CLAMP);
+            Paint mask = new Paint();
+            mask.setShader(grad);
+            mask.setXfermode(new PorterDuffXfermode(
+                    PorterDuff.Mode.DST_IN));
+            canvas.drawRect(-dp(12), -dp(10), getWidth() + dp(12),
+                    getHeight() + dp(10), mask);
+            canvas.restoreToCount(save);
+        }
+    }
 
     class LyricLineView extends View {
         final LyricsEngine.Line line;
@@ -3626,7 +3792,13 @@ public class PlayerActivity extends Activity {
             // scaling grows inward, never past the view edge.
             setPivotX(line.singer == 2
                     ? getWidth() - bleed() : bleed());
-            setPivotY(getHeight() / 2f);
+            // v1.6.6 (Denny video geter): pivotY lama =
+            // getHeight()/2, ikut berubah tiap tinggi fold
+            // romanisasi/backing berubah, jadi baris aktif
+            // yang terskala bergeser naik-turun bergetar.
+            // Pivot dipaku di tengah baris utama.
+            setPivotY(dp(14) + (mainLayout == null ? dp(16)
+                    : mainLayout.getHeight() / 2f));
             if (Math.abs(getScaleX() - scale) > 0.0005f) {
                 setScaleX(scale);
                 setScaleY(scale);
@@ -3635,9 +3807,13 @@ public class PlayerActivity extends Activity {
             // of the whole lyrics list per frame was a lag
             // source. Only relayout on >=3dp height steps
             // (and on landing exactly on the target).
+            // v1.6.6 geter: langkah fold 3dp membuat baris di
+            // bawahnya melompat ~8px tiap langkah dan kompensasi
+            // paku fokus telat satu frame. Langkah 1px: gerak
+            // fold mulus, tidak bergetar.
             if (backingLayout != null
                     && (Math.abs(backingHeight()
-                            * (backingF - lastBackingLayoutF)) >= dp(3)
+                            * (backingF - lastBackingLayoutF)) >= 1
                         || backingF == backingTarget
                                 && lastBackingLayoutF != backingTarget)) {
                 lastBackingLayoutF = backingF;
@@ -3645,7 +3821,7 @@ public class PlayerActivity extends Activity {
             }
             if (romLayout != null
                     && (Math.abs(romHeight()
-                            * (romF - lastRomLayoutF)) >= dp(3)
+                            * (romF - lastRomLayoutF)) >= 1
                         || romF == romTarget
                                 && lastRomLayoutF != romTarget)) {
                 lastRomLayoutF = romF;
