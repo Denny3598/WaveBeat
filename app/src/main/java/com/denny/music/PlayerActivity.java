@@ -893,23 +893,25 @@ public class PlayerActivity extends Activity {
         // rotasi dan tata letak seekbar persis foto.
         tCur.setLetterSpacing(0.03f);
         tRem.setLetterSpacing(0.03f);
-        // v1.8.4 (Denny foto 1000443570_80): angka sejajar
-        // ujung arc + ditempel dikit (pusat 36/357dp),
-        // lebar 48dp + satu baris: kanan -0:30 tidak turun.
+        // v1.8.5 (Denny foto 1000443588_81): angka kepotong
+        // pinggir -- lebar 48dp sempit untuk skala font-nya,
+        // teks terpotong di batas label sendiri. Lebar 72dp,
+        // pusat tetap sama persis mock (38/355dp di layar
+        // 393dp), satu baris, tidak kepotong.
         tCur.setSingleLine(true);
         tRem.setSingleLine(true);
         FrameLayout.LayoutParams tcLp = new FrameLayout.LayoutParams(
-                dp(48), ViewGroup.LayoutParams.WRAP_CONTENT);
+                dp(72), ViewGroup.LayoutParams.WRAP_CONTENT);
         tcLp.gravity = Gravity.TOP | Gravity.START;
         tcLp.topMargin = dp(18);
-        tcLp.leftMargin = dp(-12);
+        tcLp.leftMargin = dp(-26);
         tCur.setRotation(-17f);
         seekWrap.addView(tCur, tcLp);
         FrameLayout.LayoutParams trmLp = new FrameLayout.LayoutParams(
-                dp(48), ViewGroup.LayoutParams.WRAP_CONTENT);
+                dp(72), ViewGroup.LayoutParams.WRAP_CONTENT);
         trmLp.gravity = Gravity.TOP | Gravity.END;
         trmLp.topMargin = dp(18);
-        trmLp.rightMargin = dp(-12);
+        trmLp.rightMargin = dp(-26);
         tRem.setRotation(17f);
         seekWrap.addView(tRem, trmLp);
         LinearLayout.LayoutParams seekLp =
@@ -1061,7 +1063,7 @@ public class PlayerActivity extends Activity {
 
         deviceView = text("Denny's Phone", 13.5f, false, argb(0.62f));
         deviceView.setGravity(Gravity.CENTER);
-        deviceView.setPadding(dp(16), dp(7), dp(16), dp(7));
+        deviceView.setPadding(dp(16), dp(7), dp(16), dp(11)); // v1.8.5 Denny: bawah seperti kepotong, naik 4dp
         deviceView.setOnClickListener(v -> showAudioOutput());
         LinearLayout.LayoutParams devLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1171,7 +1173,7 @@ public class PlayerActivity extends Activity {
         // (maks 72dp) seperti mock -- judul/seekbar/transport/
         // volume naik kelihatan, tidak ada yang kepotong.
         int lower = Math.max(dp(320), contentH - width);
-        int fixed = dp(511) + insetBottom; // v1.8.2 chip+seek+spacer +14
+        int fixed = dp(515) + insetBottom; // v1.8.5 device padding bawah +4
         metaOverlapPx = Math.max(0,
                 Math.min(dp(72), fixed - lower));
         return lower;
@@ -6128,7 +6130,7 @@ public class PlayerActivity extends Activity {
                 // v1.8.2: arc dipotong 40dp tiap ujung buat
                 // waktu miring; y0/yPeak/kontrol sama =
                 // lengkungan sama, tangent ujung ~12 derajat.
-                float arcInset = arc ? 40f * d : 2f * d;
+                float arcInset = arc ? 42f * d : 2f * d; // v1.8.5 ujung arc 70/323dp sama mock
                 Path full = new Path();
                 full.moveTo(arcInset, y0);
                 full.quadTo(w / 2f, yPeak - (y0 - yPeak) * 1.0f, // v1.8.4 lengkung foto
@@ -6228,7 +6230,7 @@ public class PlayerActivity extends Activity {
             if (arc && getWidth() > 0) {
                 float d = getResources().getDisplayMetrics().density;
                 p = Math.max(0f, Math.min(1f,
-                        (e.getX() - 40f * d) / (getWidth() - 80f * d)));
+                        (e.getX() - 42f * d) / (getWidth() - 84f * d)));
             } else {
                 p = getWidth() > 0 ? Math.max(0f, Math.min(1f,
                         e.getX() / getWidth())) : 0f;

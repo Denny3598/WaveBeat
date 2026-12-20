@@ -83,6 +83,7 @@ public class DetailActivity extends Activity implements Host {
     private LinearLayout content;
     private FrameLayout backBtn;
     private FrameLayout sortBtn;
+    private FrameLayout shareBtn; // v1.8.5 Denny: share halaman artis
     private LinearLayout songListBox;
     private LinearLayout bottomBar;
     private FrameLayout detailMini;
@@ -285,6 +286,19 @@ public class DetailActivity extends Activity implements Host {
         backLp.leftMargin = Ui.dp(this, 16);
         root.addView(backBtn, backLp);
 
+        // v1.8.5 (Denny foto Jennie): tombol share pojok
+        // kanan atas halaman artis, ala liquid glass.
+        shareBtn = glassButton(Ui.IconView.SHARE, 40,
+                v -> shareArtist());
+        FrameLayout.LayoutParams shareLp = new FrameLayout.LayoutParams(
+                Ui.dp(this, 40), Ui.dp(this, 40));
+        shareLp.gravity = Gravity.TOP | Gravity.END;
+        shareLp.rightMargin = Ui.dp(this, 16);
+        shareBtn.setVisibility("artist".equals(item.kind)
+                || nz(item.browseId).startsWith("UC")
+                ? View.VISIBLE : View.GONE);
+        root.addView(shareBtn, shareLp);
+
         sortBtn = glassButton(Ui.IconView.SORT, 44, v -> showSortMenu());
         FrameLayout.LayoutParams sortLp = new FrameLayout.LayoutParams(
                 Ui.dp(this, 44), Ui.dp(this, 44));
@@ -312,6 +326,12 @@ public class DetailActivity extends Activity implements Host {
             lp.topMargin = insetTopPx + Ui.dp(this, 12);
             sortBtn.setLayoutParams(lp);
         }
+        if (shareBtn != null) {
+            FrameLayout.LayoutParams lp =
+                    (FrameLayout.LayoutParams) shareBtn.getLayoutParams();
+            lp.topMargin = insetTopPx + Ui.dp(this, 12);
+            shareBtn.setLayoutParams(lp);
+        }
         if (content != null) {
             content.setPadding(0, 0, 0, insetBottomPx + Ui.dp(this, 170));
         }
@@ -323,16 +343,35 @@ public class DetailActivity extends Activity implements Host {
         }
     }
 
-    /** Lingkaran kaca gelap + ikon putih seperti .back-btn/.sort-btn JS. */
+    /** v1.8.5 (Denny): bagikan halaman artis. */
+    private void shareArtist() {
+        String name = firstNonEmpty(
+                detail == null ? "" : detail.title, item.title);
+        String id = firstNonEmpty(item.browseId, item.artistId);
+        String text = name + (id.isEmpty() ? ""
+                : "\nhttps://music.youtube.com/channel/" + id);
+        Intent send = new Intent(Intent.ACTION_SEND)
+                .setType("text/plain")
+                .putExtra(Intent.EXTRA_TEXT, text);
+        try {
+            startActivity(Intent.createChooser(send, "Bagikan"));
+        } catch (Exception e) {
+            Toast.makeText(this, "Bagikan tidak tersedia",
+                    Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    /** v1.8.5 (Denny): tombol kembali + share ala liquid
+     *  glass seperti mini/bottom bar; ikon hitam di tema
+     *  terang (putih di tema gelap) supaya terbaca di
+     *  atas foto artis terang. */
     private FrameLayout glassButton(int iconType, int sizeDp,
                                     View.OnClickListener click) {
         FrameLayout b = new FrameLayout(this);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setShape(GradientDrawable.OVAL);
-        bg.setColor(0x59000000);
-        b.setBackground(bg);
+        b.setBackground(Ui.liquidGlass(this,
+                Ui.palette(darkTheme), true));
         Ui.IconView icon = new Ui.IconView(this, iconType);
-        icon.setIconColor(Color.WHITE);
+        icon.setIconColor(darkTheme ? Color.WHITE : 0xFF111111);
         icon.setStrokeUnits(2f);
         b.addView(icon, Ui.centered(Ui.dp(this, sizeDp * 0.48f),
                 Ui.dp(this, sizeDp * 0.48f)));
@@ -504,6 +543,8 @@ public class DetailActivity extends Activity implements Host {
 
         sortBtn.setVisibility(!isArtist && originalSongs.size() > 1
                 ? View.VISIBLE : View.GONE);
+        if (shareBtn != null) shareBtn.setVisibility(
+                isArtist ? View.VISIBLE : View.GONE);
 
         if (loading) {
             content.addView(Ui.loading(this, "Memuat…"));
