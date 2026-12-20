@@ -134,6 +134,8 @@ public class PlayerActivity extends Activity {
     private float sheetRadius = 0f;
     private int sheetAnimToken = 0;
     private final Rect sheetClip = new Rect();
+    private ImageView morphSnapshot; // v1.8.4 snapshot morph
+    private Bitmap morphBitmap;
     private final Rect panelClip = new Rect();
     private int panelAnimToken = 0;
     // Closing a panel while controls are auto-hidden: the
@@ -891,19 +893,24 @@ public class PlayerActivity extends Activity {
         // rotasi dan tata letak seekbar persis foto.
         tCur.setLetterSpacing(0.03f);
         tRem.setLetterSpacing(0.03f);
+        // v1.8.4 (Denny foto 1000443570_80): angka sejajar
+        // ujung arc + ditempel dikit (pusat 36/357dp),
+        // lebar 48dp + satu baris: kanan -0:30 tidak turun.
+        tCur.setSingleLine(true);
+        tRem.setSingleLine(true);
         FrameLayout.LayoutParams tcLp = new FrameLayout.LayoutParams(
-                dp(40), ViewGroup.LayoutParams.WRAP_CONTENT);
+                dp(48), ViewGroup.LayoutParams.WRAP_CONTENT);
         tcLp.gravity = Gravity.TOP | Gravity.START;
-        tcLp.topMargin = dp(13);
-        tcLp.leftMargin = dp(-16);
-        tCur.setRotation(-12f);
+        tcLp.topMargin = dp(18);
+        tcLp.leftMargin = dp(-12);
+        tCur.setRotation(-17f);
         seekWrap.addView(tCur, tcLp);
         FrameLayout.LayoutParams trmLp = new FrameLayout.LayoutParams(
-                dp(40), ViewGroup.LayoutParams.WRAP_CONTENT);
+                dp(48), ViewGroup.LayoutParams.WRAP_CONTENT);
         trmLp.gravity = Gravity.TOP | Gravity.END;
-        trmLp.topMargin = dp(13);
-        trmLp.rightMargin = dp(-16);
-        tRem.setRotation(12f);
+        trmLp.topMargin = dp(18);
+        trmLp.rightMargin = dp(-12);
+        tRem.setRotation(17f);
         seekWrap.addView(tRem, trmLp);
         LinearLayout.LayoutParams seekLp =
                 new LinearLayout.LayoutParams(
@@ -1569,6 +1576,15 @@ public class PlayerActivity extends Activity {
                 if (token != sheetAnimToken) return;
                 sheetMorphing = false;
                 if (scrubber != null) scrubber.setEqPaused(false);
+                if (morphSnapshot != null) {
+                    morphSnapshot.setVisibility(View.GONE);
+                    morphSnapshot.setImageBitmap(null);
+                }
+                if (morphBitmap != null) {
+                    morphBitmap.recycle();
+                    morphBitmap = null;
+                }
+                sheet.setVisibility(View.VISIBLE);
                 sheet.setClipBounds(null);
                 sheetRadius = 0f;
                 sheet.invalidateOutline();
@@ -1604,8 +1620,55 @@ public class PlayerActivity extends Activity {
         // loncat (akar cover melayang v1.7.4 + jank awal).
         sheet.postOnAnimation(() -> {
             if (token != sheetAnimToken) return;
+            // v1.8.4 (Denny: masih patah2, mulusin banget):
+            // akar patah = clipBounds+invalidateOutline di
+            // hardware layer full-screen berisi cover blur,
+            // ~100 baris lirik, seekbar -- layer digambar
+            // ulang tiap frame. Sekarang pemutar difoto
+            // sekali jadi bitmap, morph meng-clip bitmap itu
+            // saja (GPU), sheet asli disembunyikan selama
+            // morph dan tampil lagi persis di akhir.
+            if (!wasMorphing) {
+                try {
+                    if (morphSnapshot == null) {
+                        morphSnapshot = new ImageView(this);
+                        morphSnapshot.setScaleType(
+                                ImageView.ScaleType.FIT_XY);
+                        morphSnapshot.setClipToOutline(true);
+                        morphSnapshot.setOutlineProvider(
+                                new android.view.ViewOutlineProvider() {
+                            @Override public void getOutline(View v,
+                                    android.graphics.Outline o) {
+                                Rect c = v.getClipBounds();
+                                if (c != null) o.setRoundRect(c.left,
+                                        c.top, c.right, c.bottom,
+                                        sheetRadius);
+                            }
+                        });
+                        root.addView(morphSnapshot, matchParent());
+                    }
+                    if (morphBitmap != null) morphBitmap.recycle();
+                    morphBitmap = Bitmap.createBitmap(screenW, screenH,
+                            Bitmap.Config.ARGB_8888);
+                    Canvas cv = new Canvas(morphBitmap);
+                    cv.drawColor(motionFadeColor);
+                    int vis = sheet.getVisibility();
+                    sheet.setVisibility(View.VISIBLE);
+                    sheet.draw(cv);
+                    sheet.setVisibility(vis);
+                    morphSnapshot.setImageBitmap(morphBitmap);
+                    morphSnapshot.setVisibility(View.VISIBLE);
+                    sheet.setVisibility(View.INVISIBLE);
+                } catch (Throwable t) {
+                    if (morphSnapshot != null)
+                        morphSnapshot.setVisibility(View.GONE);
+                    sheet.setVisibility(View.VISIBLE);
+                }
+            }
             applySheetFraction(from, screenW, screenH);
-            sheetAnimator.start();
+            sheet.postOnAnimation(() -> {
+                if (token == sheetAnimToken) sheetAnimator.start();
+            });
         });
     }
 
@@ -1620,10 +1683,20 @@ public class PlayerActivity extends Activity {
         int top = Math.round(miniTop * (1f - e));
         int bottom = screenH - Math.round(dp(78) * edge);
         sheetClip.set(side, top, screenW - side, bottom);
-        sheet.setClipBounds(sheetClip);
         sheetRadius = e > 0.85f
                 ? dp(29) * (1f - (e - 0.85f) / 0.15f) : dp(29);
-        sheet.invalidateOutline();
+        if (morphSnapshot != null
+                && morphSnapshot.getVisibility() == View.VISIBLE) {
+            // v1.8.4: yang di-clip bitmap snapshot saja,
+            // bukan pohon pemutar kompleks tiap frame.
+            morphSnapshot.setTranslationY(top);
+            morphSnapshot.setClipBounds(new Rect(
+                    side, 0, screenW - side, bottom - top));
+            morphSnapshot.invalidateOutline();
+        } else {
+            sheet.setClipBounds(sheetClip);
+            sheet.invalidateOutline();
+        }
         // Cover/title/controls ride the clip top, revealed as
         // the clip grows -- transform only, no relayout.
         content.setTranslationY(top);
@@ -2415,7 +2488,7 @@ public class PlayerActivity extends Activity {
         LyricsEngine.Line previewLine = null;
         if (lyrics != null && lyrics.hasLines()) {
             List<LyricsEngine.Line> lines = lyrics.lines;
-            idx = activeIndexAt(posMs); // v1.4.6 live: from pos, not stale activeLine
+            idx = previewIndexAt(posMs); // v1.8.4 habisin bait dulu
             if (idx < 0 && !lines.isEmpty()
                     && lines.get(0).startMs - posMs >= 3000) {
                 preview.setInterlude(true); // v1.8.0 intro dots
@@ -2514,6 +2587,28 @@ public class PlayerActivity extends Activity {
      * tahanannya supaya baris berjalan tidak hilang di bawah
      * layar. Cap span 20 dtk sama seperti sorotan.
      */
+    /** v1.8.4 (Denny): bait dihabisin dulu baru lanjut.
+     *  Akar: preview = baris terbaru yang sudah MULAI, jadi
+     *  bait berikutnya tampil padahal bait sebelumnya belum
+     *  habis (end/backing melewati start berikutnya).
+     *  Tahan bait lama sampai effectiveEnd-nya bila tumpang
+     *  tindihnya pendek (<=3,5dtk); sustained panjang ala
+     *  Prince Aaa- tetap berbarengan seperti disetujui. */
+    private int previewIndexAt(int posMs) {
+        int idx = activeIndexAt(posMs);
+        if (idx <= 0) return idx;
+        List<LyricsEngine.Line> lines = lyrics.lines;
+        for (int i = 0; i < idx; i++) {
+            int end = lines.get(i).effectiveEndMs();
+            if (end <= lines.get(i).startMs) continue;
+            int overlap = end - lines.get(i + 1).startMs;
+            if (posMs < end && overlap > 0 && overlap <= 3500) {
+                return i;
+            }
+        }
+        return idx;
+    }
+
     private int scrollFocusIndexAt(int posMs) {
         int idx = activeIndexAt(posMs);
         if (idx < 0) return idx;
@@ -6023,10 +6118,10 @@ public class PlayerActivity extends Activity {
             if (arc) {
                 // v1.6.7 seekbar melengkung: ujung rendah,
                 // tengah naik; gradien warna dinamis cover.
-                float y0 = getHeight() - 28f * d; // v1.7.9 arc naik di wrap
+                float y0 = getHeight() - 22f * d; // v1.8.4 ujung y26 seperti foto
                 // v1.7.9: arc naik + sedikit lebih lengkung
                 // kelihatan (v1.7.8 cuma +3,7dp, tidak terasa).
-                float yPeak = 4f * d;
+                float yPeak = 2f * d; // v1.8.4 puncak y2, rise 24dp
                 paint.setStyle(Paint.Style.STROKE);
                 paint.setStrokeCap(Paint.Cap.ROUND);
                 paint.setStrokeWidth(trackH);
@@ -6036,7 +6131,7 @@ public class PlayerActivity extends Activity {
                 float arcInset = arc ? 40f * d : 2f * d;
                 Path full = new Path();
                 full.moveTo(arcInset, y0);
-                full.quadTo(w / 2f, yPeak - (y0 - yPeak) * 0.70f,
+                full.quadTo(w / 2f, yPeak - (y0 - yPeak) * 1.0f, // v1.8.4 lengkung foto
                         w - arcInset, y0);
                 paint.setShader(null);
                 paint.setColor(Color.argb(Math.round(bgAlpha * 255),
