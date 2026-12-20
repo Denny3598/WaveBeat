@@ -876,11 +876,25 @@ public class PlayerActivity extends Activity {
         chipLp.bottomMargin = dp(0); // v1.8.1 seekbar naik
         chipRow.addView(lyricsSourceChip, chipLp);
         chipRow.setClickable(true);
-        chipRow.setElevation(dp(8));
-        chipRow.setOnClickListener(v -> {
-            if (panelMode == MODE_LYRICS) showLyricsSourcePicker();
+        chipRow.setElevation(dp(16)); // v1.8.9 di atas seekWrap/panel
+        chipRow.setMinimumHeight(dp(40));
+        // v1.8.9 audit touch: klik biasa bisa batal karena
+        // dispatchTouchEvent menganimasikan lower saat
+        // ACTION_DOWN (view bergerak di bawah jari) dan
+        // scrubber menelan sentuhan di overlap. Buka picker
+        // langsung di ACTION_DOWN, target selebar layar.
+        chipRow.setOnTouchListener((v, e) -> {
+            if (panelMode != MODE_LYRICS) return false;
+            if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                showLyricsSourcePicker();
+                return true;
+            }
+            return true;
         });
-        lower.addView(chipRow);
+        lower.addView(chipRow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        chipRow.bringToFront();
 
         // Seekbar melengkung (arc) + waktu di kedua ujungnya.
         FrameLayout seekWrap = new FrameLayout(this);
@@ -4946,8 +4960,8 @@ public class PlayerActivity extends Activity {
             int w = Math.max(1, getWidth() - dp(16));
             // Dasar: gradien dinamis redup + glow.
             paint.setShader(new LinearGradient(0, 0, w, 0,
-                    new int[]{withAlpha(lighten(col1, 0.25f), 0.32f), // v1.8.7 dasar redup
-                            withAlpha(lighten(col2, 0.25f), 0.32f)},
+                    new int[]{withAlpha(lighten(col1, 0.25f), 0.20f), // v1.8.9 dasar lebih redup, cahaya tidak bocor
+                            withAlpha(lighten(col2, 0.25f), 0.20f)},
                     null, Shader.TileMode.CLAMP));
             // v1.6.8: cahaya lembut hanya di huruf, bukan balok.
             // v1.8.0: tanpa shadow -- cahaya hanya huruf
@@ -4963,8 +4977,8 @@ public class PlayerActivity extends Activity {
                 active = posMs >= line.startMs && posMs < spanEnd;
                 if (active) {
                     paint.setShader(new LinearGradient(0, 0, w, 0,
-                            new int[]{lighten(col1, 0.55f),
-                                    lighten(col2, 0.55f)},
+                            new int[]{lighten(col1, 0.32f), // v1.8.9 terang hanya huruf, tidak menyebar
+                                    lighten(col2, 0.32f)},
                             null, Shader.TileMode.CLAMP));
 
                     if (line.words == null || line.words.isEmpty()
@@ -5120,30 +5134,15 @@ public class PlayerActivity extends Activity {
                     canvas.restoreToCount(cs);
                     cs = canvas.save();
                 }
-                // Feather: tepi sweep memudar, bukan potongan keras.
-                float feather = 0f; // v1.8.8 TANPA feather: DST_OUT feather = cahaya bocor di luar huruf
-                int layer = canvas.saveLayer(-dp(12),
-                        yOff + lay.getLineTop(ln) - dp(8),
-                        sweepX + feather,
-                        yOff + lay.getLineBottom(ln) + dp(8),
-                        null);
+                // v1.8.9 TANPA saveLayer/DST_OUT sama sekali:
+                // lapisan+gradasi itu yang membuat cahaya
+                // bocor di luar huruf. Clip keras tepat di
+                // sweep, cahaya hanya di huruf yang dinyanyikan.
                 canvas.clipRect(-dp(12),
                         yOff + lay.getLineTop(ln) - dp(8),
-                        sweepX + feather,
+                        sweepX,
                         yOff + lay.getLineBottom(ln) + dp(8));
                 lay.draw(canvas);
-                Paint fade = new Paint();
-                fade.setShader(new LinearGradient(
-                        sweepX - feather, 0, sweepX, 0,
-                        new int[]{0x00000000, 0xFF000000}, null,
-                        Shader.TileMode.CLAMP));
-                fade.setXfermode(new android.graphics.PorterDuffXfermode(
-                        android.graphics.PorterDuff.Mode.DST_OUT));
-                canvas.drawRect(sweepX - feather,
-                        yOff + lay.getLineTop(ln) - dp(8),
-                        sweepX + feather,
-                        yOff + lay.getLineBottom(ln) + dp(8), fade);
-                canvas.restoreToCount(layer);
                 canvas.restoreToCount(cs);
                 return;
             }
@@ -6158,7 +6157,7 @@ public class PlayerActivity extends Activity {
                 float y0 = getHeight() - 22f * d; // v1.8.4 ujung y26 seperti foto
                 // v1.7.9: arc naik + sedikit lebih lengkung
                 // kelihatan (v1.7.8 cuma +3,7dp, tidak terasa).
-                float yPeak = 4f * d; // v1.8.8 lebih melengkung: rise 22dp (foto ~49px, v1.8.7 cuma ~33px)
+                float yPeak = -6f * d; // v1.8.9 seekbar SAJA naik seperti mock disetujui: puncak +10dp, ujung+angka tetap sejajar
                 paint.setStyle(Paint.Style.STROKE);
                 paint.setStrokeCap(Paint.Cap.ROUND);
                 paint.setStrokeWidth(trackH);
