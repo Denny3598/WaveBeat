@@ -368,6 +368,8 @@ public final class TabsLibrarySearch {
         private boolean builtDark;
         private String builtPhoto = "";
         private Boolean lastLoggedIn = null;
+        private List<Api.Section> podcastShelves = null; // v1.8.2
+        private boolean podcastLoading = false;
         private int generation = 0;
 
         LibraryPage(Host host) {
@@ -459,6 +461,33 @@ public final class TabsLibrarySearch {
             LinearLayout body = bodies.get(sec.key);
             if (body == null) return;
             body.removeAllViews();
+            // v1.8.2 (Denny podcast kosong): discovery podcast
+            // tampil walau belum login / belum ada tersimpan.
+            if ("podcast".equals(sec.key)) {
+                List<Api.Item> saved = loggedIn()
+                        ? cache.get(sec.key) : null;
+                if (saved != null && !saved.isEmpty()) {
+                    body.addView(cardShelf(host, saved, false, null, 12));
+                    return;
+                }
+                if (podcastShelves == null) {
+                    body.addView(mutedBlock(host, "Memuat podcast…"));
+                    fetchPodcast();
+                } else if (podcastShelves.isEmpty()) {
+                    body.addView(mutedBlock(host, sec.empty));
+                } else {
+                    int shown = 0;
+                    for (Api.Section sh : podcastShelves) {
+                        if (shown >= 3) break;
+                        body.addView(sectionHead(host, sh.title,
+                                null, null));
+                        body.addView(cardShelf(host, sh.items,
+                                false, null, 12));
+                        shown++;
+                    }
+                }
+                return;
+            }
             if (!loggedIn()) {
                 body.addView(mutedBlock(host,
                         "Masuk untuk melihat " + sec.label + " dari akunmu."));
@@ -490,6 +519,26 @@ public final class TabsLibrarySearch {
             wrap.addView(sectionHead(host, "Favorit di HP Ini", null, null));
             wrap.addView(Ui.pagedSongs(host, songItems(favs)));
             favoritesWrap.addView(wrap);
+        }
+
+        private void fetchPodcast() {
+            if (podcastLoading || podcastShelves != null) return;
+            podcastLoading = true;
+            final int gen = generation;
+            Ui.io(() -> {
+                List<Api.Section> got;
+                try { got = Api.podcastSections(); }
+                catch (Throwable t) { got = new ArrayList<>(); }
+                final List<Api.Section> result = got;
+                Ui.main(() -> {
+                    podcastLoading = false;
+                    if (gen != generation) return;
+                    podcastShelves = result;
+                    for (LibSection sec : LIB_SECTIONS)
+                        if ("podcast".equals(sec.key))
+                            renderSection(sec);
+                });
+            });
         }
 
         private void ensureLoad() {
@@ -539,6 +588,8 @@ public final class TabsLibrarySearch {
                 generation++;
                 loading.clear();
                 cache.clear();
+                podcastShelves = null; // v1.8.2
+                podcastLoading = false;
                 renderAll();
                 ensureLoad();
             } else {
@@ -583,6 +634,32 @@ public final class TabsLibrarySearch {
                     }));
             content.addView(body);
 
+            // v1.8.2 halaman Podcast penuh: semua rak discovery.
+            if ("podcast".equals(sec.key)) {
+                List<Api.Item> saved = loggedIn()
+                        ? cache.get(sec.key) : null;
+                if (saved == null || saved.isEmpty()) {
+                    if (podcastShelves == null) {
+                        body.addView(Ui.loading(host, "Memuat Podcast…"));
+                        fetchPodcast();
+                        // render ulang saat tiba lewat polling ringan
+                        body.postDelayed(() -> {
+                            if (podcastShelves != null
+                                    && overlay.open) openSection(sec);
+                        }, 1200);
+                    } else if (podcastShelves.isEmpty()) {
+                        body.addView(Ui.empty(host, sec.empty, null));
+                    } else {
+                        for (Api.Section sh : podcastShelves) {
+                            body.addView(sectionHead(host, sh.title,
+                                    null, null));
+                            body.addView(cardShelf(host, sh.items,
+                                    false, null, 24));
+                        }
+                    }
+                    return;
+                }
+            }
             if (!loggedIn()) {
                 body.addView(loginCard(host,
                         "Masuk untuk melihat " + sec.label + " kamu",

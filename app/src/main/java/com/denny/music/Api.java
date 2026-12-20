@@ -330,6 +330,10 @@ public final class Api {
     static boolean isVideoSong(Item i) {
         if (i == null || !"song".equals(i.kind)) return false;
         String t = nz(i.musicVideoType);
+        // v1.8.2 (Denny podcast kosong): episode podcast
+        // adalah audio, bukan video musik -- jangan dibuang/
+        // dicarikan versi ATV di detail/search/shelf.
+        if ("MUSIC_VIDEO_TYPE_PODCAST_EPISODE".equals(t)) return false;
         if (!t.isEmpty()) return !"MUSIC_VIDEO_TYPE_ATV".equals(t);
         String sub = nz(i.subtitle).trim().toLowerCase();
         return sub.startsWith("video ") || sub.startsWith("video\u2022")
@@ -458,6 +462,10 @@ public final class Api {
         }
         String typeWord = subParts.isEmpty() ? "" : subParts.get(0).toLowerCase();
         String kind = "song";
+        if ("MUSIC_PAGE_TYPE_PODCAST_SHOW_DETAIL_PAGE".equals(nav.pageType)
+                || nz(nav.browseId).startsWith("MPSP")) {
+            kind = "podcast"; // v1.8.2
+        } else
         if ("MUSIC_PAGE_TYPE_ARTIST".equals(nav.pageType)
                 || "artis".equals(typeWord)) {
             kind = "artist";
@@ -530,7 +538,9 @@ public final class Api {
             }
         }
         String kind = "playlist";
-        if (!nav.videoId.isEmpty()) kind = "song";
+        if ("MUSIC_PAGE_TYPE_PODCAST_SHOW_DETAIL_PAGE".equals(nav.pageType)
+                || nz(nav.browseId).startsWith("MPSP")) kind = "podcast";
+        else if (!nav.videoId.isEmpty()) kind = "song";
         else if ("MUSIC_PAGE_TYPE_ARTIST".equals(nav.pageType)) kind = "artist";
         else if ("MUSIC_PAGE_TYPE_ALBUM".equals(nav.pageType)) kind = "album";
         item.kind = kind;
@@ -554,7 +564,11 @@ public final class Api {
         }
         Nav nav = navInfo(obj(it, "onTap"));
         if (videoId.isEmpty()) videoId = nav.videoId;
-        item.kind = videoId.isEmpty() ? "playlist" : "song";
+        item.kind = "MUSIC_PAGE_TYPE_PODCAST_SHOW_DETAIL_PAGE"
+                        .equals(nav.pageType)
+                        || nz(nav.browseId).startsWith("MPSP")
+                ? "podcast"
+                : videoId.isEmpty() ? "playlist" : "song";
         item.videoId = videoId;
         item.browseId = nav.browseId;
         item.title = runsText(obj(it, "title"));
@@ -562,6 +576,24 @@ public final class Api {
         item.thumbnail = thumbOf(it);
         item.subtitle = runsText(obj(it, "subtitle"));
         item.musicVideoType = musicVideoTypeOf(it);
+        // v1.8.2 durasi episode: playbackProgress.durationText
+        // ("1 j, 17 mnt") -- parse jam/menit/detik Indonesia.
+        JSONObject pp = obj(it, "playbackProgress");
+        String durText = pp == null ? ""
+                : runsText(obj(pp, "durationText"));
+        if (!durText.isEmpty()) {
+            java.util.regex.Matcher m = java.util.regex.Pattern
+                    .compile("(\\d+)\\s*(j|mnt|dtk|h|min|s)\\b")
+                    .matcher(durText.toLowerCase());
+            int sec = 0;
+            while (m.find()) {
+                int v = Integer.parseInt(m.group(1));
+                String u = m.group(2);
+                sec += ("j".equals(u) || "h".equals(u)) ? v * 3600
+                        : ("mnt".equals(u) || "min".equals(u)) ? v * 60 : v;
+            }
+            if (sec > 0) item.durationSec = sec;
+        }
         return sanitize(item);
     }
 
@@ -1280,6 +1312,31 @@ public final class Api {
         }
     }
 
+    /**
+     * v1.8.2 (Denny: halaman podcast kosong, layanan belum
+     * ditambah): discovery podcast YouTube Music
+     * FEmusic_podcasts, terbukti probe anonim 17 rak
+     * (Acara populer/Episode populer/kategori), tanpa login.
+     * Tanpa audioOnly/cleanHome yang dulu membuang podcast.
+     */
+    public static List<Section> podcastSections() {
+        try {
+            List<Section> out = new ArrayList<>();
+            for (Section sh : parseShelves(
+                    browseRoot("FEmusic_podcasts", null))) {
+                List<Item> items = new ArrayList<>();
+                for (Item i : sh.items) {
+                    if (!isVideoSong(i)) items.add(i);
+                }
+                if (!items.isEmpty())
+                    out.add(new Section(sh.title, nz(sh.subtitle), items));
+            }
+            return out;
+        } catch (Throwable t) {
+            return new ArrayList<>();
+        }
+    }
+
     // ---- Perpustakaan (LIB_SECTIONS + fetchLibraryItems) ----------------------
 
     private static class LibSection {
@@ -1302,7 +1359,7 @@ public final class Api {
                         "FEmusic_library_corpus_track_artists", "artist");
             case "podcast":
                 return new LibSection("podcast",
-                        "FEmusic_library_non_music_audio_list", "playlist");
+                        "FEmusic_library_non_music_audio_list", "podcast");
             case "subscribe":
                 return new LibSection("subscribe",
                         "FEmusic_library_corpus_artists", "artist");
@@ -1591,17 +1648,19 @@ public final class Api {
 
     // ---- Cari (searchMusic + grouped sections) --------------------------------
 
-    /** [songs, albums, artists, playlists], deduped, unsliced. */
+    /** [songs, albums, artists, playlists, podcasts, episodes]. */
     private static List<List<Item>> searchGroups(String query) {
         List<List<Item>> groups = new ArrayList<>();
-        for (int i = 0; i < 4; i++) groups.add(new ArrayList<Item>());
+        for (int i = 0; i < 6; i++) groups.add(new ArrayList<Item>());
         if (query == null || query.trim().isEmpty()) return groups;
         final String q = query.trim();
         final String[] params = {
                 "EgWKAQIIAWoMEA4QChADEAQQCRAF",   // songs
                 "EgWKAQIYAWoMEA4QChADEAQQCRAF",   // albums
                 "EgWKAQIgAWoMEA4QChADEAQQCRAF",   // artists
-                "EgWKAQIoAWoMEA4QChADEAQQCRAF"};  // playlists
+                "EgWKAQIoAWoMEA4QChADEAQQCRAF",   // playlists
+                "EgWKAQJQAWoMEA4QChADEAQQCRAF",   // v1.8.2 podcasts
+                "EgWKAQJIAWoMEA4QChADEAQQCRAF"};  // v1.8.2 episodes
         List<Callable<List<Item>>> tasks = new ArrayList<>();
         for (int k = 0; k < params.length; k++) {
             final int kind = k;
@@ -1631,6 +1690,13 @@ public final class Api {
                                 i.playlistId = i.browseId.substring(2);
                             }
                             out.add(i);
+                        } else if (kind == 4 && !nz(i.browseId).isEmpty()) {
+                            i.kind = "podcast";
+                            out.add(i);
+                        } else if (kind == 5 && !nz(i.videoId).isEmpty()
+                                && !isVideoSong(i)) {
+                            i.kind = "song"; // episode
+                            out.add(i);
                         }
                     }
                     return out;
@@ -1638,7 +1704,7 @@ public final class Api {
             });
         }
         List<List<Item>> results = parallel(tasks, 15000);
-        for (int k = 0; k < 4; k++) {
+        for (int k = 0; k < 6; k++) {
             List<Item> list = results.get(k);
             if (list == null) continue;
             Set<String> seen = new HashSet<>();
@@ -1660,6 +1726,8 @@ public final class Api {
             addSearchSection(out, "Album & Single", g.get(1), 12);
             addSearchSection(out, "Artis", g.get(2), 8);
             addSearchSection(out, "Playlist", g.get(3), 12);
+            addSearchSection(out, "Podcast", g.get(4), 12);
+            addSearchSection(out, "Episode", g.get(5), 12);
             return out;
         } catch (Throwable t) {
             return new ArrayList<>();
@@ -1758,6 +1826,11 @@ public final class Api {
     private static void loadPlaylistContinuation(JSONObject root) {
         try {
             List<JSONObject> shelves = findAll(root, "musicPlaylistShelfRenderer");
+            // v1.8.2 detail podcast: episode di musicShelfRenderer
+            // format lama (continuations nextContinuationData),
+            // respons musicShelfContinuation -- jalur sama.
+            if (shelves.isEmpty())
+                shelves = findAll(root, "musicShelfRenderer");
             if (shelves.isEmpty()) return;
             JSONObject shelf = shelves.get(0);
             for (int page = 0; page < 10; page++) {
@@ -1788,6 +1861,9 @@ public final class Api {
                     // Format lama: musicPlaylistShelfContinuation.
                     List<JSONObject> contShelves =
                             findAll(more, "musicPlaylistShelfContinuation");
+                    if (contShelves.isEmpty())
+                        contShelves = findAll(more,
+                                "musicShelfContinuation");
                     if (contShelves.isEmpty()) break;
                     contShelf = contShelves.get(0);
                     moreContents = arr(contShelf, "contents");

@@ -852,7 +852,7 @@ public class PlayerActivity extends Activity {
         lyricsSourceChip = text("Lirik oleh \u2026", 14, false,
                 argb(0.78f));
         lyricsSourceChip.setGravity(Gravity.CENTER);
-        lyricsSourceChip.setPadding(dp(14), dp(2), dp(14), 0); // v1.8.1 chip muat di atas arc
+        lyricsSourceChip.setPadding(dp(14), dp(3), dp(14), dp(3)); // v1.8.2 underline chip tidak kepotong arc
         lyricsSourceChip.setIncludeFontPadding(true);
         lyricsSourceChip.setPaintFlags(
                 lyricsSourceChip.getPaintFlags() | Paint.UNDERLINE_TEXT_FLAG);
@@ -869,6 +869,8 @@ public class PlayerActivity extends Activity {
 
         // Seekbar melengkung (arc) + waktu di kedua ujungnya.
         FrameLayout seekWrap = new FrameLayout(this);
+        seekWrap.setClipChildren(false); // v1.8.2 waktu miring utuh
+        seekWrap.setClipToPadding(false);
         scrubber = new ScrubberView(this, 5, 0.34f, 0.95f);
         scrubber.setArc(true);
         seekWrap.addView(scrubber, new FrameLayout.LayoutParams(
@@ -876,15 +878,22 @@ public class PlayerActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT));
         tCur = text("0:00", 12, false, argb(0.72f));
         tRem = text("-0:00", 12, false, argb(0.72f));
+        // v1.8.2 (Denny foto): waktu miring sejajar ujung
+        // arc yang dipotong sedikit, pusat label persis di
+        // y ujung arc (20dp), tidak tertindih/kepotong.
+        tCur.setGravity(Gravity.CENTER);
+        tRem.setGravity(Gravity.CENTER);
         FrameLayout.LayoutParams tcLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
+                dp(40), ViewGroup.LayoutParams.WRAP_CONTENT);
         tcLp.gravity = Gravity.TOP | Gravity.START;
+        tcLp.topMargin = dp(13);
+        tCur.setRotation(-12f);
         seekWrap.addView(tCur, tcLp);
         FrameLayout.LayoutParams trmLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
+                dp(40), ViewGroup.LayoutParams.WRAP_CONTENT);
         trmLp.gravity = Gravity.TOP | Gravity.END;
+        trmLp.topMargin = dp(13);
+        tRem.setRotation(12f);
         seekWrap.addView(tRem, trmLp);
         LinearLayout.LayoutParams seekLp =
                 new LinearLayout.LayoutParams(
@@ -896,7 +905,7 @@ public class PlayerActivity extends Activity {
         // transport +6): transport pas di tengah
         // seekbar-volume, arc peak 3dp di bawah chip
         // (chip tidak kepotong/tertindih seekbar).
-        seekLp.topMargin = dp(-3); // v1.8.1 total seek naik 12 (chip -9, margin -3), arc tidak menimpa chip
+        seekLp.topMargin = dp(0); // v1.8.2 arc 3,9dp di bawah chip
         lower.addView(seekWrap, seekLp);
         scrubber.setListener(new ScrubberView.Listener() {
             @Override public void onScrub(float p) {
@@ -915,7 +924,7 @@ public class PlayerActivity extends Activity {
         // lower cuma ~11dp) jadi perubahan tidak kelihatan.
         // Jarak tetap: transport naik, volume turun, tombol
         // pemutar pas di tengah seekbar-volume.
-        lower.addView(fixedSpacer(dp(6))); // v1.8.1 transport naik 6
+        lower.addView(fixedSpacer(dp(9))); // v1.8.2 seek naik 7, transport naik 4 tetap tengah
 
         // Transport ikon sekarang; prev/next sama persis mirror.
         LinearLayout transport = new LinearLayout(this);
@@ -951,7 +960,7 @@ public class PlayerActivity extends Activity {
         lower.addView(transport, trLp);
         // v1.7.9: jarak tetap besar di bawah transport =
         // volume bar turun kelihatan, transport di tengah.
-        lower.addView(fixedSpacer(dp(22))); // v1.8.1 volume tetap
+        lower.addView(fixedSpacer(dp(26))); // v1.8.2 volume tetap
 
         // v1.6.8: tulisan audio berkualitas dihilangkan.
         LinearLayout volRow = new LinearLayout(this);
@@ -1145,7 +1154,7 @@ public class PlayerActivity extends Activity {
         // (maks 72dp) seperti mock -- judul/seekbar/transport/
         // volume naik kelihatan, tidak ada yang kepotong.
         int lower = Math.max(dp(320), contentH - width);
-        int fixed = dp(497) + insetBottom;
+        int fixed = dp(511) + insetBottom; // v1.8.2 chip+seek+spacer +14
         metaOverlapPx = Math.max(0,
                 Math.min(dp(72), fixed - lower));
         return lower;
@@ -1487,6 +1496,11 @@ public class PlayerActivity extends Activity {
             }
         });
         sheet.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        // v1.8.2 (Denny video): sheet transparan + fade bg
+        // dari kosong bikin Beranda/minibar tembus dobel
+        // selama morph. Sheet opak warna latar cover.
+        sheet.setBackgroundColor(motionFadeColor);
+        final boolean wasMorphing = sheetMorphing;
         sheetMorphing = true;
         // v1.7.5 (Denny video): TextureView cover bergerak
         // tidak ikut ter-clip morph sheet, jadi cover tampil
@@ -1500,7 +1514,7 @@ public class PlayerActivity extends Activity {
         }
         // v1.7.9 ala BitChord: interupsi buka/tutup mulai
         // dari posisi berjalan, bukan restart dari ujung.
-        final float from = sheetMorphing ? sheetFraction
+        final float from = wasMorphing ? sheetFraction
                 : open ? 0f : 1f;
         final float to = open ? 1f : 0f;
         applySheetFraction(from, screenW, screenH);
@@ -1511,19 +1525,26 @@ public class PlayerActivity extends Activity {
         // sigap, mendarat makin pelan tanpa akhir tegas.
         // Cover ikut morph dari minibar ke besar (clip yang
         // sama menggerakkan semuanya, satu gerakan).
-        sheetAnimator.setDuration(Math.max(220,
-                Math.round(560 * Math.abs(to - from)))); // v1.8.0 proporsional jarak
-        sheetAnimator.setInterpolator(x -> {
-            // stiffness 160: v1.7.8 (195/650ms) berangkat
-            // terlalu snap lalu ekor creep panjang.
-            double t = x * 0.56, w = Math.sqrt(160.0);
-            double f = 1.0 - (1.0 + w * t) * Math.exp(-w * t);
-            return (float) Math.min(1.0, f / 0.9933);
-        });
+        // v1.8.2: 420ms ease tegas, tanpa ekor creep yang
+        // menyisakan strip cover menggantung di atas minibar.
+        sheetAnimator.setDuration(Math.max(200,
+                Math.round(420 * Math.abs(to - from))));
+        sheetAnimator.setInterpolator(
+                new android.view.animation.PathInterpolator(
+                        0.32f, 0.72f, 0f, 1f));
         sheetAnimator.addUpdateListener(a -> {
             if (token != sheetAnimToken) return;
             sheetFraction = (Float) a.getAnimatedValue();
             applySheetFraction(sheetFraction, screenW, screenH);
+            // v1.8.2 motion cover fade mulai sebelum morph
+            // selesai, bukan lompatan kedua sesudahnya.
+            if (open && sheetFraction >= 0.85f
+                    && motionView != null && motionPlayer != null
+                    && panelMode == MODE_NONE
+                    && motionView.getAlpha() == 0f) {
+                motionView.animate().alpha(1f)
+                        .setDuration(250).start();
+            }
         });
         sheetAnimator.addListener(new AnimatorListenerAdapter() {
             @Override public void onAnimationEnd(Animator a) {
@@ -1552,7 +1573,7 @@ public class PlayerActivity extends Activity {
                     if (motionView != null && motionPlayer != null
                             && panelMode == MODE_NONE) {
                         motionView.animate().alpha(1f)
-                                .setDuration(400).start();
+                                .setDuration(250).start();
                     }
                 }
                 if (end != null) end.run();
@@ -1574,13 +1595,18 @@ public class PlayerActivity extends Activity {
 
     private void applySheetFraction(float f, int screenW, int screenH) {
         float e = f;
-        int side = Math.round(dp(16) * (1f - e));
+        // v1.8.2: tepi bawah/samping hilang lebih awal
+        // ((1-e)^1,8), radius tahan sampai e>0,85 -- kartu
+        // melayang + dock dobel tidak lama terlihat.
+        float edge = (float) Math.pow(1f - e, 1.8);
+        int side = Math.round(dp(16) * edge);
         int miniTop = screenH - dp(78) - dp(58);
         int top = Math.round(miniTop * (1f - e));
-        int bottom = screenH - Math.round(dp(78) * (1f - e));
+        int bottom = screenH - Math.round(dp(78) * edge);
         sheetClip.set(side, top, screenW - side, bottom);
         sheet.setClipBounds(sheetClip);
-        sheetRadius = dp(29) * (1f - e);
+        sheetRadius = e > 0.85f
+                ? dp(29) * (1f - (e - 0.85f) / 0.15f) : dp(29);
         sheet.invalidateOutline();
         // Cover/title/controls ride the clip top, revealed as
         // the clip grows -- transform only, no relayout.
@@ -2007,7 +2033,19 @@ public class PlayerActivity extends Activity {
     private void crossfadeBg(Bitmap bmp) {
         ImageView back = bgAFront ? bgB : bgA;
         ImageView front = bgAFront ? bgA : bgB;
+        // v1.8.2: bg pertama (buka pemutar) langsung opak,
+        // fade hanya ganti lagu -- tidak tembus Beranda.
+        boolean firstBg = front.getDrawable() == null
+                && back.getDrawable() == null;
         back.setImageBitmap(bmp);
+        if (firstBg) {
+            back.animate().cancel();
+            front.animate().cancel();
+            back.setAlpha(1f);
+            front.setAlpha(0f);
+            bgAFront = !bgAFront;
+            return;
+        }
         back.animate().cancel();
         front.animate().cancel();
         back.setAlpha(0f);
@@ -2467,7 +2505,17 @@ public class PlayerActivity extends Activity {
         int focus = idx;
         for (int i = 0; i <= idx; i++) {
             LyricsEngine.Line line = lines.get(i);
-            int spanEnd = line.effectiveEndMs();
+            // v1.8.2 (Denny video fokus balik ke Red Velvet
+            // di 0:43): backing/end panjang saja tidak lagi
+            // menahan fokus belasan detik. Tahan dari akhir
+            // baris utama (Prince Aaa- tetap), backing hanya
+            // bila selesai <=4dtk sesudahnya (aturan backing
+            // habis dulu tetap untuk backing dekat).
+            int spanEnd = line.mainEndMs();
+            if (line.backingEndMs > spanEnd
+                    && line.backingEndMs <= spanEnd + 4000) {
+                spanEnd = line.backingEndMs;
+            }
             if (spanEnd <= line.startMs) spanEnd = line.startMs + 4000;
             spanEnd = Math.min(spanEnd, line.startMs + 20000);
             if (posMs >= line.startMs && posMs < spanEnd) {
@@ -2634,8 +2682,10 @@ public class PlayerActivity extends Activity {
             // melipat lagi setelah baris habis). Baris panjang
             // yang tumpang tindih tetap menampilkan
             // romanisasinya berbarengan selama span-nya jalan.
-            float romTarget = pos >= line.startMs - 250
-                    && pos < spanEnd + 200 ? 1f : 0f;
+            int romEnd = Math.min(line.mainEndMs() + 200,
+                    line.startMs + 20000);
+            float romTarget = pos >= line.startMs - 120
+                    && pos < romEnd ? 1f : 0f; // v1.8.2 tidak tumpang tindih/hilang-timbul
             // v1.3.0: only the active line carries the white
             // sweep layer. Past lines used to keep it at 45%,
             // which made every line look equally bright
@@ -4549,6 +4599,8 @@ public class PlayerActivity extends Activity {
         private String romText, backingRomText;
         private List<LyricsEngine.Word> romWords, backingRomWords;
         private int col1 = 0xFFFF9EC6, col2 = 0xFFB388FF;
+        private float backingF = 0f; // v1.8.2 animasi backing
+        private long backingFrameAt = 0;
 
         PreviewLyricView() {
             super(PlayerActivity.this);
@@ -4628,6 +4680,7 @@ public class PlayerActivity extends Activity {
         }
 
         void setLine(LyricsEngine.Line l, String t) {
+            if (l != line) backingF = 0f; // v1.8.2 baris baru
             line = l;
             text = t == null ? "" : t;
             layout = null;
@@ -4752,6 +4805,7 @@ public class PlayerActivity extends Activity {
             // v1.6.8: cahaya lembut hanya di huruf, bukan balok.
             // v1.8.0: tanpa shadow -- cahaya hanya huruf
             // gradien terang, tidak berpencar ke bawah.
+            paint.clearShadowLayer(); // v1.8.2 sebelum gambar
             layout.draw(canvas);
             paint.clearShadowLayer();
 
@@ -4809,7 +4863,21 @@ public class PlayerActivity extends Activity {
                 boolean bActive = posMs >= line.backingStartMs - 250
                         && posMs < Math.max(line.backingEndMs,
                                 line.backingStartMs + 1200);
-                if (bActive) { // v1.8.0 backing hanya saat jendelanya
+                // v1.8.2 (Denny video): backing muncul/hilang
+                // halus seperti halaman lirik (ease+naik+fade),
+                // bukan pop-in boolean. Ruang totalH sudah
+                // dicadangkan jadi blok tidak lompat.
+                long nowMs = SystemClock.elapsedRealtime();
+                float dt = backingFrameAt == 0 ? 16f
+                        : Math.min(100f, nowMs - backingFrameAt);
+                backingFrameAt = nowMs;
+                float bTarget = bActive ? 1f : 0f;
+                backingF += (bTarget - backingF)
+                        * (1f - (float) Math.exp(-dt / 140f));
+                if (Math.abs(bTarget - backingF) < 0.01f)
+                    backingF = bTarget;
+                if (backingF != bTarget) postInvalidateDelayed(16);
+                if (backingF > 0.01f) {
                     // Jarak jelas dari baris di atasnya (v1.6.8),
                     // dipadatkan bila romanisasi ikut tampil
                     // supaya tetap di ruang tetap 96dp.
@@ -4820,16 +4888,18 @@ public class PlayerActivity extends Activity {
                             && backingOffs != null;
                     // Dasar redup bila sweep jalan, supaya kata
                     // yang belum dinyanyikan kelihatan beda.
+                    backingPaint.clearShadowLayer(); // v1.8.2 cahaya hanya huruf
                     backingPaint.setColor(withAlpha(
                             lighten(col2, 0.45f),
-                            bSweep ? 0.45f : bActive ? 0.95f : 0.55f));
+                            (bSweep ? 0.30f : 0.85f) * backingF));
 
                     int cs = canvas.save();
-                    canvas.translate(0, y);
+                    canvas.translate(0, y + (1f - backingF) * dp(7));
                     backingLayout.draw(canvas);
                     if (bSweep) {
+                        backingPaint.clearShadowLayer();
                         backingPaint.setColor(withAlpha(
-                                lighten(col2, 0.60f), 0.98f));
+                                lighten(col2, 0.60f), 0.85f * backingF));
                         drawSweep(canvas, backingLayout,
                                 line.backingWords, backingOffs, 1, 0);
                     }
@@ -4844,16 +4914,17 @@ public class PlayerActivity extends Activity {
                                 && backingRomWords != null
                                 && !backingRomWords.isEmpty()
                                 && backingRomOffs != null;
+                        backingRomPaint.clearShadowLayer();
                         backingRomPaint.setColor(withAlpha(
                                 lighten(col2, 0.35f),
-                                brSweep ? 0.40f
-                                        : bActive ? 0.85f : 0.50f));
+                                (brSweep ? 0.28f : 0.75f) * backingF));
                         int cs2 = canvas.save();
-                        canvas.translate(0, y);
+                        canvas.translate(0, y + (1f - backingF) * dp(7));
                         backingRomLayout.draw(canvas);
                         if (brSweep) {
+                            backingRomPaint.clearShadowLayer();
                             backingRomPaint.setColor(withAlpha(
-                                    lighten(col2, 0.60f), 0.98f));
+                                    lighten(col2, 0.60f), 0.85f * backingF));
                             drawSweep(canvas, backingRomLayout,
                                     backingRomWords, backingRomOffs,
                                     0, 0);
@@ -5259,7 +5330,7 @@ public class PlayerActivity extends Activity {
             canvas.translate(bleed(), dp(14));
             // Dim base, softly blurred while inactive (shadow of
             // the same colour = cheap blur, no layer repaint).
-            float blur = (1f - activeF) * dp(3.2f);
+            float blur = (1f - activeF) * (1f - whiteF) * dp(3.2f); // v1.8.2
             int dimAlpha = Math.round(255f
                     * (past ? 0.34f : 0.30f + 0.12f * activeF));
             mainPaint.setColor(Color.argb(dimAlpha, 255, 255, 255));
@@ -5406,7 +5477,7 @@ public class PlayerActivity extends Activity {
             }
             paint.setColor(Color.argb(
                     Math.round(255f * Math.min(1f, alphaF)), 255, 255, 255));
-            float feather = dp(26);
+            float feather = dp(10); // v1.8.2 berbayang dikurangi
             if (done) {
                 layout.draw(canvas);
                 return;
@@ -5460,32 +5531,11 @@ public class PlayerActivity extends Activity {
                 }
                 canvas.restoreToCount(save);
             }
-            // v1.7.8 ReChord: kata ditahan lama (>=900ms)
-            // naik + membesar + glow huruf per huruf.
-            if (curWord != null && alphaF > 0.5f
-                    && curWord.endMs - curWord.startMs >= 900
-                    && posMs >= curWord.startMs
-                    && posMs < curWord.endMs
-                    && curWord.text != null
-                    && curWord.text.length() <= 7) {
-                float prog = (posMs - curWord.startMs)
-                        / (float) (curWord.endMs - curWord.startMs);
-                float lift = dp(3) * (float) Math.sin(
-                        Math.min(1f, prog) * Math.PI);
-                int base = layout.getLineBaseline(curWordRow);
-                float cx = (curWordX0 + curWordX1) / 2f;
-                int sv = canvas.save();
-                canvas.translate(cx, base - lift);
-                float sc = 1f + 0.05f * (float) Math.sin(
-                        Math.min(1f, prog) * Math.PI);
-                canvas.scale(sc, sc);
-                paint.setShadowLayer(dp(3), 0, 0, 0x55FFFFFF);
-                paint.setColor(Color.WHITE);
-                canvas.drawText(curWord.text,
-                        -paint.measureText(curWord.text) / 2f, 0, paint);
-                paint.clearShadowLayer();
-                canvas.restoreToCount(sv);
-            }
+            // v1.8.2 (Denny video Velvet berbayang): overlay
+            // kata ditahan v1.7.8 menggambar kata SEKALI LAGI
+            // diskala+glow di atas salinan dasar yang tidak
+            // dihapus = dobel bergeser. Dibuang; sweep layout
+            // yang sama saja, cahaya hanya di huruf.
             curWord = null;
         }
     }
@@ -5960,10 +6010,14 @@ public class PlayerActivity extends Activity {
                 paint.setStyle(Paint.Style.STROKE);
                 paint.setStrokeCap(Paint.Cap.ROUND);
                 paint.setStrokeWidth(trackH);
+                // v1.8.2: arc dipotong 40dp tiap ujung buat
+                // waktu miring; y0/yPeak/kontrol sama =
+                // lengkungan sama, tangent ujung ~12 derajat.
+                float arcInset = arc ? 40f * d : 2f * d;
                 Path full = new Path();
-                full.moveTo(2f * d, y0);
+                full.moveTo(arcInset, y0);
                 full.quadTo(w / 2f, yPeak - (y0 - yPeak) * 0.70f,
-                        w - 2f * d, y0);
+                        w - arcInset, y0);
                 paint.setShader(null);
                 paint.setColor(Color.argb(Math.round(bgAlpha * 255),
                         Color.red(col2), Color.green(col2),
@@ -5998,7 +6052,7 @@ public class PlayerActivity extends Activity {
                     android.graphics.PathMeasure pm2 =
                             new android.graphics.PathMeasure(full, false);
                     float len = pm2.getLength();
-                    int bars = 72;
+                    int bars = 60; // v1.8.2 span arc lebih pendek
                     long now = System.currentTimeMillis();
                     paint.setStyle(Paint.Style.STROKE);
                     paint.setStrokeCap(Paint.Cap.ROUND);
@@ -6054,8 +6108,15 @@ public class PlayerActivity extends Activity {
 
         @Override
         public boolean onTouchEvent(MotionEvent e) {
-            float p = getWidth() > 0
-                    ? Math.max(0f, Math.min(1f, e.getX() / getWidth())) : 0f;
+            float p;
+            if (arc && getWidth() > 0) {
+                float d = getResources().getDisplayMetrics().density;
+                p = Math.max(0f, Math.min(1f,
+                        (e.getX() - 40f * d) / (getWidth() - 80f * d)));
+            } else {
+                p = getWidth() > 0 ? Math.max(0f, Math.min(1f,
+                        e.getX() / getWidth())) : 0f;
+            }
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
                     if (getParent() != null) {
