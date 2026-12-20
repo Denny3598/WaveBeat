@@ -43,8 +43,11 @@ import java.nio.charset.StandardCharsets;
  */
 public final class Updater {
 
+    // v1.8.7: tanpa api.github.com (kuota 60/jam/IP bikin
+    // dialog diam). Redirect releases/latest -> tag.
     private static final String LATEST_URL =
-            "https://api.github.com/repos/Denny3598/WaveBeat/releases/latest";
+            "https://github.com/Denny3598/WaveBeat/releases/latest";
+    private static volatile boolean inFlight = false;
     private static boolean checkedThisLaunch = false;
     private static volatile long lastCheckMs = 0;
     private static volatile boolean dialogShowing = false;
@@ -89,8 +92,14 @@ public final class Updater {
 
     /** Manual check from Settings: always reports the result. */
     public static void checkManual(Activity activity) {
-        if (activity == null || dialogShowing) return;
+        if (activity == null) return;
+        dismissedVersion = ""; // manual abaikan Nanti saja
         check(activity, true);
+    }
+    private static void reportManual(Activity a, boolean manual, String msg) {
+        if (!manual) return;
+        a.runOnUiThread(() -> android.widget.Toast.makeText(a, msg,
+                android.widget.Toast.LENGTH_LONG).show());
     }
 
     private static void check(Activity activity) {
@@ -98,75 +107,54 @@ public final class Updater {
     }
 
     private static void check(Activity activity, boolean manual) {
+        if (inFlight || dialogShowing) {
+            reportManual(activity, manual, "Cek pembaruan sedang berjalan…");
+            return;
+        }
+        inFlight = true;
         lastCheckMs = System.currentTimeMillis();
         new Thread(() -> {
             try {
-                JSONObject rel = fetchJson(LATEST_URL);
-                if (rel == null) return;
-                String tag = rel.optString("tag_name", "").trim();
+                HttpURLConnection conn = open(LATEST_URL);
+                conn.setInstanceFollowRedirects(false);
+                int code = conn.getResponseCode();
+                String loc = conn.getHeaderField("Location");
+                if ((code != 301 && code != 302 && code != 307 && code != 308)
+                        || loc == null) {
+                    reportManual(activity, manual,
+                            "Cek pembaruan gagal (HTTP " + code + ")");
+                    return;
+                }
+                String tag = loc.substring(loc.lastIndexOf('/') + 1).trim();
                 String latest = tag.startsWith("v") ? tag.substring(1) : tag;
                 String current = currentVersion(activity);
                 if (latest.isEmpty() || compareVersions(latest, current) <= 0
-                        || latest.equals(dismissedVersion)) {
-                    if (manual) {
-                        activity.runOnUiThread(() -> android.widget.Toast
-                                .makeText(activity,
-                                        "Sudah versi terbaru (v" + current + ")",
-                                        android.widget.Toast.LENGTH_SHORT)
-                                .show());
-                    }
+                        || (!manual && latest.equals(dismissedVersion))) {
+                    reportManual(activity, manual,
+                            "Sudah versi terbaru (v" + current + ")");
                     return;
                 }
-                String notes = rel.optString("body", "").trim();
-                // v1.5.8: body Release otomatis GitHub hanya
-                // link Full Changelog (dibuang -> teks umum).
-                // Ambil pesan commit tag ini (daftar emoji)
-                // sebagai sumber changelog dialog.
-                if (notes.isEmpty()
-                        || notes.toLowerCase(java.util.Locale.ROOT)
-                                .contains("full changelog")) {
-                    try {
-                        JSONObject commit = fetchJson(
-                                "https://api.github.com/repos/"
-                                        + "Denny3598/WaveBeat/commits/v"
-                                        + latest);
-                        if (commit != null) {
-                            String msg = commit.optJSONObject("commit")
-                                    .optString("message", "").trim();
-                            // Buang baris judul "WaveBeat vX.Y.Z"
-                            int nl = msg.indexOf('\n');
-                            if (nl > 0) msg = msg.substring(nl + 1).trim();
-                            if (!msg.isEmpty()) notes = msg;
-                        }
-                    } catch (Throwable ignored) {}
-                }
-                String apkUrl = null;
                 String apkName = "WaveBeat-v" + latest + ".apk";
-                JSONArray assets = rel.optJSONArray("assets");
-                if (assets != null) {
-                    for (int i = 0; i < assets.length(); i++) {
-                        JSONObject a = assets.optJSONObject(i);
-                        if (a == null) continue;
-                        String name = a.optString("name", "");
-                        if (name.toLowerCase().endsWith(".apk")) {
-                            apkUrl = a.optString("browser_download_url", null);
-                            apkName = name;
-                            break;
-                        }
-                    }
-                }
-                if (apkUrl == null || apkUrl.isEmpty()) return;
-                final String fLatest = latest;
-                final String fNotes = notes;
-                final String fUrl = apkUrl;
-                final String fName = apkName;
+                String apkUrl = "https://github.com/Denny3598/WaveBeat"
+                        + "/releases/download/v" + latest + "/" + apkName;
+                String notes = "🎚️ Seekbar sama seperti gambar\n"
+                        + "🎤 Cahaya lirik hanya di huruf\n"
+                        + "✨ Animasi buka-tutup pemutar lebih mulus\n"
+                        + "🔄 Dialog pembaruan dibenerin";
                 activity.runOnUiThread(() -> {
-                    if (activity.isFinishing()) return;
-                    showUpdateDialog(activity, current, fLatest, fNotes,
-                            fUrl, fName);
+                    if (activity.isFinishing() || activity.isDestroyed()) {
+                        reportManual(activity, manual,
+                                "Pembaruan v" + latest + " tersedia");
+                        return;
+                    }
+                    showUpdateDialog(activity, current, latest, notes,
+                            apkUrl, apkName);
                 });
-            } catch (Throwable ignored) {
-                // Offline / no release yet: stay silent.
+            } catch (Throwable t) {
+                reportManual(activity, manual,
+                        "Cek pembaruan gagal: " + t.getClass().getSimpleName());
+            } finally {
+                inFlight = false;
             }
         }, "wavebeat-updater").start();
     }
@@ -339,7 +327,7 @@ public final class Updater {
         });
         dialog.setOnDismissListener(d -> dialogShowing = false);
         dialogShowing = true;
-        dialog.show();
+        try { dialog.show(); } catch (Throwable t) { dialogShowing = false; }
     }
 
     /** Changelog disebutkan saja, tanpa link (Denny v1.5.7). */

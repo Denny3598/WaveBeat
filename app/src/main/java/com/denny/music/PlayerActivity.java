@@ -904,16 +904,16 @@ public class PlayerActivity extends Activity {
         FrameLayout.LayoutParams tcLp = new FrameLayout.LayoutParams(
                 dp(72), ViewGroup.LayoutParams.WRAP_CONTENT);
         tcLp.gravity = Gravity.TOP | Gravity.START;
-        tcLp.topMargin = dp(18);
+        tcLp.topMargin = dp(26); // v1.8.7 pusat label 16dp di bawah ujung arc seperti foto
         tcLp.leftMargin = dp(-26);
-        tCur.setRotation(-17f);
+        tCur.setRotation(-16f);
         seekWrap.addView(tCur, tcLp);
         FrameLayout.LayoutParams trmLp = new FrameLayout.LayoutParams(
                 dp(72), ViewGroup.LayoutParams.WRAP_CONTENT);
         trmLp.gravity = Gravity.TOP | Gravity.END;
-        trmLp.topMargin = dp(18);
+        trmLp.topMargin = dp(26);
         trmLp.rightMargin = dp(-26);
-        tRem.setRotation(17f);
+        tRem.setRotation(16f);
         seekWrap.addView(tRem, trmLp);
         LinearLayout.LayoutParams seekLp =
                 new LinearLayout.LayoutParams(
@@ -925,7 +925,7 @@ public class PlayerActivity extends Activity {
         // transport +6): transport pas di tengah
         // seekbar-volume, arc peak 3dp di bawah chip
         // (chip tidak kepotong/tertindih seekbar).
-        seekLp.topMargin = dp(0); // v1.8.2 arc 3,9dp di bawah chip
+        seekLp.topMargin = dp(9); // v1.8.7 arc turun 9dp sama foto (puncak foto y1392 vs skrg 1371)
         lower.addView(seekWrap, seekLp);
         scrubber.setListener(new ScrubberView.Listener() {
             @Override public void onScrub(float p) {
@@ -944,7 +944,7 @@ public class PlayerActivity extends Activity {
         // lower cuma ~11dp) jadi perubahan tidak kelihatan.
         // Jarak tetap: transport naik, volume turun, tombol
         // pemutar pas di tengah seekbar-volume.
-        lower.addView(fixedSpacer(dp(9))); // v1.8.2 seek naik 7, transport naik 4 tetap tengah
+        lower.addView(fixedSpacer(dp(0))); // v1.8.7 transport tetap, seekbar turun
 
         // Transport ikon sekarang; prev/next sama persis mirror.
         LinearLayout transport = new LinearLayout(this);
@@ -1703,10 +1703,17 @@ public class PlayerActivity extends Activity {
                 && morphSnapshot.getVisibility() == View.VISIBLE) {
             // v1.8.4: yang di-clip bitmap snapshot saja,
             // bukan pohon pemutar kompleks tiap frame.
-            morphSnapshot.setTranslationY(top);
-            morphSnapshot.setClipBounds(new Rect(
-                    side, 0, screenW - side, bottom - top));
-            // v1.8.6: tanpa invalidateOutline per frame
+            // v1.8.7 transform GPU saja: skala+geser bitmap,
+            // tanpa clipBounds/outline per frame (patah).
+            float miniH = dp(58);
+            float sy = (miniH + (screenH - miniH) * e) / screenH;
+            float sx = 1f - (dp(32) / (float) screenW) * (1f - e);
+            morphSnapshot.setPivotX(screenW / 2f);
+            morphSnapshot.setPivotY(screenH);
+            morphSnapshot.setScaleX(sx);
+            morphSnapshot.setScaleY(sy);
+            morphSnapshot.setTranslationY(-dp(78) * (1f - e));
+            morphSnapshot.setClipBounds(null);
         } else {
             sheet.setClipBounds(sheetClip);
             sheet.invalidateOutline();
@@ -4924,8 +4931,8 @@ public class PlayerActivity extends Activity {
             int w = Math.max(1, getWidth() - dp(16));
             // Dasar: gradien dinamis redup + glow.
             paint.setShader(new LinearGradient(0, 0, w, 0,
-                    new int[]{withAlpha(lighten(col1, 0.25f), 0.55f),
-                            withAlpha(lighten(col2, 0.25f), 0.55f)},
+                    new int[]{withAlpha(lighten(col1, 0.25f), 0.32f), // v1.8.7 dasar redup
+                            withAlpha(lighten(col2, 0.25f), 0.32f)},
                     null, Shader.TileMode.CLAMP));
             // v1.6.8: cahaya lembut hanya di huruf, bukan balok.
             // v1.8.0: tanpa shadow -- cahaya hanya huruf
@@ -5099,7 +5106,7 @@ public class PlayerActivity extends Activity {
                     cs = canvas.save();
                 }
                 // Feather: tepi sweep memudar, bukan potongan keras.
-                float feather = dp(6); // v1.8.0
+                float feather = dp(3); // v1.8.7 tepi sweep rapat di huruf
                 int layer = canvas.saveLayer(-dp(12),
                         yOff + lay.getLineTop(ln) - dp(8),
                         sweepX + feather,
@@ -5455,7 +5462,7 @@ public class PlayerActivity extends Activity {
             canvas.translate(bleed(), dp(14));
             // Dim base, softly blurred while inactive (shadow of
             // the same colour = cheap blur, no layer repaint).
-            float blur = (1f - activeF) * (1f - whiteF) * dp(3.2f); // v1.8.2
+            float blur = 0f; // v1.8.7 tanpa shadow-blur, cahaya hanya huruf
             int dimAlpha = Math.round(255f
                     * (past ? 0.34f : 0.30f + 0.12f * activeF));
             mainPaint.setColor(Color.argb(dimAlpha, 255, 255, 255));
@@ -6136,7 +6143,7 @@ public class PlayerActivity extends Activity {
                 float y0 = getHeight() - 22f * d; // v1.8.4 ujung y26 seperti foto
                 // v1.7.9: arc naik + sedikit lebih lengkung
                 // kelihatan (v1.7.8 cuma +3,7dp, tidak terasa).
-                float yPeak = 2f * d; // v1.8.4 puncak y2, rise 24dp
+                float yPeak = 8f * d; // v1.8.7 rise 18dp sama foto (42px), bukan 24dp
                 paint.setStyle(Paint.Style.STROKE);
                 paint.setStrokeCap(Paint.Cap.ROUND);
                 paint.setStrokeWidth(trackH);
