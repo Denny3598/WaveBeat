@@ -883,16 +883,26 @@ public class PlayerActivity extends Activity {
         // y ujung arc (20dp), tidak tertindih/kepotong.
         tCur.setGravity(Gravity.CENTER);
         tRem.setGravity(Gravity.CENTER);
+        // v1.8.3 (Denny foto 1000443570_78): angka waktu
+        // direnggangkan lagi -- label digeser keluar 16dp
+        // ke area padding lower (pusat 44->28dp dan
+        // 349->365dp di layar 393dp, rentang +32dp) +
+        // letter-spacing tipis; arc, lengkung, y label,
+        // rotasi dan tata letak seekbar persis foto.
+        tCur.setLetterSpacing(0.03f);
+        tRem.setLetterSpacing(0.03f);
         FrameLayout.LayoutParams tcLp = new FrameLayout.LayoutParams(
                 dp(40), ViewGroup.LayoutParams.WRAP_CONTENT);
         tcLp.gravity = Gravity.TOP | Gravity.START;
         tcLp.topMargin = dp(13);
+        tcLp.leftMargin = dp(-16);
         tCur.setRotation(-12f);
         seekWrap.addView(tCur, tcLp);
         FrameLayout.LayoutParams trmLp = new FrameLayout.LayoutParams(
                 dp(40), ViewGroup.LayoutParams.WRAP_CONTENT);
         trmLp.gravity = Gravity.TOP | Gravity.END;
         trmLp.topMargin = dp(13);
+        trmLp.rightMargin = dp(-16);
         tRem.setRotation(12f);
         seekWrap.addView(tRem, trmLp);
         LinearLayout.LayoutParams seekLp =
@@ -1527,11 +1537,19 @@ public class PlayerActivity extends Activity {
         // sama menggerakkan semuanya, satu gerakan).
         // v1.8.2: 420ms ease tegas, tanpa ekor creep yang
         // menyisakan strip cover menggantung di atas minibar.
-        sheetAnimator.setDuration(Math.max(200,
-                Math.round(420 * Math.abs(to - from))));
+        // v1.8.3 (Denny: lebih mulus lagi): 480ms easing
+        // lebih landai di awal+akhir, mulai di frame
+        // berikutnya sesudah layout/clip frame awal
+        // terpasang (dulu start di tengah frame + relayout
+        // setLayoutParams = frame pertama loncat), eq
+        // seekbar pause selama morph (invalidate 90ms
+        // me-repaint hardware layer full-screen).
+        if (scrubber != null) scrubber.setEqPaused(true);
+        sheetAnimator.setDuration(Math.max(240,
+                Math.round(480 * Math.abs(to - from))));
         sheetAnimator.setInterpolator(
                 new android.view.animation.PathInterpolator(
-                        0.32f, 0.72f, 0f, 1f));
+                        0.25f, 0.82f, 0.25f, 1f));
         sheetAnimator.addUpdateListener(a -> {
             if (token != sheetAnimToken) return;
             sheetFraction = (Float) a.getAnimatedValue();
@@ -1550,6 +1568,7 @@ public class PlayerActivity extends Activity {
             @Override public void onAnimationEnd(Animator a) {
                 if (token != sheetAnimToken) return;
                 sheetMorphing = false;
+                if (scrubber != null) scrubber.setEqPaused(false);
                 sheet.setClipBounds(null);
                 sheetRadius = 0f;
                 sheet.invalidateOutline();
@@ -1579,18 +1598,15 @@ public class PlayerActivity extends Activity {
                 if (end != null) end.run();
             }
         });
-        if (open && sheet.getWidth() == 0) {
-            // Tunggu layout pertama supaya clip frame awal
-            // benar-benar terpasang sebelum frame pertama
-            // digambar (akar cover melayang v1.7.4).
-            sheet.post(() -> {
-                if (token != sheetAnimToken) return;
-                applySheetFraction(from, screenW, screenH);
-                sheetAnimator.start();
-            });
-        } else {
+        // v1.8.3: selalu mulai di frame berikutnya --
+        // clip frame awal terpasang + layout selesai
+        // sebelum animator jalan, frame pertama tidak
+        // loncat (akar cover melayang v1.7.4 + jank awal).
+        sheet.postOnAnimation(() -> {
+            if (token != sheetAnimToken) return;
+            applySheetFraction(from, screenW, screenH);
             sheetAnimator.start();
-        }
+        });
     }
 
     private void applySheetFraction(float f, int screenW, int screenH) {
@@ -5965,6 +5981,10 @@ public class PlayerActivity extends Activity {
         private boolean arc = false;
         private boolean thumbVisible = true;
         private boolean eqPlaying = false;
+        private boolean eqPaused = false; // v1.8.3 morph pemutar
+        void setEqPaused(boolean p) {
+            if (p != eqPaused) { eqPaused = p; invalidate(); }
+        }
         private int eqSeed = 0;
         private int col1 = 0xFFFF9EC6, col2 = 0xFFB388FF;
         void setArc(boolean a) { arc = a; invalidate(); }
@@ -6077,7 +6097,8 @@ public class PlayerActivity extends Activity {
                     }
                     paint.setAlpha(255);
                     paint.setShader(null);
-                    if (eqPlaying && getVisibility() == View.VISIBLE)
+                    if (eqPlaying && !eqPaused
+                            && getVisibility() == View.VISIBLE)
                         postInvalidateDelayed(90);
                 }
                 paint.setStyle(Paint.Style.FILL);
