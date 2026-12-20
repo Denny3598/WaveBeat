@@ -770,6 +770,7 @@ public class PlayerActivity extends Activity {
         lower = new LinearLayout(this);
         lower.setOrientation(LinearLayout.VERTICAL);
         lower.setClipChildren(false);
+        lower.setClipToPadding(false); // v1.8.6 ROOT angka seekbar kepotong di padding lower (28dp), bukan lebar label
         lower.setPadding(dp(24), 0, dp(24), dp(18));
 
         metaWrap = new LinearLayout(this);
@@ -1636,7 +1637,7 @@ public class PlayerActivity extends Activity {
                         morphSnapshot = new ImageView(this);
                         morphSnapshot.setScaleType(
                                 ImageView.ScaleType.FIT_XY);
-                        morphSnapshot.setClipToOutline(true);
+                        morphSnapshot.setClipToOutline(false); // v1.8.6 outline tiap frame = patah
                         morphSnapshot.setOutlineProvider(
                                 new android.view.ViewOutlineProvider() {
                             @Override public void getOutline(View v,
@@ -1647,16 +1648,27 @@ public class PlayerActivity extends Activity {
                                         sheetRadius);
                             }
                         });
+                        morphSnapshot.setLayerType(View.LAYER_TYPE_HARDWARE, null);
                         root.addView(morphSnapshot, matchParent());
                     }
                     if (morphBitmap != null) morphBitmap.recycle();
-                    morphBitmap = Bitmap.createBitmap(screenW, screenH,
+                    // v1.8.6 ROOT patah: snapshot lama digambar
+                    // saat sheet sudah ter-clip bounds mini (isi
+                    // snapshot kepotong) + full-res di UI thread.
+                    // Sekarang clip dilepas saat foto, skala 1/2.
+                    morphBitmap = Bitmap.createBitmap(
+                            Math.max(1, screenW / 2),
+                            Math.max(1, screenH / 2),
                             Bitmap.Config.ARGB_8888);
                     Canvas cv = new Canvas(morphBitmap);
+                    cv.scale(0.5f, 0.5f);
                     cv.drawColor(motionFadeColor);
                     int vis = sheet.getVisibility();
+                    Rect savedClip = sheet.getClipBounds();
+                    sheet.setClipBounds(null);
                     sheet.setVisibility(View.VISIBLE);
                     sheet.draw(cv);
+                    sheet.setClipBounds(savedClip);
                     sheet.setVisibility(vis);
                     morphSnapshot.setImageBitmap(morphBitmap);
                     morphSnapshot.setVisibility(View.VISIBLE);
@@ -1694,7 +1706,7 @@ public class PlayerActivity extends Activity {
             morphSnapshot.setTranslationY(top);
             morphSnapshot.setClipBounds(new Rect(
                     side, 0, screenW - side, bottom - top));
-            morphSnapshot.invalidateOutline();
+            // v1.8.6: tanpa invalidateOutline per frame
         } else {
             sheet.setClipBounds(sheetClip);
             sheet.invalidateOutline();
@@ -3624,8 +3636,8 @@ public class PlayerActivity extends Activity {
         // saat tinggi lower menyusut, menimpa lirik yang
         // terungkap. Di mode panel clip ON (meta tak terlihat);
         // closePanel mengembalikan clip OFF untuk morph meta.
-        lower.setClipChildren(true);
-        lower.setClipToPadding(true);
+        lower.setClipChildren(true); // clip ke bounds lower (vertikal), BUKAN padding: angka seekbar di area padding tetap utuh
+        lower.setClipToPadding(false); // v1.8.6
         panel.setClipBounds(null);
         freezeSpacers(); // v1.6.4 jarak baris tetap, tidak diremas
         final float fromA = lower.getAlpha();
@@ -6004,7 +6016,8 @@ public class PlayerActivity extends Activity {
             p.moveTo(pts[0][0], pts[0][1]);
             for (int i = 1; i < pts.length; i++) p.lineTo(pts[i][0], pts[i][1]);
             p.close();
-            canvas.drawPath(p, filled ? fill : stroke);
+            if (filled) { canvas.drawPath(p, fill); canvas.drawPath(p, stroke); } // v1.8.6 bintang terisi penuh jelas
+            else canvas.drawPath(p, stroke);
         }
 
         private void drawHeart(Canvas canvas) {
