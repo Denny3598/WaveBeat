@@ -111,6 +111,7 @@ public class PlayerActivity extends Activity {
     private TextureView motionView;
     private View motionFade;
     private int motionFadeColor = 0xFF1C1C1E;
+    private Bitmap motionBackdrop; // v1.8.1 overlay fade = backdrop
     private int motionCoverH = 0;
     private MediaPlayer motionPlayer;
     private String motionForVid = "";
@@ -848,10 +849,10 @@ public class PlayerActivity extends Activity {
         // "Lirik oleh X" bergaris bawah kiri atas seekbar;
         // v1.6.7 posisi contoh disetujui: di atas seekbar,
         // tidak terlalu nempel, atas huruf tidak kepotong.
-        lyricsSourceChip = text("Lirik oleh \u2026", 15, false,
+        lyricsSourceChip = text("Lirik oleh \u2026", 14, false,
                 argb(0.78f));
         lyricsSourceChip.setGravity(Gravity.CENTER);
-        lyricsSourceChip.setPadding(dp(14), dp(3), dp(14), 0);
+        lyricsSourceChip.setPadding(dp(14), dp(2), dp(14), 0); // v1.8.1 chip muat di atas arc
         lyricsSourceChip.setIncludeFontPadding(true);
         lyricsSourceChip.setPaintFlags(
                 lyricsSourceChip.getPaintFlags() | Paint.UNDERLINE_TEXT_FLAG);
@@ -862,7 +863,7 @@ public class PlayerActivity extends Activity {
         LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        chipLp.bottomMargin = dp(4);
+        chipLp.bottomMargin = dp(0); // v1.8.1 seekbar naik
         chipRow.addView(lyricsSourceChip, chipLp);
         lower.addView(chipRow);
 
@@ -885,8 +886,18 @@ public class PlayerActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         trmLp.gravity = Gravity.TOP | Gravity.END;
         seekWrap.addView(tRem, trmLp);
-        lower.addView(seekWrap, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(48))); // v1.8.0
+        LinearLayout.LayoutParams seekLp =
+                new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
+        // v1.8.1 (Denny, mock disetujui): seekbar naik
+        // 12dp total dari v1.8.0 (baris chip 28->19dp +
+        // margin -3), transport naik 6dp (spacer bawah
+        // seekbar +6), volume tetap (spacer bawah
+        // transport +6): transport pas di tengah
+        // seekbar-volume, arc peak 3dp di bawah chip
+        // (chip tidak kepotong/tertindih seekbar).
+        seekLp.topMargin = dp(-3); // v1.8.1 total seek naik 12 (chip -9, margin -3), arc tidak menimpa chip
+        lower.addView(seekWrap, seekLp);
         scrubber.setListener(new ScrubberView.Listener() {
             @Override public void onScrub(float p) {
                 scrubbing = true;
@@ -904,7 +915,7 @@ public class PlayerActivity extends Activity {
         // lower cuma ~11dp) jadi perubahan tidak kelihatan.
         // Jarak tetap: transport naik, volume turun, tombol
         // pemutar pas di tengah seekbar-volume.
-        lower.addView(fixedSpacer(dp(0)));
+        lower.addView(fixedSpacer(dp(6))); // v1.8.1 transport naik 6
 
         // Transport ikon sekarang; prev/next sama persis mirror.
         LinearLayout transport = new LinearLayout(this);
@@ -940,7 +951,7 @@ public class PlayerActivity extends Activity {
         lower.addView(transport, trLp);
         // v1.7.9: jarak tetap besar di bawah transport =
         // volume bar turun kelihatan, transport di tengah.
-        lower.addView(fixedSpacer(dp(16)));
+        lower.addView(fixedSpacer(dp(22))); // v1.8.1 volume tetap
 
         // v1.6.8: tulisan audio berkualitas dihilangkan.
         LinearLayout volRow = new LinearLayout(this);
@@ -1369,6 +1380,7 @@ public class PlayerActivity extends Activity {
     protected void onResume() {
         super.onResume();
         if (shadeView != null) applyShade(shadeView);
+        updateMotionFade(); // v1.8.1 shade overlay ikut tema
         if (motionPlayer != null && panelMode == MODE_NONE) {
             try { motionPlayer.start(); } catch (Throwable ignored) {}
         }
@@ -1742,7 +1754,21 @@ public class PlayerActivity extends Activity {
         if (motionFade == null) return;
         int coverH = motionCoverH > 0 ? motionCoverH : dp(300);
         float edge = coverH / (float) (coverH + dp(56));
-        motionFade.setBackground(Ui.meltFade(motionFadeColor, edge));
+        // v1.8.1: overlay bitmap backdrop + shade persis
+        // seperti di belakang cover (mask alpha BitChord);
+        // warna rata hanya fallback sebelum backdrop siap.
+        if (motionBackdrop != null && !motionBackdrop.isRecycled()) {
+            boolean dark = "dark".equals(NativeData.theme(this));
+            motionFade.setBackground(Ui.backdropMelt(motionBackdrop,
+                    edge,
+                    getResources().getDisplayMetrics().widthPixels,
+                    getResources().getDisplayMetrics().heightPixels,
+                    dark ? new int[]{0x33000000, 0x66000000, 0x99000000}
+                         : new int[]{0x00000000, 0x14000000, 0x3D000000}));
+        } else {
+            motionFade.setBackground(
+                    Ui.meltFade(motionFadeColor, edge));
+        }
     }
 
     private void loadMotionCover(InnerTube.Song cur) {
@@ -1859,7 +1885,9 @@ public class PlayerActivity extends Activity {
             // cover load -- baking an 800px bitmap on the tap
             // frame dropped the first animation frames.
             featheredCover();
-            crossfadeBg(blurredBg(bmp));
+            motionBackdrop = blurredBg(bmp);
+            updateMotionFade();
+            crossfadeBg(motionBackdrop);
         });
     }
 
@@ -2064,49 +2092,14 @@ public class PlayerActivity extends Activity {
         Bitmap blurred = boxBlur(small, 10);
         blurred = boxBlur(blurred, 10);
         blurred = boxBlur(blurred, 10);
-        // v1.7.9 seam BitChord ASLI: v1.7.8 menaruh baris
-        // bawah cover di baris bawah BITMAP backdrop, padahal
-        // backdrop direntangkan se-layar -- baris itu jatuh di
-        // dasar layar, bukan di tepi cover, jadi tidak ada
-        // efek menyatu sama sekali. Sekarang backdrop dibake
-        // per baris layar: di atas tepi cover (seam, cover
-        // persegi selebar layar) warna = baris bawah cover
-        // apa adanya (fade cover meleleh ke warna persis
-        // itu), di bawah seam cover dicerminkan ke atas
-        // seperti mesh BitChord. x dipetakan dari crop
-        // CENTER_CROP + overscale 1,18 backdrop.
-        float seam = (float) getResources().getDisplayMetrics().widthPixels
-                / Math.max(1, getResources().getDisplayMetrics().heightPixels);
-        float r = seam;
-        int[] srcPx = new int[size * size];
-        blurred.getPixels(srcPx, 0, size, 0, 0, size, size);
-        int[] botPx = new int[size];
-        small.getPixels(botPx, 0, size, 0, size - 1, size, 1);
-        int[] outPx = new int[size * size];
-        for (int by = 0; by < size; by++) {
-            float f = (by / (float) (size - 1) - 0.5f) * 1.18f + 0.5f;
-            for (int bx = 0; bx < size; bx++) {
-                // v1.8.0: x layar piksel bitmap bx (CENTER_CROP
-                // + overscale 1,18) = .5+(bx-.5)*1,18/r; rumus
-                // lama terbalik, seam tidak sejajar cover.
-                float sx = 0.5f + (bx / (float) (size - 1) - 0.5f)
-                        * 1.18f / Math.max(0.1f, r);
-                int ix = Math.max(0, Math.min(size - 1,
-                        Math.round(sx * (size - 1))));
-                if (f <= seam) {
-                    outPx[by * size + bx] = botPx[ix];
-                } else {
-                    float coverF = 1f - (f - seam)
-                            / Math.max(0.1f, 1f - seam) * 0.85f;
-                    int iy = Math.max(0, Math.min(size - 1,
-                            Math.round(coverF * (size - 1))));
-                    outPx[by * size + bx] = srcPx[iy * size + ix];
-                }
-            }
-        }
-        Bitmap seamed = Bitmap.createBitmap(size, size,
-                Bitmap.Config.ARGB_8888);
-        seamed.setPixels(outPx, 0, size, 0, 0, size, size);
+        // v1.8.1 ROOT bergaris sama seperti Img.blurBg:
+        // seam bake lama = warna kolom konstan vertikal di
+        // atas seam, terekspos penuh di latar lirik/antrean
+        // saat cover menyusut jadi thumbnail. Backdrop
+        // sekarang blur halus apa adanya; tepi cover
+        // menyatu lewat fade alpha 42% + overlay
+        // backdropMelt bitmap yang sama untuk video.
+        Bitmap seamed = blurred;
         Bitmap out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(out);
         Paint p = new Paint();
@@ -3093,6 +3086,8 @@ public class PlayerActivity extends Activity {
         lowerAnimToken++;
         if (lowerAnimator != null) lowerAnimator.cancel();
         panel.setClipBounds(null);
+        lower.setClipChildren(false); // v1.8.1 meta morph overlap cover
+        lower.setClipToPadding(false);
         lower.setVisibility(View.VISIBLE);
         lower.setAlpha(panelLowerReveal ? 0f : 1f);
         lower.setTranslationY(panelLowerReveal ? dp(36) : 0f);
@@ -3461,6 +3456,13 @@ public class PlayerActivity extends Activity {
         lowerShowTarget = show;
         lowerHidden = !show;
         lowerAnimating = true;
+        // v1.8.1 ROOT kontrol dobel: lower clipChildren=false
+        // membuat baris kontrol tetap digambar di luar batas
+        // saat tinggi lower menyusut, menimpa lirik yang
+        // terungkap. Di mode panel clip ON (meta tak terlihat);
+        // closePanel mengembalikan clip OFF untuk morph meta.
+        lower.setClipChildren(true);
+        lower.setClipToPadding(true);
         panel.setClipBounds(null);
         freezeSpacers(); // v1.6.4 jarak baris tetap, tidak diremas
         final float fromA = lower.getAlpha();
@@ -4722,8 +4724,25 @@ public class PlayerActivity extends Activity {
             }
             if (layout == null) ensureLayout(getWidth());
             if (layout == null || text.isEmpty()) return;
+            // v1.8.1 (Denny): preview diturunin, tidak
+            // kepotong tepi cover. Blok lirik+romanisasi+
+            // backing dipusatkan vertikal di ruang 124dp
+            // (dulu top-aligned, baris pertama menempel/
+            // kepotong di batas bawah cover). Tinggi backing
+            // dihitung selalu bila ada, supaya blok tidak
+            // lompat saat backing muncul/hilang.
+            int totalH = layout.getHeight();
+            if (romLayout != null) totalH += dp(2) + romLayout.getHeight();
+            if (line != null && line.hasBacking()
+                    && backingLayout != null) {
+                totalH += (romLayout != null ? dp(3) : dp(12))
+                        + backingLayout.getHeight();
+                if (backingRomLayout != null)
+                    totalH += dp(2) + backingRomLayout.getHeight();
+            }
+            int y0 = Math.max(dp(4), (getHeight() - totalH) / 2);
             int save = canvas.save();
-            canvas.translate(dp(8), dp(2));
+            canvas.translate(dp(8), y0);
             int w = Math.max(1, getWidth() - dp(16));
             // Dasar: gradien dinamis redup + glow.
             paint.setShader(new LinearGradient(0, 0, w, 0,

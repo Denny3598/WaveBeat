@@ -101,6 +101,7 @@ public class DetailActivity extends Activity implements Host {
     private int dynamicText = 0, dynamicMuted = 0, dynamicAccent = 0;
     private View heroFade;
     private int heroFadeColor = 0;
+    private android.graphics.Bitmap heroBackdrop; // v1.8.1
     private float heroFadeEdge = 0.7f;
     private final android.os.Handler mainHandler =
             new android.os.Handler(android.os.Looper.getMainLooper());
@@ -699,6 +700,8 @@ public class DetailActivity extends Activity implements Host {
                     }
                     if (blurred != null) {
                         applyDynamicContrast(bmp);
+                        heroBackdrop = blurred; // v1.8.1
+                        updateHeroFade();
                         bgBlur.setImageBitmap(blurred);
                         bgBlur.animate().alpha(1f)
                                 .setDuration(350).start();
@@ -730,6 +733,19 @@ public class DetailActivity extends Activity implements Host {
     private void updateHeroFade() {
         if (heroFade == null) return;
         Ui.P p = Ui.palette(darkTheme);
+        // v1.8.1: overlay bitmap backdrop + overlay tema
+        // persis di belakang hero (mask BitChord), bukan
+        // warna rata 62% yang menyisakan garis tepi video.
+        if (heroBackdrop != null && !heroBackdrop.isRecycled()) {
+            heroFade.setBackground(Ui.backdropMelt(heroBackdrop,
+                    heroFadeEdge,
+                    getResources().getDisplayMetrics().widthPixels,
+                    getResources().getDisplayMetrics().heightPixels,
+                    new int[]{withAlpha(p.bg, darkTheme ? 0x59 : 0x1F),
+                            withAlpha(p.bg, darkTheme ? 0xA6 : 0x66),
+                            withAlpha(p.bg, darkTheme ? 0xE6 : 0xA6)}));
+            return;
+        }
         int base = dynamicAccent != 0 && heroFadeColor != 0
                 ? heroFadeColor : p.bg;
         heroFade.setBackground(Ui.meltFade(base, heroFadeEdge));

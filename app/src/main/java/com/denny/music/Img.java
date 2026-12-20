@@ -281,54 +281,19 @@ public final class Img {
             Bitmap small = Bitmap.createScaledBitmap(cropped, size, size, true);
             if (cropped != src && cropped != small) cropped.recycle();
             Bitmap blurred = boxBlur(boxBlur(small, 7), 7);
-            float seam = Math.max(0.15f, Math.min(0.8f, seamFraction));
-            float r = Math.min(0.9f, seam);
-            int[] srcPx = new int[size * size];
-            blurred.getPixels(srcPx, 0, size, 0, 0, size, size);
-            int[] botPx = new int[size];
-            small.getPixels(botPx, 0, size, 0, size - 1, size, 1);
-            int[] outPx = new int[size * size];
-            for (int by = 0; by < size; by++) {
-                float f = (by / (float) (size - 1) - 0.5f) * 1.18f + 0.5f;
-                for (int bx = 0; bx < size; bx++) {
-                    // v1.8.0: bitmap backdrop ditampilkan
-                    // CENTER_CROP + overscale 1,18, jadi hanya
-                    // tengahnya yang terlihat; x layar untuk
-                    // piksel bitmap bx = .5+(bx-.5)*1,18/r.
-                    // Rumus lama terbalik: tepi seam clamp
-                    // streak, warna tidak sejajar cover.
-                    float sx = 0.5f + (bx / (float) (size - 1) - 0.5f)
-                            * 1.18f / Math.max(0.1f, r);
-                    int ix = Math.max(0, Math.min(size - 1,
-                            Math.round(sx * (size - 1))));
-                    if (f <= seam) {
-                        outPx[by * size + bx] = botPx[ix];
-                    } else {
-                        float coverF = 1f - (f - seam)
-                                / Math.max(0.1f, 1f - seam) * 0.85f;
-                        int iy = Math.max(0, Math.min(size - 1,
-                                Math.round(coverF * (size - 1))));
-                        // v1.8.0: blend baris bawah cover ->
-                        // blur selama 8% layar di bawah seam,
-                        // tidak ada garis diskontinu warna.
-                        int bc = srcPx[iy * size + ix];
-                        float bt = Math.min(1f,
-                                (f - seam) / 0.08f);
-                        int tc = botPx[ix];
-                        outPx[by * size + bx] = Color.rgb(
-                            Math.round(Color.red(tc)
-                                + (Color.red(bc) - Color.red(tc)) * bt),
-                            Math.round(Color.green(tc)
-                                + (Color.green(bc) - Color.green(tc)) * bt),
-                            Math.round(Color.blue(tc)
-                                + (Color.blue(bc) - Color.blue(tc)) * bt));
-                    }
-                }
-            }
-            Bitmap seamed = Bitmap.createBitmap(size, size,
-                    Bitmap.Config.ARGB_8888);
-            seamed.setPixels(outPx, 0, size, 0, 0, size, size);
-            if (small != blurred) small.recycle();
+            // v1.8.1 ROOT bergaris: seam bake lama mengisi
+            // semua baris di atas seam dengan SATU baris bawah
+            // cover per kolom (botPx[ix] konstan vertikal) =
+            // garis-garis vertikal di latar lirik/antrean dan
+            // di bawah hero album/artis/subscribe/podcast.
+            // BitChord menaruh backdrop MULAI di seam (di atas
+            // seam tertutup cover); backdrop kita full-screen
+            // dan terekspos saat cover menyusut/hero selesai.
+            // Sekarang backdrop = blur halus apa adanya;
+            // penyatuan tepi dari fade alpha cover 42% +
+            // overlay backdropMelt (bitmap yang sama persis)
+            // untuk cover bergerak.
+            Bitmap seamed = blurred;
             Bitmap out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
             Canvas c = new Canvas(out);
             Paint p = new Paint();

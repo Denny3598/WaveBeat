@@ -130,14 +130,16 @@ public final class Ui {
             if (y <= edge) {
                 float t = Math.max(0f, Math.min(1f,
                         (y - start) / (edge - start)));
-                // v1.8.0: overlay warna rata maks 62% --
-                // 100% menimpa gradasi backdrop jadi pita
-                // warna polos yang batasnya kelihatan.
-                a = 0.62f * t * t * t * (t * (t * 6f - 15f) + 10f);
+                // v1.8.1: fallback warna rata harus 100% di
+                // tepi -- maks 62% v1.8.0 menyisakan 38%
+                // gambar video yang putus keras di tepi cover
+                // (garis di screenshot Denny). Jalur utama
+                // sekarang backdropMelt (bitmap backdrop).
+                a = t * t * t * (t * (t * 6f - 15f) + 10f);
             } else {
                 float t = Math.max(0f, Math.min(1f,
                         (y - edge) / (1f - edge)));
-                a = 0.62f * (1f - t * t * t * (t * (t * 6f - 15f) + 10f));
+                a = 1f - t * t * t * (t * (t * 6f - 15f) + 10f);
             }
             colors[i] = Color.argb(Math.round(a * 255f),
                     Color.red(base), Color.green(base), Color.blue(base));
@@ -174,6 +176,91 @@ public final class Ui {
      *  tab tujuan dengan animasi mulus. Tap biasa tetap jalan
      *  (langsung, tanpa delay). Holder menangani sentuhan;
      *  item tab tidak clickable sendiri. */
+    /** v1.8.1 (Denny, seperti foto BitChord): fade cover
+     *  BERGERAK yang benar-benar menyatu. Akar garis v1.8.0:
+     *  TextureView video opaque, overlay warna rata maks 62%
+     *  di tepi menyisakan 38% gambar yang terpotong keras di
+     *  batas bawah cover. BitChord mem-mask alpha artwork-nya
+     *  sendiri sampai 0 di tepi. Ekuivalen persis di Views:
+     *  overlay = bitmap backdrop blur ITU SENDIRI (+ shade
+     *  yang sama di atasnya), alpha smootherstep 0 di 58%
+     *  cover -> 100% tepat di tepi, lalu turun lagi di ekor
+     *  bawah tepi (di bawahnya backdrop yang sama persis,
+     *  jadi tidak ada sambungan). Bitmap dipetakan sama
+     *  seperti bg ImageView: CENTER_CROP persegi ke layar +
+     *  overscale 1,18 dari tengah. */
+    public static android.graphics.drawable.Drawable backdropMelt(
+            final android.graphics.Bitmap bg, final float edgeFraction,
+            final int screenW, final int screenH,
+            final int[] shadeColors) {
+        final int n = 33;
+        final int[] mask = new int[n];
+        final float[] stops = new float[n];
+        float edge = Math.max(0.3f, Math.min(0.95f, edgeFraction));
+        float start = edge * 0.58f; // BitChord fade 42%
+        for (int i = 0; i < n; i++) {
+            float y = i / (float) (n - 1);
+            stops[i] = y;
+            float a;
+            if (y <= edge) {
+                float t = Math.max(0f, Math.min(1f,
+                        (y - start) / (edge - start)));
+                a = t * t * t * (t * (t * 6f - 15f) + 10f);
+            } else {
+                float t = Math.max(0f, Math.min(1f,
+                        (y - edge) / (1f - edge)));
+                a = 1f - t * t * t * (t * (t * 6f - 15f) + 10f);
+            }
+            mask[i] = Color.argb(Math.round(a * 255f), 0, 0, 0);
+        }
+        return new android.graphics.drawable.Drawable() {
+            private final Paint paint = new Paint(
+                    Paint.FILTER_BITMAP_FLAG);
+            private final Paint maskPaint = new Paint();
+            @Override public void draw(Canvas canvas) {
+                android.graphics.Rect b = getBounds();
+                if (bg == null || bg.isRecycled()
+                        || b.width() <= 0 || b.height() <= 0) return;
+                int save = canvas.saveLayer(
+                        new RectF(b), null);
+                float size = Math.max(screenW, screenH) * 1.18f;
+                RectF dst = new RectF(
+                        b.left + (screenW - size) / 2f,
+                        b.top + (screenH - size) / 2f,
+                        b.left + (screenW + size) / 2f,
+                        b.top + (screenH + size) / 2f);
+                canvas.drawBitmap(bg, null, dst, paint);
+                if (shadeColors != null) {
+                    Paint sp = new Paint();
+                    sp.setShader(new android.graphics.LinearGradient(
+                            0, b.top, 0, b.top + screenH,
+                            shadeColors, null,
+                            android.graphics.Shader.TileMode.CLAMP));
+                    canvas.drawRect(b.left, b.top,
+                            b.right, b.top + screenH, sp);
+                }
+                maskPaint.setShader(
+                        new android.graphics.LinearGradient(
+                                0, b.top, 0, b.bottom, mask, stops,
+                                android.graphics.Shader.TileMode.CLAMP));
+                maskPaint.setXfermode(new PorterDuffXfermode(
+                        PorterDuff.Mode.DST_IN));
+                canvas.drawRect(b, maskPaint);
+                canvas.restoreToCount(save);
+            }
+            @Override public void setAlpha(int a) {
+                paint.setAlpha(a);
+            }
+            @Override public void setColorFilter(
+                    android.graphics.ColorFilter cf) {
+                paint.setColorFilter(cf);
+            }
+            @Override public int getOpacity() {
+                return android.graphics.PixelFormat.TRANSLUCENT;
+            }
+        };
+    }
+
     public static void attachPillDrag(final Context ctx,
             final View holder, final View pill,
             final View[] items, final P palette,
