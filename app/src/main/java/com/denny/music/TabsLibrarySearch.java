@@ -684,21 +684,9 @@ public final class TabsLibrarySearch {
                         host.toast(sorted[0]
                                 ? "Diurutkan A–Z" : "Urutan semula");
                     },
-                    "playlist".equals(sec.key) ? v -> {
-                        if (newPlaylistItem != null) {
-                            host.openItem(newPlaylistItem);
-                        } else if (cache.containsKey(sec.key)) {
-                            host.toast("Playlist baru tidak tersedia");
-                        } else {
-                            host.toast("Memuat playlist…");
-                            fetch(sec, () -> {
-                                visibleItems(sec, cache.get(sec.key));
-                                if (newPlaylistItem != null) {
-                                    host.openItem(newPlaylistItem);
-                                }
-                            });
-                        }
-                    } : null));
+                    "playlist".equals(sec.key)
+                            ? v -> showCreatePlaylist(sec, body, sorted)
+                            : null));
             content.addView(body);
 
             // v1.8.2 halaman Podcast penuh: semua rak discovery.
@@ -740,6 +728,94 @@ public final class TabsLibrarySearch {
                 body.addView(Ui.loading(host, "Memuat " + sec.label + "…"));
                 fetch(sec, render);
             }
+        }
+
+
+        /** Tombol +: dialog buat playlist, bukan halaman baru. */
+        private void showCreatePlaylist(final LibSection sec,
+                                        final LinearLayout body,
+                                        final boolean[] sorted) {
+            if (!loggedIn()) {
+                host.toast("Masuk dulu untuk membuat playlist");
+                return;
+            }
+            Context ctx = host.ctx();
+            Ui.P pal = Ui.palette(host.dark());
+            LinearLayout panel = SongMenu.newPanel(ctx, pal);
+            TextView head = Ui.text(ctx, "Playlist baru", 19, true, pal.text);
+            head.setGravity(Gravity.CENTER);
+            head.setPadding(dp(host, 16), dp(host, 14), dp(host, 16), dp(host, 4));
+            panel.addView(head);
+            final EditText input = new EditText(ctx);
+            input.setHint("Nama playlist");
+            input.setSingleLine(true);
+            input.setTextColor(pal.text);
+            input.setHintTextColor(pal.muted);
+            input.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+            input.setPadding(dp(host, 16), dp(host, 12), dp(host, 16), dp(host, 12));
+            input.setBackground(Ui.rounded(pal.surface2, dp(host, 14)));
+            LinearLayout.LayoutParams ilp = lp(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            ilp.setMargins(dp(host, 16), dp(host, 8), dp(host, 16), dp(host, 8));
+            panel.addView(input, ilp);
+            LinearLayout btns = row(ctx);
+            btns.setGravity(Gravity.CENTER);
+            btns.setPadding(dp(host, 16), dp(host, 4), dp(host, 16), dp(host, 14));
+            final android.app.Dialog[] dlg = new android.app.Dialog[1];
+            TextView cancel = Ui.text(ctx, "Batal", 15.5f, true, pal.muted);
+            cancel.setGravity(Gravity.CENTER);
+            cancel.setPadding(dp(host, 22), dp(host, 11), dp(host, 22), dp(host, 11));
+            cancel.setOnClickListener(v -> { if (dlg[0] != null) dlg[0].dismiss(); });
+            TextView create = Ui.text(ctx, "Buat", 15.5f, true, Color.WHITE);
+            create.setGravity(Gravity.CENTER);
+            create.setBackground(Ui.rounded(Ui.ACCENT, dp(host, 999)));
+            create.setPadding(dp(host, 26), dp(host, 11), dp(host, 26), dp(host, 11));
+            LinearLayout.LayoutParams clp = lp(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            clp.leftMargin = dp(host, 12);
+            btns.addView(cancel);
+            btns.addView(create, clp);
+            panel.addView(btns);
+            create.setOnClickListener(v -> {
+                String title = input.getText().toString().trim();
+                if (title.isEmpty()) {
+                    host.toast("Isi nama playlist dulu");
+                    return;
+                }
+                create.setEnabled(false);
+                create.setText("Membuat…");
+                Ui.io(() -> {
+                    boolean ok = false;
+                    try { ok = Api.createPlaylist(title); }
+                    catch (Throwable ignored) {}
+                    final boolean done = ok;
+                    Ui.main(() -> {
+                        if (dlg[0] != null) dlg[0].dismiss();
+                        if (done) {
+                            host.toast("Playlist \u201c" + title + "\u201d dibuat");
+                            cache.remove(sec.key);
+                            fetch(sec, () -> {
+                                renderSection(sec);
+                                renderGrid(sec, body, sorted[0]);
+                            });
+                        } else {
+                            host.toast("Gagal membuat playlist");
+                        }
+                    });
+                });
+            });
+            dlg[0] = SongMenu.showSheet(host, panel, true);
+            input.requestFocus();
+            input.postDelayed(() -> {
+                try {
+                    InputMethodManager imm = (InputMethodManager)
+                            ctx.getSystemService(Context.INPUT_METHOD_SERVICE);
+                    if (imm != null) imm.showSoftInput(input,
+                            InputMethodManager.SHOW_IMPLICIT);
+                } catch (Throwable ignored) {}
+            }, 250);
         }
 
         private void renderGrid(LibSection sec, LinearLayout body,

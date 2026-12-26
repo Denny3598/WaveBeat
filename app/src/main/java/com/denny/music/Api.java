@@ -2196,6 +2196,21 @@ public final class Api {
         }
     }
 
+    /** Buat playlist baru di akun (tombol + Perpustakaan). */
+    public static boolean createPlaylist(String title) {
+        try {
+            if (title == null || title.trim().isEmpty() || !loggedIn())
+                return false;
+            JSONObject root = InnerTube.postYtm("playlist/create",
+                    payload("title", title.trim(),
+                            "privacyStatus", "PRIVATE"));
+            return root != null && (root.has("playlistId")
+                    || root.toString().contains("playlistId"));
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
     public static boolean addToPlaylist(String playlistId, InnerTube.Song song) {
         try {
             if (playlistId == null || song == null

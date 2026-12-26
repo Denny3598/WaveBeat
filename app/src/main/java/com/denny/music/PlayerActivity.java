@@ -180,7 +180,7 @@ public class PlayerActivity extends Activity {
     private IconView autoplayIcon;
     private TextView autoplayLabel;
     private ScrubberView scrubber, volumeSlider;
-    private TextView lyricsSourceChip;
+    private CurvedTextView lyricsSourceChip;
     private TextView tCur, tRem;
     private FrameLayout playBtn;
     private IconView playIcon;
@@ -212,6 +212,8 @@ public class PlayerActivity extends Activity {
     private final List<LyricLineView> lineViews = new ArrayList<>();
     private final List<InterludeDotsView> dotsViews = new ArrayList<>();
     private int previewIdx = -2;
+    private LyricsEngine.Result previewModeFor;
+    private boolean previewWordMode = false;
     private long lyricsUserScrollAt = 0;
     // v1.0.10 smooth lyrics (like the Music space, was "kaku banget"):
     // a per-frame Choreographer loop drives an interpolated sync
@@ -881,8 +883,11 @@ public class PlayerActivity extends Activity {
         // "Lirik oleh X" bergaris bawah kiri atas seekbar;
         // v1.6.7 posisi contoh disetujui: di atas seekbar,
         // tidak terlalu nempel, atas huruf tidak kepotong.
-        lyricsSourceChip = text("Lirik oleh \u2026", 14, false,
-                argb(0.78f));
+        lyricsSourceChip = new CurvedTextView(this);
+        lyricsSourceChip.setText(Lang.t(this, "Lirik oleh \u2026"));
+        lyricsSourceChip.setTextSize(14);
+        lyricsSourceChip.setTextColor(argb(0.78f));
+        lyricsSourceChip.setTypeface(Ui.font(this, 400));
         lyricsSourceChip.setGravity(Gravity.CENTER);
         lyricsSourceChip.setPadding(dp(14), dp(3), dp(14), dp(3)); // v1.8.2 underline chip tidak kepotong arc
         lyricsSourceChip.setIncludeFontPadding(true);
@@ -900,8 +905,7 @@ public class PlayerActivity extends Activity {
         LinearLayout chipRow = new LinearLayout(this);
         chipRow.setGravity(Gravity.CENTER_HORIZONTAL | Gravity.TOP); // teks di atas puncak arc yang naik
         LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(36));
         chipLp.bottomMargin = dp(0); // v1.8.1 seekbar naik
         chipRow.addView(lyricsSourceChip, chipLp);
         chipRow.setClickable(true);
@@ -1071,7 +1075,7 @@ public class PlayerActivity extends Activity {
         // Bottom row Lirik/Acak/Ulangi/Antrean + label.
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.HORIZONTAL);
-        actions.setGravity(Gravity.CENTER_VERTICAL);
+        actions.setGravity(Gravity.CENTER);
         actions.setPadding(dp(2), 0, dp(2), 0);
         LinearLayout.LayoutParams actLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(54));
@@ -1103,7 +1107,7 @@ public class PlayerActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         r1Lp.gravity = Gravity.TOP | Gravity.END;
         r1Lp.topMargin = dp(3);
-        r1Lp.rightMargin = dp(14);
+        r1Lp.rightMargin = dp(10);
         actRepeat.addView(repeatOne, r1Lp);
         icoQueue = actionIcon(IconView.QUEUE);
         actQueue = actionButton(icoQueue, "Antrean", v -> {
@@ -1370,10 +1374,9 @@ public class PlayerActivity extends Activity {
     }
 
     private LinearLayout.LayoutParams actionLp(boolean first) {
+        // Empat tombol tetap 62dp, rapat di tengah persis.
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(62), dp(52));
         if (!first) lp.leftMargin = dp(6);
-        // Spread the four buttons across the row like space-between.
-        lp.weight = 1f;
         return lp;
     }
 
@@ -1388,8 +1391,6 @@ public class PlayerActivity extends Activity {
                                      View.OnClickListener click) {
         FrameLayout b = new FrameLayout(this);
         FrameLayout.LayoutParams ilp = centered(dp(27), dp(27));
-        ilp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-        ilp.topMargin = dp(5);
         b.addView(icon, ilp);
         // Tanpa tulisan di bawah ikon (mock disetujui);
         // ikon dan posisinya tetap, label jadi deskripsi.
@@ -1556,7 +1557,20 @@ public class PlayerActivity extends Activity {
         // Tanpa clipToOutline/invalidateOutline tiap frame:
         // sudut bulat digambar MorphSnapshotView (clipPath
         // GPU pada bitmap full-res saja).
-        sheet.setClipToOutline(false);
+        // Transform GPU saja: hardware layer sheet diskala/
+        // digeser dari bounds mini, tanpa snapshot full-screen
+        // digambar di awal (hitch frame pertama di video) dan
+        // tanpa clipBounds/invalidateOutline tiap frame.
+        sheet.setPivotX(0f);
+        sheet.setPivotY(0f);
+        sheet.setOutlineProvider(new android.view.ViewOutlineProvider() {
+            @Override public void getOutline(View v,
+                    android.graphics.Outline o) {
+                o.setRoundRect(0, 0, v.getWidth(), v.getHeight(),
+                        dp(29));
+            }
+        });
+        sheet.setClipToOutline(true);
         sheet.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         // v1.8.2 (Denny video): sheet transparan + fade bg
         // dari kosong bikin Beranda/minibar tembus dobel
@@ -1600,11 +1614,11 @@ public class PlayerActivity extends Activity {
         // seekbar pause selama morph (invalidate 90ms
         // me-repaint hardware layer full-screen).
         if (scrubber != null) scrubber.setEqPaused(true);
-        sheetAnimator.setDuration(Math.max(240,
-                Math.round(480 * Math.abs(to - from))));
+        sheetAnimator.setDuration(Math.max(300,
+                Math.round(620 * Math.abs(to - from))));
         sheetAnimator.setInterpolator(
                 new android.view.animation.PathInterpolator(
-                        0.25f, 0.82f, 0.25f, 1f));
+                        0.32f, 0.72f, 0.24f, 1f));
         sheetAnimator.addUpdateListener(a -> {
             if (token != sheetAnimToken) return;
             sheetFraction = (Float) a.getAnimatedValue();
@@ -1632,6 +1646,10 @@ public class PlayerActivity extends Activity {
                 // (alokasi+recycle full-screen tiap kali = jank)
                 sheet.setVisibility(View.VISIBLE);
                 sheet.setClipBounds(null);
+                sheet.setTranslationX(0f);
+                sheet.setTranslationY(0f);
+                sheet.setScaleX(1f);
+                sheet.setScaleY(1f);
                 sheetRadius = 0f;
                 sheet.setClipToOutline(false);
                 sheet.setLayerType(View.LAYER_TYPE_NONE, null);
@@ -1665,76 +1683,13 @@ public class PlayerActivity extends Activity {
         // loncat (akar cover melayang v1.7.4 + jank awal).
         sheet.postOnAnimation(() -> {
             if (token != sheetAnimToken) return;
-            // v1.8.4 (Denny: masih patah2, mulusin banget):
-            // akar patah = clipBounds+invalidateOutline di
-            // hardware layer full-screen berisi cover blur,
-            // ~100 baris lirik, seekbar -- layer digambar
-            // ulang tiap frame. Sekarang pemutar difoto
-            // sekali jadi bitmap, morph meng-clip bitmap itu
-            // saja (GPU), sheet asli disembunyikan selama
-            // morph dan tampil lagi persis di akhir.
-            // Foto full-res sekali (bukan setengah resolusi).
-            // Bila cover belum dimuat saat buka, jangan bekukan
-            // cover kosong: animasikan sheet langsung sampai
-            // cover tiba, tanpa snapshot.
-            boolean canSnapshot = fadedCover != null || !open;
-            if (canSnapshot && (morphSnapshot == null
-                    || morphSnapshot.getVisibility() != View.VISIBLE)) {
-                try {
-                    if (morphSnapshot == null) {
-                        morphSnapshot = new MorphSnapshotView(this);
-                        morphSnapshot.setScaleType(
-                                ImageView.ScaleType.FIT_XY);
-                        morphSnapshot.setLayerType(
-                                View.LAYER_TYPE_HARDWARE, null);
-                        root.addView(morphSnapshot, matchParent());
-                    }
-                    if (morphBitmap == null
-                            || morphBitmap.getWidth() != screenW
-                            || morphBitmap.getHeight() != screenH) {
-                        if (morphBitmap != null) morphBitmap.recycle();
-                        morphBitmap = Bitmap.createBitmap(
-                                Math.max(1, screenW),
-                                Math.max(1, screenH),
-                                Bitmap.Config.ARGB_8888);
-                    } // pakai ulang bitmap: alokasi full-screen tiap buka/tutup = GC jank
-                    Canvas cv = new Canvas(morphBitmap);
-                    cv.drawColor(motionFadeColor);
-                    int vis = sheet.getVisibility();
-                    Rect savedClip = sheet.getClipBounds();
-                    float savedTy = content.getTranslationY();
-                    sheet.setClipBounds(null);
-                    content.setTranslationY(0f);
-                    bgA.setTranslationY(0f);
-                    bgB.setTranslationY(0f);
-                    if (shadeView != null) shadeView.setTranslationY(0f);
-                    sheet.setVisibility(View.VISIBLE);
-                    sheet.draw(cv);
-                    sheet.setClipBounds(savedClip);
-                    content.setTranslationY(savedTy);
-                    sheet.setVisibility(vis);
-                    morphSnapshot.setImageBitmap(morphBitmap);
-                    morphSnapshot.setVisibility(View.VISIBLE);
-                    sheet.setVisibility(View.INVISIBLE);
-                } catch (Throwable t) {
-                    if (morphSnapshot != null)
-                        morphSnapshot.setVisibility(View.GONE);
-                    sheet.setVisibility(View.VISIBLE);
-                }
-            }
             applySheetFraction(from, screenW, screenH);
             if (token == sheetAnimToken) sheetAnimator.start();
         });
     }
 
     private void applySheetFraction(float f, int screenW, int screenH) {
-        float e = f;
-        // Tepi samping/bawah hilang lebih awal, radius tahan
-        // sampai e>0,85.
-        float edge = (float) Math.pow(1f - e, 1.8);
-        // Bounds mini asli dari Main/Detail (compact pill
-        // atau expanded, insetBottom sudah di dalamnya).
-        // Fallback expanded bila intent tanpa koordinat.
+        float e = Math.max(0f, Math.min(1f, f));
         int mLeft = miniRect.width() > 0 ? miniRect.left : dp(16);
         int mRight = miniRect.width() > 0 ? miniRect.right
                 : screenW - dp(16);
@@ -1742,36 +1697,18 @@ public class PlayerActivity extends Activity {
                 : screenH - insetBottom - dp(82);
         int mTop = miniRect.height() > 0 ? miniRect.top
                 : mBottom - dp(58);
-        int side = Math.round(mLeft * edge);
-        int right = screenW - Math.round((screenW - mRight) * edge);
-        int top = Math.round(mTop * (1f - e));
-        int bottom = screenH
-                - Math.round((screenH - mBottom) * edge);
-        sheetClip.set(side, top, right, bottom);
-        float miniRadius = Math.min(dp(29),
-                Math.max(0, (mBottom - mTop) / 2f));
-        sheetRadius = e > 0.85f
-                ? miniRadius * (1f - (e - 0.85f) / 0.15f)
-                : miniRadius;
-        if (morphSnapshot != null
-                && morphSnapshot.getVisibility() == View.VISIBLE) {
-            // Bitmap utuh digeser, clip membesar dari bounds
-            // mini: isi tidak gepeng, hanya terungkap.
-            morphSnapshot.setScaleX(1f);
-            morphSnapshot.setScaleY(1f);
-            morphSnapshot.setTranslationX(0f);
-            morphSnapshot.setTranslationY(top);
-            morphClipRect.set(side, 0, right, bottom - top);
-            morphSnapshot.setClipRect(morphClipRect, sheetRadius);
-        } else {
-            sheet.setClipBounds(sheetClip);
-        }
-        content.setTranslationY(top);
-        bgA.setTranslationY(top);
-        bgB.setTranslationY(top);
-        if (shadeView != null) shadeView.setTranslationY(top);
+        // Rect berjalan mini->full; sheet full-screen hanya
+        // ditransform GPU ke rect itu (pivot 0,0). Tidak ada
+        // relayout, clip, outline, atau gambar ulang per frame.
+        float left = mLeft * (1f - e);
+        float top = mTop * (1f - e);
+        float width = (mRight - mLeft) + (screenW - (mRight - mLeft)) * e;
+        float height = (mBottom - mTop) + (screenH - (mBottom - mTop)) * e;
+        sheet.setTranslationX(left);
+        sheet.setTranslationY(top);
+        sheet.setScaleX(width / Math.max(1f, screenW));
+        sheet.setScaleY(height / Math.max(1f, screenH));
         if (grabber != null) {
-            grabber.setTranslationY(top);
             grabber.setAlpha(Math.max(0f,
                     Math.min(1f, (e - 0.65f) / 0.35f)));
         }
@@ -2589,6 +2526,26 @@ public class PlayerActivity extends Activity {
             idx = -1;
             next = "Menelusuri buku lagu";
         }
+        // Mode dikunci per lagu/sumber: mayoritas baris
+        // bertiming kata = kata perkata sepanjang lagu;
+        // mayoritas tanpa timing kata = bait per bait.
+        // Tidak berubah/campur di tengah lagu.
+        if (lyrics != previewModeFor) {
+            previewModeFor = lyrics;
+            int withWords = 0, total = 0;
+            if (lyrics != null && lyrics.hasLines()) {
+                for (LyricsEngine.Line l : lyrics.lines) {
+                    if (l.text == null || l.text.trim().isEmpty())
+                        continue;
+                    total++;
+                    if (l.words != null && l.words.size() > 1)
+                        withWords++;
+                }
+            }
+            previewWordMode = total > 0 && withWords * 2 >= total;
+            preview.setWordMode(previewWordMode);
+            previewIdx = -2;
+        }
         preview.setInterlude(false);
         if (idx == previewIdx && next.equals(preview.text())) {
             // v1.6.6: baris sama, sweep kata tetap jalan live.
@@ -2603,6 +2560,8 @@ public class PlayerActivity extends Activity {
             preview.setPos(posMs);
             preview.setAlpha(1f);
             preview.setTranslationY(0f);
+            preview.setScaleX(1f);
+            preview.setScaleY(1f);
             return;
         }
         // v1.4.6 live update: swap text NOW (was blank 160ms
@@ -2610,10 +2569,13 @@ public class PlayerActivity extends Activity {
         preview.animate().cancel();
         preview.setLine(previewLine, next);
         preview.setPos(posMs);
-        preview.setAlpha(0.25f);
-        preview.setTranslationY(dp(8));
+        preview.setAlpha(0f);
+        preview.setTranslationY(dp(14));
+        preview.setScaleX(0.985f);
+        preview.setScaleY(0.985f);
         preview.animate().alpha(1f).translationY(0f)
-                .setDuration(220)
+                .scaleX(1f).scaleY(1f)
+                .setDuration(380)
                 .setInterpolator(new PathInterpolator(
                         0.32f, 0.72f, 0.24f, 1f))
                 .start();
@@ -3814,8 +3776,10 @@ public class PlayerActivity extends Activity {
         if (on) {
             GradientDrawable bg = new GradientDrawable();
             bg.setColor(argb(bgAlpha));
-            bg.setCornerRadius(dp(16));
-            btn.setBackground(bg);
+            bg.setCornerRadius(dp(999));
+            // Oval jauh lebih kecil dari tombolnya.
+            btn.setBackground(new android.graphics.drawable.InsetDrawable(
+                    bg, dp(9), dp(7), dp(9), dp(7)));
             icon.setIconColor(lighten(dyn1, 0.35f));
         } else {
             btn.setBackground(null);
@@ -4777,9 +4741,13 @@ public class PlayerActivity extends Activity {
         private int layoutWidth = -1;
         private int[] offs, romOffs, backingOffs, backingRomOffs;
         private String romText, backingRomText;
-        private List<LyricsEngine.Word> romWords, backingRomWords;
+        private List<LyricsEngine.Word> mainWords, romWords, backingWordsEff, backingRomWords;
         private int col1 = 0xFFFF9EC6, col2 = 0xFFB388FF;
         private float backingF = 0f; // v1.8.2 animasi backing
+        private boolean wordMode = false;
+        void setWordMode(boolean v) {
+            if (v != wordMode) { wordMode = v; line = null; }
+        }
         private long backingFrameAt = 0;
 
         PreviewLyricView() {
@@ -4862,6 +4830,40 @@ public class PlayerActivity extends Activity {
             return new String[]{r};
         }
 
+
+        /** Timing kata konsisten: bila sumber hanya sinkron
+         *  per baris, bagi durasi baris ke kata-kata menurut
+         *  panjangnya, jadi preview selalu kata perkata dan
+         *  tidak pernah sebaris menyala semua sekaligus. */
+        private List<LyricsEngine.Word> effectiveWords(
+                String t, List<LyricsEngine.Word> words,
+                int startMs, int endMs) {
+            if (!wordMode) return null; // bait per bait utuh
+            if (t == null || t.trim().isEmpty()) return words;
+            if (words != null && words.size() > 1) {
+                int[] o = wordOffsets(t, words);
+                boolean ok = o != null;
+                if (ok) for (int i = 1; i < words.size(); i++)
+                    if (o[i * 2] < o[(i - 1) * 2 + 1]) ok = false;
+                if (ok) return words;
+            }
+            String[] toks = t.trim().split("\\s+");
+            if (toks.length <= 1) return words;
+            int end = endMs > startMs ? endMs : startMs + 4000;
+            int total = 0;
+            for (String tok : toks) total += tok.length() + 1;
+            List<LyricsEngine.Word> out = new ArrayList<>();
+            int at = startMs;
+            for (int i = 0; i < toks.length; i++) {
+                int dur = Math.max(80, (end - startMs)
+                        * (toks[i].length() + 1) / Math.max(1, total));
+                int wEnd = i == toks.length - 1 ? end : at + dur;
+                out.add(new LyricsEngine.Word(at, wEnd, toks[i]));
+                at = wEnd;
+            }
+            return out;
+        }
+
         void setLine(LyricsEngine.Line l, String t) {
             if (l != line) backingF = 0f; // v1.8.2 baris baru
             line = l;
@@ -4871,13 +4873,18 @@ public class PlayerActivity extends Activity {
             backingLayout = null;
             backingRomLayout = null;
             layoutWidth = -1;
-            offs = l == null ? null : wordOffsets(text, l.words);
+            mainWords = l == null ? null : effectiveWords(text, l.words,
+                    l.startMs, l.effectiveEndMs());
+            offs = mainWords == null ? null : wordOffsets(text, mainWords);
             @SuppressWarnings("unchecked")
             List<LyricsEngine.Word>[] rw = new List[1];
             String[] rom = l == null ? null
                     : buildRom(text, l.words, rw);
             romText = rom == null ? null : rom[0];
             romWords = rw[0];
+            if (romText != null && l != null)
+                romWords = effectiveWords(romText, romWords,
+                        l.startMs, l.effectiveEndMs());
             romOffs = romText == null ? null
                     : wordOffsets(romText, romWords);
             @SuppressWarnings("unchecked")
@@ -4886,10 +4893,19 @@ public class PlayerActivity extends Activity {
                     : buildRom(l.backingText.trim(), l.backingWords, brw);
             backingRomText = brom == null ? null : brom[0];
             backingRomWords = brw[0];
+            if (backingRomText != null && l != null)
+                backingRomWords = effectiveWords(backingRomText,
+                        backingRomWords, l.backingStartMs,
+                        Math.max(l.backingEndMs, l.backingStartMs + 1200));
             backingRomOffs = backingRomText == null ? null
                     : wordOffsets(backingRomText, backingRomWords);
-            backingOffs = l == null || !l.hasBacking() ? null
-                    : wordOffsets(l.backingText.trim(), l.backingWords);
+            backingWordsEff = l == null || !l.hasBacking() ? null
+                    : effectiveWords(l.backingText.trim(), l.backingWords,
+                            l.backingStartMs,
+                            Math.max(l.backingEndMs,
+                                    l.backingStartMs + 1200));
+            backingOffs = backingWordsEff == null ? null
+                    : wordOffsets(l.backingText.trim(), backingWordsEff);
             invalidate();
         }
 
@@ -5004,9 +5020,9 @@ public class PlayerActivity extends Activity {
                 paint.setShader(null);
                 paint.setColor(lighten(col1, 0.45f));
             };
-            if (active && line.words != null && !line.words.isEmpty()
+            if (line != null && mainWords != null && !mainWords.isEmpty()
                     && offs != null) {
-                drawSweep(canvas, layout, line.words, offs, 0,
+                drawSweep(canvas, layout, mainWords, offs, 0,
                         setDim, setBright);
             } else {
                 if (active) setBright.run(); else setDim.run();
@@ -5020,7 +5036,7 @@ public class PlayerActivity extends Activity {
                 y += dp(2);
                 int cs = canvas.save();
                 canvas.translate(0, y);
-                if (active && romWords != null && !romWords.isEmpty()
+                if (line != null && romWords != null && !romWords.isEmpty()
                         && romOffs != null) {
                     drawSweep(canvas, romLayout, romWords, romOffs, 0,
                             () -> romPaint.setColor(withAlpha(
@@ -5064,9 +5080,8 @@ public class PlayerActivity extends Activity {
                     // dipadatkan bila romanisasi ikut tampil
                     // supaya tetap di ruang tetap 96dp.
                     y += romLayout != null ? dp(3) : dp(12);
-                    boolean bSweep = bActive
-                            && line.backingWords != null
-                            && !line.backingWords.isEmpty()
+                    boolean bSweep = backingWordsEff != null
+                            && !backingWordsEff.isEmpty()
                             && backingOffs != null;
                     // Dasar redup bila sweep jalan, supaya kata
                     // yang belum dinyanyikan kelihatan beda.
@@ -5075,7 +5090,7 @@ public class PlayerActivity extends Activity {
                     canvas.translate(0, y + (1f - backingF) * dp(7));
                     if (bSweep) {
                         drawSweep(canvas, backingLayout,
-                                line.backingWords, backingOffs, 1,
+                                backingWordsEff, backingOffs, 1,
                                 () -> backingPaint.setColor(withAlpha(
                                         lighten(col2, 0.45f),
                                         0.30f * backingF)),
@@ -5095,8 +5110,7 @@ public class PlayerActivity extends Activity {
                     // kata per kata, bila muat di ruang tetap.
                     if (backingRomLayout != null) { // v1.8.0 tidak hilang diam-diam
                         y += dp(2);
-                        boolean brSweep = bActive
-                                && backingRomWords != null
+                        boolean brSweep = backingRomWords != null
                                 && !backingRomWords.isEmpty()
                                 && backingRomOffs != null;
                         backingRomPaint.clearShadowLayer();
@@ -6153,6 +6167,44 @@ public class PlayerActivity extends Activity {
     }
 
     // ---- thin scrubber / volume slider -------------------------------------------
+
+
+    /** "Lirik oleh" melengkung sejajar arc seekbar. */
+    static class CurvedTextView extends TextView {
+        private final Path path = new Path();
+        private final Paint linePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        CurvedTextView(android.content.Context ctx) { super(ctx); }
+        @Override protected void onDraw(Canvas canvas) {
+            CharSequence cs = getText();
+            if (cs == null || cs.length() == 0) return;
+            String text = cs.toString();
+            float d = getResources().getDisplayMetrics().density;
+            Paint paint = getPaint();
+            paint.setColor(getCurrentTextColor());
+            float w = getWidth();
+            // Arc sama seekbar (inset 40, rise 21) digeser naik:
+            // baseline puncak 15dp, ujung 36dp dalam chipRow 36dp;
+            // seekbar/layout tidak disentuh sama sekali.
+            float inset = 40f * d, yEnd = 36f * d, yPeak = 15f * d;
+            path.reset();
+            path.moveTo(inset, yEnd);
+            path.quadTo(w / 2f, yPeak - (yEnd - yPeak), w - inset, yEnd);
+            float textW = paint.measureText(text);
+            android.graphics.PathMeasure pm =
+                    new android.graphics.PathMeasure(path, false);
+            float offset = Math.max(0f, (pm.getLength() - textW) / 2f);
+            canvas.drawTextOnPath(text, path, offset, 0f, paint);
+            linePaint.setStyle(Paint.Style.STROKE);
+            linePaint.setStrokeWidth(Math.max(1f, 0.8f * d));
+            linePaint.setColor(getCurrentTextColor());
+            Path under = new Path();
+            pm.getSegment(offset, offset + textW, under, true);
+            canvas.save();
+            canvas.translate(0f, 3f * d);
+            canvas.drawPath(under, linePaint);
+            canvas.restore();
+        }
+    }
 
     /** Snapshot morph: clip round-rect digambar di onDraw
      *  (GPU), tanpa invalidateOutline tiap frame. */
