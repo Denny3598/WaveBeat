@@ -898,7 +898,7 @@ public class PlayerActivity extends Activity {
         lyricsSourceChip.setClickable(false);
         lyricsSourceChip.setFocusable(false);
         LinearLayout chipRow = new LinearLayout(this);
-        chipRow.setGravity(Gravity.CENTER);
+        chipRow.setGravity(Gravity.CENTER_HORIZONTAL | Gravity.TOP); // teks di atas puncak arc yang naik
         LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -921,7 +921,7 @@ public class PlayerActivity extends Activity {
         FrameLayout seekWrap = new FrameLayout(this);
         seekWrap.setClipChildren(false); // v1.8.2 waktu miring utuh
         seekWrap.setClipToPadding(false);
-        scrubber = new ScrubberView(this, 6.2f, 0.34f, 0.95f); // tebal arc sama mock
+        scrubber = new ScrubberView(this, 6.2f, 0.62f, 0.95f); // tebal+terang arc sama mock (alpha rendah bikin arc tipis di HP)
         scrubber.setArc(true);
         seekWrap.addView(scrubber, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -951,14 +951,14 @@ public class PlayerActivity extends Activity {
         FrameLayout.LayoutParams tcLp = new FrameLayout.LayoutParams(
                 dp(72), ViewGroup.LayoutParams.WRAP_CONTENT);
         tcLp.gravity = Gravity.TOP | Gravity.START;
-        tcLp.topMargin = dp(27); // angka turun sedikit seperti mock
+        tcLp.topMargin = dp(31); // angka turun lagi seperti mock (Denny: kurang turun)
         tcLp.leftMargin = dp(-26);
         tCur.setRotation(-20.5f); // garis singgung ujung lengkung
         seekWrap.addView(tCur, tcLp);
         FrameLayout.LayoutParams trmLp = new FrameLayout.LayoutParams(
                 dp(72), ViewGroup.LayoutParams.WRAP_CONTENT);
         trmLp.gravity = Gravity.TOP | Gravity.END;
-        trmLp.topMargin = dp(27);
+        trmLp.topMargin = dp(31);
         trmLp.rightMargin = dp(-26);
         tRem.setRotation(20.5f);
         seekWrap.addView(tRem, trmLp);
@@ -972,7 +972,15 @@ public class PlayerActivity extends Activity {
         // transport +6): transport pas di tengah
         // seekbar-volume, arc peak 3dp di bawah chip
         // (chip tidak kepotong/tertindih seekbar).
-        seekLp.topMargin = dp(-8); // seekbar naik 8dp seperti mock, transport tetap via spacer bawah
+        // AUDIT v1.9.1 tidak terlihat: margin -8dp persis
+        // dikompensasi spacer +8dp dan chipRow 36dp (chip
+        // INVISIBLE di mode cover) tetap mendorong seekbar
+        // ~19dp di bawah mock; flex spacer berbobot di
+        // bawah tidak menyerap apa pun (lower exact-height,
+        // baris tetap sudah memenuhi). Sekarang seekbar
+        // naik 18dp lagi menimpa ruang chip kosong, spacer
+        // kompensasi menjaga transport/volume persis tetap.
+        seekLp.topMargin = dp(-26);
         lower.addView(seekWrap, seekLp);
         scrubber.setListener(new ScrubberView.Listener() {
             @Override public void onScrub(float p) {
@@ -991,7 +999,7 @@ public class PlayerActivity extends Activity {
         // lower cuma ~11dp) jadi perubahan tidak kelihatan.
         // Jarak tetap: transport naik, volume turun, tombol
         // pemutar pas di tengah seekbar-volume.
-        lower.addView(fixedSpacer(dp(8))); // kompensasi seekbar naik, transport tak geser
+        lower.addView(fixedSpacer(dp(26))); // kompensasi seekbar naik, transport tak geser
 
         // Transport ikon sekarang; prev/next sama persis mirror.
         LinearLayout transport = new LinearLayout(this);
@@ -4782,6 +4790,9 @@ public class PlayerActivity extends Activity {
             paint.setTypeface(Ui.font(getContext(), 700));
             paint.setTextSize(20.5f * sp);
             paint.setTextSkewX(-0.14f);
+            paint.setLinearText(false);
+            paint.setSubpixelText(false);
+            paint.setHinting(Paint.HINTING_ON);
             backingPaint.setTypeface(Ui.font(getContext(), 400));
             backingPaint.setTextSize(13.5f * sp);
             backingPaint.setTextSkewX(-0.14f);
@@ -4982,16 +4993,17 @@ public class PlayerActivity extends Activity {
                 active = posMs >= line.startMs && posMs < spanEnd;
             }
             final int ww = w;
-            Runnable setDim = () -> paint.setShader(
-                    new LinearGradient(0, 0, ww, 0,
-                    new int[]{withAlpha(lighten(col1, 0.25f), 0.20f),
-                            withAlpha(lighten(col2, 0.25f), 0.20f)},
-                    null, Shader.TileMode.CLAMP));
-            Runnable setBright = () -> paint.setShader(
-                    new LinearGradient(0, 0, ww, 0,
-                    new int[]{lighten(col1, 0.32f),
-                            lighten(col2, 0.32f)},
-                    null, Shader.TileMode.CLAMP));
+            // Warna solid tegas, bukan gradien alpha rendah:
+            // gradien terang di atas latar ungu terbaca
+            // sebagai cahaya bocor/berkabut di luar huruf.
+            Runnable setDim = () -> {
+                paint.setShader(null);
+                paint.setColor(withAlpha(lighten(col2, 0.15f), 0.42f));
+            };
+            Runnable setBright = () -> {
+                paint.setShader(null);
+                paint.setColor(lighten(col1, 0.45f));
+            };
             if (active && line.words != null && !line.words.isEmpty()
                     && offs != null) {
                 drawSweep(canvas, layout, line.words, offs, 0,
@@ -5153,8 +5165,8 @@ public class PlayerActivity extends Activity {
                 lay.draw(canvas);
                 return;
             }
-            float top = lay.getLineTop(ln) - dp(8);
-            float bottom = lay.getLineBottom(ln) + dp(8);
+            float top = lay.getLineTop(ln); // persis batas baris: tidak gambar ulang baris tetangga
+            float bottom = lay.getLineBottom(ln);
             float base = lay.getLineBaseline(ln);
             float skew = -0.14f; // sama paint preview
             float xTop = sweepX + skew * (top - base);
@@ -6303,7 +6315,7 @@ public class PlayerActivity extends Activity {
                                 ? 0.25 + 0.75 * Math.abs(Math.sin(t + ph)
                                         * Math.sin(t * 0.37 + ph * 2.1))
                                 : 0.0; // pause: diam rata seragam
-                        float h = (float) (1.8f + 3.2f * amp) * d; // eq pendek nempel seperti mock
+                        float h = (float) (2.5f + 5.5f * amp) * d; // eq dipanjangkan lagi (maks 8dp), nempel bawah lengkung
                         paint.setAlpha(f <= progress ? 235 : 110);
                         canvas.drawLine(pos[0], pos[1] + 3.5f * d,
                                 pos[0], pos[1] + 3.5f * d + h, paint);

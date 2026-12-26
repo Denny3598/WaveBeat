@@ -112,6 +112,14 @@ public final class TabsLibrarySearch {
                                       float titleSp,
                                       View.OnClickListener onBack,
                                       View.OnClickListener onSort) {
+        return subPageHeader(host, title, titleSp, onBack, onSort, null);
+    }
+
+    private static View subPageHeader(final Host host, String title,
+                                      float titleSp,
+                                      View.OnClickListener onBack,
+                                      View.OnClickListener onSort,
+                                      View.OnClickListener onPlus) {
         Context ctx = host.ctx();
         Ui.P p = Ui.palette(host.dark());
         LinearLayout wrap = col(ctx);
@@ -120,6 +128,15 @@ public final class TabsLibrarySearch {
                 dp(host, 20), dp(host, 6));
         head.addView(Ui.glassCircle(host, Ui.IconView.CHEVRON_LEFT, onBack));
         head.addView(new View(ctx), weightLp());
+        if (onPlus != null) {
+            // Denny: Playlist baru bukan kartu lagi; tombol +
+            // di kiri tombol urutkan kanan atas Lihat semua.
+            View plus = Ui.glassCircle(host, Ui.IconView.PLUS, onPlus);
+            plus.setContentDescription("Playlist baru");
+            head.addView(plus);
+            View spacer = new View(ctx);
+            head.addView(spacer, lp(dp(host, 10), 1));
+        }
         if (onSort != null) {
             head.addView(Ui.glassCircle(host, Ui.IconView.SORT, onSort));
             View spacer = new View(ctx);
@@ -241,6 +258,16 @@ public final class TabsLibrarySearch {
         }
         hsv.addView(row);
         return hsv;
+    }
+
+    /** Kartu aksi server "Playlist baru" (bukan playlist nyata). */
+    private static boolean isNewPlaylistCard(Api.Item i) {
+        if (i == null) return false;
+        String t = nz(i.title).trim();
+        return t.equalsIgnoreCase("Playlist baru")
+                || t.equalsIgnoreCase("New playlist")
+                || t.equalsIgnoreCase("Create playlist")
+                || t.equalsIgnoreCase("Buat playlist");
     }
 
     /** Drop null/untitled items and the "Tambah podcast" card. */
@@ -370,6 +397,7 @@ public final class TabsLibrarySearch {
         private Boolean lastLoggedIn = null;
         private List<Api.Section> podcastShelves = null; // v1.8.2
         private boolean podcastLoading = false;
+        private Api.Item newPlaylistItem = null;
         private int generation = 0;
 
         LibraryPage(Host host) {
@@ -496,11 +524,35 @@ public final class TabsLibrarySearch {
             List<Api.Item> items = cache.get(sec.key);
             if (items == null) {
                 body.addView(mutedBlock(host, "Memuat…"));
-            } else if (items.isEmpty()) {
-                body.addView(mutedBlock(host, sec.empty));
             } else {
-                body.addView(cardShelf(host, items, sec.round, null, 12));
+                List<Api.Item> visible = visibleItems(sec, items);
+                if (visible.isEmpty()) {
+                    body.addView(mutedBlock(host, sec.empty));
+                } else {
+                    body.addView(cardShelf(host, visible, sec.round,
+                            null, 12));
+                }
             }
+        }
+
+        /**
+         * Playlist section tanpa kartu Playlist baru; item
+         * aksinya disimpan untuk tombol + di Lihat semua,
+         * jadi aksi lamanya tetap persis sama.
+         */
+        private List<Api.Item> visibleItems(LibSection sec,
+                                            List<Api.Item> items) {
+            if (!"playlist".equals(sec.key) || items == null)
+                return items;
+            List<Api.Item> visible = new ArrayList<>();
+            for (Api.Item item : items) {
+                if (isNewPlaylistCard(item)) {
+                    newPlaylistItem = item;
+                } else {
+                    visible.add(item);
+                }
+            }
+            return visible;
         }
 
         /** JS fallback: local favorites shelf at the bottom. */
@@ -631,7 +683,22 @@ public final class TabsLibrarySearch {
                         render.run();
                         host.toast(sorted[0]
                                 ? "Diurutkan A–Z" : "Urutan semula");
-                    }));
+                    },
+                    "playlist".equals(sec.key) ? v -> {
+                        if (newPlaylistItem != null) {
+                            host.openItem(newPlaylistItem);
+                        } else if (cache.containsKey(sec.key)) {
+                            host.toast("Playlist baru tidak tersedia");
+                        } else {
+                            host.toast("Memuat playlist…");
+                            fetch(sec, () -> {
+                                visibleItems(sec, cache.get(sec.key));
+                                if (newPlaylistItem != null) {
+                                    host.openItem(newPlaylistItem);
+                                }
+                            });
+                        }
+                    } : null));
             content.addView(body);
 
             // v1.8.2 halaman Podcast penuh: semua rak discovery.
@@ -693,7 +760,12 @@ public final class TabsLibrarySearch {
                 }));
                 return;
             }
-            List<Api.Item> list = new ArrayList<>(items);
+            List<Api.Item> list = new ArrayList<>(
+                    visibleItems(sec, items));
+            if (list.isEmpty()) {
+                body.addView(Ui.empty(host, sec.empty, null));
+                return;
+            }
             if (sorted) {
                 final Collator collator =
                         Collator.getInstance(new Locale("id"));
