@@ -1374,9 +1374,9 @@ public class PlayerActivity extends Activity {
     }
 
     private LinearLayout.LayoutParams actionLp(boolean first) {
-        // Empat tombol tetap 62dp, rapat di tengah persis.
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(62), dp(52));
-        if (!first) lp.leftMargin = dp(6);
+        // Empat tombol direnggangkan lagi, tetap di tengah.
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(72), dp(52));
+        if (!first) lp.leftMargin = dp(10);
         return lp;
     }
 
@@ -1390,7 +1390,7 @@ public class PlayerActivity extends Activity {
     private FrameLayout actionButton(IconView icon, String label,
                                      View.OnClickListener click) {
         FrameLayout b = new FrameLayout(this);
-        FrameLayout.LayoutParams ilp = centered(dp(27), dp(27));
+        FrameLayout.LayoutParams ilp = centered(dp(32), dp(32)); // ikon diperbesar lagi
         b.addView(icon, ilp);
         // Tanpa tulisan di bawah ikon (mock disetujui);
         // ikon dan posisinya tetap, label jadi deskripsi.
@@ -1563,11 +1563,16 @@ public class PlayerActivity extends Activity {
         // tanpa clipBounds/invalidateOutline tiap frame.
         sheet.setPivotX(0f);
         sheet.setPivotY(0f);
+        // Clip-reveal tanpa scale: konten tidak gepeng/
+        // meloncat (scaleY mini 58/852 akar cover besar
+        // lalu mengecil di video). Outline mengikuti rect
+        // berjalan mini->full, radius pill->0.
         sheet.setOutlineProvider(new android.view.ViewOutlineProvider() {
             @Override public void getOutline(View v,
                     android.graphics.Outline o) {
-                o.setRoundRect(0, 0, v.getWidth(), v.getHeight(),
-                        dp(29));
+                o.setRoundRect((int) morphClipRect.left, (int) morphClipRect.top,
+                        (int) morphClipRect.right, (int) morphClipRect.bottom,
+                        sheetRadius);
             }
         });
         sheet.setClipToOutline(true);
@@ -1615,7 +1620,7 @@ public class PlayerActivity extends Activity {
         // me-repaint hardware layer full-screen).
         if (scrubber != null) scrubber.setEqPaused(true);
         sheetAnimator.setDuration(Math.max(300,
-                Math.round(620 * Math.abs(to - from))));
+                Math.round(680 * Math.abs(to - from))));
         sheetAnimator.setInterpolator(
                 new android.view.animation.PathInterpolator(
                         0.32f, 0.72f, 0.24f, 1f));
@@ -1625,7 +1630,7 @@ public class PlayerActivity extends Activity {
             applySheetFraction(sheetFraction, screenW, screenH);
             // v1.8.2 motion cover fade mulai sebelum morph
             // selesai, bukan lompatan kedua sesudahnya.
-            if (open && sheetFraction >= 0.85f
+            if (false && open && sheetFraction >= 0.85f
                     && motionView != null && motionPlayer != null
                     && panelMode == MODE_NONE
                     && motionView.getAlpha() == 0f) {
@@ -1702,12 +1707,21 @@ public class PlayerActivity extends Activity {
         // relayout, clip, outline, atau gambar ulang per frame.
         float left = mLeft * (1f - e);
         float top = mTop * (1f - e);
-        float width = (mRight - mLeft) + (screenW - (mRight - mLeft)) * e;
-        float height = (mBottom - mTop) + (screenH - (mBottom - mTop)) * e;
-        sheet.setTranslationX(left);
-        sheet.setTranslationY(top);
-        sheet.setScaleX(width / Math.max(1f, screenW));
-        sheet.setScaleY(height / Math.max(1f, screenH));
+        float right = mRight + (screenW - mRight) * e;
+        float bottom = mBottom + (screenH - mBottom) * e;
+        sheet.setTranslationX(0f);
+        sheet.setTranslationY(0f);
+        sheet.setScaleX(1f);
+        sheet.setScaleY(1f);
+        morphClipRect.set(left, top, right, bottom);
+        sheetRadius = dp(29) * (1f - e);
+        sheet.invalidateOutline();
+        // Konten utuh tidak diskala; cover rides clip top,
+        // kontrol terungkap saat clip membesar ke full.
+        content.setTranslationY(top);
+        bgA.setTranslationY(top);
+        bgB.setTranslationY(top);
+        if (shadeView != null) shadeView.setTranslationY(top);
         if (grabber != null) {
             grabber.setAlpha(Math.max(0f,
                     Math.min(1f, (e - 0.65f) / 0.35f)));
@@ -2538,11 +2552,13 @@ public class PlayerActivity extends Activity {
                     if (l.text == null || l.text.trim().isEmpty())
                         continue;
                     total++;
-                    if (l.words != null && l.words.size() > 1)
+                    if ((l.words != null && l.words.size() > 1)
+                            || (l.backingWords != null
+                                    && l.backingWords.size() > 1))
                         withWords++;
                 }
             }
-            previewWordMode = total > 0 && withWords * 2 >= total;
+            previewWordMode = total > 0 && withWords > 0; // ada timing kata asli = kata perkata sepanjang lagu (mayoritas salah klasifikasi CLIK CLAK)
             preview.setWordMode(previewWordMode);
             previewIdx = -2;
         }
@@ -6367,7 +6383,7 @@ public class PlayerActivity extends Activity {
                                 ? 0.25 + 0.75 * Math.abs(Math.sin(t + ph)
                                         * Math.sin(t * 0.37 + ph * 2.1))
                                 : 0.0; // pause: diam rata seragam
-                        float h = (float) (2.5f + 5.5f * amp) * d; // eq dipanjangkan lagi (maks 8dp), nempel bawah lengkung
+                        float h = (float) (3.5f + 8f * amp) * d; // eq dipanjangkan lagi (maks 11,5dp), nempel bawah lengkung
                         paint.setAlpha(f <= progress ? 235 : 110);
                         canvas.drawLine(pos[0], pos[1] + 3.5f * d,
                                 pos[0], pos[1] + 3.5f * d + h, paint);
