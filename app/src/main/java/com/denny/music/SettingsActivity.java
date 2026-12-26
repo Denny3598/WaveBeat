@@ -745,7 +745,8 @@ public class SettingsActivity extends Activity {
 
     private void pickLyricSource() {
         String[] labels = {t("Otomatis", "Automatic"), "lrc.red",
-                "Better Lyrics", "LRCLIB", "LyricsPlus", "YouTube Music"};
+                "Better Lyrics", "LRCLIB", "LyricsPlus", "UNISON",
+                "YouTube Music"};
         String cur = prefs.getString("lyricSource", labels[0]);
         int checked = 0;
         for (int i = 0; i < labels.length; i++) {

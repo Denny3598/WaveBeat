@@ -1301,19 +1301,43 @@ public class PlayerActivity extends Activity {
      *  tak terlihat), tanpa menggeser kontrol sedikit pun.
      *  Bawah panel = atas chipSeek, jadi panel tidak pernah
      *  menimpa/menelan sentuhan "Lirik oleh". */
-    private void applyPanelHeight() {
-        if (panel == null || stage == null) return;
-        int stageH = stage.getHeight() > 0 ? stage.getHeight()
+    /** Tinggi panel saat kontrol tampil: bawah panel tepat
+     *  di atas chipSeek, tidak menimpa sentuhan Lirik oleh. */
+    private int panelHeightShown() {
+        int stageH = stage != null && stage.getHeight() > 0
+                ? stage.getHeight()
                 : getResources().getDisplayMetrics().widthPixels;
         int meta = metaWrap != null && metaWrap.getHeight() > 0
                 ? metaWrap.getHeight() : metaWrapFullHeight;
         lowerHeightForNone(); // segarkan metaOverlapPx
-        int h = stageH + Math.max(0, meta - metaOverlapPx);
+        return stageH + Math.max(0, meta - metaOverlapPx);
+    }
+
+    /** Tinggi panel saat kontrol auto-hide: lirik memenuhi
+     *  area bawah sampai dekat tepi bawah layar, bukan cuma
+     *  setengah. Panel memanjang ke bawah saja; baris yang
+     *  sudah tampil tidak bergeser/kepotong. */
+    private int panelHeightHidden() {
+        int contentH = content != null && content.getHeight() > 0
+                ? content.getHeight()
+                : getResources().getDisplayMetrics().heightPixels;
+        return Math.max(panelHeightShown(),
+                contentH - insetBottom - dp(8));
+    }
+
+    private void setPanelHeight(int h) {
+        if (panel == null) return;
         ViewGroup.LayoutParams lp = panel.getLayoutParams();
         if (lp != null && lp.height != h) {
             lp.height = h;
             panel.setLayoutParams(lp);
         }
+    }
+
+    private void applyPanelHeight() {
+        if (panel == null || stage == null) return;
+        setPanelHeight(lowerHidden && panelMode == MODE_LYRICS
+                ? panelHeightHidden() : panelHeightShown());
     }
 
     private void applyLowerNoneHeight() {
@@ -3341,6 +3365,7 @@ public class PlayerActivity extends Activity {
         // tidak ada penyesuaian scroll seketika (akar lompat).
         panelLowerReveal = lowerHidden || lowerAnimating
                 || lower.getAlpha() < 0.99f;
+        setPanelHeight(panelHeightShown());
         ViewGroup.LayoutParams clp = lower.getLayoutParams();
         if (clp.height != lowerHeightForPanel()) {
             clp.height = lowerHeightForPanel();
@@ -3737,6 +3762,19 @@ public class PlayerActivity extends Activity {
         }
         lower.setTranslationY(0f);
         lower.setVisibility(View.VISIBLE);
+        // Panel lirik memanjang/menyusut seiring fade kontrol:
+        // kontrol hilang -> lirik memenuhi area bawah;
+        // kontrol tampil -> panel kembali tepat di atas
+        // chipSeek sehingga Lirik oleh bisa diklik. Hanya
+        // tepi bawah viewport yang bergerak, baris tampil
+        // dan letak kontrol tidak bergeser/kepotong.
+        final int panelFrom = panel != null
+                && panel.getLayoutParams() != null
+                && panel.getLayoutParams().height > 0
+                ? panel.getLayoutParams().height
+                : (show ? panelHeightHidden() : panelHeightShown());
+        final int panelTo = show ? panelHeightShown()
+                : panelHeightHidden();
         lowerAnimator = ValueAnimator.ofFloat(0f, 1f);
         lowerAnimator.setDuration(380);
         lowerAnimator.setInterpolator(
@@ -3746,6 +3784,14 @@ public class PlayerActivity extends Activity {
             float f = (Float) a.getAnimatedValue();
             lower.setAlpha(fromA + (toA - fromA) * f);
             lower.setTranslationY(0f);
+            if (panelMode == MODE_LYRICS) {
+                // Tampil: panel menyusut lebih dulu supaya
+                // chip cepat bebas sentuhan. Hilang: panel
+                // memanjang mengikuti fade kontrol.
+                float pf = show ? Math.min(1f, f / 0.65f) : f;
+                setPanelHeight(Math.round(
+                        panelFrom + (panelTo - panelFrom) * pf));
+            }
         });
         lowerAnimator.addListener(new AnimatorListenerAdapter() {
             @Override public void onAnimationEnd(Animator animation) {
@@ -3755,6 +3801,10 @@ public class PlayerActivity extends Activity {
                 lower.setTranslationY(0f);
                 lower.setVisibility(show
                         ? View.VISIBLE : View.INVISIBLE);
+                if (panelMode == MODE_LYRICS) {
+                    setPanelHeight(show ? panelHeightShown()
+                            : panelHeightHidden());
+                }
             }
         });
         lowerAnimator.start();
@@ -3800,6 +3850,7 @@ public class PlayerActivity extends Activity {
         lower.setAlpha(1f);
         lower.setTranslationY(0f);
         lower.setVisibility(View.VISIBLE);
+        if (panelMode != MODE_NONE) setPanelHeight(panelHeightShown());
         restoreSpacers(); // v1.6.4
         restorePanelState();
     }
@@ -4075,6 +4126,7 @@ public class PlayerActivity extends Activity {
                 {"Better Lyrics", "Lirik rapi & terjemahan otomatis"},
                 {"LRCLIB", "Database lirik terbuka \u2022 cocok untuk Indonesia"},
                 {"LyricsPlus", "Lirik lengkap + info lagu"},
+                {"UNISON", "Lirik sinkron komunitas"},
                 {"YouTube Music", "Lirik dari YouTube Music"}};
         java.util.function.BiConsumer<String, Boolean> addRow =
                 (src, ok) -> {
@@ -4900,14 +4952,45 @@ public class PlayerActivity extends Activity {
         private List<LyricsEngine.Word> effectiveWords(
                 String t, List<LyricsEngine.Word> words,
                 int startMs, int endMs) {
-            if (!wordMode) return null; // bait per bait utuh
+            // Sama halaman lirik: sweep selalu berjalan kata
+            // perkata. Timing kata asli dipakai bila sehat dan
+            // mencakup seluruh teks; bila tidak ada/rusak/
+            // sebagian, durasi baris dibagi ke kata menurut
+            // panjangnya -- tidak pernah sebaris menyala semua
+            // padahal halaman liriknya kata perkata.
             if (t == null || t.trim().isEmpty()) return words;
             if (words != null && words.size() > 1) {
                 int[] o = wordOffsets(t, words);
-                boolean ok = o != null;
-                if (ok) for (int i = 1; i < words.size(); i++)
-                    if (o[i * 2] < o[(i - 1) * 2 + 1]) ok = false;
-                if (ok) return words;
+                boolean ok = o != null
+                        && o[0] <= 2
+                        && o[o.length - 1] >= t.trim().length() - 2;
+                if (ok) for (int i = 1; i < words.size(); i++) {
+                    if (o[i * 2] < o[(i - 1) * 2 + 1]
+                            || words.get(i).startMs
+                                    < words.get(i - 1).startMs) {
+                        ok = false;
+                    }
+                }
+                if (ok && words.get(words.size() - 1).startMs
+                        <= words.get(0).startMs) ok = false;
+                if (ok) {
+                    // Normalisasi salinan: end kosong/rusak
+                    // diisi start kata berikut / akhir baris,
+                    // supaya sweep tidak meloncat sebaris.
+                    List<LyricsEngine.Word> out = new ArrayList<>();
+                    for (int i = 0; i < words.size(); i++) {
+                        LyricsEngine.Word w = words.get(i);
+                        int wEnd = w.endMs > w.startMs ? w.endMs
+                                : i + 1 < words.size()
+                                        ? words.get(i + 1).startMs
+                                        : Math.max(endMs,
+                                                w.startMs + 400);
+                        out.add(new LyricsEngine.Word(
+                                w.startMs, Math.max(wEnd,
+                                        w.startMs + 60), w.text));
+                    }
+                    return out;
+                }
             }
             String[] toks = t.trim().split("\\s+");
             if (toks.length <= 1) return words;
@@ -4936,7 +5019,7 @@ public class PlayerActivity extends Activity {
             backingRomLayout = null;
             layoutWidth = -1;
             mainWords = l == null ? null : effectiveWords(text, l.words,
-                    l.startMs, l.effectiveEndMs());
+                    l.startMs, l.mainEndMs());
             offs = mainWords == null ? null : wordOffsets(text, mainWords);
             @SuppressWarnings("unchecked")
             List<LyricsEngine.Word>[] rw = new List[1];
@@ -4946,7 +5029,7 @@ public class PlayerActivity extends Activity {
             romWords = rw[0];
             if (romText != null && l != null)
                 romWords = effectiveWords(romText, romWords,
-                        l.startMs, l.effectiveEndMs());
+                        l.startMs, l.mainEndMs());
             romOffs = romText == null ? null
                     : wordOffsets(romText, romWords);
             @SuppressWarnings("unchecked")
