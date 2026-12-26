@@ -930,10 +930,17 @@ public class PlayerActivity extends Activity {
             }
             return true;
         });
-        lower.addView(chipRow, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
-        chipRow.bringToFront();
+        // Wadah tumpuk chip+seekbar: chipRow ditambah
+        // SESUDAH seekWrap di FrameLayout supaya sentuhan
+        // Lirik oleh di depan. JANGAN bringToFront di
+        // LinearLayout lower -- itu mengubah URUTAN layout
+        // (seekbar naik menimpa Playing from, Lirik oleh
+        // turun ke bawah seekbar, v1.9.5 berantakan).
+        // Geometri sama persis: wadah 64dp = chip 36 +
+        // seek 54 - overlap 26; seek topMargin 10dp.
+        FrameLayout chipSeek = new FrameLayout(this);
+        chipSeek.setClipChildren(false);
+        chipSeek.setClipToPadding(false);
 
         // Seekbar melengkung (arc) + waktu di kedua ujungnya.
         FrameLayout seekWrap = new FrameLayout(this);
@@ -980,8 +987,8 @@ public class PlayerActivity extends Activity {
         trmLp.rightMargin = dp(-26);
         tRem.setRotation(20.5f);
         seekWrap.addView(tRem, trmLp);
-        LinearLayout.LayoutParams seekLp =
-                new LinearLayout.LayoutParams(
+        FrameLayout.LayoutParams seekLp =
+                new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(54)); // seekWrap 54dp
         // v1.8.1 (Denny, mock disetujui): seekbar naik
         // 12dp total dari v1.8.0 (baris chip 28->19dp +
@@ -998,9 +1005,12 @@ public class PlayerActivity extends Activity {
         // baris tetap sudah memenuhi). Sekarang seekbar
         // naik 18dp lagi menimpa ruang chip kosong, spacer
         // kompensasi menjaga transport/volume persis tetap.
-        seekLp.topMargin = dp(-26);
-        lower.addView(seekWrap, seekLp);
-        chipRow.bringToFront(); // di atas seekWrap yg overlap
+        seekLp.topMargin = dp(10); // 36 chip - 26 overlap
+        chipSeek.addView(seekWrap, seekLp);
+        chipSeek.addView(chipRow, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(36)));
+        lower.addView(chipSeek, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(64)));
         scrubber.setListener(new ScrubberView.Listener() {
             @Override public void onScrub(float p) {
                 scrubbing = true;
