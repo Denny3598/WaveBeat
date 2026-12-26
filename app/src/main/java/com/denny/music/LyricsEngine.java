@@ -243,31 +243,66 @@ public final class LyricsEngine {
                 if (usable(x)) all.put(src, x);
             }));
         }
+        // v1.10.0: tunggu dengan tenggat total 12 dtk, bukan
+        // 12 dtk per sumber berurutan. Terbukti Better Lyrics
+        // bisa menggantung >20 dtk saat kena rate-limit;
+        // dulu itu menahan hasil LRCLIB/LyricsPlus yang sudah
+        // datang dalam 1 dtk sampai layar terlihat "tidak
+        // ada". Sekarang: urutan Denny tetap ketat, tapi bila
+        // sumber atas belum menjawab setelah 5 dtk dan sumber
+        // bawah sudah punya lirik synced, yang bawah dipakai
+        // dulu (tidak dikunci di CACHE -- buka berikut sumber
+        // atas dicoba lagi, hasil bawah tetap di SOURCE_CACHE).
+        long startMs = System.currentTimeMillis();
         Result plainFallback = null;
-        for (int i = 0; i < SOURCES.length; i++) {
-            boolean timedOut = false;
-            try {
-                fs.get(i).get(12, java.util.concurrent.TimeUnit.SECONDS);
-            } catch (java.util.concurrent.TimeoutException e) {
-                timedOut = true;
-            } catch (Exception ignored) {}
-            Result x = all.get(SOURCES[i]);
-            if (timedOut && x == null) {
-                // v1.8.0: sumber atas timeout (bukan kosong
-                // terbukti) -- hasil bawah tidak boleh
-                // terkunci di CACHE, buka berikut coba lagi.
-                lastFetchIncomplete = true;
+        while (true) {
+            long elapsed = System.currentTimeMillis() - startMs;
+            boolean pending = false;
+            plainFallback = null;
+            for (int i = 0; i < SOURCES.length; i++) {
+                if (!fs.get(i).isDone()) {
+                    // Sumber atas masih jalan: cari synced
+                    // terbaik di bawahnya yang sudah datang.
+                    Result lower = null;
+                    for (int j = i + 1; j < SOURCES.length; j++) {
+                        Result y = all.get(SOURCES[j]);
+                        if (usable(y) && y.hasLines()) { lower = y; break; }
+                    }
+                    if (lower != null && elapsed >= 5000) {
+                        lastFetchIncomplete = true;
+                        return lower;
+                    }
+                    if (elapsed >= 12000) {
+                        lastFetchIncomplete = true;
+                        if (lower != null) return lower;
+                        // Plain di bawah sumber yang timeout
+                        // tetap lebih baik daripada kosong.
+                        for (int j = i + 1; j < SOURCES.length; j++) {
+                            Result y = all.get(SOURCES[j]);
+                            if (usable(y)) return y;
+                        }
+                        return plainFallback;
+                    }
+                    pending = true;
+                    break;
+                }
+                Result x = all.get(SOURCES[i]);
+                if (usable(x)) {
+                    // v1.8.0: lirik synced (kata/baris)
+                    // mengalahkan plain dari sumber di
+                    // atasnya; plain hanya bila tidak ada
+                    // synced sama sekali. Urutan Denny tetap
+                    // di antara yang synced.
+                    if (x.hasLines()) return x;
+                    if (plainFallback == null) plainFallback = x;
+                }
             }
-            if (usable(x)) {
-                // v1.8.0: lirik synced (kata/baris) mengalahkan
-                // plain dari sumber di atasnya; plain hanya
-                // bila tidak ada synced sama sekali. Urutan
-                // Denny tetap di antara yang synced.
-                if (x.hasLines()) return x;
-                if (plainFallback == null) plainFallback = x;
+            if (!pending) return plainFallback;
+            try { Thread.sleep(100); } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return plainFallback;
             }
         }
-        return plainFallback;
     }
 
 
@@ -295,9 +330,15 @@ public final class LyricsEngine {
                     if (usable(r)) synchronized (out) { out.put(src, r); }
                 }));
             }
+            // v1.10.0: tenggat total 15 dtk (semua jalan
+            // bersamaan), bukan 20 dtk per sumber.
+            long deadline = System.currentTimeMillis() + 15000;
             for (java.util.concurrent.Future<?> f : fs) {
-                try { f.get(20, java.util.concurrent.TimeUnit.SECONDS); }
-                catch (Exception ignored) {}
+                long wait = deadline - System.currentTimeMillis();
+                if (wait <= 0) break;
+                try {
+                    f.get(wait, java.util.concurrent.TimeUnit.MILLISECONDS);
+                } catch (Exception ignored) {}
             }
             java.util.Map<String, Result> ordered =
                     new java.util.LinkedHashMap<>();
@@ -345,36 +386,103 @@ public final class LyricsEngine {
      */
     private static Result providerLrcRed(InnerTube.Song song) throws Exception {
         String title = cleanTitle(song.title), artist = cleanArtist(song.artist);
-        String nt = normText(title), na = normText(artist);
+        String na = normText(artist);
         List<String> queries = new ArrayList<>();
         queries.add(title);
+        // v1.10.0: q="judul artis" mempersempit hasil judul
+        // umum (terbukti Prince Ali/CLIK CLAK/Light Switch
+        // langsung ketemu); q=judul saja tetap pertama.
         if (!artist.isEmpty() && !artist.equalsIgnoreCase(title)) {
+            queries.add(title + " " + artist);
             queries.add(artist);
         }
         if (song.album != null && !song.album.trim().isEmpty()
                 && !song.album.equalsIgnoreCase(title)) {
             queries.add(cleanTitle(song.album));
         }
+        // v1.10.0: kumpulkan SEMUA kandidat lolos gerbang
+        // ketat lalu pilih skor terbaik (album sama + durasi
+        // terdekat), bukan yang pertama lewat -- versi live
+        // berdurasi mirip tidak boleh menang dari studio.
+        // Paginasi search.json memakai &after=<next>
+        // (terbukti live: next="p24" -> &after=p24 halaman
+        // berikut); dulu hanya 24 hasil pertama yang dilihat.
         JSONObject hit = null;
-        for (String q : queries) {
-            if (hit != null) break;
-            HttpResult r = http("GET",
-                    "https://lrc.red/search.json?q=" + enc(q),
-                    headers("User-Agent", "MusicDenny/1.0"), null);
-            if (r.status != 200) continue;
-            JSONArray hits = new JSONObject(r.body).optJSONArray("hits");
-            if (hits == null) continue;
-            for (int i = 0; i < hits.length() && hit == null; i++) {
-                JSONObject x = hits.optJSONObject(i);
-                if (x == null) continue;
-                if (!normText(x.optString("title")).equals(nt)) continue;
-                double dur = x.optDouble("duration");
-                boolean durOk = durationMatches(dur, song);
-                if (durOk && artistMatches(
-                        normText(x.optString("artist")), na)) {
-                    hit = x;
+        int hitScore = Integer.MIN_VALUE;
+        int pagesLeft = 8;
+        Map<String, String> cursors = new HashMap<>();
+        for (int round = 0; round < 3 && pagesLeft > 0; round++) {
+            for (String q : queries) {
+                if (pagesLeft <= 0) break;
+                // Halaman lanjutan hanya untuk q=judul dan
+                // q=artis; q gabungan/album cukup halaman 1.
+                if (round > 0 && !q.equals(title)
+                        && !q.equals(artist)) continue;
+                if (round > 0 && hit != null
+                        && hitScore >= 100) break;
+                String cursor = cursors.get(q);
+                if (round > 0 && (cursor == null || cursor.isEmpty()
+                        || "null".equals(cursor))) continue;
+                String url = "https://lrc.red/search.json?q=" + enc(q)
+                        + (round == 0 ? "" : "&after=" + enc(cursor));
+                pagesLeft--;
+                HttpResult r = http("GET", url,
+                        headers("User-Agent", "MusicDenny/1.0"), null);
+                if (r.status != 200) continue;
+                JSONObject root = new JSONObject(r.body);
+                cursors.put(q, root.optString("next"));
+                JSONArray hits = root.optJSONArray("hits");
+                if (hits == null) continue;
+                for (int i = 0; i < hits.length(); i++) {
+                    JSONObject x = hits.optJSONObject(i);
+                    if (x == null) continue;
+                    // Segmen kurung dibuang: "Prince Ali
+                    // (『アラジン』より)" == "Prince Ali"
+                    // (normText unicode kini mempertahankan
+                    // huruf Jepang di dalam kurung itu).
+                    if (!normText(stripBracketed(
+                            cleanTitle(x.optString("title"))))
+                            .equals(normText(stripBracketed(title)))) {
+                        continue;
+                    }
+                    double dur = x.optDouble("duration");
+                    boolean albumOk = albumMatches(
+                            x.optString("album"), song);
+                    // Durasi longgar (<=15 dtk) hanya bila
+                    // album persis sama: durasi video YTM
+                    // bisa lebih panjang dari versi audio
+                    // (intro), judul+artis+album tetap ketat.
+                    boolean durOk = durationMatches(dur, song)
+                            || (albumOk && song.durationSec > 0
+                                && dur > 0 && Math.abs(dur
+                                    - song.durationSec) <= 15);
+                    if (!durOk) continue;
+                    String hitArtist = normText(
+                            cleanArtist(x.optString("artist")));
+                    boolean artistOk = artistMatches(hitArtist, na)
+                            // v1.10.0 (terbukti Teh Hijau):
+                            // artis di lrc.red "トゥルス"
+                            // (katakana Tulus) tidak akan
+                            // pernah sama token dengan "tulus".
+                            // Beda aksara diterima hanya bila
+                            // judul persis + durasi dekat +
+                            // album cocok, jadi lagu orang
+                            // lain berjudul sama tidak lolos.
+                            || (scriptMismatch(hitArtist, na)
+                                && albumOk
+                                && durationMatches(dur, song));
+                    if (!artistOk) continue;
+                    int score = (albumOk ? 100 : 0)
+                            - (song.durationSec > 0 && dur > 0
+                                ? (int) Math.abs(dur
+                                    - song.durationSec) : 0);
+                    if (score > hitScore) { hitScore = score; hit = x; }
                 }
+                // Album sama + durasi selisih <=3 dtk: sudah
+                // pasti versi yang benar, berhenti mencari.
+                if (hit != null && hitScore >= 97) break;
             }
+            if (hit != null && hitScore >= 95) break;
         }
         if (hit == null || hit.optString("isrc").isEmpty()) return null;
         String isrc = hit.optString("isrc");
@@ -416,17 +524,80 @@ public final class LyricsEngine {
         return out;
     }
 
-    /** Judul ketat: persis ternormalisasi, atau frasa utuh
-     *  satu sisi memuat sisi lain (mis. judul lagu memuat
-     *  nama artis di depan). Judul beda tidak lolos. */
+    /** Judul ketat (v1.10.0 diperketat): persis
+     *  ternormalisasi setelah segmen kurung dibuang, atau
+     *  judul lagu YTM berawalan "Artis - ". Aturan lama
+     *  frasa-memuat meloloskan judul beda seperti
+     *  "Teh Hijau Dulu" untuk lagu "Teh Hijau" (keluhan
+     *  Denny lirik beda judul) -- sekarang tidak lolos.
+     *  "Prince Ali (『アラジン』より)" tetap lolos karena
+     *  segmen kurungnya dibuang, "Light Switch (Acoustic)"
+     *  lolos judulnya tapi tetap dijaga artis+durasi. */
     private static boolean titleMatches(String hitTitle,
                                         InnerTube.Song song) {
-        String hit = normText(cleanTitle(hitTitle));
-        String want = normText(cleanTitle(song.title));
+        String hit = normText(stripBracketed(cleanTitle(hitTitle)));
+        String wantRaw = cleanTitle(song.title);
+        String want = normText(stripBracketed(wantRaw));
         if (hit.isEmpty() || want.isEmpty()) return false;
         if (hit.equals(want)) return true;
-        return (" " + hit + " ").contains(" " + want + " ")
-                || (" " + want + " ").contains(" " + hit + " ");
+        // "Tulus - Teh Hijau" (judul video) vs "Teh Hijau".
+        String artist = normText(cleanArtist(song.artist));
+        return !artist.isEmpty()
+                && want.equals(artist + " " + hit);
+    }
+
+    /** Buang segmen (...) dan [...] beserta isinya. */
+    private static String stripBracketed(String s) {
+        if (s == null) return "";
+        return s.replaceAll("\\([^)]*\\)", " ")
+                .replaceAll("\\[[^\\]]*\\]", " ").trim();
+    }
+
+    /** Album cocok: persis ternormalisasi, atau satu sisi
+     *  adalah sisi lain + ekor "single"/"ep" (album YTM
+     *  "Teh Hijau" vs lrc.red "Teh Hijau - Single"). */
+    private static boolean albumMatches(String hitAlbum,
+                                        InnerTube.Song song) {
+        if (song.album == null || song.album.trim().isEmpty()
+                || hitAlbum == null || hitAlbum.trim().isEmpty()) {
+            return false;
+        }
+        String hit = normText(stripBracketed(cleanTitle(hitAlbum)));
+        String want = normText(stripBracketed(cleanTitle(song.album)));
+        if (hit.isEmpty() || want.isEmpty()) return false;
+        if (hit.equals(want)) return true;
+        return hit.equals(want + " single")
+                || hit.equals(want + " ep")
+                || want.equals(hit + " single")
+                || want.equals(hit + " ep");
+    }
+
+    /** Satu sisi aksara Latin, sisi lain bukan (katakana,
+     *  Hangul, Han): token tidak akan pernah sama walau
+     *  artisnya sama. Pemanggil wajib menambah penjaga
+     *  judul persis + durasi + album. */
+    private static boolean scriptMismatch(String a, String b) {
+        return hasLatin(a) != hasLatin(b)
+                && !a.trim().isEmpty() && !b.trim().isEmpty();
+    }
+
+    private static boolean hasLatin(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Artis pertama dari "A & B" / "A, B" / "A feat. B". */
+    private static String firstArtist(String artist) {
+        if (artist == null) return "";
+        String a = cleanArtist(artist);
+        String[] parts = a.split("\\s*(?:&|,|\\bfeat\\.?\\b"
+                + "|\\bfeaturing\\b|\\bwith\\b)\\s*");
+        return parts.length > 0 ? parts[0].trim() : a;
     }
 
     private static boolean durationMatches(double hitDur,
@@ -443,14 +614,38 @@ public final class LyricsEngine {
         if (data == null) return false;
         String t = firstNonEmpty(data, "song", "title", "trackName",
                 "track_name", "name");
-        if (!t.isEmpty() && !titleMatches(t, song)) return false;
         String a = firstNonEmpty(data, "artist", "artistName",
                 "artist_name", "artists");
-        if (!a.isEmpty() && !artistMatches(
-                normText(cleanArtist(a)),
-                normText(cleanArtist(song.artist)))) return false;
         double d = data.optDouble("duration", 0);
         if (d <= 0) d = data.optDouble("durationSec", 0);
+        // v1.10.0: LyricsPlus menaruh judul/artis di objek
+        // "metadata" bersarang -- dulu tidak pernah dicek,
+        // jadi lirik beda judul bisa lolos dari provider
+        // itu. Sumber QQ di LyricsPlus tidak membawa
+        // judul/artis; query persis yang menjaga di sana.
+        JSONObject meta = data.optJSONObject("metadata");
+        if (meta != null) {
+            if (t.isEmpty()) {
+                t = firstNonEmpty(meta, "song", "title", "trackName",
+                        "track_name", "name");
+            }
+            if (a.isEmpty()) {
+                a = firstNonEmpty(meta, "artist", "artistName",
+                        "artist_name", "artists");
+            }
+            if (d <= 0) d = meta.optDouble("duration", 0);
+        }
+        if (!t.isEmpty() && !titleMatches(t, song)) return false;
+        if (!a.isEmpty()) {
+            String hitArtist = normText(cleanArtist(a));
+            String wantArtist = normText(cleanArtist(song.artist));
+            boolean ok = artistMatches(hitArtist, wantArtist)
+                    // Beda aksara (katakana Tulus) hanya bila
+                    // judul terbukti persis dari metadata ini.
+                    || (scriptMismatch(hitArtist, wantArtist)
+                        && !t.isEmpty() && titleMatches(t, song));
+            if (!ok) return false;
+        }
         if (d > 10000) d = d / 1000.0; // milidetik
         return durationMatches(d, song);
     }
@@ -476,30 +671,56 @@ public final class LyricsEngine {
     }
 
     private static Result providerBetterLyrics(InnerTube.Song song) throws Exception {
-        // v1.6.6 (terbukti NEON/A2O): parameter album membuat
-        // query tidak ter-cache -> 401 "API key required",
-        // padahal s+a+d yang sama mengembalikan TTML. Album
-        // tidak dikirim lagi.
-        StringBuilder qs = new StringBuilder()
-                .append("s=").append(enc(cleanTitle(song.title)))
-                .append("&a=").append(enc(cleanArtist(song.artist)));
-        if (song.durationSec > 0) qs.append("&d=").append(song.durationSec);
-        HttpResult r = http("GET",
-                "https://lyrics-api.boidu.dev/getLyrics?" + qs,
-                headers("User-Agent", "MusicDenny/1.0"), null);
-        if (r.status != 200) return null;
-        JSONObject data = new JSONObject(r.body);
-        if (!metadataMatches(data, song)) return null;
-        String ttml = data.optString("ttml");
-        if (!ttml.isEmpty()) {
-            List<Line> lines = parseTtml(ttml);
-            if (timingSane(lines, song)) {
-                Result res = new Result();
-                res.lines = lines;
-                res.source = "Better Lyrics";
-                res.sourceUrl = "https://github.com/boidushya/better-lyrics";
-                return res;
+        // API ini cache-first: tanpa API key hanya query
+        // yang persis sama dengan kunci cache yang dijawab,
+        // sisanya 401. Kunci cache memuat album+durasi
+        // (docs.betterlyrics.org), tapi entri lama bisa
+        // ter-cache tanpa album (kasus NEON v1.6.6) atau
+        // dengan nama album yang beda dari YTM. Terbukti
+        // live 2026-12-26: Prince Ali & CLIK CLAK 401 pada
+        // s+a+d, 200 pada s+a+al+d; Teh Hijau & Light
+        // Switch 200 di keduanya; album salah (Manusia
+        // untuk Teh Hijau) 401. Jadi coba varian berurutan
+        // sampai 200, jangan berhenti di 401 pertama.
+        String title = cleanTitle(song.title);
+        String artist = cleanArtist(song.artist);
+        String album = song.album == null ? "" : cleanTitle(song.album);
+        String first = firstArtist(artist);
+        // {artis, album, pakaiDurasi}
+        List<String[]> variants = new ArrayList<>();
+        variants.add(new String[]{artist, album, "1"});
+        variants.add(new String[]{artist, "", "1"});
+        if (!first.equals(artist)) {
+            variants.add(new String[]{first, album, "1"});
+            variants.add(new String[]{first, "", "1"});
+        }
+        variants.add(new String[]{artist, album, "0"});
+        variants.add(new String[]{artist, "", "0"});
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (String[] v : variants) {
+            StringBuilder qs = new StringBuilder()
+                    .append("s=").append(enc(title))
+                    .append("&a=").append(enc(v[0]));
+            if (!v[1].isEmpty()) qs.append("&al=").append(enc(v[1]));
+            if ("1".equals(v[2]) && song.durationSec > 0) {
+                qs.append("&d=").append(song.durationSec);
             }
+            if (!seen.add(qs.toString())) continue;
+            HttpResult r = http("GET",
+                    "https://lyrics-api.boidu.dev/getLyrics?" + qs,
+                    headers("User-Agent", "MusicDenny/1.0"), null);
+            if (r.status != 200) continue;
+            JSONObject data = new JSONObject(r.body);
+            if (!metadataMatches(data, song)) continue;
+            String ttml = data.optString("ttml");
+            if (ttml.isEmpty()) continue;
+            List<Line> lines = parseTtml(ttml);
+            if (!timingSane(lines, song)) continue;
+            Result res = new Result();
+            res.lines = lines;
+            res.source = "Better Lyrics";
+            res.sourceUrl = "https://github.com/boidushya/better-lyrics";
+            return res;
         }
         return null;
     }
@@ -508,33 +729,41 @@ public final class LyricsEngine {
         // v1.6.6: coba variasi query berurutan -- album/durasi
         // yang tidak persis bisa membuat penyedia menjawab
         // tidak ketemu padahal liriknya ada.
-        // Durasi diketahui: jangan pernah query tanpa durasi,
-        // itu yang bisa menarik lirik judul sama lagu lain.
-        String[][] variants = song.durationSec > 0
-                ? new String[][]{
-                        {song.album, String.valueOf(song.durationSec)},
-                        {"", String.valueOf(song.durationSec)}}
-                : new String[][]{{song.album, "0"}, {"", "0"}};
-        HttpResult r = null;
-        for (String[] v : variants) {
-            StringBuilder qs = new StringBuilder()
-                    .append("title=").append(enc(cleanTitle(song.title)))
-                    .append("&artist=").append(enc(cleanArtist(song.artist)));
-            if (v[0] != null && !v[0].isEmpty()) {
-                qs.append("&album=").append(enc(v[0]));
-            }
-            int dur = Integer.parseInt(v[1]);
-            if (dur > 0) qs.append("&duration=").append(dur);
-            r = http("GET",
-                    "https://lyricsplus.binimum.org/v2/lyrics/get?" + qs,
-                    headers("User-Agent", "MusicDenny/1.0"), null);
-            if (r.status == 200) break;
+        // v1.10.0: varian tanpa durasi jadi usaha terakhir
+        // (durasi video YTM bisa beda jauh dari audio);
+        // aman karena metadata bersarang kini divalidasi
+        // ketat + timingSane. Varian yang hasil metadata-nya
+        // tidak cocok dilewati ke varian berikut, bukan
+        // langsung menyerah.
+        String artist = cleanArtist(song.artist);
+        String first = firstArtist(artist);
+        String dur = String.valueOf(song.durationSec);
+        List<String[]> variants = new ArrayList<>();
+        variants.add(new String[]{artist, song.album, dur});
+        variants.add(new String[]{artist, "", dur});
+        if (!first.equals(artist)) {
+            variants.add(new String[]{first, "", dur});
         }
-        if (r == null || r.status != 200) return null;
+        variants.add(new String[]{artist, "", "0"});
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (String[] v : variants) {
+        StringBuilder qs = new StringBuilder()
+                .append("title=").append(enc(cleanTitle(song.title)))
+                .append("&artist=").append(enc(v[0]));
+        if (v[1] != null && !v[1].isEmpty()) {
+            qs.append("&album=").append(enc(v[1]));
+        }
+        int d = Integer.parseInt(v[2]);
+        if (d > 0) qs.append("&duration=").append(d);
+        if (!seen.add(qs.toString())) continue;
+        HttpResult r = http("GET",
+                "https://lyricsplus.binimum.org/v2/lyrics/get?" + qs,
+                headers("User-Agent", "MusicDenny/1.0"), null);
+        if (r.status != 200) continue;
         JSONObject body = new JSONObject(r.body);
-        if (!metadataMatches(body, song)) return null;
+        if (!metadataMatches(body, song)) continue;
         JSONArray raw = body.optJSONArray("lyrics");
-        if (raw == null || raw.length() == 0) return null;
+        if (raw == null || raw.length() == 0) continue;
         List<Line> lines = new ArrayList<>();
         for (int i = 0; i < raw.length(); i++) {
             JSONObject l = raw.optJSONObject(i);
@@ -578,12 +807,14 @@ public final class LyricsEngine {
         sortLines(lines);
         attachBackingOnly(lines);
         fixEnds(lines);
-        if (!timingSane(lines, song)) return null;
+        if (!timingSane(lines, song)) continue;
         Result res = new Result();
         res.lines = lines;
         res.source = "LyricsPlus";
         res.sourceUrl = "";
         return res;
+        }
+        return null;
     }
 
     private static Result providerLrclib(InnerTube.Song song) throws Exception {
@@ -603,10 +834,12 @@ public final class LyricsEngine {
             try { data = new JSONObject(r.body); } catch (Exception ignored) {}
         }
         if (data != null && !metadataMatches(data, song)) data = null;
-        if (data == null || (data.optString("syncedLyrics").isEmpty()
-                && data.optString("plainLyrics").isEmpty())) {
+        // v1.10.0: get yang hanya plain tidak mengunci --
+        // search masih dicoba mencari yang synced.
+        if (data == null || data.optString("syncedLyrics").isEmpty()) {
             String sq = "track_name=" + enc(title) + "&artist_name=" + enc(artist);
             r = http("GET", "https://lrclib.net/api/search?" + sq, h, null);
+            JSONObject plainData = data;
             data = null;
             if (r.status == 200) {
                 try {
@@ -614,34 +847,55 @@ public final class LyricsEngine {
                     // v1.6.6: hasil search wajib judul persis +
                     // artis cocok (fleksibel) -- sebelumnya hasil
                     // synced pertama bisa lagu lain.
-                    for (int i = 0; i < list.length() && data == null; i++) {
+                    // v1.10.0: dari yang lolos gerbang pilih
+                    // skor terbaik (synced > plain, album sama,
+                    // durasi terdekat). Terbukti Teh Hijau:
+                    // entri durasi 211 muncul sebelum entri
+                    // persis 213/album Teh Hijau; yang pertama
+                    // lolos dulu menang dan timing-nya geser.
+                    int bestScore = Integer.MIN_VALUE;
+                    for (int i = 0; i < list.length(); i++) {
                         JSONObject x = list.optJSONObject(i);
-                        if (x != null && !x.optString("syncedLyrics").isEmpty()
-                                && normText(x.optString("trackName"))
-                                        .equals(normText(title))
-                                && artistMatches(normText(
-                                        x.optString("artistName")),
-                                        normText(artist))
-                                && durationMatches(
-                                    x.optDouble("duration"), song)) {
-                            data = x;
+                        if (x == null) continue;
+                        boolean synced = !x.optString(
+                                "syncedLyrics").isEmpty();
+                        if (!synced && x.optString(
+                                "plainLyrics").isEmpty()) continue;
+                        if (!normText(stripBracketed(cleanTitle(
+                                x.optString("trackName"))))
+                                .equals(normText(stripBracketed(title)))) {
+                            continue;
                         }
-                    }
-                    for (int i = 0; i < list.length() && data == null; i++) {
-                        JSONObject x = list.optJSONObject(i);
-                        if (x != null && !x.optString("plainLyrics").isEmpty()
-                                && normText(x.optString("trackName"))
-                                        .equals(normText(title))
-                                && artistMatches(normText(
-                                        x.optString("artistName")),
+                        boolean albumOk = albumMatches(
+                                x.optString("albumName"), song);
+                        double dur = x.optDouble("duration");
+                        boolean durOk = durationMatches(dur, song)
+                                || (albumOk && song.durationSec > 0
+                                    && dur > 0 && Math.abs(dur
+                                        - song.durationSec) <= 15);
+                        if (!durOk) continue;
+                        String hitArtist = normText(cleanArtist(
+                                x.optString("artistName")));
+                        boolean artistOk = artistMatches(
+                                hitArtist, normText(artist))
+                                || (scriptMismatch(hitArtist,
                                         normText(artist))
-                                && durationMatches(
-                                    x.optDouble("duration"), song)) {
+                                    && albumOk
+                                    && durationMatches(dur, song));
+                        if (!artistOk) continue;
+                        int score = (synced ? 1000 : 0)
+                                + (albumOk ? 100 : 0)
+                                - (song.durationSec > 0 && dur > 0
+                                    ? (int) Math.abs(dur
+                                        - song.durationSec) : 0);
+                        if (score > bestScore) {
+                            bestScore = score;
                             data = x;
                         }
                     }
                 } catch (Exception ignored) {}
             }
+            if (data == null) data = plainData;
         }
         if (data == null) return null;
         if (!data.optString("syncedLyrics").isEmpty()) {
@@ -680,16 +934,30 @@ public final class LyricsEngine {
             urls.add("https://unison.betterlyrics.org/lyrics?v="
                     + enc(song.videoId));
         }
-        StringBuilder qs = new StringBuilder()
-                .append("song=").append(enc(cleanTitle(song.title)))
-                .append("&artist=").append(enc(cleanArtist(song.artist)));
-        if (song.album != null && !song.album.trim().isEmpty()) {
-            qs.append("&album=").append(enc(cleanTitle(song.album)));
+        // v1.10.0: album/durasi yang beda dari kiriman
+        // komunitas bisa membuat lookup 404 padahal ada;
+        // coba juga tanpa album dan artis pertama saja.
+        // Hasil tetap wajib lolos metadataMatches ketat.
+        String artist = cleanArtist(song.artist);
+        String[][] variants = {
+                {artist, song.album == null ? ""
+                        : cleanTitle(song.album)},
+                {artist, ""},
+                {firstArtist(artist), ""}};
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (String[] v : variants) {
+            StringBuilder qs = new StringBuilder()
+                    .append("song=").append(enc(cleanTitle(song.title)))
+                    .append("&artist=").append(enc(v[0]));
+            if (!v[1].trim().isEmpty()) {
+                qs.append("&album=").append(enc(v[1]));
+            }
+            if (song.durationSec > 0) {
+                qs.append("&duration=").append(song.durationSec);
+            }
+            String url = "https://unison.betterlyrics.org/lyrics?" + qs;
+            if (seen.add(url)) urls.add(url);
         }
-        if (song.durationSec > 0) {
-            qs.append("&duration=").append(song.durationSec);
-        }
-        urls.add("https://unison.betterlyrics.org/lyrics?" + qs);
         for (String url : urls) {
             HttpResult r = http("GET", url,
                     headers("User-Agent", "WaveBeat/1.0"), null);
@@ -703,18 +971,24 @@ public final class LyricsEngine {
             String format = data.optString("format")
                     .toLowerCase(java.util.Locale.US);
             Result res = new Result();
-            if ("ttml".equals(format)) {
+            // Format kadang kosong: tebak dari isi (XML =
+            // TTML, [mm:ss] = LRC), jangan tampilkan mentah.
+            boolean looksTtml = body.trim().startsWith("<");
+            boolean looksLrc = LRC_STAMP.matcher(body).find();
+            if ("ttml".equals(format) || looksTtml) {
                 res.lines = parseTtml(body);
-            } else if ("lrc".equals(format)
-                    || body.contains("[0") || body.contains("[1")) {
+            } else if ("lrc".equals(format) || looksLrc) {
                 res.lines = parseLrc(body);
             }
-            if (res.lines != null && !timingSane(res.lines, song)) {
+            if (res.lines != null && !res.lines.isEmpty()
+                    && !timingSane(res.lines, song)) {
                 continue;
             }
             if (!res.hasLines()) {
-                if (!"plain".equals(format) && res.lines != null
-                        && !res.lines.isEmpty()) continue;
+                // v1.10.0: TTML/LRC yang gagal diparse tidak
+                // boleh jatuh jadi plain mentah bertimestamp.
+                if ("ttml".equals(format) || "lrc".equals(format)
+                        || looksTtml || looksLrc) continue;
                 res.lines = null;
                 res.plain = body.trim();
             }
@@ -743,14 +1017,40 @@ public final class LyricsEngine {
         List<JSONObject> tabs = new ArrayList<>();
         InnerTube.findAll(root, "tabRenderer", tabs);
         for (JSONObject t : tabs) {
-            String title = InnerTube.runsText(t.optJSONObject("title"))
-                    .toLowerCase();
+            // v1.10.0 BUG BESAR: judul tab InnerTube adalah
+            // string polos ("Lirik"), bukan objek {runs}.
+            // Kode lama membaca optJSONObject("title") ->
+            // null -> judul selalu kosong -> browseId tidak
+            // pernah ketemu -> provider YouTube Music SELALU
+            // kosong walau liriknya ada (terbukti live untuk
+            // Teh Hijau & Light Switch: tab "Lirik" +
+            // browse MPLYt_... berisi lirik Musixmatch).
+            String title = t.optString("title");
+            if (title.isEmpty()) {
+                title = InnerTube.runsText(t.optJSONObject("title"));
+            }
+            title = title.toLowerCase(java.util.Locale.US);
             JSONObject endpoint = t.optJSONObject("endpoint");
             JSONObject be = endpoint == null ? null
                     : endpoint.optJSONObject("browseEndpoint");
             String bid = be == null ? "" : be.optString("browseId");
-            if ((title.contains("lirik") || title.contains("lyrics"))
-                    && !bid.isEmpty()) {
+            String pageType = "";
+            if (be != null) {
+                JSONObject cfg = be.optJSONObject(
+                        "browseEndpointContextSupportedConfigs");
+                JSONObject musicCfg = cfg == null ? null
+                        : cfg.optJSONObject(
+                                "browseEndpointContextMusicConfig");
+                if (musicCfg != null) {
+                    pageType = musicCfg.optString("pageType");
+                }
+            }
+            if (!bid.isEmpty()
+                    && (title.contains("lirik")
+                        || title.contains("lyrics")
+                        || "MUSIC_PAGE_TYPE_TRACK_LYRICS"
+                                .equals(pageType)
+                        || bid.startsWith("MPLYt"))) {
                 browseId = bid;
             }
         }
@@ -1151,17 +1451,26 @@ public final class LyricsEngine {
             "\\s*[\\(\\[][^)\\]]*(official|video|audio|lyric|visualizer|mv)"
                     + "[^)\\]]*[\\)\\]]",
             Pattern.CASE_INSENSITIVE);
+    // v1.10.0: "(feat. X)" di judul membuat query meleset
+    // (terbukti lrc.red q="Left and Right (feat. Jung Kook)"
+    // 0 hasil, LyricsPlus jatuh ke sumber QQ yang beda).
+    private static final Pattern TITLE_FEAT = Pattern.compile(
+            "\\s*[\\(\\[]\\s*(feat\\.?|ft\\.?|featuring)\\b[^)\\]]*[\\)\\]]",
+            Pattern.CASE_INSENSITIVE);
     private static final Pattern TITLE_TAIL = Pattern.compile(
             "\\s*-\\s*(official|video|audio).*$", Pattern.CASE_INSENSITIVE);
     private static final Pattern ARTIST_TOPIC = Pattern.compile(
             "\\s*-\\s*Topic$", Pattern.CASE_INSENSITIVE);
     private static final Pattern ARTIST_FEAT = Pattern.compile(
-            "\\s*\\(feat\\.[^)]*\\)", Pattern.CASE_INSENSITIVE);
+            "\\s*[\\(\\[]\\s*(feat\\.?|ft\\.?|featuring)\\b[^)\\]]*[\\)\\]]"
+                    + "|\\s+\\b(feat\\.?|ft\\.?|featuring)\\b.*$",
+            Pattern.CASE_INSENSITIVE);
 
     public static String cleanTitle(String t) {
         if (t == null) return "";
-        return TITLE_TAIL.matcher(TITLE_JUNK.matcher(t).replaceAll(""))
-                .replaceAll("").trim();
+        return TITLE_TAIL.matcher(TITLE_FEAT.matcher(
+                TITLE_JUNK.matcher(t).replaceAll(""))
+                .replaceAll("")).replaceAll("").trim();
     }
 
     public static String cleanArtist(String a) {
@@ -1172,9 +1481,14 @@ public final class LyricsEngine {
 
     public static String normText(String s) {
         if (s == null) return "";
+        // v1.10.0: unicode-aware seperti normWord -- pola
+        // lama [^a-z0-9] menghapus judul/artis Hangul,
+        // katakana, Han seluruhnya jadi string kosong,
+        // sehingga matching-nya mustahil. Latin tidak
+        // berubah (aksen tetap dilipat).
         String n = Normalizer.normalize(s.toLowerCase(), Normalizer.Form.NFD)
                 .replaceAll("[\\u0300-\\u036f]", "")
-                .replaceAll("[^a-z0-9]+", " ").trim();
+                .replaceAll("[^\\p{L}\\p{N}]+", " ").trim();
         return n;
     }
 
@@ -1329,8 +1643,33 @@ public final class LyricsEngine {
         HttpResult(int s, String b) { status = s; body = b; }
     }
 
-    /** HttpURLConnection with fail-fast timeouts (JS bridge waited 45s). */
+    /**
+     * HttpURLConnection with fail-fast timeouts (JS bridge
+     * waited 45s). v1.10.0: satu kali retry untuk gangguan
+     * sesaat (429/502/503/504, koneksi putus) -- dulu satu
+     * hiccup jaringan langsung membuat provider dianggap
+     * tidak punya lirik. Timeout baca tidak di-retry
+     * (server memang lambat; fetchSync sudah punya tenggat
+     * dan hasil telat tetap masuk SOURCE_CACHE).
+     */
     private static HttpResult http(String method, String url,
+                                   Map<String, String> headers, String body) {
+        HttpResult r = httpOnce(method, url, headers, body);
+        if (r.status == 429 || r.status == 502 || r.status == 503
+                || r.status == 504 || r.status == -2) {
+            try { Thread.sleep(500); } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return r;
+            }
+            HttpResult retry = httpOnce(method, url, headers, body);
+            if (retry.status != -1 && retry.status != -2) return retry;
+            if (r.status > 0) return r;
+            return retry;
+        }
+        return r;
+    }
+
+    private static HttpResult httpOnce(String method, String url,
                                    Map<String, String> headers, String body) {
         HttpURLConnection c = null;
         try {
@@ -1364,8 +1703,10 @@ public final class LyricsEngine {
                 }
             }
             return new HttpResult(status, sb.toString());
-        } catch (Exception e) {
+        } catch (java.net.SocketTimeoutException e) {
             return new HttpResult(-1, "");
+        } catch (Exception e) {
+            return new HttpResult(-2, "");
         } finally {
             if (c != null) c.disconnect();
         }

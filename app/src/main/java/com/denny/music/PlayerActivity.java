@@ -128,18 +128,13 @@ public class PlayerActivity extends Activity {
     private FrameLayout starBtn, dotsBtn, panelStarBtn, panelDotsBtn,
             panelShareBtn;
     private ValueAnimator panelAnimator;
-    // v1.3.3: mini-bar <-> full-player bounds morph.
+    // Mini-bar <-> full-player morph: transform GPU saja
+    // (scale/translation/alpha di atas hardware layer).
     private ValueAnimator sheetAnimator;
     private boolean sheetMorphing = false;
-    private float sheetFraction = 0f; // v1.7.9 interupsi spring
-    private float sheetRadius = 0f;
+    private float sheetFraction = 0f; // posisi berjalan morph/drag
     private int sheetAnimToken = 0;
-    private final Rect sheetClip = new Rect();
-    private MorphSnapshotView morphSnapshot; // snapshot morph full-res
-    private final RectF morphClipRect = new RectF();
     private final Rect miniRect = new Rect(); // koordinat asli mini bar
-    private float morphFromOverride = -1f; // swipe-down lanjut morph
-    private Bitmap morphBitmap;
     private final Rect panelClip = new Rect();
     private int panelAnimToken = 0;
     // Closing a panel while controls are auto-hidden: the
@@ -1581,24 +1576,30 @@ public class PlayerActivity extends Activity {
     }
 
     /**
-     * v1.3.3 bounds morph between mini-bar and full player.
-     * Fraction 0 = mini pill bounds, 1 = full screen. The
-     * content keeps its full-screen height anchored to the
-     * sheet top, so the cover rises with the sheet top and
-     * title/controls are revealed as the bounds grow --
-     * exactly the reference video, in both directions.
+     * Buka/tutup pemutar dari mini bar (video Denny): sheet
+     * full-screen yang sudah ter-layout sekali hanya
+     * ditransform GPU -- scaleX/scaleY/translation/alpha di
+     * atas hardware layer -- dari bounds mini asli ke full
+     * screen, dan sebaliknya. Per frame TIDAK ada clip
+     * round-rect, invalidate(), relayout, atau gambar ulang
+     * isi sheet; layer diraster sekali sebelum animator
+     * jalan, sesudahnya murni komposit GPU. Itu akar
+     * patah-patah versi clip-reveal sebelumnya:
+     * setMorphClip() memanggil invalidate() tiap frame dan
+     * SheetLayout.draw() menggambar ulang seluruh hierarki
+     * (cover, latar blur, lirik, kontrol) di bawah clipPath.
+     *
+     * Geometri: tepi kiri/kanan/bawah persis bounds mini
+     * bar pada fraksi 0 dan melebar ke tepi layar pada
+     * fraksi 1, sama seperti video. scaleY diberi lantai
+     * 0,46 (bukan tinggiMini/tinggiLayar ~0,07 yang
+     * menggepengkan total isi pemutar); alpha naik pada
+     * 14% pertama menutupi selisih tinggi kartu awal
+     * terhadap pill mini, jadi tidak ada lompat/kepotong.
+     * Sudut bulat lewat outline clip GPU yang radiusnya
+     * hanya diperbarui per langkah 4dp, bukan per frame.
      */
     private void morphSheet(boolean open, Runnable end) {
-        // v1.5.9: transform/clip only. The old morph changed
-        // sheet height+margins via LayoutParams every frame,
-        // relayouting the whole tree (cover, ~100 lyric views,
-        // weighted lower spacers) and repainting the blurred
-        // background per frame -- the laggy open with the real
-        // mini bar doubling underneath. Now the sheet stays
-        // full-screen laid out once; a clip rect grows from
-        // the mini bounds to full screen while content/bg are
-        // translated so the cover top rides the clip top,
-        // exactly the old visual geometry with zero relayout.
         final int token = ++sheetAnimToken;
         if (sheetAnimator != null) sheetAnimator.cancel();
         sheet.animate().cancel();
@@ -1606,143 +1607,106 @@ public class PlayerActivity extends Activity {
                 getResources().getDisplayMetrics().widthPixels;
         final int screenH =
                 getResources().getDisplayMetrics().heightPixels;
+        // Sheet tetap full-screen ter-layout sekali; hanya
+        // transform-nya yang bergerak. LayoutParams hanya
+        // dipastikan sekali di sini, bukan per frame, dan
+        // hanya bila benar-benar berubah (setLayoutParams
+        // memicu requestLayout walau nilainya sama).
         FrameLayout.LayoutParams slp =
                 (FrameLayout.LayoutParams) sheet.getLayoutParams();
-        slp.width = ViewGroup.LayoutParams.MATCH_PARENT;
-        slp.height = ViewGroup.LayoutParams.MATCH_PARENT;
-        slp.leftMargin = 0;
-        slp.rightMargin = 0;
-        slp.bottomMargin = 0;
-        slp.gravity = Gravity.TOP;
-        sheet.setLayoutParams(slp);
-        sheet.setTranslationX(0f);
-        sheet.setTranslationY(0f);
-        sheet.setScaleX(1f);
-        sheet.setScaleY(1f);
-        sheet.setAlpha(1f);
-        // Content fixed at full height during the morph so
-        // nothing remeasures/reflows per frame.
+        if (slp.width != ViewGroup.LayoutParams.MATCH_PARENT
+                || slp.height != ViewGroup.LayoutParams.MATCH_PARENT
+                || slp.leftMargin != 0 || slp.rightMargin != 0
+                || slp.bottomMargin != 0
+                || slp.gravity != Gravity.TOP) {
+            slp.width = ViewGroup.LayoutParams.MATCH_PARENT;
+            slp.height = ViewGroup.LayoutParams.MATCH_PARENT;
+            slp.leftMargin = 0;
+            slp.rightMargin = 0;
+            slp.bottomMargin = 0;
+            slp.gravity = Gravity.TOP;
+            sheet.setLayoutParams(slp);
+        }
         FrameLayout.LayoutParams clp =
                 (FrameLayout.LayoutParams) content.getLayoutParams();
-        clp.height = screenH;
-        clp.gravity = Gravity.TOP;
-        content.setLayoutParams(clp);
-        // Tanpa clipToOutline/invalidateOutline tiap frame:
-        // sudut bulat digambar MorphSnapshotView (clipPath
-        // GPU pada bitmap full-res saja).
-        // Transform GPU saja: hardware layer sheet diskala/
-        // digeser dari bounds mini, tanpa snapshot full-screen
-        // digambar di awal (hitch frame pertama di video) dan
-        // tanpa clipBounds/invalidateOutline tiap frame.
+        if (clp.height != screenH || clp.gravity != Gravity.TOP) {
+            clp.height = screenH;
+            clp.gravity = Gravity.TOP;
+            content.setLayoutParams(clp);
+        }
         sheet.setPivotX(0f);
         sheet.setPivotY(0f);
-        // Clip-reveal tanpa scale: konten tidak gepeng/
-        // meloncat (scaleY mini 58/852 akar cover besar
-        // lalu mengecil di video). Outline mengikuti rect
-        // berjalan mini->full, radius pill->0.
-        // Sudut bulat digambar SheetLayout (clip round-rect
-        // di draw) mengikuti rect morph -- clipBounds kotak
-        // polos = kotak ungu bersudut kotak di video Denny.
-        // Tanpa hardware layer full-screen: clipBounds berubah
-        // tiap frame memaksa layer digambar ulang utuh.
-        sheet.setLayerType(View.LAYER_TYPE_NONE, null);
-        // v1.8.2 (Denny video): sheet transparan + fade bg
-        // dari kosong bikin Beranda/minibar tembus dobel
-        // selama morph. Sheet opak warna latar cover.
+        // Hardware layer: isi sheet diraster sekali, lalu
+        // scale/translation/alpha murni komposit GPU.
+        sheet.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        sheet.setClipToOutline(true);
         sheet.setBackgroundColor(motionFadeColor);
         final boolean wasMorphing = sheetMorphing;
         sheetMorphing = true;
-        // v1.7.5 (Denny video): TextureView cover bergerak
-        // tidak ikut ter-clip morph sheet, jadi cover tampil
-        // penuh melayang di atas Beranda sementara sheet
-        // masih membesar dari minibar. Tahan video selama
-        // morph (cover diam di bawahnya ikut morph), tampilkan
-        // lagi setelah morph buka selesai.
+        // TextureView cover bergerak tidak ikut hardware
+        // layer/clip sheet; tahan selama morph (cover diam
+        // di bawahnya ikut transform), tampilkan lagi
+        // setelah morph buka selesai.
         if (motionView != null) {
             motionView.animate().cancel();
             motionView.setAlpha(0f);
         }
-        // v1.7.9 ala BitChord: interupsi buka/tutup mulai
-        // dari posisi berjalan, bukan restart dari ujung.
-        final float from = morphFromOverride >= 0f
-                ? morphFromOverride
-                : wasMorphing ? sheetFraction
+        // Spinner invalidate sendiri tiap 30ms; selama morph
+        // itu memaksa hardware layer diraster ulang.
+        if (spinner != null) spinner.setVisibility(View.GONE);
+        // Interupsi buka/tutup/swipe-down mulai dari posisi
+        // berjalan, bukan restart dari ujung.
+        final float from = wasMorphing ? sheetFraction
                 : open ? 0f : 1f;
-        morphFromOverride = -1f;
         final float to = open ? 1f : 0f;
+        sheetFraction = from;
         applySheetFraction(from, screenW, screenH);
         sheet.setVisibility(View.VISIBLE);
         sheetAnimator = ValueAnimator.ofFloat(from, to);
-        // v1.7.8 (Denny, ala BitChord): spring critically
-        // damped stiffness 195, tanpa bounce -- berangkat
-        // sigap, mendarat makin pelan tanpa akhir tegas.
-        // Cover ikut morph dari minibar ke besar (clip yang
-        // sama menggerakkan semuanya, satu gerakan).
-        // v1.8.2: 420ms ease tegas, tanpa ekor creep yang
-        // menyisakan strip cover menggantung di atas minibar.
-        // v1.8.3 (Denny: lebih mulus lagi): 480ms easing
-        // lebih landai di awal+akhir, mulai di frame
-        // berikutnya sesudah layout/clip frame awal
-        // terpasang (dulu start di tengah frame + relayout
-        // setLayoutParams = frame pertama loncat), eq
-        // seekbar pause selama morph (invalidate 90ms
-        // me-repaint hardware layer full-screen).
+        // Eq seekbar pause selama morph (invalidate berkala
+        // me-raster ulang hardware layer full-screen).
         if (scrubber != null) scrubber.setEqPaused(true);
-        sheetAnimator.setDuration(Math.max(280,
+        sheetAnimator.setDuration(Math.max(180,
                 Math.round(620 * Math.abs(to - from))));
-        // Easing landai dari awal: interpolator lama
-        // berangkat terlalu sigap, frame pertama yang
-        // terlihat sudah hampir penuh = meloncat/kepotong.
-        sheetAnimator.setInterpolator(
-                new android.view.animation.PathInterpolator(
-                        0.25f, 0.1f, 0.25f, 1f));
+        // Easing sama seperti video: berangkat landai,
+        // mendarat makin pelan tanpa ekor creep.
+        sheetAnimator.setInterpolator(new PathInterpolator(
+                0.25f, 0.1f, 0.25f, 1f));
         sheetAnimator.addUpdateListener(a -> {
             if (token != sheetAnimToken) return;
             sheetFraction = (Float) a.getAnimatedValue();
             applySheetFraction(sheetFraction, screenW, screenH);
-            // v1.8.2 motion cover fade mulai sebelum morph
-            // selesai, bukan lompatan kedua sesudahnya.
-            if (false && open && sheetFraction >= 0.85f
-                    && motionView != null && motionPlayer != null
-                    && panelMode == MODE_NONE
-                    && motionView.getAlpha() == 0f) {
-                motionView.animate().alpha(1f)
-                        .setDuration(250).start();
-            }
         });
         sheetAnimator.addListener(new AnimatorListenerAdapter() {
             @Override public void onAnimationEnd(Animator a) {
                 if (token != sheetAnimToken) return;
                 sheetMorphing = false;
                 if (scrubber != null) scrubber.setEqPaused(false);
-                if (morphSnapshot != null) {
-                    morphSnapshot.setVisibility(View.GONE);
-                    morphSnapshot.setImageBitmap(null);
-                }
-                // morphBitmap disimpan untuk morph berikutnya
-                // (alokasi+recycle full-screen tiap kali = jank)
-                sheet.setVisibility(View.VISIBLE);
-                sheet.setMorphClip(null, 0f);
-                sheet.setTranslationX(0f);
-                sheet.setTranslationY(0f);
-                sheet.setScaleX(1f);
-                sheet.setScaleY(1f);
-                sheetRadius = 0f;
-                sheet.setLayerType(View.LAYER_TYPE_NONE, null);
-                content.setTranslationY(0f);
-                bgA.setTranslationY(0f);
-                bgB.setTranslationY(0f);
-                if (shadeView != null) shadeView.setTranslationY(0f);
-                if (grabber != null) {
-                    grabber.setTranslationY(0f);
-                    grabber.setAlpha(1f);
-                }
                 if (open) {
+                    // Mendarat persis full-screen: lepas layer
+                    // dan outline clip, transform identitas --
+                    // tata letak akhir tidak berubah sama sekali.
+                    sheet.setClipToOutline(false);
+                    sheet.setMorphRadius(0f);
+                    sheet.setTranslationX(0f);
+                    sheet.setTranslationY(0f);
+                    sheet.setScaleX(1f);
+                    sheet.setScaleY(1f);
+                    sheet.setAlpha(1f);
+                    sheet.setLayerType(View.LAYER_TYPE_NONE, null);
+                    if (grabber != null) grabber.setAlpha(1f);
+                    if (spinner != null && lastBuffering) {
+                        spinner.setVisibility(View.VISIBLE);
+                    }
                     FrameLayout.LayoutParams c =
                             (FrameLayout.LayoutParams)
                                     content.getLayoutParams();
-                    c.height = ViewGroup.LayoutParams.MATCH_PARENT;
-                    content.setLayoutParams(c);
+                    if (c.height
+                            != ViewGroup.LayoutParams.MATCH_PARENT) {
+                        c.height =
+                                ViewGroup.LayoutParams.MATCH_PARENT;
+                        content.setLayoutParams(c);
+                    }
                     // Morph selesai: cover bergerak boleh tampil.
                     if (motionView != null && motionPlayer != null
                             && panelMode == MODE_NONE) {
@@ -1750,64 +1714,60 @@ public class PlayerActivity extends Activity {
                                 .setDuration(250).start();
                     }
                 }
+                // Tutup: biarkan sheet pada transform akhir
+                // (alpha 0, menempel bounds mini) lalu finish
+                // di frame yang sama -- reset ke full-screen
+                // di sini bisa memunculkan satu frame penuh.
                 if (end != null) end.run();
             }
         });
-        // v1.8.3: selalu mulai di frame berikutnya --
-        // clip frame awal terpasang + layout selesai
-        // sebelum animator jalan, frame pertama tidak
-        // loncat (akar cover melayang v1.7.4 + jank awal).
+        // Mulai di frame berikutnya: layout + raster layer
+        // selesai sebelum jam animator jalan, jadi frame
+        // pertama animasi tidak loncat dan tidak membayar
+        // biaya raster di tengah gerakan.
         sheet.postOnAnimation(() -> {
             if (token != sheetAnimToken) return;
             applySheetFraction(from, screenW, screenH);
+            sheet.buildLayer();
             if (token == sheetAnimToken) sheetAnimator.start();
         });
     }
 
-    private void applySheetFraction(float f, int screenW, int screenH) {
+    /**
+     * Satu-satunya penulis transform sheet selama morph
+     * dan swipe-down. Fraksi 0 = menempel bounds mini bar
+     * asli (kiri/kanan/bawah persis, alpha 0), fraksi 1 =
+     * full-screen identitas. Hanya scale/translation/alpha
+     * (+ radius outline terkuantisasi) yang ditulis.
+     */
+    private void applySheetFraction(float f, int screenW,
+            int screenH) {
         float e = Math.max(0f, Math.min(1f, f));
         int mLeft = miniRect.width() > 0 ? miniRect.left : dp(16);
         int mRight = miniRect.width() > 0 ? miniRect.right
                 : screenW - dp(16);
         int mBottom = miniRect.height() > 0 ? miniRect.bottom
                 : screenH - insetBottom - dp(82);
-        int mTop = miniRect.height() > 0 ? miniRect.top
-                : mBottom - dp(58);
-        // Rect berjalan mini->full; sheet full-screen hanya
-        // ditransform GPU ke rect itu (pivot 0,0). Tidak ada
-        // relayout, clip, outline, atau gambar ulang per frame.
-        float left = mLeft * (1f - e);
-        float top = mTop * (1f - e);
-        float right = mRight + (screenW - mRight) * e;
-        float bottom = mBottom + (screenH - mBottom) * e;
-        sheet.setTranslationX(0f);
-        sheet.setTranslationY(0f);
-        sheet.setScaleX(1f);
-        sheet.setScaleY(1f);
-        morphClipRect.set(left, top, right, bottom);
-        sheetRadius = dp(29) * (1f - e);
-        // Clip-reveal persis bounds mini bar -> full screen,
-        // TANPA scale (scaleX saja = konten sempit/gepeng dan
-        // meluncur, bukan membesar dari mini bar). Konten+bg
-        // digeser turun sebesar top clip supaya cover menempel
-        // tepi atas clip dan naik bersamanya; tidak ada
-        // relayout/outline/gambar ulang per frame, hanya
-        // clipBounds + translation (display-list GPU).
-        sheetClip.set(Math.round(left), Math.round(top),
-                Math.round(right), Math.round(bottom));
-        // Reveal di tempat: konten TIDAK digeser. Rect
-        // membesar dari bounds mini bar ke full screen,
-        // cover/judul/kontrol terungkap di posisi akhirnya
-        // masing-masing -- tidak ada konten bergeser turun
-        // lalu naik (kepotong/meloncat) dan tidak ada area
-        // ungu kosong di bawah. Sudut bulat pill -> 0.
-        sheet.setMorphClip(morphClipRect, sheetRadius);
-        content.setTranslationY(0f);
-        bgA.setTranslationY(0f);
-        bgB.setTranslationY(0f);
-        if (shadeView != null) shadeView.setTranslationY(0f);
+        // Kemajuan vertikal sedikit mendahului fraksi supaya
+        // squash cepat pulih; tepi bawah memakai kemajuan
+        // yang sama agar tepi atas naik monoton tanpa
+        // overshoot lalu turun lagi.
+        float p = 1f - (float) Math.pow(1f - e, 1.35);
+        float sx0 = Math.max(0.8f, Math.min(1f,
+                (mRight - mLeft) / (float) screenW));
+        float sx = sx0 + (1f - sx0) * e;
+        float sy = 0.46f + 0.54f * p;
+        float bottom = mBottom + (screenH - mBottom) * p;
+        sheet.setScaleX(sx);
+        sheet.setScaleY(sy);
+        sheet.setTranslationX(mLeft * (1f - e));
+        sheet.setTranslationY(bottom - sy * screenH);
+        sheet.setAlpha(Math.min(1f, e / 0.14f));
+        // Radius pill -> 0 dalam ukuran visual; dibagi sy
+        // karena outline ikut terskala bersama sheet.
+        sheet.setMorphRadius(Math.min(dp(66),
+                dp(30) * (1f - e) / sy));
         if (grabber != null) {
-            grabber.setTranslationY(0f);
             grabber.setAlpha(Math.max(0f,
                     Math.min(1f, (e - 0.65f) / 0.35f)));
         }
@@ -3907,6 +3867,11 @@ public class PlayerActivity extends Activity {
 
     private boolean onSwipeTouch(View v, MotionEvent e) {
         if (finishing) return false;
+        // Animator morph sedang jalan: jangan mulai stream
+        // sentuh baru yang melawan transform-nya. Drag yang
+        // sedang berjalan dikecualikan (ia sendiri yang
+        // menyalakan sheetMorphing).
+        if (sheetMorphing && !swipeDragging) return false;
         if ((panelMode != MODE_NONE || panelAnimating) && v != grabTouch) {
             return false; // panel scrolls; only the grabber still taps
         }
@@ -3927,15 +3892,38 @@ public class PlayerActivity extends Activity {
                 if (!swipeDragging && panelMode == MODE_NONE
                         && dy > slop && dy > Math.abs(dx)) {
                     swipeDragging = true;
+                    sheet.setPivotX(0f);
+                    sheet.setPivotY(0f);
+                    sheet.setLayerType(
+                            View.LAYER_TYPE_HARDWARE, null);
+                    sheet.setClipToOutline(true);
+                    if (motionView != null) {
+                        motionView.animate().cancel();
+                        motionView.setAlpha(0f);
+                    }
+                    if (spinner != null) {
+                        spinner.setVisibility(View.GONE);
+                    }
+                    if (scrubber != null) {
+                        scrubber.setEqPaused(true);
+                    }
                 }
                 if (swipeDragging) {
                     swipeDy = Math.max(0, dy);
-                    sheet.setPivotX(sheet.getWidth() / 2f);
-                    sheet.setPivotY(0);
-                    sheet.setTranslationY(swipeDy * 0.92f);
-                    float scale = Math.max(0.94f, 1f - swipeDy / (5200f * density / 3f));
-                    sheet.setScaleX(scale);
-                    sheet.setScaleY(scale);
+                    // Drag menggerakkan fraksi morph yang sama
+                    // persis dengan animasi buka/tutup, jadi
+                    // lepas jari melanjutkan gerakan yang sama
+                    // tanpa lompat transform. sheetMorphing
+                    // menahan refresh/lirik menggambar ulang
+                    // hardware layer selama drag.
+                    sheetMorphing = true;
+                    sheetFraction = Math.max(0f, Math.min(1f,
+                            1f - swipeDy / dp(300)));
+                    applySheetFraction(sheetFraction,
+                            getResources().getDisplayMetrics()
+                                    .widthPixels,
+                            getResources().getDisplayMetrics()
+                                    .heightPixels);
                     return true;
                 }
                 return false;
@@ -3957,29 +3945,17 @@ public class PlayerActivity extends Activity {
                 float velocity = swipeDy / dt * 1000f; // px per second
                 if (swipeDy > dp(110) || velocity > dp(900)) {
                     finishing = true;
-                    // Swipe-down menyusut ke mini bar dengan
-                    // morph yang sama, lanjut dari posisi drag.
-                    int screenH = getResources()
-                            .getDisplayMetrics().heightPixels;
-                    int mTop = miniRect.height() > 0 ? miniRect.top
-                            : screenH - insetBottom - dp(140);
-                    morphFromOverride = Math.max(0.35f, Math.min(1f,
-                            1f - swipeDy / Math.max(1f, (float) mTop)));
-                    sheet.animate().cancel();
-                    sheet.setTranslationY(0f);
-                    sheet.setScaleX(1f);
-                    sheet.setScaleY(1f);
-                    sheet.setAlpha(1f);
+                    // Lanjut morph tutup dari fraksi drag
+                    // berjalan (sheetMorphing masih true),
+                    // tanpa reset transform di antaranya.
                     morphSheet(false, () -> {
                         finish();
                         overridePendingTransition(0, 0);
                     });
                 } else {
-                    sheet.animate().translationY(0).scaleX(1f).scaleY(1f)
-                            .setDuration(420)
-                            .setInterpolator(
-                                    new PathInterpolator(0.32f, 0.72f, 0.24f, 1f))
-                            .start();
+                    // Snap-back lewat morph yang sama ke
+                    // full-screen, dari fraksi drag berjalan.
+                    morphSheet(true, null);
                 }
                 swipeDy = 0;
                 return true;
@@ -6338,70 +6314,35 @@ public class PlayerActivity extends Activity {
         }
     }
 
-    /** Snapshot morph: clip round-rect digambar di onDraw
-     *  (GPU), tanpa invalidateOutline tiap frame. */
-    /** Sheet pemutar dengan clip round-rect morph.
-     *  Rect null = tanpa clip (keadaan normal full). */
+    /** Sheet pemutar: sudut bulat morph lewat outline
+     *  clip GPU. Radius hanya diperbarui per langkah 4dp
+     *  (invalidateOutline = properti render node, isi
+     *  sheet tidak digambar ulang), bukan clipPath +
+     *  invalidate() tiap frame seperti sebelumnya. */
     static class SheetLayout extends FrameLayout {
-        private final RectF clipRect = new RectF();
-        private final Path clipPath = new Path();
-        private float clipRadius = 0f;
-        private boolean clipActive = false;
-        SheetLayout(android.content.Context ctx) { super(ctx); }
-        void setMorphClip(RectF r, float radius) {
-            if (r == null) {
-                if (clipActive) { clipActive = false; invalidate(); }
-                return;
-            }
-            clipRect.set(r);
-            clipRadius = radius;
-            clipActive = true;
-            invalidate();
-        }
-        @Override public void draw(Canvas canvas) {
-            if (!clipActive) { super.draw(canvas); return; }
-            int save = canvas.save();
-            clipPath.reset();
-            clipPath.addRoundRect(clipRect, clipRadius,
-                    clipRadius, Path.Direction.CW);
-            canvas.clipPath(clipPath);
-            super.draw(canvas);
-            canvas.restoreToCount(save);
-        }
-    }
-
-    static class MorphSnapshotView extends ImageView {
-        // Clip via outline+clipBounds (GPU), BUKAN clipPath
-        // anti-alias di onDraw tiap frame: clipPath round-rect
-        // full-screen memaksa saveLayer+redraw bitmap
-        // 907x2048 tiap frame = patah-patah di HP Denny.
-        private final Rect clipBoundsRect = new Rect();
-        private float radius = -1f;
-        MorphSnapshotView(android.content.Context ctx) {
+        private float morphRadius = 0f;
+        SheetLayout(android.content.Context ctx) {
             super(ctx);
-            setClipToOutline(true);
             setOutlineProvider(new android.view.ViewOutlineProvider() {
                 @Override public void getOutline(View v,
                         android.graphics.Outline o) {
-                    Rect b = v.getClipBounds();
-                    if (b == null || b.width() <= 0
-                            || b.height() <= 0) {
+                    if (v.getWidth() <= 0 || v.getHeight() <= 0) {
                         o.setEmpty();
                         return;
                     }
-                    o.setRoundRect(b, Math.max(0f, radius));
+                    o.setRoundRect(0, 0, v.getWidth(),
+                            v.getHeight(),
+                            Math.max(0f, morphRadius));
                 }
             });
         }
-        void setClipRect(RectF r, float rad) {
-            clipBoundsRect.set(Math.round(r.left),
-                    Math.round(r.top), Math.round(r.right),
-                    Math.round(r.bottom));
-            setClipBounds(clipBoundsRect);
-            if (Math.abs(rad - radius) > 1f) {
-                radius = rad;
-                invalidateOutline();
-            }
+        void setMorphRadius(float radius) {
+            float step = 4f * getResources()
+                    .getDisplayMetrics().density;
+            float q = Math.round(radius / step) * step;
+            if (Math.abs(q - morphRadius) < 0.5f) return;
+            morphRadius = q;
+            invalidateOutline();
         }
     }
 
