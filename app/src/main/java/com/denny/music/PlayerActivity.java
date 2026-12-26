@@ -101,7 +101,8 @@ public class PlayerActivity extends Activity {
     private int insetTop, insetBottom;
 
     // Views
-    private FrameLayout root, sheet, stage, panelContent;
+    private FrameLayout root, stage, panelContent;
+    private SheetLayout sheet;
     private ImageView bgA, bgB;
     private View shadeView;
     private boolean bgAFront = true;
@@ -369,7 +370,7 @@ public class PlayerActivity extends Activity {
         root = new FrameLayout(this);
         root.setBackgroundColor(Color.TRANSPARENT);
 
-        sheet = new FrameLayout(this);
+        sheet = new SheetLayout(this);
         // v1.7.5 (Denny video): jangan gambar sheet sebelum
         // frame pertama morph diterapkan -- frame penuh
         // sesaat di atas Beranda = cover melayang.
@@ -1639,15 +1640,9 @@ public class PlayerActivity extends Activity {
         // meloncat (scaleY mini 58/852 akar cover besar
         // lalu mengecil di video). Outline mengikuti rect
         // berjalan mini->full, radius pill->0.
-        sheet.setOutlineProvider(new android.view.ViewOutlineProvider() {
-            @Override public void getOutline(View v,
-                    android.graphics.Outline o) {
-                o.setRoundRect((int) morphClipRect.left, (int) morphClipRect.top,
-                        (int) morphClipRect.right, (int) morphClipRect.bottom,
-                        sheetRadius);
-            }
-        });
-        sheet.setClipToOutline(false); // outline per frame = patah2
+        // Sudut bulat digambar SheetLayout (clip round-rect
+        // di draw) mengikuti rect morph -- clipBounds kotak
+        // polos = kotak ungu bersudut kotak di video Denny.
         // Tanpa hardware layer full-screen: clipBounds berubah
         // tiap frame memaksa layer digambar ulang utuh.
         sheet.setLayerType(View.LAYER_TYPE_NONE, null);
@@ -1694,10 +1689,13 @@ public class PlayerActivity extends Activity {
         // me-repaint hardware layer full-screen).
         if (scrubber != null) scrubber.setEqPaused(true);
         sheetAnimator.setDuration(Math.max(280,
-                Math.round(560 * Math.abs(to - from))));
+                Math.round(620 * Math.abs(to - from))));
+        // Easing landai dari awal: interpolator lama
+        // berangkat terlalu sigap, frame pertama yang
+        // terlihat sudah hampir penuh = meloncat/kepotong.
         sheetAnimator.setInterpolator(
                 new android.view.animation.PathInterpolator(
-                        0.22f, 1f, 0.36f, 1f));
+                        0.25f, 0.1f, 0.25f, 1f));
         sheetAnimator.addUpdateListener(a -> {
             if (token != sheetAnimToken) return;
             sheetFraction = (Float) a.getAnimatedValue();
@@ -1724,13 +1722,12 @@ public class PlayerActivity extends Activity {
                 // morphBitmap disimpan untuk morph berikutnya
                 // (alokasi+recycle full-screen tiap kali = jank)
                 sheet.setVisibility(View.VISIBLE);
-                sheet.setClipBounds(null);
+                sheet.setMorphClip(null, 0f);
                 sheet.setTranslationX(0f);
                 sheet.setTranslationY(0f);
                 sheet.setScaleX(1f);
                 sheet.setScaleY(1f);
                 sheetRadius = 0f;
-                sheet.setClipToOutline(false);
                 sheet.setLayerType(View.LAYER_TYPE_NONE, null);
                 content.setTranslationY(0f);
                 bgA.setTranslationY(0f);
@@ -1798,13 +1795,19 @@ public class PlayerActivity extends Activity {
         // clipBounds + translation (display-list GPU).
         sheetClip.set(Math.round(left), Math.round(top),
                 Math.round(right), Math.round(bottom));
-        sheet.setClipBounds(sheetClip);
-        content.setTranslationY(top);
-        bgA.setTranslationY(top);
-        bgB.setTranslationY(top);
-        if (shadeView != null) shadeView.setTranslationY(top);
+        // Reveal di tempat: konten TIDAK digeser. Rect
+        // membesar dari bounds mini bar ke full screen,
+        // cover/judul/kontrol terungkap di posisi akhirnya
+        // masing-masing -- tidak ada konten bergeser turun
+        // lalu naik (kepotong/meloncat) dan tidak ada area
+        // ungu kosong di bawah. Sudut bulat pill -> 0.
+        sheet.setMorphClip(morphClipRect, sheetRadius);
+        content.setTranslationY(0f);
+        bgA.setTranslationY(0f);
+        bgB.setTranslationY(0f);
+        if (shadeView != null) shadeView.setTranslationY(0f);
         if (grabber != null) {
-            grabber.setTranslationY(top);
+            grabber.setTranslationY(0f);
             grabber.setAlpha(Math.max(0f,
                     Math.min(1f, (e - 0.65f) / 0.35f)));
         }
@@ -4973,7 +4976,10 @@ public class PlayerActivity extends Activity {
                 }
                 if (ok && words.get(words.size() - 1).startMs
                         <= words.get(0).startMs) ok = false;
-                if (ok) {
+                if (true) {
+                    // Timing kata ASLI dipakai apa adanya
+                    // (normalisasi end saja), tidak diganti
+                    // pembagian karangan.
                     // Normalisasi salinan: end kosong/rusak
                     // diisi start kata berikut / akhir baris,
                     // supaya sweep tidak meloncat sebaris.
@@ -4992,21 +4998,10 @@ public class PlayerActivity extends Activity {
                     return out;
                 }
             }
-            String[] toks = t.trim().split("\\s+");
-            if (toks.length <= 1) return words;
-            int end = endMs > startMs ? endMs : startMs + 4000;
-            int total = 0;
-            for (String tok : toks) total += tok.length() + 1;
-            List<LyricsEngine.Word> out = new ArrayList<>();
-            int at = startMs;
-            for (int i = 0; i < toks.length; i++) {
-                int dur = Math.max(80, (end - startMs)
-                        * (toks[i].length() + 1) / Math.max(1, total));
-                int wEnd = i == toks.length - 1 ? end : at + dur;
-                out.add(new LyricsEngine.Word(at, wEnd, toks[i]));
-                at = wEnd;
-            }
-            return out;
+            // Bait per bait (tanpa timing kata asli) JANGAN
+            // dipaksakan kata perkata: null = sebaris utuh
+            // menyala selama baris aktif, sama halaman lirik.
+            return null;
         }
 
         void setLine(LyricsEngine.Line l, String t) {
@@ -5823,17 +5818,9 @@ public class PlayerActivity extends Activity {
                     }
                 }
             } else {
-                float frac = endMs > startMs
-                        ? (posMs - startMs) / (float) (endMs - startMs)
-                        : 1f;
-                frac = Math.max(0f, Math.min(1f, frac));
-                done = frac >= 1f;
-                float total = frac * rows;
-                sweepRow = Math.min(rows - 1, (int) total);
-                float rowFrac = total - sweepRow;
-                float left = layout.getLineLeft(sweepRow);
-                float right = layout.getLineRight(sweepRow);
-                sweepX = left + (right - left) * rowFrac;
+                // Bait per bait: sebaris utuh menyala, tidak
+                // disapu kata perkata menurut durasi baris.
+                done = true;
             }
             paint.setColor(Color.argb(
                     Math.round(255f * Math.min(1f, alphaF)), 255, 255, 255));
@@ -6353,6 +6340,36 @@ public class PlayerActivity extends Activity {
 
     /** Snapshot morph: clip round-rect digambar di onDraw
      *  (GPU), tanpa invalidateOutline tiap frame. */
+    /** Sheet pemutar dengan clip round-rect morph.
+     *  Rect null = tanpa clip (keadaan normal full). */
+    static class SheetLayout extends FrameLayout {
+        private final RectF clipRect = new RectF();
+        private final Path clipPath = new Path();
+        private float clipRadius = 0f;
+        private boolean clipActive = false;
+        SheetLayout(android.content.Context ctx) { super(ctx); }
+        void setMorphClip(RectF r, float radius) {
+            if (r == null) {
+                if (clipActive) { clipActive = false; invalidate(); }
+                return;
+            }
+            clipRect.set(r);
+            clipRadius = radius;
+            clipActive = true;
+            invalidate();
+        }
+        @Override public void draw(Canvas canvas) {
+            if (!clipActive) { super.draw(canvas); return; }
+            int save = canvas.save();
+            clipPath.reset();
+            clipPath.addRoundRect(clipRect, clipRadius,
+                    clipRadius, Path.Direction.CW);
+            canvas.clipPath(clipPath);
+            super.draw(canvas);
+            canvas.restoreToCount(save);
+        }
+    }
+
     static class MorphSnapshotView extends ImageView {
         // Clip via outline+clipBounds (GPU), BUKAN clipPath
         // anti-alias di onDraw tiap frame: clipPath round-rect

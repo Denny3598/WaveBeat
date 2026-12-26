@@ -291,10 +291,11 @@ public class MainActivity extends Activity implements Host {
         buildShell();
         selectTab(Math.max(0, Math.min(4,
                 getIntent().getIntExtra("tab", TAB_HOME))), false);
-        // v1.6.0: hanya cold start (termasuk setelah hapus
-        // recent apps) yang mengecek update, lewat finishSplash.
-        // Rekreasi activity (rotasi dsb.) tidak mengecek lagi.
-        if (savedInstanceState == null) showSplash();
+        // Animasi pembuka/splash dihapus (Denny: kadang
+        // keluar). Cold start langsung Beranda; cek update
+        // cold-start tetap jalan seperti sebelumnya.
+        if (savedInstanceState == null)
+            Updater.checkColdStart(MainActivity.this);
         runOneShotExport();
         if (Auth.isLoggedIn(this)) fetchAccount();
         String crash = MusicApp.consumeLastCrashSummary(this);

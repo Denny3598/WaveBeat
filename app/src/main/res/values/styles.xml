@@ -16,8 +16,8 @@
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowDrawsSystemBarBackgrounds">true</item>
     </style>
-    <!-- v1.6.1: latar jendela pembuka warna splash, bukan putih -->
+    <!-- Splash dihapus: latar jendela pembuka putih Beranda -->
     <style name="MainTheme" parent="@style/AppTheme">
-        <item name="android:windowBackground">#7C3AED</item>
+        <item name="android:windowBackground">#FFFFFF</item>
     </style>
 </resources>
