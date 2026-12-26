@@ -358,6 +358,7 @@ public class PlayerActivity extends Activity {
                     lp.height = h;
                     lower.setLayoutParams(lp);
                 }
+                applyPanelHeight();
             }
         }
     }
@@ -1282,21 +1283,37 @@ public class PlayerActivity extends Activity {
     private int cachedPanelLowerKey = -1;
 
     private int lowerHeightForPanel() {
-        // v1.5.8 (Denny bug): panel lirik/antrean hanya
-        // setinggi stage (~43,5% layar) karena lower tetap
-        // setinggi mode cover dan metaWrap INVISIBLE tetap
-        // setinggi penuh -- baris bawah kepotong setengah,
-        // celah kosong ~129dp di atas chip. Sekarang lower
-        // panel = lower cover - tinggi meta, meta jadi 0 di
-        // mode panel: stage/panel memanjang tepat sebesar
-        // meta yang hilang sampai di atas chip, sedangkan
-        // seekbar/transport/ikon letaknya persis sama
-        // (offset seekbar dari atas lower berkurang sebesar
-        // meta, atas lower turun sebesar meta).
-        int meta = metaWrapFullHeight > 0 ? metaWrapFullHeight : dp(224);
-        // +overlap: seekbar absolut sama persis mode cover/panel.
-        return Math.max(dp(240),
-                lowerHeightForNone() - meta + metaOverlapPx);
+        // Denny 2026-12-26: letak kontrol mode lirik/antrean
+        // disamakan PERSIS halaman pemutar cover. Geometri
+        // lower dibekukan: tinggi lower + ruang metaWrap sama
+        // di semua mode, jadi chip/seekbar/transport/volume/
+        // ikon/device tidak bergeser dan tidak kepotong.
+        // Cara lama (meta height 0 + lower menyusut) membuat
+        // chipSeek menempel tepi atas lower; chipRow yang
+        // digeser naik 8dp sebagian keluar bounds lower ke
+        // area scroll lirik, sehingga ketukan tengah teks
+        // "Lirik oleh" mengenai lirik, bukan chip.
+        return lowerHeightForNone();
+    }
+
+    /** Panel lirik/antrean memanjang melewati stage tepat
+     *  sampai tepi atas chipSeek (mengisi ruang meta yang
+     *  tak terlihat), tanpa menggeser kontrol sedikit pun.
+     *  Bawah panel = atas chipSeek, jadi panel tidak pernah
+     *  menimpa/menelan sentuhan "Lirik oleh". */
+    private void applyPanelHeight() {
+        if (panel == null || stage == null) return;
+        int stageH = stage.getHeight() > 0 ? stage.getHeight()
+                : getResources().getDisplayMetrics().widthPixels;
+        int meta = metaWrap != null && metaWrap.getHeight() > 0
+                ? metaWrap.getHeight() : metaWrapFullHeight;
+        lowerHeightForNone(); // segarkan metaOverlapPx
+        int h = stageH + Math.max(0, meta - metaOverlapPx);
+        ViewGroup.LayoutParams lp = panel.getLayoutParams();
+        if (lp != null && lp.height != h) {
+            lp.height = h;
+            panel.setLayoutParams(lp);
+        }
     }
 
     private void applyLowerNoneHeight() {
@@ -2499,11 +2516,9 @@ public class PlayerActivity extends Activity {
             int vh = lyricsScroll.getHeight() > 0
                     ? lyricsScroll.getHeight()
                     : getResources().getDisplayMetrics().heightPixels / 2;
-            // v1.6.2: viewport memanjang sebesar lower saat
-            // kontrol hilang; spacer dihitung dari tinggi
-            // penuh itu supaya baris terakhir tetap bisa naik
-            // ke focal dan bawah tidak kosong di akhir lagu.
-            int fullVh = vh + lowerHeightForPanel();
+            // Geometri beku: viewport tidak memanjang saat
+            // kontrol hilang, spacer cukup dari viewport nyata.
+            int fullVh = vh;
             lyricsBox.addView(bottomSpacer, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     Math.round(fullVh * 0.80f))); // v1.6.3-beta focal 1/3 layar
@@ -3233,6 +3248,7 @@ public class PlayerActivity extends Activity {
         if (metaWrapFullHeight <= 0) metaWrapFullHeight = metaWrap.getHeight();
         int lowerTo = lowerHeightForPanel();
         panelMode = mode;
+        applyPanelHeight();
         updateActionStates();
         showPanelContent(mode);
         if (mode == MODE_QUEUE) buildQueue(true);
@@ -3271,12 +3287,15 @@ public class PlayerActivity extends Activity {
         // same absolute Y) -- the morph itself then moves by
         // transform/alpha only, no per-frame height relayout
         // of stage/panel/lyrics/lower.
+        // Ruang metaWrap DIPERTAHANKAN (hanya fade ke
+        // INVISIBLE): chipSeek tetap di Y cover persis dan
+        // chipRow utuh di dalam bounds lower, bisa diklik.
         ViewGroup.LayoutParams mlp = metaWrap.getLayoutParams();
-        mlp.height = 0;
+        mlp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
         metaWrap.setLayoutParams(mlp);
         metaWrap.setVisibility(View.VISIBLE);
         metaWrap.setAlpha(1f);
-        metaWrap.setTranslationY(-metaWrapFullHeight + metaOverlapPx); // v1.8.0
+        metaWrap.setTranslationY(0f);
         ViewGroup.LayoutParams llp = lower.getLayoutParams();
         llp.height = lowerTo;
         lower.setLayoutParams(llp);
@@ -3345,16 +3364,16 @@ public class PlayerActivity extends Activity {
         lower.setClipToPadding(false);
         lower.setVisibility(View.VISIBLE);
         lower.setAlpha(panelLowerReveal ? 0f : 1f);
-        lower.setTranslationY(panelLowerReveal ? dp(36) : 0f);
+        lower.setTranslationY(0f); // fade saja, tidak geser/kepotong
         // Meta drawn translated up over the stage (height 0 in
         // layout), fading in only after the panel is gone --
         // panel header title and meta title never coexist.
         ViewGroup.LayoutParams mlp = metaWrap.getLayoutParams();
-        mlp.height = 0;
+        mlp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
         metaWrap.setLayoutParams(mlp);
         metaWrap.setVisibility(View.VISIBLE);
         metaWrap.setAlpha(0f);
-        metaWrap.setTranslationY(-metaFull + metaOverlapPx); // v1.8.0
+        metaWrap.setTranslationY(0f);
         panelAnimating = true;
         // v1.7.6: smallCover memudar di fase awal animator,
         // tidak pop hilang saat tap tutup.
@@ -3530,7 +3549,7 @@ public class PlayerActivity extends Activity {
                             (f - 0.55f) / 0.45f));
                     lf = lf * lf * (3f - 2f * lf);
                     lower.setAlpha(lf);
-                    lower.setTranslationY(dp(36) * (1f - lf));
+                    lower.setTranslationY(0f);
                 }
             }
         });
@@ -3584,6 +3603,7 @@ public class PlayerActivity extends Activity {
 
     private void switchPanelNow(int mode) {
         panelMode = mode;
+        applyPanelHeight();
         updateActionStates();
         showPanelContent(mode);
         if (mode == MODE_LYRICS) {
@@ -3690,76 +3710,51 @@ public class PlayerActivity extends Activity {
         animateLower(false);
     }
 
-    /** Fold/unfold the whole bottom control block; header stays. */
+    /** Fade the whole bottom control block; header stays. */
     private void animateLower(boolean show) {
-        // v1.6.2 (Denny foto): geometri beku v1.6.0 membuat
-        // bawah lirik KOSONG besar saat kontrol hilang --
-        // viewport lirik tidak pernah mengisi ruang bekas
-        // kontrol. Sekarang tinggi lower dianimasikan halus
-        // penuh <-> 0 dalam animator yang sama dengan fade:
-        // stage/panel/viewport lirik memanjang ke bawah
-        // mengikuti, baris-baris bawah terungkap mengisi
-        // layar. Scroll TIDAK digeser selama animasi
-        // (auto-scroll berhenti saat lowerAnimating) dan
-        // atas panel tidak bergerak, jadi baris aktif tetap
-        // di Y layar yang sama: tidak lompat, tidak dobel
-        // (clip viewport rapi sejak v1.6.1, tidak ada fade
-        // jendela baris). Setelah mendarat auto-scroll
-        // meredam pelan ke focal viewport baru.
+        // Denny 2026-12-26: kontrol hilang lalu muncul lagi
+        // kepotong/bergeser. Akarnya tinggi lower dianimasikan
+        // penuh<->0 + clipChildren: blok kontrol meluncur
+        // melewati tepi lower/layar dan chip keluar bounds.
+        // Sekarang geometri BEKU persis mode cover: hanya
+        // alpha yang berubah, tidak ada relayout, clip, atau
+        // geser; letak kontrol sebelum/sesudah sama persis.
         final int token = ++lowerAnimToken;
         if (lowerAnimator != null) lowerAnimator.cancel();
         lowerShowTarget = show;
         lowerHidden = !show;
         lowerAnimating = true;
-        // v1.8.1 ROOT kontrol dobel: lower clipChildren=false
-        // membuat baris kontrol tetap digambar di luar batas
-        // saat tinggi lower menyusut, menimpa lirik yang
-        // terungkap. Di mode panel clip ON (meta tak terlihat);
-        // closePanel mengembalikan clip OFF untuk morph meta.
-        lower.setClipChildren(true); // clip ke bounds lower (vertikal), BUKAN padding: angka seekbar di area padding tetap utuh
-        lower.setClipToPadding(false); // v1.8.6
+        lower.setClipChildren(false);
+        lower.setClipToPadding(false);
         panel.setClipBounds(null);
-        freezeSpacers(); // v1.6.4 jarak baris tetap, tidak diremas
         final float fromA = lower.getAlpha();
-        final float fromTy = lower.getTranslationY();
-        // v1.6.4: tanpa translationY tambahan -- menyusutnya
-        // tinggi lower sendiri sudah meluncurkan blok kontrol
-        // turun keluar layar; 36dp ekstra = gerak ganda aneh.
-        final float toTy = 0f;
         final float toA = show ? 1f : 0f;
-        final ViewGroup.LayoutParams lp = lower.getLayoutParams();
-        final int fromH = lp.height > 0 ? lp.height
-                : lowerHeightForPanel();
-        final int toH = show ? lowerHeightForPanel() : 0;
+        ViewGroup.LayoutParams lp = lower.getLayoutParams();
+        int h = lowerHeightForPanel();
+        if (lp.height != h) {
+            lp.height = h;
+            lower.setLayoutParams(lp);
+        }
+        lower.setTranslationY(0f);
         lower.setVisibility(View.VISIBLE);
         lowerAnimator = ValueAnimator.ofFloat(0f, 1f);
-        lowerAnimator.setDuration(480);
+        lowerAnimator.setDuration(380);
         lowerAnimator.setInterpolator(
                 new PathInterpolator(0.32f, 0.72f, 0.24f, 1f));
         lowerAnimator.addUpdateListener(a -> {
             if (token != lowerAnimToken) return;
             float f = (Float) a.getAnimatedValue();
-            lower.setTranslationY(fromTy + (toTy - fromTy) * f);
             lower.setAlpha(fromA + (toA - fromA) * f);
-            int h = Math.round(fromH + (toH - fromH) * f);
-            if (lp.height != h) {
-                lp.height = h;
-                lower.setLayoutParams(lp);
-            }
+            lower.setTranslationY(0f);
         });
         lowerAnimator.addListener(new AnimatorListenerAdapter() {
             @Override public void onAnimationEnd(Animator animation) {
                 if (token != lowerAnimToken) return;
                 lowerAnimating = false;
-                if (lp.height != toH) {
-                    lp.height = toH;
-                    lower.setLayoutParams(lp);
-                }
                 lower.setAlpha(show ? 1f : 0f);
                 lower.setTranslationY(0f);
                 lower.setVisibility(show
                         ? View.VISIBLE : View.INVISIBLE);
-                if (show) restoreSpacers(); // v1.6.4
             }
         });
         lowerAnimator.start();
@@ -4118,9 +4113,11 @@ public class PlayerActivity extends Activity {
             rows.addView(row);
         };
         for (String src : LyricsEngine.SOURCES) addRow.accept(src, false);
+        handler.removeCallbacks(hideControlsRunnable);
         Dialog dialog = SongMenu.showPopup(this, insetBottom,
                 panelView, true);
-        if (dialog == null) return;
+        if (dialog == null) { scheduleHideControls(); return; }
+        dialog.setOnDismissListener(d -> scheduleHideControls());
         final String vid = cur.videoId;
         LyricsEngine.fetchAllSources(this, cur, available -> {
             if (finishing || !vid.equals(songVid)) return;
