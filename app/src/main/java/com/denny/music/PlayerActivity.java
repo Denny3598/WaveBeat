@@ -924,9 +924,15 @@ public class PlayerActivity extends Activity {
         // chipRow sendiri + bringToFront sesudah seekWrap.
         chipRow.setOnTouchListener((v, e) -> {
             if (panelMode != MODE_LYRICS) return false;
-            if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
-                showLyricsSourcePicker();
-                return true;
+            // Buka picker di ACTION_UP, BUKAN DOWN: dialog yang
+            // dibuka saat DOWN menerima ACTION_UP berikutnya dan
+            // wrap popup langsung dismiss -- picker terlihat
+            // tidak pernah keluar (akar Lirik oleh tak bisa diklik).
+            if (e.getActionMasked() == MotionEvent.ACTION_UP
+                    && e.getX() >= 0 && e.getX() <= v.getWidth()
+                    && e.getY() >= -dp(12)
+                    && e.getY() <= v.getHeight() + dp(12)) {
+                v.performClick(); // -> showLyricsSourcePicker()
             }
             return true;
         });
@@ -1600,8 +1606,10 @@ public class PlayerActivity extends Activity {
                         sheetRadius);
             }
         });
-        sheet.setClipToOutline(false); // outline/clip per frame = patah2
-        sheet.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        sheet.setClipToOutline(false); // outline per frame = patah2
+        // Tanpa hardware layer full-screen: clipBounds berubah
+        // tiap frame memaksa layer digambar ulang utuh.
+        sheet.setLayerType(View.LAYER_TYPE_NONE, null);
         // v1.8.2 (Denny video): sheet transparan + fade bg
         // dari kosong bikin Beranda/minibar tembus dobel
         // selama morph. Sheet opak warna latar cover.
@@ -1644,11 +1652,11 @@ public class PlayerActivity extends Activity {
         // seekbar pause selama morph (invalidate 90ms
         // me-repaint hardware layer full-screen).
         if (scrubber != null) scrubber.setEqPaused(true);
-        sheetAnimator.setDuration(Math.max(300,
-                Math.round(680 * Math.abs(to - from))));
+        sheetAnimator.setDuration(Math.max(280,
+                Math.round(560 * Math.abs(to - from))));
         sheetAnimator.setInterpolator(
                 new android.view.animation.PathInterpolator(
-                        0.32f, 0.72f, 0.24f, 1f));
+                        0.22f, 1f, 0.36f, 1f));
         sheetAnimator.addUpdateListener(a -> {
             if (token != sheetAnimToken) return;
             sheetFraction = (Float) a.getAnimatedValue();
@@ -1740,20 +1748,22 @@ public class PlayerActivity extends Activity {
         sheet.setScaleY(1f);
         morphClipRect.set(left, top, right, bottom);
         sheetRadius = dp(29) * (1f - e);
-        // Transform GPU saja: sheet meluncur naik dari posisi
-        // mini + scaleX sempit->full (pivot tengah), tanpa
-        // clip/outline/relayout/gambar ulang per frame.
-        sheet.setPivotX(screenW / 2f);
-        sheet.setPivotY(0f);
-        sheet.setTranslationY(top);
-        float miniW = Math.max(1f, mRight - mLeft);
-        sheet.setScaleX((miniW + (screenW - miniW) * e) / screenW);
-        sheet.setScaleY(1f);
-        content.setTranslationY(0f);
-        bgA.setTranslationY(0f);
-        bgB.setTranslationY(0f);
-        if (shadeView != null) shadeView.setTranslationY(0f);
+        // Clip-reveal persis bounds mini bar -> full screen,
+        // TANPA scale (scaleX saja = konten sempit/gepeng dan
+        // meluncur, bukan membesar dari mini bar). Konten+bg
+        // digeser turun sebesar top clip supaya cover menempel
+        // tepi atas clip dan naik bersamanya; tidak ada
+        // relayout/outline/gambar ulang per frame, hanya
+        // clipBounds + translation (display-list GPU).
+        sheetClip.set(Math.round(left), Math.round(top),
+                Math.round(right), Math.round(bottom));
+        sheet.setClipBounds(sheetClip);
+        content.setTranslationY(top);
+        bgA.setTranslationY(top);
+        bgB.setTranslationY(top);
+        if (shadeView != null) shadeView.setTranslationY(top);
         if (grabber != null) {
+            grabber.setTranslationY(top);
             grabber.setAlpha(Math.max(0f,
                     Math.min(1f, (e - 0.65f) / 0.35f)));
         }
