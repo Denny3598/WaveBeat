@@ -9,6 +9,11 @@ name: 🎵 Build & Release WaveBeat 🌊
 # Pushing a tag like v1.1.1, or running manually, also works.
 # The app's in-app updater reads the latest Release from here.
 #
+# 📝 Release description = the FULL changelog written out:
+# the emoji point list from the version-bump commit message,
+# plus a Full Changelog compare link at the end. (Not just
+# the auto-generated compare link on its own.)
+#
 # 🔐 Signing key — fully automatic, ONE secret only:
 #   Settings → Secrets and variables → Actions →
 #   New repository secret:
@@ -260,11 +265,44 @@ jobs:
           chmod +x build.sh
           ./build.sh
 
+      - name: 📝 Compose release notes (full changelog)
+        if: steps.ver.outputs.skip != 'true'
+        env:
+          VERSION_NAME: ${{ steps.ver.outputs.name }}
+        run: |
+          set -euo pipefail
+          NOTES="$RUNNER_TEMP/release-notes.md"
+          # Full changelog = the version-bump commit message
+          # (the emoji point list). Drop its first line when
+          # it just repeats the version header added below,
+          # and drop leading blank lines.
+          MSG="$(git log -1 --pretty=%B)"
+          BODY="$(printf '%s\n' "$MSG" | awk -v ver="v$VERSION_NAME" '
+            NR==1 && index($0, ver) { next }
+            !started && /^[[:space:]]*$/ { next }
+            { started=1; print }
+          ')"
+          if [ -z "$(printf '%s' "$BODY" | tr -d '[:space:]')" ]; then
+            BODY="$(git log -1 --pretty=%s)"
+          fi
+          PREV="$(git tag --list 'v*' --sort=-v:refname | grep -vx "v$VERSION_NAME" | head -1 || true)"
+          {
+            echo "## 🎵 WaveBeat v$VERSION_NAME 🌊"
+            echo
+            printf '%s\n' "$BODY"
+            echo
+            if [ -n "$PREV" ]; then
+              echo "**Full Changelog**: https://github.com/${{ github.repository }}/compare/$PREV...v$VERSION_NAME"
+            fi
+          } > "$NOTES"
+          echo "--- release notes ---"
+          cat "$NOTES"
+
       - name: 🚀 Publish GitHub Release
         if: steps.ver.outputs.skip != 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.ver.outputs.name }}
           name: 🎵 WaveBeat v${{ steps.ver.outputs.name }} 🌊
-          generate_release_notes: true
+          body_path: ${{ runner.temp }}/release-notes.md
           files: WaveBeat-v${{ steps.ver.outputs.name }}.apk
