@@ -1423,7 +1423,18 @@ public class DetailActivity extends Activity implements Host {
                 Ui.dp(this, 44), Ui.dp(this, 44)));
         detailMini.addView(row, Ui.matchParent());
         detailMini.setOnClickListener(v -> {
-            startActivity(new Intent(this, PlayerActivity.class));
+            Intent intent = new Intent(this, PlayerActivity.class);
+            if (detailMini.getWidth() > 0) {
+                int[] loc = new int[2];
+                detailMini.getLocationOnScreen(loc);
+                intent.putExtra("miniLeft", loc[0]);
+                intent.putExtra("miniTop", loc[1]);
+                intent.putExtra("miniRight",
+                        loc[0] + detailMini.getWidth());
+                intent.putExtra("miniBottom",
+                        loc[1] + detailMini.getHeight());
+            }
+            startActivity(intent);
             overridePendingTransition(0, 0);
         });
         detailMini.setVisibility(View.GONE);

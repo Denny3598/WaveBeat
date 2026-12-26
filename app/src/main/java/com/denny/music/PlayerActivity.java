@@ -134,7 +134,9 @@ public class PlayerActivity extends Activity {
     private float sheetRadius = 0f;
     private int sheetAnimToken = 0;
     private final Rect sheetClip = new Rect();
-    private ImageView morphSnapshot; // v1.8.4 snapshot morph
+    private MorphSnapshotView morphSnapshot; // snapshot morph full-res
+    private final Rect miniRect = new Rect(); // koordinat asli mini bar
+    private float morphFromOverride = -1f; // swipe-down lanjut morph
     private Bitmap morphBitmap;
     private final Rect panelClip = new Rect();
     private int panelAnimToken = 0;
@@ -288,6 +290,15 @@ public class PlayerActivity extends Activity {
         // its bounds expand to full screen: cover/title/
         // controls are revealed in place, no slide, no fade,
         // no jump. Close runs the same morph in reverse.
+        // Koordinat asli mini bar dari Main/Detail (compact/
+        // expanded apa adanya, termasuk insetBottom).
+        Intent mi = getIntent();
+        if (mi != null && mi.hasExtra("miniLeft")) {
+            miniRect.set(mi.getIntExtra("miniLeft", 0),
+                    mi.getIntExtra("miniTop", 0),
+                    mi.getIntExtra("miniRight", 0),
+                    mi.getIntExtra("miniBottom", 0));
+        }
         morphSheet(true, null);
         overridePendingTransition(0, 0);
     }
@@ -841,6 +852,23 @@ public class PlayerActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         metaLp.topMargin = dp(6);
         metaWrap.addView(meta, metaLp);
+        // Judul + bintang/titik tiga sejajar vertikal rapi:
+        // tengah kedua tombol = tengah blok judul+artis
+        // (bukan tengah blok 3 baris termasuk playingFrom,
+        // yang membuat tombol turun). Ukuran/bentuk tetap,
+        // dihitung dari layout nyata jadi pas di skala
+        // font berapa pun.
+        meta.addOnLayoutChangeListener((v, l, t, r, b,
+                ol, ot, orr, ob) -> {
+            float titleCenter = pm.getTop()
+                    + (titleView.getTop() + artistView.getBottom()) / 2f;
+            float btnCenter = sideBtns.getTop()
+                    + sideBtns.getHeight() / 2f;
+            float dy = titleCenter - btnCenter;
+            if (Math.abs(sideBtns.getTranslationY() - dy) > 0.5f) {
+                sideBtns.setTranslationY(dy);
+            }
+        });
         lower.addView(metaWrap, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -863,11 +891,11 @@ public class PlayerActivity extends Activity {
         // v1.8.8 (Denny): Lirik oleh tidak bisa diklik --
         // target sentuh diperbesar + chipRow ikut klik +
         // elevation di atas seekWrap/panel, tidak tertelan.
-        lyricsSourceChip.setClickable(true);
-        lyricsSourceChip.setFocusable(true);
-        lyricsSourceChip.setMinHeight(dp(32));
-        lyricsSourceChip.setElevation(dp(8));
-        lyricsSourceChip.setOnClickListener(v -> showLyricsSourcePicker());
+        // Satu target sentuh bersih: chipRow saja. Teks chip
+        // tidak clickable/focusable, jadi sentuhan tidak
+        // tertelan anak dan listener baris tidak dilewati.
+        lyricsSourceChip.setClickable(false);
+        lyricsSourceChip.setFocusable(false);
         LinearLayout chipRow = new LinearLayout(this);
         chipRow.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(
@@ -876,20 +904,12 @@ public class PlayerActivity extends Activity {
         chipLp.bottomMargin = dp(0); // v1.8.1 seekbar naik
         chipRow.addView(lyricsSourceChip, chipLp);
         chipRow.setClickable(true);
-        chipRow.setElevation(dp(16)); // v1.8.9 di atas seekWrap/panel
-        chipRow.setMinimumHeight(dp(40));
-        // v1.8.9 audit touch: klik biasa bisa batal karena
-        // dispatchTouchEvent menganimasikan lower saat
-        // ACTION_DOWN (view bergerak di bawah jari) dan
-        // scrubber menelan sentuhan di overlap. Buka picker
-        // langsung di ACTION_DOWN, target selebar layar.
-        chipRow.setOnTouchListener((v, e) -> {
-            if (panelMode != MODE_LYRICS) return false;
-            if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
-                showLyricsSourcePicker();
-                return true;
-            }
-            return true;
+        chipRow.setFocusable(true);
+        chipRow.setElevation(dp(16)); // di atas seekWrap/panel
+        chipRow.setMinimumHeight(dp(36)); // chipRow 36dp terpisah
+        chipRow.setContentDescription("Lirik oleh");
+        chipRow.setOnClickListener(v -> {
+            if (panelMode == MODE_LYRICS) showLyricsSourcePicker();
         });
         lower.addView(chipRow, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -930,20 +950,20 @@ public class PlayerActivity extends Activity {
         FrameLayout.LayoutParams tcLp = new FrameLayout.LayoutParams(
                 dp(72), ViewGroup.LayoutParams.WRAP_CONTENT);
         tcLp.gravity = Gravity.TOP | Gravity.START;
-        tcLp.topMargin = dp(20); // v1.8.8 label ikut naik sejajar ujung arc
+        tcLp.topMargin = dp(23); // tengah angka sejajar ujung arc y32 (mock disetujui)
         tcLp.leftMargin = dp(-26);
-        tCur.setRotation(-18f); // v1.8.8 tangent lengkung baru
+        tCur.setRotation(-20.5f); // garis singgung ujung lengkung
         seekWrap.addView(tCur, tcLp);
         FrameLayout.LayoutParams trmLp = new FrameLayout.LayoutParams(
                 dp(72), ViewGroup.LayoutParams.WRAP_CONTENT);
         trmLp.gravity = Gravity.TOP | Gravity.END;
-        trmLp.topMargin = dp(20);
+        trmLp.topMargin = dp(23);
         trmLp.rightMargin = dp(-26);
-        tRem.setRotation(18f);
+        tRem.setRotation(20.5f);
         seekWrap.addView(tRem, trmLp);
         LinearLayout.LayoutParams seekLp =
                 new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(54)); // seekWrap 54dp
         // v1.8.1 (Denny, mock disetujui): seekbar naik
         // 12dp total dari v1.8.0 (baris chip 28->19dp +
         // margin -3), transport naik 6dp (spacer bawah
@@ -951,7 +971,7 @@ public class PlayerActivity extends Activity {
         // transport +6): transport pas di tengah
         // seekbar-volume, arc peak 3dp di bawah chip
         // (chip tidak kepotong/tertindih seekbar).
-        seekLp.topMargin = dp(-3); // v1.8.8 arc NAIK lagi (v1.8.7 arah salah): puncak foto y1385-92 vs v1.8.7 y1408
+        seekLp.topMargin = dp(0); // chipRow36+seekWrap54, transport tak geser (flex menyerap)
         lower.addView(seekWrap, seekLp);
         scrubber.setListener(new ScrubberView.Listener() {
             @Override public void onScrub(float p) {
@@ -1350,7 +1370,7 @@ public class PlayerActivity extends Activity {
 
     private IconView actionIcon(int type) {
         IconView iv = new IconView(this, type);
-        iv.setStrokeWidthUnits(1.65f); // v1.4.3 lebih halus
+        iv.setStrokeWidthUnits(1.45f); // goresan lebih halus rapi, ukuran tetap
         iv.setIconColor(argb(0.92f));
         return iv;
     }
@@ -1362,15 +1382,9 @@ public class PlayerActivity extends Activity {
         ilp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
         ilp.topMargin = dp(5);
         b.addView(icon, ilp);
-        TextView tv = text(label, 12.5f, false, argb(0.85f));
-        tv.setGravity(Gravity.CENTER);
-        FrameLayout.LayoutParams tlp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        tlp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-        tlp.bottomMargin = dp(4);
-        b.addView(tv, tlp);
-        actionLabels.add(tv);
+        // Tanpa tulisan di bawah ikon (mock disetujui);
+        // ikon dan posisinya tetap, label jadi deskripsi.
+        b.setContentDescription(label);
         b.setOnClickListener(click);
         addPressAnimation(b);
         return b;
@@ -1530,17 +1544,10 @@ public class PlayerActivity extends Activity {
         clp.height = screenH;
         clp.gravity = Gravity.TOP;
         content.setLayoutParams(clp);
-        sheet.setClipToOutline(true);
-        sheet.setOutlineProvider(new android.view.ViewOutlineProvider() {
-            @Override public void getOutline(View v,
-                    android.graphics.Outline o) {
-                // Round the morph clip rect itself (the mini
-                // pill), not the full-screen sheet bounds.
-                o.setRoundRect(sheetClip.left, sheetClip.top,
-                        sheetClip.right, sheetClip.bottom,
-                        sheetRadius);
-            }
-        });
+        // Tanpa clipToOutline/invalidateOutline tiap frame:
+        // sudut bulat digambar MorphSnapshotView (clipPath
+        // GPU pada bitmap full-res saja).
+        sheet.setClipToOutline(false);
         sheet.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         // v1.8.2 (Denny video): sheet transparan + fade bg
         // dari kosong bikin Beranda/minibar tembus dobel
@@ -1560,8 +1567,11 @@ public class PlayerActivity extends Activity {
         }
         // v1.7.9 ala BitChord: interupsi buka/tutup mulai
         // dari posisi berjalan, bukan restart dari ujung.
-        final float from = wasMorphing ? sheetFraction
+        final float from = morphFromOverride >= 0f
+                ? morphFromOverride
+                : wasMorphing ? sheetFraction
                 : open ? 0f : 1f;
+        morphFromOverride = -1f;
         final float to = open ? 1f : 0f;
         applySheetFraction(from, screenW, screenH);
         sheet.setVisibility(View.VISIBLE);
@@ -1616,7 +1626,6 @@ public class PlayerActivity extends Activity {
                 sheet.setVisibility(View.VISIBLE);
                 sheet.setClipBounds(null);
                 sheetRadius = 0f;
-                sheet.invalidateOutline();
                 sheet.setClipToOutline(false);
                 sheet.setLayerType(View.LAYER_TYPE_NONE, null);
                 content.setTranslationY(0f);
@@ -1657,44 +1666,41 @@ public class PlayerActivity extends Activity {
             // sekali jadi bitmap, morph meng-clip bitmap itu
             // saja (GPU), sheet asli disembunyikan selama
             // morph dan tampil lagi persis di akhir.
-            if (!wasMorphing) {
+            // Foto full-res sekali (bukan setengah resolusi).
+            // Bila cover belum dimuat saat buka, jangan bekukan
+            // cover kosong: animasikan sheet langsung sampai
+            // cover tiba, tanpa snapshot.
+            boolean canSnapshot = fadedCover != null || !open;
+            if (canSnapshot && (morphSnapshot == null
+                    || morphSnapshot.getVisibility() != View.VISIBLE)) {
                 try {
                     if (morphSnapshot == null) {
-                        morphSnapshot = new ImageView(this);
+                        morphSnapshot = new MorphSnapshotView(this);
                         morphSnapshot.setScaleType(
                                 ImageView.ScaleType.FIT_XY);
-                        morphSnapshot.setClipToOutline(true); // v1.8.8 clip reveal bitmap saja (GPU), bukan pohon pemutar
-                        morphSnapshot.setOutlineProvider(
-                                new android.view.ViewOutlineProvider() {
-                            @Override public void getOutline(View v,
-                                    android.graphics.Outline o) {
-                                Rect c = v.getClipBounds();
-                                if (c != null) o.setRoundRect(c.left,
-                                        c.top, c.right, c.bottom,
-                                        sheetRadius);
-                            }
-                        });
-                        morphSnapshot.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+                        morphSnapshot.setLayerType(
+                                View.LAYER_TYPE_HARDWARE, null);
                         root.addView(morphSnapshot, matchParent());
                     }
                     if (morphBitmap != null) morphBitmap.recycle();
-                    // v1.8.6 ROOT patah: snapshot lama digambar
-                    // saat sheet sudah ter-clip bounds mini (isi
-                    // snapshot kepotong) + full-res di UI thread.
-                    // Sekarang clip dilepas saat foto, skala 1/2.
                     morphBitmap = Bitmap.createBitmap(
-                            Math.max(1, screenW / 2),
-                            Math.max(1, screenH / 2),
+                            Math.max(1, screenW),
+                            Math.max(1, screenH),
                             Bitmap.Config.ARGB_8888);
                     Canvas cv = new Canvas(morphBitmap);
-                    cv.scale(0.5f, 0.5f);
                     cv.drawColor(motionFadeColor);
                     int vis = sheet.getVisibility();
                     Rect savedClip = sheet.getClipBounds();
+                    float savedTy = content.getTranslationY();
                     sheet.setClipBounds(null);
+                    content.setTranslationY(0f);
+                    bgA.setTranslationY(0f);
+                    bgB.setTranslationY(0f);
+                    if (shadeView != null) shadeView.setTranslationY(0f);
                     sheet.setVisibility(View.VISIBLE);
                     sheet.draw(cv);
                     sheet.setClipBounds(savedClip);
+                    content.setTranslationY(savedTy);
                     sheet.setVisibility(vis);
                     morphSnapshot.setImageBitmap(morphBitmap);
                     morphSnapshot.setVisibility(View.VISIBLE);
@@ -1714,41 +1720,43 @@ public class PlayerActivity extends Activity {
 
     private void applySheetFraction(float f, int screenW, int screenH) {
         float e = f;
-        // v1.8.2: tepi bawah/samping hilang lebih awal
-        // ((1-e)^1,8), radius tahan sampai e>0,85 -- kartu
-        // melayang + dock dobel tidak lama terlihat.
+        // Tepi samping/bawah hilang lebih awal, radius tahan
+        // sampai e>0,85.
         float edge = (float) Math.pow(1f - e, 1.8);
-        int side = Math.round(dp(16) * edge);
-        int miniTop = screenH - dp(78) - dp(58);
-        int top = Math.round(miniTop * (1f - e));
-        int bottom = screenH - Math.round(dp(78) * edge);
-        sheetClip.set(side, top, screenW - side, bottom);
+        // Bounds mini asli dari Main/Detail (compact pill
+        // atau expanded, insetBottom sudah di dalamnya).
+        // Fallback expanded bila intent tanpa koordinat.
+        int mLeft = miniRect.width() > 0 ? miniRect.left : dp(16);
+        int mRight = miniRect.width() > 0 ? miniRect.right
+                : screenW - dp(16);
+        int mBottom = miniRect.height() > 0 ? miniRect.bottom
+                : screenH - insetBottom - dp(82);
+        int mTop = miniRect.height() > 0 ? miniRect.top
+                : mBottom - dp(58);
+        int side = Math.round(mLeft * edge);
+        int right = screenW - Math.round((screenW - mRight) * edge);
+        int top = Math.round(mTop * (1f - e));
+        int bottom = screenH
+                - Math.round((screenH - mBottom) * edge);
+        sheetClip.set(side, top, right, bottom);
+        float miniRadius = Math.min(dp(29),
+                Math.max(0, (mBottom - mTop) / 2f));
         sheetRadius = e > 0.85f
-                ? dp(29) * (1f - (e - 0.85f) / 0.15f) : dp(29);
+                ? miniRadius * (1f - (e - 0.85f) / 0.15f)
+                : miniRadius;
         if (morphSnapshot != null
                 && morphSnapshot.getVisibility() == View.VISIBLE) {
-            // v1.8.4: yang di-clip bitmap snapshot saja,
-            // bukan pohon pemutar kompleks tiap frame.
-            // v1.8.8 (Denny): BUKAN skala gepeng v1.8.7
-            // (isi pemutar tertekan vertikal = bukan yang
-            // dia mau). Membesar dari minibar: bitmap utuh
-            // digeser turun (cover naik ikut tepi atas) dan
-            // di-clip rect yang membesar dari bounds mini
-            // ke full -- isi tidak berubah bentuk, hanya
-            // terungkap. Clip bitmap tunggal = GPU murah.
+            // Bitmap utuh digeser, clip membesar dari bounds
+            // mini: isi tidak gepeng, hanya terungkap.
             morphSnapshot.setScaleX(1f);
             morphSnapshot.setScaleY(1f);
             morphSnapshot.setTranslationX(0f);
             morphSnapshot.setTranslationY(top);
-            morphSnapshot.setClipBounds(new Rect(side, 0,
-                    screenW - side, bottom - top));
-            morphSnapshot.invalidateOutline();
+            morphSnapshot.setClipRect(new RectF(side, 0,
+                    right, bottom - top), sheetRadius);
         } else {
             sheet.setClipBounds(sheetClip);
-            sheet.invalidateOutline();
         }
-        // Cover/title/controls ride the clip top, revealed as
-        // the clip grows -- transform only, no relayout.
         content.setTranslationY(top);
         bgA.setTranslationY(top);
         bgB.setTranslationY(top);
@@ -3862,21 +3870,23 @@ public class PlayerActivity extends Activity {
                 float velocity = swipeDy / dt * 1000f; // px per second
                 if (swipeDy > dp(110) || velocity > dp(900)) {
                     finishing = true;
-                    // v1.3.0: shrink back toward the mini bar.
-                    sheet.setPivotX(sheet.getWidth() / 2f);
-                    sheet.setPivotY(sheet.getHeight());
-                    sheet.animate()
-                            .translationY(sheet.getHeight() * 0.72f)
-                            .scaleX(0.86f).scaleY(0.86f)
-                            .alpha(0.4f)
-                            .setDuration(340)
-                            .setInterpolator(new PathInterpolator(
-                                    0.32f, 0.72f, 0.24f, 1f))
-                            .withEndAction(() -> {
-                                finish();
-                                overridePendingTransition(0, 0);
-                            })
-                            .start();
+                    // Swipe-down menyusut ke mini bar dengan
+                    // morph yang sama, lanjut dari posisi drag.
+                    int screenH = getResources()
+                            .getDisplayMetrics().heightPixels;
+                    int mTop = miniRect.height() > 0 ? miniRect.top
+                            : screenH - insetBottom - dp(140);
+                    morphFromOverride = Math.max(0.35f, Math.min(1f,
+                            1f - swipeDy / Math.max(1f, (float) mTop)));
+                    sheet.animate().cancel();
+                    sheet.setTranslationY(0f);
+                    sheet.setScaleX(1f);
+                    sheet.setScaleY(1f);
+                    sheet.setAlpha(1f);
+                    morphSheet(false, () -> {
+                        finish();
+                        overridePendingTransition(0, 0);
+                    });
                 } else {
                     sheet.animate().translationY(0).scaleX(1f).scaleY(1f)
                             .setDuration(420)
@@ -4958,37 +4968,36 @@ public class PlayerActivity extends Activity {
             int save = canvas.save();
             canvas.translate(dp(8), y0);
             int w = Math.max(1, getWidth() - dp(16));
-            // Dasar: gradien dinamis redup + glow.
-            paint.setShader(new LinearGradient(0, 0, w, 0,
-                    new int[]{withAlpha(lighten(col1, 0.25f), 0.20f), // v1.8.9 dasar lebih redup, cahaya tidak bocor
-                            withAlpha(lighten(col2, 0.25f), 0.20f)},
-                    null, Shader.TileMode.CLAMP));
-            // v1.6.8: cahaya lembut hanya di huruf, bukan balok.
-            // v1.8.0: tanpa shadow -- cahaya hanya huruf
-            // gradien terang, tidak berpencar ke bawah.
-            paint.clearShadowLayer(); // v1.8.2 sebelum gambar
-            layout.draw(canvas);
+            // Satu lapis tegas per bagian: bagian belum
+            // dinyanyikan redup, bagian sudah terang, potong
+            // miring ikut skew huruf. Tanpa gambar ganda di
+            // bawah teks terang (akar kabut "night"), tanpa
+            // shadow/saveLayer/DST_OUT.
             paint.clearShadowLayer();
-
             boolean active = false;
             if (line != null) {
                 int spanEnd = line.effectiveEndMs();
                 if (spanEnd <= line.startMs) spanEnd = line.startMs + 4000;
                 active = posMs >= line.startMs && posMs < spanEnd;
-                if (active) {
-                    paint.setShader(new LinearGradient(0, 0, w, 0,
-                            new int[]{lighten(col1, 0.32f), // v1.8.9 terang hanya huruf, tidak menyebar
-                                    lighten(col2, 0.32f)},
-                            null, Shader.TileMode.CLAMP));
-
-                    if (line.words == null || line.words.isEmpty()
-                            || offs == null) {
-                        layout.draw(canvas); // bait per bait terang semua
-                    } else {
-                        drawSweep(canvas, layout, line.words, offs, 0, 0);
-                    }
-                    paint.clearShadowLayer();
-                }
+            }
+            final int ww = w;
+            Runnable setDim = () -> paint.setShader(
+                    new LinearGradient(0, 0, ww, 0,
+                    new int[]{withAlpha(lighten(col1, 0.25f), 0.20f),
+                            withAlpha(lighten(col2, 0.25f), 0.20f)},
+                    null, Shader.TileMode.CLAMP));
+            Runnable setBright = () -> paint.setShader(
+                    new LinearGradient(0, 0, ww, 0,
+                    new int[]{lighten(col1, 0.32f),
+                            lighten(col2, 0.32f)},
+                    null, Shader.TileMode.CLAMP));
+            if (active && line.words != null && !line.words.isEmpty()
+                    && offs != null) {
+                drawSweep(canvas, layout, line.words, offs, 0,
+                        setDim, setBright);
+            } else {
+                if (active) setBright.run(); else setDim.run();
+                layout.draw(canvas);
             }
             paint.setShader(null);
 
@@ -4996,21 +5005,20 @@ public class PlayerActivity extends Activity {
             // v1.6.9: romanisasi di bawah preview, kata per kata.
             if (romLayout != null) {
                 y += dp(2);
-                romPaint.setColor(withAlpha(lighten(col2, 0.35f), 0.55f));
-
                 int cs = canvas.save();
                 canvas.translate(0, y);
-                romLayout.draw(canvas);
-                if (active) {
-                    romPaint.setColor(withAlpha(
-                            lighten(col2, 0.55f), 0.98f));
-                    if (romWords == null || romWords.isEmpty()
-                            || romOffs == null) {
-                        romLayout.draw(canvas);
-                    } else {
-                        drawSweep(canvas, romLayout, romWords,
-                                romOffs, 0, 0);
-                    }
+                if (active && romWords != null && !romWords.isEmpty()
+                        && romOffs != null) {
+                    drawSweep(canvas, romLayout, romWords, romOffs, 0,
+                            () -> romPaint.setColor(withAlpha(
+                                    lighten(col2, 0.35f), 0.55f)),
+                            () -> romPaint.setColor(withAlpha(
+                                    lighten(col2, 0.55f), 0.98f)));
+                } else {
+                    romPaint.setColor(withAlpha(lighten(col2,
+                            active ? 0.55f : 0.35f),
+                            active ? 0.98f : 0.55f));
+                    romLayout.draw(canvas);
                 }
                 canvas.restoreToCount(cs);
                 romPaint.clearShadowLayer();
@@ -5049,20 +5057,23 @@ public class PlayerActivity extends Activity {
                             && backingOffs != null;
                     // Dasar redup bila sweep jalan, supaya kata
                     // yang belum dinyanyikan kelihatan beda.
-                    backingPaint.clearShadowLayer(); // v1.8.2 cahaya hanya huruf
-                    backingPaint.setColor(withAlpha(
-                            lighten(col2, 0.45f),
-                            (bSweep ? 0.30f : 0.85f) * backingF));
-
+                    backingPaint.clearShadowLayer();
                     int cs = canvas.save();
                     canvas.translate(0, y + (1f - backingF) * dp(7));
-                    backingLayout.draw(canvas);
                     if (bSweep) {
-                        backingPaint.clearShadowLayer();
-                        backingPaint.setColor(withAlpha(
-                                lighten(col2, 0.60f), 0.85f * backingF));
                         drawSweep(canvas, backingLayout,
-                                line.backingWords, backingOffs, 1, 0);
+                                line.backingWords, backingOffs, 1,
+                                () -> backingPaint.setColor(withAlpha(
+                                        lighten(col2, 0.45f),
+                                        0.30f * backingF)),
+                                () -> backingPaint.setColor(withAlpha(
+                                        lighten(col2, 0.60f),
+                                        0.85f * backingF)));
+                    } else {
+                        backingPaint.setColor(withAlpha(
+                                lighten(col2, 0.45f),
+                                0.85f * backingF));
+                        backingLayout.draw(canvas);
                     }
                     canvas.restoreToCount(cs);
                     backingPaint.clearShadowLayer();
@@ -5076,19 +5087,22 @@ public class PlayerActivity extends Activity {
                                 && !backingRomWords.isEmpty()
                                 && backingRomOffs != null;
                         backingRomPaint.clearShadowLayer();
-                        backingRomPaint.setColor(withAlpha(
-                                lighten(col2, 0.35f),
-                                (brSweep ? 0.28f : 0.75f) * backingF));
                         int cs2 = canvas.save();
                         canvas.translate(0, y + (1f - backingF) * dp(7));
-                        backingRomLayout.draw(canvas);
                         if (brSweep) {
-                            backingRomPaint.clearShadowLayer();
-                            backingRomPaint.setColor(withAlpha(
-                                    lighten(col2, 0.60f), 0.85f * backingF));
                             drawSweep(canvas, backingRomLayout,
-                                    backingRomWords, backingRomOffs,
-                                    0, 0);
+                                    backingRomWords, backingRomOffs, 0,
+                                    () -> backingRomPaint.setColor(
+                                            withAlpha(lighten(col2, 0.35f),
+                                                    0.28f * backingF)),
+                                    () -> backingRomPaint.setColor(
+                                            withAlpha(lighten(col2, 0.60f),
+                                                    0.85f * backingF)));
+                        } else {
+                            backingRomPaint.setColor(withAlpha(
+                                    lighten(col2, 0.35f),
+                                    0.75f * backingF));
+                            backingRomLayout.draw(canvas);
                         }
                         canvas.restoreToCount(cs2);
                     }
@@ -5105,7 +5119,13 @@ public class PlayerActivity extends Activity {
          */
         private void drawSweep(Canvas canvas, StaticLayout lay,
                                List<LyricsEngine.Word> words,
-                               int[] wOffs, int shift, int yOff) {
+                               int[] wOffs, int shift,
+                               Runnable setDim, Runnable setBright) {
+            // Cari kata berjalan; sebelum kata pertama semua
+            // redup, sesudah kata terakhir semua terang.
+            int cur = -1;
+            float sweepX = 0f;
+            int ln = 0;
             for (int i = 0; i < words.size(); i++) {
                 LyricsEngine.Word w = words.get(i);
                 int wEnd = w.endMs > w.startMs ? w.endMs
@@ -5113,9 +5133,10 @@ public class PlayerActivity extends Activity {
                                 ? words.get(i + 1).startMs
                                 : w.startMs + 400;
                 if (posMs >= wEnd) continue;
+                cur = i;
                 int at = Math.min(wOffs[i * 2] + shift,
                         lay.getText().length());
-                int ln = lay.getLineForOffset(at);
+                ln = lay.getLineForOffset(at);
                 float x0 = lay.getPrimaryHorizontal(at);
                 int endAt = Math.min(wOffs[i * 2 + 1] + shift,
                         lay.getLineEnd(ln));
@@ -5123,30 +5144,51 @@ public class PlayerActivity extends Activity {
                 float frac = posMs <= w.startMs ? 0f
                         : Math.min(1f, (posMs - w.startMs)
                                 / (float) Math.max(1, wEnd - w.startMs));
-                float sweepX = x0 + (x1 - x0) * frac;
-                int cs = canvas.save();
-                // Baris sebelumnya terang penuh, baris ini
-                // terang sampai sweep.
-                if (ln > 0) {
-                    canvas.clipRect(-dp(12), yOff - dp(8),
-                            getWidth(), yOff + lay.getLineTop(ln));
-                    lay.draw(canvas);
-                    canvas.restoreToCount(cs);
-                    cs = canvas.save();
-                }
-                // v1.8.9 TANPA saveLayer/DST_OUT sama sekali:
-                // lapisan+gradasi itu yang membuat cahaya
-                // bocor di luar huruf. Clip keras tepat di
-                // sweep, cahaya hanya di huruf yang dinyanyikan.
-                canvas.clipRect(-dp(12),
-                        yOff + lay.getLineTop(ln) - dp(8),
-                        sweepX,
-                        yOff + lay.getLineBottom(ln) + dp(8));
+                sweepX = x0 + (x1 - x0) * frac;
+                break;
+            }
+            if (cur < 0) { // semua selesai: terang satu lapis
+                setBright.run();
                 lay.draw(canvas);
-                canvas.restoreToCount(cs);
                 return;
             }
-            lay.draw(canvas); // semua kata selesai
+            float top = lay.getLineTop(ln) - dp(8);
+            float bottom = lay.getLineBottom(ln) + dp(8);
+            float base = lay.getLineBaseline(ln);
+            float skew = -0.14f; // sama paint preview
+            float xTop = sweepX + skew * (top - base);
+            float xBot = sweepX + skew * (bottom - base);
+            float left = -dp(16), right = getWidth() + dp(16);
+            // Terang: baris sebelum + kiri potongan miring.
+            Path bright = new Path();
+            bright.addRect(left, -dp(16), right, top,
+                    Path.Direction.CW);
+            bright.moveTo(left, top);
+            bright.lineTo(xTop, top);
+            bright.lineTo(xBot, bottom);
+            bright.lineTo(left, bottom);
+            bright.close();
+            // Redup: kanan potongan miring + baris sesudah.
+            Path dim = new Path();
+            dim.moveTo(xTop, top);
+            dim.lineTo(right, top);
+            dim.lineTo(right, bottom);
+            dim.lineTo(xBot, bottom);
+            dim.close();
+            dim.addRect(left, bottom, right,
+                    lay.getHeight() + dp(16), Path.Direction.CW);
+            // Dua wilayah lepas: tiap piksel huruf digambar
+            // tepat sekali, tidak ada lapisan ganda berkabut.
+            int cs = canvas.save();
+            canvas.clipPath(dim);
+            setDim.run();
+            lay.draw(canvas);
+            canvas.restoreToCount(cs);
+            cs = canvas.save();
+            canvas.clipPath(bright);
+            setBright.run();
+            lay.draw(canvas);
+            canvas.restoreToCount(cs);
         }
     }
 
@@ -5777,6 +5819,8 @@ public class PlayerActivity extends Activity {
             stroke.setStyle(Paint.Style.STROKE);
             stroke.setStrokeCap(Paint.Cap.ROUND);
             stroke.setStrokeJoin(Paint.Join.ROUND);
+            stroke.setDither(true);
+            fill.setDither(true);
             fill.setStyle(Paint.Style.FILL);
         }
 
@@ -5947,16 +5991,16 @@ public class PlayerActivity extends Activity {
         private void drawLyrics(Canvas canvas) {
             // Tailed quote bubble.
             Path bubble = new Path();
-            bubble.moveTo(5.2f, 4.4f);
-            bubble.lineTo(18.8f, 4.4f);
-            bubble.quadTo(21, 4.4f, 21, 6.6f);
-            bubble.lineTo(21, 15.2f);
-            bubble.quadTo(21, 17.4f, 18.8f, 17.4f);
+            bubble.moveTo(6.6f, 4.4f);
+            bubble.lineTo(18.4f, 4.4f);
+            bubble.cubicTo(19.9f, 4.4f, 21, 5.6f, 21, 7.1f);
+            bubble.lineTo(21, 14.7f);
+            bubble.cubicTo(21, 16.2f, 19.9f, 17.4f, 18.4f, 17.4f);
             bubble.lineTo(9.6f, 17.4f);
-            bubble.lineTo(5.7f, 20.6f);
+            bubble.cubicTo(8.2f, 18.6f, 6.8f, 19.7f, 5.7f, 20.6f);
             bubble.cubicTo(5.0f, 21.2f, 4.0f, 20.5f, 4.0f, 19.8f);
-            bubble.lineTo(4.0f, 6.6f);
-            bubble.quadTo(4.0f, 4.4f, 5.2f, 4.4f);
+            bubble.lineTo(4.0f, 7.1f);
+            bubble.cubicTo(4.0f, 5.6f, 5.1f, 4.4f, 6.6f, 4.4f);
             bubble.close();
             canvas.drawPath(bubble, stroke);
             // Filled quote marks.
@@ -5977,45 +6021,45 @@ public class PlayerActivity extends Activity {
         private void drawShuffle(Canvas canvas) {
             Path p = new Path();
             p.moveTo(4, 6);
-            p.lineTo(7.5f, 6);
-            p.cubicTo(11.5f, 6, 12.5f, 18, 16.5f, 18);
+            p.lineTo(7.2f, 6);
+            p.cubicTo(11.2f, 6, 12.8f, 18, 16.8f, 18);
             p.lineTo(20, 18);
             p.moveTo(4, 18);
-            p.lineTo(7.5f, 18);
-            p.cubicTo(9.1f, 18, 10.2f, 16.1f, 11.3f, 13.6f);
-            p.moveTo(13.2f, 10.4f);
-            p.cubicTo(14.3f, 7.9f, 15.4f, 6, 17, 6);
+            p.lineTo(7.2f, 18);
+            p.cubicTo(9.2f, 18, 10.4f, 15.9f, 11.4f, 13.5f);
+            p.moveTo(12.6f, 10.5f);
+            p.cubicTo(13.6f, 8.1f, 14.8f, 6, 16.8f, 6);
             p.lineTo(20, 6);
-            p.moveTo(17.5f, 3.5f);
-            p.quadTo(19.6f, 5.2f, 20.2f, 6);
-            p.quadTo(19.6f, 6.8f, 17.5f, 8.5f);
-            p.moveTo(17.5f, 15.5f);
-            p.quadTo(19.6f, 17.2f, 20.2f, 18);
-            p.quadTo(19.6f, 18.8f, 17.5f, 20.5f);
+            // Kepala panah lurus rapi, ujung bulat.
+            p.moveTo(17.4f, 3.4f);
+            p.lineTo(20.2f, 6);
+            p.lineTo(17.4f, 8.6f);
+            p.moveTo(17.4f, 15.4f);
+            p.lineTo(20.2f, 18);
+            p.lineTo(17.4f, 20.6f);
             canvas.drawPath(p, stroke);
         }
 
         private void drawRepeat(Canvas canvas) {
             Path p = new Path();
-            p.moveTo(17, 3.5f);
-            p.quadTo(19.8f, 5.8f, 20.5f, 7);
-            p.quadTo(19.8f, 8.2f, 17, 10.5f);
-            p.moveTo(7, 20.5f);
-            p.quadTo(4.2f, 18.2f, 3.5f, 17);
-            p.quadTo(4.2f, 15.8f, 7, 13.5f);
+            // Panah atas: garis + lengkung sudut menyatu.
+            p.moveTo(20.5f, 7);
+            p.lineTo(8.5f, 7);
+            p.cubicTo(6.0f, 7, 4, 9.0f, 4, 11.5f);
+            p.lineTo(4, 12.5f);
+            // Panah bawah.
+            p.moveTo(3.5f, 17);
+            p.lineTo(15.5f, 17);
+            p.cubicTo(18.0f, 17, 20, 15.0f, 20, 12.5f);
+            p.lineTo(20, 11.5f);
+            // Kepala panah lurus rapi.
+            p.moveTo(17.2f, 3.7f);
+            p.lineTo(20.5f, 7);
+            p.lineTo(17.2f, 10.3f);
+            p.moveTo(6.8f, 13.7f);
+            p.lineTo(3.5f, 17);
+            p.lineTo(6.8f, 20.3f);
             canvas.drawPath(p, stroke);
-            Path top = new Path();
-            top.moveTo(20.5f, 7);
-            top.lineTo(8, 7);
-            top.arcTo(new RectF(4, 7, 12, 15), -90, -90);
-            top.lineTo(4, 12);
-            canvas.drawPath(top, stroke);
-            Path bottom = new Path();
-            bottom.moveTo(3.5f, 17);
-            bottom.lineTo(16, 17);
-            bottom.arcTo(new RectF(12, 9, 20, 17), 90, -90);
-            bottom.lineTo(20, 12);
-            canvas.drawPath(bottom, stroke);
         }
 
         private void drawQueue(Canvas canvas) {
@@ -6097,6 +6141,30 @@ public class PlayerActivity extends Activity {
 
     // ---- thin scrubber / volume slider -------------------------------------------
 
+    /** Snapshot morph: clip round-rect digambar di onDraw
+     *  (GPU), tanpa invalidateOutline tiap frame. */
+    static class MorphSnapshotView extends ImageView {
+        private final RectF clipRect = new RectF();
+        private final Path clipPath = new Path();
+        private float radius = 0f;
+        MorphSnapshotView(android.content.Context ctx) { super(ctx); }
+        void setClipRect(RectF r, float rad) {
+            clipRect.set(r);
+            radius = rad;
+            invalidate();
+        }
+        @Override protected void onDraw(Canvas canvas) {
+            if (clipRect.width() <= 0 || clipRect.height() <= 0) return;
+            clipPath.reset();
+            clipPath.addRoundRect(clipRect, radius, radius,
+                    Path.Direction.CW);
+            int save = canvas.save();
+            canvas.clipPath(clipPath);
+            super.onDraw(canvas);
+            canvas.restoreToCount(save);
+        }
+    }
+
     static class ScrubberView extends View {
         interface Listener {
             void onScrub(float progress);
@@ -6154,17 +6222,17 @@ public class PlayerActivity extends Activity {
             if (arc) {
                 // v1.6.7 seekbar melengkung: ujung rendah,
                 // tengah naik; gradien warna dinamis cover.
-                float y0 = getHeight() - 22f * d; // v1.8.4 ujung y26 seperti foto
+                float y0 = 32f * d; // ujung arc y32 dalam seekWrap 54dp
                 // v1.7.9: arc naik + sedikit lebih lengkung
                 // kelihatan (v1.7.8 cuma +3,7dp, tidak terasa).
-                float yPeak = -6f * d; // v1.8.9 seekbar SAJA naik seperti mock disetujui: puncak +10dp, ujung+angka tetap sejajar
+                float yPeak = 8f * d; // puncak y8, rise 24dp, di dalam layout (tidak menembus chipRow)
                 paint.setStyle(Paint.Style.STROKE);
                 paint.setStrokeCap(Paint.Cap.ROUND);
                 paint.setStrokeWidth(trackH);
                 // v1.8.2: arc dipotong 40dp tiap ujung buat
                 // waktu miring; y0/yPeak/kontrol sama =
                 // lengkungan sama, tangent ujung ~12 derajat.
-                float arcInset = arc ? 42f * d : 2f * d; // v1.8.5 ujung arc 70/323dp sama mock
+                float arcInset = 40f * d; // ujung x68/325 layar 393dp (padding lower 28+40)
                 Path full = new Path();
                 full.moveTo(arcInset, y0);
                 full.quadTo(w / 2f, yPeak - (y0 - yPeak) * 1.0f, // v1.8.4 lengkung foto
@@ -6220,7 +6288,7 @@ public class PlayerActivity extends Activity {
                         double amp = eqPlaying
                                 ? 0.25 + 0.75 * Math.abs(Math.sin(t + ph)
                                         * Math.sin(t * 0.37 + ph * 2.1))
-                                : 0.18;
+                                : 0.0; // pause: diam rata seragam
                         float h = (float) (3f + 9f * amp) * d;
                         paint.setAlpha(f <= progress ? 235 : 110);
                         canvas.drawLine(pos[0], pos[1] + 3.5f * d,
@@ -6264,7 +6332,7 @@ public class PlayerActivity extends Activity {
             if (arc && getWidth() > 0) {
                 float d = getResources().getDisplayMetrics().density;
                 p = Math.max(0f, Math.min(1f,
-                        (e.getX() - 42f * d) / (getWidth() - 84f * d)));
+                        (e.getX() - 40f * d) / (getWidth() - 80f * d)));
             } else {
                 p = getWidth() > 0 ? Math.max(0f, Math.min(1f,
                         e.getX() / getWidth())) : 0f;

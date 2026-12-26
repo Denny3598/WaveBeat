@@ -1151,7 +1151,18 @@ public class MainActivity extends Activity implements Host {
     private void openPlayer() {
         if (PlayerService.currentSong() == null) return;
         try {
-            startActivity(new Intent(this, PlayerActivity.class));
+            Intent intent = new Intent(this, PlayerActivity.class);
+            // Koordinat asli mini bar (compact/expanded +
+            // insetBottom apa adanya) untuk morph player.
+            if (mini != null && mini.getWidth() > 0) {
+                int[] loc = new int[2];
+                mini.getLocationOnScreen(loc);
+                intent.putExtra("miniLeft", loc[0]);
+                intent.putExtra("miniTop", loc[1]);
+                intent.putExtra("miniRight", loc[0] + mini.getWidth());
+                intent.putExtra("miniBottom", loc[1] + mini.getHeight());
+            }
+            startActivity(intent);
             // Player morphs up from the mini itself (v1.3.0).
             overridePendingTransition(0, 0);
         } catch (Throwable t) {
