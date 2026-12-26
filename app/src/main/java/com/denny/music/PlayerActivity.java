@@ -205,6 +205,7 @@ public class PlayerActivity extends Activity {
     private float bakedFadeEnd = -1f;
     private float flyRadiusPx = 0f;
     private String coverForVid = "";
+    private String coverForUrl = "";
     private LyricsEngine.Result lyrics;
     private String lyricsForVid = "";
     private boolean lyricsLoading = false;
@@ -910,11 +911,24 @@ public class PlayerActivity extends Activity {
         chipRow.addView(lyricsSourceChip, chipLp);
         chipRow.setClickable(true);
         chipRow.setFocusable(true);
-        chipRow.setElevation(dp(16)); // di atas seekWrap/panel
+        chipRow.setElevation(dp(32));
+        chipRow.setTranslationY(-dp(8)); // naik lagi, seekbar tak geser // di atas seekWrap/panel
         chipRow.setMinimumHeight(dp(36)); // chipRow 36dp terpisah
         chipRow.setContentDescription("Lirik oleh");
         chipRow.setOnClickListener(v -> {
             if (panelMode == MODE_LYRICS) showLyricsSourcePicker();
+        });
+        // Akar tidak bisa diklik: seekWrap (margin -26dp)
+        // ditambah SESUDAH chipRow dan scrubber full-area
+        // menelan sentuhan di atas teks. Tangani DOWN di
+        // chipRow sendiri + bringToFront sesudah seekWrap.
+        chipRow.setOnTouchListener((v, e) -> {
+            if (panelMode != MODE_LYRICS) return false;
+            if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                showLyricsSourcePicker();
+                return true;
+            }
+            return true;
         });
         lower.addView(chipRow, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -986,6 +1000,7 @@ public class PlayerActivity extends Activity {
         // kompensasi menjaga transport/volume persis tetap.
         seekLp.topMargin = dp(-26);
         lower.addView(seekWrap, seekLp);
+        chipRow.bringToFront(); // di atas seekWrap yg overlap
         scrubber.setListener(new ScrubberView.Listener() {
             @Override public void onScrub(float p) {
                 scrubbing = true;
@@ -1575,7 +1590,7 @@ public class PlayerActivity extends Activity {
                         sheetRadius);
             }
         });
-        sheet.setClipToOutline(true);
+        sheet.setClipToOutline(false); // outline/clip per frame = patah2
         sheet.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         // v1.8.2 (Denny video): sheet transparan + fade bg
         // dari kosong bikin Beranda/minibar tembus dobel
@@ -1715,13 +1730,19 @@ public class PlayerActivity extends Activity {
         sheet.setScaleY(1f);
         morphClipRect.set(left, top, right, bottom);
         sheetRadius = dp(29) * (1f - e);
-        sheet.invalidateOutline();
-        // Konten utuh tidak diskala; cover rides clip top,
-        // kontrol terungkap saat clip membesar ke full.
-        content.setTranslationY(top);
-        bgA.setTranslationY(top);
-        bgB.setTranslationY(top);
-        if (shadeView != null) shadeView.setTranslationY(top);
+        // Transform GPU saja: sheet meluncur naik dari posisi
+        // mini + scaleX sempit->full (pivot tengah), tanpa
+        // clip/outline/relayout/gambar ulang per frame.
+        sheet.setPivotX(screenW / 2f);
+        sheet.setPivotY(0f);
+        sheet.setTranslationY(top);
+        float miniW = Math.max(1f, mRight - mLeft);
+        sheet.setScaleX((miniW + (screenW - miniW) * e) / screenW);
+        sheet.setScaleY(1f);
+        content.setTranslationY(0f);
+        bgA.setTranslationY(0f);
+        bgB.setTranslationY(0f);
+        if (shadeView != null) shadeView.setTranslationY(0f);
         if (grabber != null) {
             grabber.setAlpha(Math.max(0f,
                     Math.min(1f, (e - 0.65f) / 0.35f)));
@@ -1765,7 +1786,13 @@ public class PlayerActivity extends Activity {
             return;
         }
         if (!cur.videoId.equals(songVid)) onSongChanged(cur, false);
-        else song = cur;
+        else {
+            song = cur;
+            // Cover bisa berubah tanpa ganti videoId (swap
+            // album/audio): latar harus ikut berubah.
+            String u = thumbUrl(cur.thumbnail, 800);
+            if (!u.equals(coverForUrl)) loadCover(cur);
+        }
 
         boolean playing = PlayerService.playing;
         boolean buffering = PlayerService.buffering;
@@ -1976,6 +2003,7 @@ public class PlayerActivity extends Activity {
 
     private void loadCover(InnerTube.Song cur) {
         coverForVid = cur.videoId;
+        coverForUrl = thumbUrl(cur.thumbnail, 800);
         loadMotionCover(cur);
         String url = thumbUrl(cur.thumbnail, 800);
         if (url.isEmpty()) {
@@ -2021,6 +2049,7 @@ public class PlayerActivity extends Activity {
             motionBackdrop = blurredBg(bmp);
             updateMotionFade();
             crossfadeBg(motionBackdrop);
+            if (sheet != null) sheet.setBackgroundColor(motionFadeColor);
         });
     }
 

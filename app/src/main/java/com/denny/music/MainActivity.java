@@ -1086,7 +1086,7 @@ public class MainActivity extends Activity implements Host {
 
         FrameLayout nextBtn = new FrameLayout(this);
         miniNextBtn = nextBtn;
-        Ui.IconView nextIcon = new Ui.IconView(this, Ui.IconView.NEXT);
+        Ui.IconView nextIcon = new Ui.IconView(this, Ui.IconView.NEXT2);
         nextIcon.setIconColor(p.text);
         nextBtn.addView(nextIcon, Ui.centered(Ui.dp(this, 25), Ui.dp(this, 25)));
         nextBtn.setOnClickListener(v -> sendService(PlayerService.ACTION_NEXT));

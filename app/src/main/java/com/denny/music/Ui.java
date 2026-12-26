@@ -519,7 +519,7 @@ public final class Ui {
                 // pemutar yang sudah disetujui tidak berubah.
                 SUN = 42, AUTOPLAY = 43,
                 // v1.7.5 (Denny): unduh offline.
-                DOWNLOAD = 44;
+                DOWNLOAD = 44, NEXT2 = 45;
 
         private int type;
         private int color = Color.BLACK;
@@ -639,6 +639,10 @@ public final class Ui {
                 case NEXT:
                     path(c, new float[][]{{6, 6}, {6, 18}, {15, 12}}, true, fill);
                     path(c, new float[][]{{17.5f, 6}, {17.5f, 18}}, false, stroke);
+                    break;
+                case NEXT2: // sama next pemutar: dua segitiga
+                    path(c, new float[][]{{3.5f, 6}, {3.5f, 18}, {12, 12}}, true, fill);
+                    path(c, new float[][]{{12, 6}, {12, 18}, {20.5f, 12}}, true, fill);
                     break;
                 case STAR: {
                     float[][] pts = {{12, 4.2f}, {14.3f, 9.1f}, {19.7f, 9.8f},

@@ -661,8 +661,7 @@ public class DetailActivity extends Activity implements Host {
         if (isArtist) {
             TextView name = Ui.text(this, title, 36, true, Color.WHITE);
             name.setGravity(Gravity.CENTER);
-            name.setShadowLayer(Ui.dp(this, 9), 0, Ui.dp(this, 2),
-                    0x8C000000);
+            // tanpa bayangan hitam sekeliling nama (Denny)
             name.setTag("artistName");
             name.setPadding(Ui.dp(this, 20), 0, Ui.dp(this, 20), 0);
             FrameLayout.LayoutParams nameLp = new FrameLayout.LayoutParams(
@@ -1408,7 +1407,7 @@ public class DetailActivity extends Activity implements Host {
         });
         row.addView(playBtn, new LinearLayout.LayoutParams(
                 Ui.dp(this, 44), Ui.dp(this, 44)));
-        Ui.IconView nextIcon = new Ui.IconView(this, Ui.IconView.NEXT);
+        Ui.IconView nextIcon = new Ui.IconView(this, Ui.IconView.NEXT2);
         nextIcon.setIconColor(p.text);
         FrameLayout nextBtn = new FrameLayout(this);
         miniNextBtn = nextBtn;
