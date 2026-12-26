@@ -135,6 +135,7 @@ public class PlayerActivity extends Activity {
     private int sheetAnimToken = 0;
     private final Rect sheetClip = new Rect();
     private MorphSnapshotView morphSnapshot; // snapshot morph full-res
+    private final RectF morphClipRect = new RectF();
     private final Rect miniRect = new Rect(); // koordinat asli mini bar
     private float morphFromOverride = -1f; // swipe-down lanjut morph
     private Bitmap morphBitmap;
@@ -920,7 +921,7 @@ public class PlayerActivity extends Activity {
         FrameLayout seekWrap = new FrameLayout(this);
         seekWrap.setClipChildren(false); // v1.8.2 waktu miring utuh
         seekWrap.setClipToPadding(false);
-        scrubber = new ScrubberView(this, 5, 0.34f, 0.95f);
+        scrubber = new ScrubberView(this, 6.2f, 0.34f, 0.95f); // tebal arc sama mock
         scrubber.setArc(true);
         seekWrap.addView(scrubber, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -950,14 +951,14 @@ public class PlayerActivity extends Activity {
         FrameLayout.LayoutParams tcLp = new FrameLayout.LayoutParams(
                 dp(72), ViewGroup.LayoutParams.WRAP_CONTENT);
         tcLp.gravity = Gravity.TOP | Gravity.START;
-        tcLp.topMargin = dp(23); // tengah angka sejajar ujung arc y32 (mock disetujui)
+        tcLp.topMargin = dp(27); // angka turun sedikit seperti mock
         tcLp.leftMargin = dp(-26);
         tCur.setRotation(-20.5f); // garis singgung ujung lengkung
         seekWrap.addView(tCur, tcLp);
         FrameLayout.LayoutParams trmLp = new FrameLayout.LayoutParams(
                 dp(72), ViewGroup.LayoutParams.WRAP_CONTENT);
         trmLp.gravity = Gravity.TOP | Gravity.END;
-        trmLp.topMargin = dp(23);
+        trmLp.topMargin = dp(27);
         trmLp.rightMargin = dp(-26);
         tRem.setRotation(20.5f);
         seekWrap.addView(tRem, trmLp);
@@ -971,7 +972,7 @@ public class PlayerActivity extends Activity {
         // transport +6): transport pas di tengah
         // seekbar-volume, arc peak 3dp di bawah chip
         // (chip tidak kepotong/tertindih seekbar).
-        seekLp.topMargin = dp(0); // chipRow36+seekWrap54, transport tak geser (flex menyerap)
+        seekLp.topMargin = dp(-8); // seekbar naik 8dp seperti mock, transport tetap via spacer bawah
         lower.addView(seekWrap, seekLp);
         scrubber.setListener(new ScrubberView.Listener() {
             @Override public void onScrub(float p) {
@@ -990,7 +991,7 @@ public class PlayerActivity extends Activity {
         // lower cuma ~11dp) jadi perubahan tidak kelihatan.
         // Jarak tetap: transport naik, volume turun, tombol
         // pemutar pas di tengah seekbar-volume.
-        lower.addView(fixedSpacer(dp(0))); // v1.8.7 transport tetap, seekbar turun
+        lower.addView(fixedSpacer(dp(8))); // kompensasi seekbar naik, transport tak geser
 
         // Transport ikon sekarang; prev/next sama persis mirror.
         LinearLayout transport = new LinearLayout(this);
@@ -1619,10 +1620,8 @@ public class PlayerActivity extends Activity {
                     morphSnapshot.setVisibility(View.GONE);
                     morphSnapshot.setImageBitmap(null);
                 }
-                if (morphBitmap != null) {
-                    morphBitmap.recycle();
-                    morphBitmap = null;
-                }
+                // morphBitmap disimpan untuk morph berikutnya
+                // (alokasi+recycle full-screen tiap kali = jank)
                 sheet.setVisibility(View.VISIBLE);
                 sheet.setClipBounds(null);
                 sheetRadius = 0f;
@@ -1682,11 +1681,15 @@ public class PlayerActivity extends Activity {
                                 View.LAYER_TYPE_HARDWARE, null);
                         root.addView(morphSnapshot, matchParent());
                     }
-                    if (morphBitmap != null) morphBitmap.recycle();
-                    morphBitmap = Bitmap.createBitmap(
-                            Math.max(1, screenW),
-                            Math.max(1, screenH),
-                            Bitmap.Config.ARGB_8888);
+                    if (morphBitmap == null
+                            || morphBitmap.getWidth() != screenW
+                            || morphBitmap.getHeight() != screenH) {
+                        if (morphBitmap != null) morphBitmap.recycle();
+                        morphBitmap = Bitmap.createBitmap(
+                                Math.max(1, screenW),
+                                Math.max(1, screenH),
+                                Bitmap.Config.ARGB_8888);
+                    } // pakai ulang bitmap: alokasi full-screen tiap buka/tutup = GC jank
                     Canvas cv = new Canvas(morphBitmap);
                     cv.drawColor(motionFadeColor);
                     int vis = sheet.getVisibility();
@@ -1712,9 +1715,7 @@ public class PlayerActivity extends Activity {
                 }
             }
             applySheetFraction(from, screenW, screenH);
-            sheet.postOnAnimation(() -> {
-                if (token == sheetAnimToken) sheetAnimator.start();
-            });
+            if (token == sheetAnimToken) sheetAnimator.start();
         });
     }
 
@@ -1752,8 +1753,8 @@ public class PlayerActivity extends Activity {
             morphSnapshot.setScaleY(1f);
             morphSnapshot.setTranslationX(0f);
             morphSnapshot.setTranslationY(top);
-            morphSnapshot.setClipRect(new RectF(side, 0,
-                    right, bottom - top), sheetRadius);
+            morphClipRect.set(side, 0, right, bottom - top);
+            morphSnapshot.setClipRect(morphClipRect, sheetRadius);
         } else {
             sheet.setClipBounds(sheetClip);
         }
@@ -6144,24 +6145,37 @@ public class PlayerActivity extends Activity {
     /** Snapshot morph: clip round-rect digambar di onDraw
      *  (GPU), tanpa invalidateOutline tiap frame. */
     static class MorphSnapshotView extends ImageView {
-        private final RectF clipRect = new RectF();
-        private final Path clipPath = new Path();
-        private float radius = 0f;
-        MorphSnapshotView(android.content.Context ctx) { super(ctx); }
-        void setClipRect(RectF r, float rad) {
-            clipRect.set(r);
-            radius = rad;
-            invalidate();
+        // Clip via outline+clipBounds (GPU), BUKAN clipPath
+        // anti-alias di onDraw tiap frame: clipPath round-rect
+        // full-screen memaksa saveLayer+redraw bitmap
+        // 907x2048 tiap frame = patah-patah di HP Denny.
+        private final Rect clipBoundsRect = new Rect();
+        private float radius = -1f;
+        MorphSnapshotView(android.content.Context ctx) {
+            super(ctx);
+            setClipToOutline(true);
+            setOutlineProvider(new android.view.ViewOutlineProvider() {
+                @Override public void getOutline(View v,
+                        android.graphics.Outline o) {
+                    Rect b = v.getClipBounds();
+                    if (b == null || b.width() <= 0
+                            || b.height() <= 0) {
+                        o.setEmpty();
+                        return;
+                    }
+                    o.setRoundRect(b, Math.max(0f, radius));
+                }
+            });
         }
-        @Override protected void onDraw(Canvas canvas) {
-            if (clipRect.width() <= 0 || clipRect.height() <= 0) return;
-            clipPath.reset();
-            clipPath.addRoundRect(clipRect, radius, radius,
-                    Path.Direction.CW);
-            int save = canvas.save();
-            canvas.clipPath(clipPath);
-            super.onDraw(canvas);
-            canvas.restoreToCount(save);
+        void setClipRect(RectF r, float rad) {
+            clipBoundsRect.set(Math.round(r.left),
+                    Math.round(r.top), Math.round(r.right),
+                    Math.round(r.bottom));
+            setClipBounds(clipBoundsRect);
+            if (Math.abs(rad - radius) > 1f) {
+                radius = rad;
+                invalidateOutline();
+            }
         }
     }
 
@@ -6225,7 +6239,7 @@ public class PlayerActivity extends Activity {
                 float y0 = 32f * d; // ujung arc y32 dalam seekWrap 54dp
                 // v1.7.9: arc naik + sedikit lebih lengkung
                 // kelihatan (v1.7.8 cuma +3,7dp, tidak terasa).
-                float yPeak = 8f * d; // puncak y8, rise 24dp, di dalam layout (tidak menembus chipRow)
+                float yPeak = 11f * d; // rise 21dp, lengkung mock (ukur piksel v1.9.0 terlalu melengkung)
                 paint.setStyle(Paint.Style.STROKE);
                 paint.setStrokeCap(Paint.Cap.ROUND);
                 paint.setStrokeWidth(trackH);
@@ -6275,7 +6289,7 @@ public class PlayerActivity extends Activity {
                     long now = System.currentTimeMillis();
                     paint.setStyle(Paint.Style.STROKE);
                     paint.setStrokeCap(Paint.Cap.ROUND);
-                    paint.setStrokeWidth(1.6f * d);
+                    paint.setStrokeWidth(1.4f * d);
                     paint.setShader(new LinearGradient(0, 0, w, 0,
                             new int[]{col1, col2}, null,
                             Shader.TileMode.CLAMP));
@@ -6289,7 +6303,7 @@ public class PlayerActivity extends Activity {
                                 ? 0.25 + 0.75 * Math.abs(Math.sin(t + ph)
                                         * Math.sin(t * 0.37 + ph * 2.1))
                                 : 0.0; // pause: diam rata seragam
-                        float h = (float) (3f + 9f * amp) * d;
+                        float h = (float) (1.8f + 3.2f * amp) * d; // eq pendek nempel seperti mock
                         paint.setAlpha(f <= progress ? 235 : 110);
                         canvas.drawLine(pos[0], pos[1] + 3.5f * d,
                                 pos[0], pos[1] + 3.5f * d + h, paint);
