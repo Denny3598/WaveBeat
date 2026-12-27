@@ -51,6 +51,12 @@ public final class SongMenu {
             LinearLayout panel = newPanel(ctx, p);
 
             boolean fav = NativeData.isFavorite(ctx, song.videoId);
+            // Urutan Denny di semua popup lagu: Putar,
+            // Putar berikutnya, Tambah ke antrean.
+            panel.addView(menuRow(host, Ui.IconView.PLAY, "Putar",
+                    false, () -> host.playSongs(
+                            Collections.singletonList(song), 0)));
+            panel.addView(divider(ctx, p));
             panel.addView(menuRow(host, Ui.IconView.NEXT, "Putar berikutnya",
                     false, () -> playNext(host, song)));
             panel.addView(divider(ctx, p));
@@ -170,8 +176,27 @@ public final class SongMenu {
         }
     }
 
+    /** ID artis YTM = channel UC...; ID album = MPREb...
+     *  ID yang tertukar jenisnya jangan dibuka apa adanya
+     *  (halaman salah/kosong) -- cari ulang lewat nama. */
+    static boolean artistIdSane(String id) {
+        return id != null && id.startsWith("UC") && id.length() > 10;
+    }
+
+    static boolean albumIdSane(String id) {
+        return id != null && (id.startsWith("MPRE") || id.startsWith("OLAK"))
+                && id.length() > 8;
+    }
+
+    private static InnerTube.Song copyWithoutBadIds(InnerTube.Song s) {
+        InnerTube.Song c = InnerTube.Song.fromJson(s.toJson());
+        if (!artistIdSane(c.artistId)) c.artistId = "";
+        if (!albumIdSane(c.albumId)) c.albumId = "";
+        return c;
+    }
+
     private static void openArtist(final Host host, final InnerTube.Song song) {
-        if (!nz(song.artistId).isEmpty()) {
+        if (artistIdSane(song.artistId)) {
             Api.Item item = new Api.Item();
             item.kind = "artist";
             item.browseId = song.artistId;
@@ -182,7 +207,7 @@ public final class SongMenu {
         host.toast("Mencari artis…");
         Ui.io(() -> {
             Api.Item found = null;
-            try { found = Api.resolveArtist(song); } catch (Throwable ignored) {}
+            try { found = Api.resolveArtist(copyWithoutBadIds(song)); } catch (Throwable ignored) {}
             final Api.Item result = found;
             Ui.main(() -> {
                 if (result != null) host.openItem(result);
@@ -192,7 +217,7 @@ public final class SongMenu {
     }
 
     private static void openAlbum(final Host host, final InnerTube.Song song) {
-        if (!nz(song.albumId).isEmpty()) {
+        if (albumIdSane(song.albumId)) {
             Api.Item item = new Api.Item();
             item.kind = "album";
             item.browseId = song.albumId;
@@ -206,7 +231,7 @@ public final class SongMenu {
         host.toast("Mencari album…");
         Ui.io(() -> {
             Api.Item found = null;
-            try { found = Api.resolveAlbum(song); } catch (Throwable ignored) {}
+            try { found = Api.resolveAlbum(copyWithoutBadIds(song)); } catch (Throwable ignored) {}
             final Api.Item result = found;
             Ui.main(() -> {
                 if (result != null) host.openItem(result);
@@ -215,8 +240,80 @@ public final class SongMenu {
         });
     }
 
+    /**
+     * Mulai radio dari lagu ini (popup pemutar + handBack
+     * MainActivity). Lagu yang sedang bunyi tidak di-restart:
+     * antrean sesudahnya diganti lagu radio terkait. Bila lagu
+     * ini bukan yang sedang diputar, antrean radio diputar
+     * mulai dari lagu ini. Mode offline: radio butuh jaringan,
+     * ditolak dengan pesan (unduhan tetap bisa diputar).
+     */
+    public static void startRadio(final Host host,
+                                  final InnerTube.Song song) {
+        if (host == null || song == null
+                || nz(song.videoId).isEmpty()) return;
+        if (AudioFx.isOfflineMode(host.ctx())) {
+            host.toast("Mode offline aktif: radio tidak tersedia, "
+                    + "putar lagu unduhan");
+            return;
+        }
+        host.toast("Memulai radio\u2026");
+        Ui.io(() -> {
+            List<InnerTube.Song> radio = new ArrayList<>();
+            try {
+                List<InnerTube.Song> got =
+                        InnerTube.radioQueue(song.videoId);
+                if (got != null) radio = got;
+            } catch (Throwable ignored) {}
+            final List<InnerTube.Song> result = radio;
+            Ui.main(() -> {
+                if (result.isEmpty()) {
+                    host.toast("Radio tidak tersedia untuk lagu ini");
+                    return;
+                }
+                InnerTube.Song cur = PlayerService.currentSong();
+                if (cur != null && song.videoId.equals(cur.videoId)
+                        && PlayerService.instance != null) {
+                    synchronized (PlayerService.queue) {
+                        int keep = Math.min(PlayerService.index + 1,
+                                PlayerService.queue.size());
+                        while (PlayerService.queue.size() > keep) {
+                            PlayerService.queue.remove(
+                                    PlayerService.queue.size() - 1);
+                        }
+                        java.util.Set<String> seen =
+                                new java.util.HashSet<>();
+                        for (InnerTube.Song q : PlayerService.queue) {
+                            seen.add(q.videoId);
+                        }
+                        for (InnerTube.Song r : result) {
+                            if (r != null && !nz(r.videoId).isEmpty()
+                                    && seen.add(r.videoId)) {
+                                PlayerService.queue.add(r);
+                            }
+                        }
+                    }
+                    PlayerService.notifyQueueChanged();
+                    host.toast("Radio dimulai dari lagu ini");
+                } else {
+                    List<InnerTube.Song> queue = new ArrayList<>();
+                    queue.add(song);
+                    java.util.Set<String> seen =
+                            new java.util.HashSet<>();
+                    seen.add(song.videoId);
+                    for (InnerTube.Song r : result) {
+                        if (r != null && !nz(r.videoId).isEmpty()
+                                && seen.add(r.videoId)) queue.add(r);
+                    }
+                    host.playSongs(queue, 0);
+                    host.toast("Radio dimulai dari lagu ini");
+                }
+            });
+        });
+    }
+
     /** Sheet kedua: Favorit lokal + playlist akun. */
-    private static void showPlaylists(final Host host,
+    public static void showPlaylists(final Host host,
                                       final InnerTube.Song song,
                                       boolean center) {
         final Context ctx = host.ctx();
@@ -261,6 +358,19 @@ public final class SongMenu {
 
         final Dialog dialog = showSheet(host, panel, center);
         if (dialog == null) return;
+
+        if (AudioFx.isOfflineMode(ctx)) {
+            // Mode offline: playlist akun butuh jaringan;
+            // Favorit lokal di atas tetap bisa dipakai.
+            panel.removeView(loadingRow);
+            TextView offline = Ui.text(ctx,
+                    "Mode offline aktif: playlist akun tidak "
+                            + "dimuat.", 15, false, p.muted);
+            offline.setPadding(Ui.dp(ctx, 16), Ui.dp(ctx, 14),
+                    Ui.dp(ctx, 16), Ui.dp(ctx, 14));
+            panel.addView(offline);
+            return;
+        }
 
         Ui.io(() -> {
             List<Api.Item> playlists = new ArrayList<>();
@@ -346,6 +456,7 @@ public final class SongMenu {
     /** Ikon standar berwarna (bukan 3D), v1.6.6. */
     static int iconColor(int iconType) {
         switch (iconType) {
+            case Ui.IconView.PLAY: return 0xFFFF453A;
             case Ui.IconView.NEXT: return 0xFF0A84FF;
             case Ui.IconView.LIST: return 0xFFBF5AF2;
             case Ui.IconView.STAR: return 0xFFFF9F0A;

@@ -18,11 +18,17 @@ import android.view.TextureView;
 import android.animation.ValueAnimator;
 import android.os.Build;
 import android.os.Bundle;
+import android.text.Editable;
+import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
+import android.view.WindowInsets;
 import android.view.animation.DecelerateInterpolator;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -69,6 +75,7 @@ public class DetailActivity extends Activity implements Host {
     private int insetTopPx;
     private int insetBottomPx;
     private boolean destroyed;
+    private boolean offlineBlocked;
     private int loadGen;
     private int heroGen;
     // v1.7.2: Apple motion cover on album hero.
@@ -116,6 +123,12 @@ public class DetailActivity extends Activity implements Host {
     private List<Api.Item> originalSongs = new ArrayList<>();
     private List<Api.Item> displayedSongs = new ArrayList<>();
     private String sortMode = "asli";
+    // Cari di playlist (bukan album/artis): query + kotak + tinggi
+    // keyboard, supaya daftar bisa naik mengikuti keyboard.
+    private String playlistQuery = "";
+    private EditText playlistSearchBox;
+    private int keyboardInsetPx = 0;
+    private boolean searchScrollPosted = false;
 
     // ---- lifecycle ---------------------------------------------------------
 
@@ -137,8 +150,13 @@ public class DetailActivity extends Activity implements Host {
         insetTopPx = statusBarHeight();
         setupWindow();
         buildShell();
-        render(null, true);
-        load();
+        if (AudioFx.isOfflineMode(this)) {
+            // Mode offline: detail jaringan tidak dimuat.
+            showOfflineBlocked();
+        } else {
+            render(null, true);
+            load();
+        }
         mainHandler.post(miniPoll);
     }
 
@@ -153,7 +171,92 @@ public class DetailActivity extends Activity implements Host {
             recreate();
             return;
         }
+        // Mode offline diganti di Pengaturan: halaman ini
+        // ikut menahan/memulihkan muatan jaringannya.
+        boolean offline = AudioFx.isOfflineMode(this);
+        if (offline && !offlineBlocked) {
+            showOfflineBlocked();
+        } else if (!offline && offlineBlocked) {
+            offlineBlocked = false;
+            render(null, true);
+            load();
+        }
         refreshDetailMini();
+    }
+
+    /** Pesan simple mode offline + arah ke unduhan/Perpus. */
+    private void showOfflineBlocked() {
+        offlineBlocked = true;
+        loadGen++; // hasil muatan jaringan lama dibuang
+        Ui.P p = Ui.palette(darkTheme);
+        if (bgBlur != null) bgBlur.setAlpha(0f);
+        stopHeroMotion();
+        if (sortBtn != null) sortBtn.setVisibility(View.GONE);
+        if (shareBtn != null) shareBtn.setVisibility(View.GONE);
+        content.removeAllViews();
+        songListBox = null;
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setGravity(Gravity.CENTER_HORIZONTAL);
+        col.setPadding(Ui.dp(this, 36), insetTopPx + Ui.dp(this, 120),
+                Ui.dp(this, 36), 0);
+        Ui.IconView icon = new Ui.IconView(this, Ui.IconView.DOWNLOAD);
+        icon.setIconColor(p.muted);
+        icon.setStrokeUnits(1.8f);
+        col.addView(icon, new LinearLayout.LayoutParams(
+                Ui.dp(this, 44), Ui.dp(this, 44)));
+        TextView title = Ui.text(this, "Mode offline aktif", 22,
+                true, p.text);
+        title.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        titleLp.topMargin = Ui.dp(this, 18);
+        col.addView(title, titleLp);
+        TextView sub = Ui.text(this,
+                "Halaman ini butuh internet. Lagu yang sudah "
+                        + "diunduh tetap bisa diputar.", 15, false,
+                p.muted);
+        sub.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        subLp.topMargin = Ui.dp(this, 10);
+        col.addView(sub, subLp);
+        TextView openDownloads = Ui.text(this,
+                "Buka Unduhan offline", 16, true, p.bg);
+        openDownloads.setGravity(Gravity.CENTER);
+        openDownloads.setPadding(Ui.dp(this, 26), Ui.dp(this, 14),
+                Ui.dp(this, 26), Ui.dp(this, 14));
+        openDownloads.setBackground(Ui.rounded(p.text, Ui.dp(this, 999)));
+        openDownloads.setOnClickListener(v -> {
+            try {
+                startActivity(new Intent(this, SettingsActivity.class)
+                        .putExtra("page", "downloads"));
+                overridePendingTransition(0, 0);
+            } catch (Throwable ignored) {}
+        });
+        LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        btnLp.topMargin = Ui.dp(this, 26);
+        col.addView(openDownloads, btnLp);
+        TextView toLibrary = Ui.text(this, "Ke Perpus", 16, true,
+                p.text);
+        toLibrary.setGravity(Gravity.CENTER);
+        toLibrary.setPadding(Ui.dp(this, 26), Ui.dp(this, 14),
+                Ui.dp(this, 26), Ui.dp(this, 14));
+        toLibrary.setOnClickListener(v -> {
+            try {
+                Intent i = new Intent(this, MainActivity.class)
+                        .putExtra("tab", 3)
+                        .setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                startActivity(i);
+                finish();
+            } catch (Throwable ignored) {}
+        });
+        col.addView(toLibrary);
+        content.addView(col);
     }
 
     @Override
@@ -217,8 +320,24 @@ public class DetailActivity extends Activity implements Host {
         w.getDecorView().setSystemUiVisibility(flags);
         w.getDecorView().setOnApplyWindowInsetsListener((v, insets) -> {
             insetTopPx = insets.getSystemWindowInsetTop();
-            insetBottomPx = insets.getSystemWindowInsetBottom();
+            // Pisahkan keyboard dari nav bar: insetBottomPx tetap
+            // nav bar saja (mini/bottom bar tidak ikut naik),
+            // keyboardInsetPx dipakai padding konten + scroll
+            // kotak cari playlist.
+            int bottom = insets.getSystemWindowInsetBottom();
+            if (Build.VERSION.SDK_INT >= 30) {
+                keyboardInsetPx = insets.getInsets(
+                        WindowInsets.Type.ime()).bottom;
+                insetBottomPx = insets.getInsets(
+                        WindowInsets.Type.navigationBars()).bottom;
+            } else if (bottom > insetBottomPx + Ui.dp(this, 120)) {
+                keyboardInsetPx = bottom - insetBottomPx;
+            } else {
+                keyboardInsetPx = 0;
+                insetBottomPx = bottom;
+            }
             applyInsets();
+            if (keyboardInsetPx > 0) scrollPlaylistSearchUp();
             return insets;
         });
     }
@@ -333,7 +452,8 @@ public class DetailActivity extends Activity implements Host {
             shareBtn.setLayoutParams(lp);
         }
         if (content != null) {
-            content.setPadding(0, 0, 0, insetBottomPx + Ui.dp(this, 170));
+            content.setPadding(0, 0, 0, insetBottomPx
+                    + keyboardInsetPx + Ui.dp(this, 170));
         }
         if (bottomBar != null) {
             FrameLayout.LayoutParams lp =
@@ -382,6 +502,11 @@ public class DetailActivity extends Activity implements Host {
     // ---- loading -----------------------------------------------------------
 
     private void load() {
+        if (AudioFx.isOfflineMode(this)) {
+            showOfflineBlocked();
+            return;
+        }
+        offlineBlocked = false;
         final int gen = ++loadGen;
         final Api.Item target = item;
         Ui.io(() -> {
@@ -482,8 +607,13 @@ public class DetailActivity extends Activity implements Host {
             else ordered.add(s);
         }
 
-        displayedSongs = sortedSongs();
+        displayedSongs = filteredSongs(sortedSongs());
         albumNumbered = isAlbum;
+        // Cari lagu hanya di playlist (mix = playlist); album dan
+        // artis tidak.
+        boolean isPlaylist = !isAlbum && !isArtist
+                && ("playlist".equals(kindOf(d))
+                    || "mix".equals(kindOf(d)));
 
         // Hero + judul.
         if (!cover.isEmpty()) {
@@ -565,6 +695,7 @@ public class DetailActivity extends Activity implements Host {
         if (!originalSongs.isEmpty()) {
             content.addView(isAlbum || isArtist
                     ? playRowBitChord(p, isArtist) : playRow(p));
+            if (isPlaylist) content.addView(playlistSearchView(p));
             if (isAlbum) {
                 String about = d == null ? "" : nz(d.description);
                 if (!about.isEmpty()) {
@@ -1221,9 +1352,111 @@ public class DetailActivity extends Activity implements Host {
         }
     }
 
+    /**
+     * Kotak cari di playlist: bentuk sama seperti tombol Acak/Putar
+     * (tinggi 52, sudut 13, latar surface2), tanpa ikon, tulisan
+     * tengah. Klik/fokus: keyboard naik dan halaman bergeser mulus
+     * ke atas (kotak + daftar ikut naik, lihat
+     * scrollPlaylistSearchUp + padding keyboard di applyInsets).
+     */
+    private View playlistSearchView(Ui.P p) {
+        EditText box = new EditText(this);
+        playlistSearchBox = box;
+        box.setHint(Lang.t(this, "Cari lagu di playlist ini"));
+        box.setSingleLine(true);
+        box.setGravity(Gravity.CENTER);
+        box.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 16);
+        box.setTypeface(Ui.font(this, 400));
+        box.setTextColor(p.text);
+        box.setHintTextColor(p.muted);
+        box.setBackground(Ui.rounded(p.surface2, Ui.dp(this, 13)));
+        box.setPadding(Ui.dp(this, 16), 0, Ui.dp(this, 16), 0);
+        box.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+        box.setTag("keepColor"); // jangan di-recolor dinamis
+        if (!playlistQuery.isEmpty()) {
+            box.setText(playlistQuery);
+            box.setSelection(playlistQuery.length());
+        }
+        box.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s,
+                    int a, int b, int c) {}
+            @Override public void onTextChanged(CharSequence s,
+                    int a, int b, int c) {}
+            @Override public void afterTextChanged(Editable s) {
+                playlistQuery = s == null ? "" : s.toString();
+                displayedSongs = filteredSongs(sortedSongs());
+                renderSongList();
+            }
+        });
+        box.setOnFocusChangeListener((v, hasFocus) -> {
+            if (hasFocus) scrollPlaylistSearchUp();
+        });
+        box.setOnEditorActionListener((v, actionId, event) -> {
+            try {
+                InputMethodManager imm = (InputMethodManager)
+                        getSystemService(INPUT_METHOD_SERVICE);
+                if (imm != null) imm.hideSoftInputFromWindow(
+                        v.getWindowToken(), 0);
+            } catch (Throwable ignored) {}
+            return true;
+        });
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 52));
+        lp.leftMargin = Ui.dp(this, 20);
+        lp.rightMargin = Ui.dp(this, 20);
+        lp.bottomMargin = Ui.dp(this, 14);
+        box.setLayoutParams(lp);
+        return box;
+    }
+
+    /** Geser mulus supaya kotak cari (dan daftar di bawahnya)
+     *  naik ke atas keyboard. */
+    private void scrollPlaylistSearchUp() {
+        if (scroll == null || playlistSearchBox == null) return;
+        if (!playlistSearchBox.hasFocus()) return;
+        if (searchScrollPosted) return;
+        searchScrollPosted = true;
+        playlistSearchBox.postDelayed(() -> {
+            searchScrollPosted = false;
+            if (destroyed || scroll == null
+                    || playlistSearchBox == null
+                    || !playlistSearchBox.hasFocus()) return;
+            int target = Math.max(0, playlistSearchBox.getTop()
+                    - insetTopPx - Ui.dp(this, 64));
+            scroll.smoothScrollTo(0, target);
+        }, 120);
+    }
+
+    /** Filter daftar playlist menurut query (judul/artis/album). */
+    private List<Api.Item> filteredSongs(List<Api.Item> songs) {
+        String q = nz(playlistQuery).trim().toLowerCase(Locale.ROOT);
+        if (q.isEmpty() || songs == null) return songs;
+        List<Api.Item> out = new ArrayList<>();
+        for (Api.Item s : songs) {
+            if (s == null) continue;
+            if (nz(s.title).toLowerCase(Locale.ROOT).contains(q)
+                    || nz(s.artist).toLowerCase(Locale.ROOT).contains(q)
+                    || nz(s.album).toLowerCase(Locale.ROOT).contains(q)) {
+                out.add(s);
+            }
+        }
+        return out;
+    }
+
     private void renderSongList() {
         if (songListBox == null) return;
         songListBox.removeAllViews();
+        if (displayedSongs.isEmpty()
+                && !nz(playlistQuery).trim().isEmpty()) {
+            Ui.P p = Ui.palette(darkTheme);
+            TextView none = Ui.text(this,
+                    "Tidak ada lagu yang cocok.", 15, false, p.muted);
+            none.setGravity(Gravity.CENTER);
+            none.setPadding(Ui.dp(this, 20), Ui.dp(this, 18),
+                    Ui.dp(this, 20), Ui.dp(this, 18));
+            songListBox.addView(none);
+            return;
+        }
         int shown = 0;
         for (Api.Item song : displayedSongs) {
             if (shown++ >= MAX_ROWS) break;
@@ -1344,7 +1577,7 @@ public class DetailActivity extends Activity implements Host {
                         sortMode = mode;
                         NativeData.setPlaylistSort(
                                 DetailActivity.this, sortKey(), mode);
-                        displayedSongs = sortedSongs();
+                        displayedSongs = filteredSongs(sortedSongs());
                         renderSongList();
                         toast(label);
                     }));
@@ -1390,7 +1623,10 @@ public class DetailActivity extends Activity implements Host {
         meta.setOrientation(LinearLayout.VERTICAL);
         meta.setPadding(Ui.dp(this, 10), 0, Ui.dp(this, 8), 0);
         miniTitle = Ui.oneLine(Ui.text(this, "", 15, true, p.text));
-        miniArtist = Ui.oneLine(Ui.text(this, "", 13, false, p.muted));
+        // Denny: penyanyi mini bar jelas terbaca di atas kaca
+        // (bukan muted pudar), ukuran/letak tetap.
+        miniArtist = Ui.oneLine(Ui.text(this, "", 13, false,
+                p.dark ? 0xFFE5E5EA : 0xFF48484A));
         meta.addView(miniTitle);
         meta.addView(miniArtist);
         row.addView(meta, new LinearLayout.LayoutParams(0,
@@ -1733,6 +1969,14 @@ public class DetailActivity extends Activity implements Host {
     private void refreshDetailMini() {
         if (detailMini == null || destroyed) return;
         InnerTube.Song song = PlayerService.currentSong();
+        // Riwayat + statistik dengar (poll ini tetap jalan di
+        // bawah pemutar; dedupe di NativeData.observePlayback).
+        try {
+            NativeData.observePlayback(this,
+                    song == null ? null : song.toJson().toString(),
+                    PlayerService.isPlaying(),
+                    PlayerService.positionMs());
+        } catch (Throwable ignored) {}
         if (song == null) {
             detailMini.setVisibility(View.GONE);
             miniForVid = "";

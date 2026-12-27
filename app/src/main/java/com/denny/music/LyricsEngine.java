@@ -114,7 +114,27 @@ public final class LyricsEngine {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final Map<String, Result> CACHE = new ConcurrentHashMap<>();
     private static final Map<String, List<Callback>> IN_FLIGHT = new HashMap<>();
-    static volatile boolean lastFetchIncomplete = false; // v1.8.0
+    // Per-thread: fetch dua lagu bersamaan tidak boleh
+    // saling menimpa flag "tidak lengkap" satu sama lain.
+    private static final ThreadLocal<Boolean> FETCH_INCOMPLETE =
+            new ThreadLocal<>();
+    // Sumber yang gagal karena jaringan/server (429/5xx/
+    // timeout/putus), BUKAN karena liriknya memang tidak
+    // ada. Kegagalan tidak pernah di-cache sebagai
+    // "tidak tersedia": picker menampilkannya sebagai
+    // gagal dimuat yang bisa dicoba lagi.
+    private static final Map<String, Boolean> SOURCE_ERROR =
+            new ConcurrentHashMap<>();
+    private static final ThreadLocal<Boolean> HTTP_ERROR =
+            new ThreadLocal<>();
+
+    /** True bila probe terakhir sumber ini gagal jaringan/
+     *  server/timeout, bukan kosong beneran. */
+    public static boolean sourceHadError(String videoId, String source) {
+        return Boolean.TRUE.equals(
+                SOURCE_ERROR.get((videoId == null ? "" : videoId)
+                        + "|" + source));
+    }
 
     private LyricsEngine() {}
 
@@ -153,14 +173,27 @@ public final class LyricsEngine {
         final Context app = ctx == null ? null : ctx.getApplicationContext();
         IO.execute(() -> {
             Result r = null;
-            lastFetchIncomplete = false;
+            boolean incomplete = false;
             try {
                 r = fetchSync(app, song);
+                incomplete = Boolean.TRUE.equals(FETCH_INCOMPLETE.get());
+                // Semua sumber kosong TAPI ada yang gagal
+                // jaringan/server: itu bukan "lirik tidak
+                // ada", coba sekali lagi sebelum menyerah.
+                if (r == null && anySourceError(vid)) {
+                    try { Thread.sleep(1200); }
+                    catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                    r = fetchSync(app, song);
+                    incomplete = Boolean.TRUE.equals(
+                            FETCH_INCOMPLETE.get());
+                }
             } catch (Throwable ignored) {}
             // v1.8.0: jangan timpa pilihan manual yang berubah
             // di tengah fetch; jangan cache hasil tidak lengkap.
             String prefNow = NativeData.lyricSource(app, vid);
-            if (r != null && !lastFetchIncomplete
+            if (r != null && !incomplete
                     && (prefNow.isEmpty() || prefNow.equals(r.source))) {
                 CACHE.put(vid, r);
             }
@@ -175,6 +208,13 @@ public final class LyricsEngine {
                 });
             }
         });
+    }
+
+    private static boolean anySourceError(String vid) {
+        for (String src : SOURCES) {
+            if (sourceHadError(vid, src)) return true;
+        }
+        return false;
     }
 
     /** Fetch without a Context (YouTube Music fallback runs signed-out). */
@@ -214,6 +254,7 @@ public final class LyricsEngine {
 
     /** Blocking fetch through the provider chain. Call off-main. */
     public static Result fetchSync(Context ctx, InnerTube.Song song) {
+        FETCH_INCOMPLETE.set(false);
         if (song == null) return null;
         Result r;
         // Pilihan sumber Denny untuk lagu ini didahulukan;
@@ -269,11 +310,11 @@ public final class LyricsEngine {
                         if (usable(y) && y.hasLines()) { lower = y; break; }
                     }
                     if (lower != null && elapsed >= 5000) {
-                        lastFetchIncomplete = true;
+                        FETCH_INCOMPLETE.set(true);
                         return lower;
                     }
                     if (elapsed >= 12000) {
-                        lastFetchIncomplete = true;
+                        FETCH_INCOMPLETE.set(true);
                         if (lower != null) return lower;
                         // Plain di bawah sumber yang timeout
                         // tetap lebih baik daripada kosong.
@@ -333,12 +374,25 @@ public final class LyricsEngine {
             // v1.10.0: tenggat total 15 dtk (semua jalan
             // bersamaan), bukan 20 dtk per sumber.
             long deadline = System.currentTimeMillis() + 15000;
-            for (java.util.concurrent.Future<?> f : fs) {
+            for (int i = 0; i < fs.size(); i++) {
+                java.util.concurrent.Future<?> f = fs.get(i);
                 long wait = deadline - System.currentTimeMillis();
-                if (wait <= 0) break;
-                try {
-                    f.get(wait, java.util.concurrent.TimeUnit.MILLISECONDS);
-                } catch (Exception ignored) {}
+                if (wait > 0) {
+                    try {
+                        f.get(wait,
+                                java.util.concurrent.TimeUnit.MILLISECONDS);
+                    } catch (Exception ignored) {}
+                }
+                // Belum menjawab sampai tenggat = gagal
+                // dimuat (bisa dicoba lagi), bukan tidak
+                // tersedia. Hasil telat yang akhirnya datang
+                // tetap masuk SOURCE_CACHE dan membersihkan
+                // tanda ini di fetchSourceSync.
+                if (!f.isDone() && song != null) {
+                    SOURCE_ERROR.put((song.videoId == null
+                            ? "" : song.videoId) + "|" + SOURCES[i],
+                            true);
+                }
             }
             java.util.Map<String, Result> ordered =
                     new java.util.LinkedHashMap<>();
@@ -352,8 +406,10 @@ public final class LyricsEngine {
                                          String source) {
         String key = (song == null ? "" : song.videoId) + "|" + source;
         Result c = SOURCE_CACHE.get(key);
-        if (c != null) return c;
+        if (c != null) { SOURCE_ERROR.remove(key); return c; }
         Result r = null;
+        boolean failed = false;
+        HTTP_ERROR.set(false);
         try {
             switch (source) {
                 case "lrc.red": r = providerLrcRed(song); break;
@@ -363,8 +419,15 @@ public final class LyricsEngine {
                 case "UNISON": r = providerUnison(song); break;
                 default: r = providerYtm(ctx, song); break;
             }
-        } catch (Exception ignored) {}
-        if (usable(r)) SOURCE_CACHE.put(key, r);
+        } catch (Exception ignored) { failed = true; }
+        if (usable(r)) {
+            SOURCE_CACHE.put(key, r);
+            SOURCE_ERROR.remove(key);
+        } else if (failed || Boolean.TRUE.equals(HTTP_ERROR.get())) {
+            SOURCE_ERROR.put(key, true);
+        } else {
+            SOURCE_ERROR.remove(key);
+        }
         return r;
     }
 
@@ -409,6 +472,11 @@ public final class LyricsEngine {
         // berikut); dulu hanya 24 hasil pertama yang dilihat.
         JSONObject hit = null;
         int hitScore = Integer.MIN_VALUE;
+        // Kandidat lolos gerbang lain sebagai cadangan:
+        // TTML kandidat terbaik bisa 404/parse gagal
+        // padahal versi album lain yang sama persis ada.
+        java.util.List<JSONObject> candHits = new ArrayList<>();
+        java.util.List<Integer> candScores = new ArrayList<>();
         int pagesLeft = 8;
         Map<String, String> cursors = new HashMap<>();
         for (int round = 0; round < 3 && pagesLeft > 0; round++) {
@@ -477,6 +545,19 @@ public final class LyricsEngine {
                                 ? (int) Math.abs(dur
                                     - song.durationSec) : 0);
                     if (score > hitScore) { hitScore = score; hit = x; }
+                    String isrcX = x.optString("isrc");
+                    if (!isrcX.isEmpty()) {
+                        boolean dup = false;
+                        for (JSONObject o : candHits) {
+                            if (isrcX.equals(o.optString("isrc"))) {
+                                dup = true; break;
+                            }
+                        }
+                        if (!dup) {
+                            candHits.add(x);
+                            candScores.add(score);
+                        }
+                    }
                 }
                 // Album sama + durasi selisih <=3 dtk: sudah
                 // pasti versi yang benar, berhenti mencari.
@@ -484,18 +565,29 @@ public final class LyricsEngine {
             }
             if (hit != null && hitScore >= 95) break;
         }
-        if (hit == null || hit.optString("isrc").isEmpty()) return null;
-        String isrc = hit.optString("isrc");
-        HttpResult t = http("GET", "https://lrc.red/s/" + isrc + ".ttml",
-                headers("User-Agent", "MusicDenny/1.0"), null);
-        if (t.status != 200) return null;
-        List<Line> lines = parseTtml(t.body);
-        if (!timingSane(lines, song)) return null;
-        Result res = new Result();
-        res.lines = lines;
-        res.source = "lrc.red";
-        res.sourceUrl = "https://lrc.red/s/" + isrc;
-        return res;
+        if (hit == null || candHits.isEmpty()) return null;
+        // Urut skor menurun, coba maks 3 kandidat terbaik.
+        java.util.List<Integer> order = new ArrayList<>();
+        for (int i = 0; i < candHits.size(); i++) order.add(i);
+        Collections.sort(order,
+                (a, b) -> candScores.get(b) - candScores.get(a));
+        int tried = 0;
+        for (int idx : order) {
+            if (tried++ >= 3) break;
+            String isrc = candHits.get(idx).optString("isrc");
+            HttpResult t = http("GET",
+                    "https://lrc.red/s/" + isrc + ".ttml",
+                    headers("User-Agent", "MusicDenny/1.0"), null);
+            if (t.status != 200) continue;
+            List<Line> lines = parseTtml(t.body);
+            if (!timingSane(lines, song)) continue;
+            Result res = new Result();
+            res.lines = lines;
+            res.source = "lrc.red";
+            res.sourceUrl = "https://lrc.red/s/" + isrc;
+            return res;
+        }
+        return null;
     }
 
     /** Artis ketat: semua token berarti sisi pendek harus ada
@@ -689,6 +781,13 @@ public final class LyricsEngine {
         // {artis, album, pakaiDurasi}
         List<String[]> variants = new ArrayList<>();
         variants.add(new String[]{artist, album, "1"});
+        // Album YTM sering berembel "(Original Motion
+        // Picture Soundtrack)" dsb; kunci cache bisa
+        // terdaftar tanpa embel itu.
+        String bareAlbum = stripBracketed(album).trim();
+        if (!bareAlbum.isEmpty() && !bareAlbum.equals(album)) {
+            variants.add(new String[]{artist, bareAlbum, "1"});
+        }
         variants.add(new String[]{artist, "", "1"});
         if (!first.equals(artist)) {
             variants.add(new String[]{first, album, "1"});
@@ -742,9 +841,14 @@ public final class LyricsEngine {
         variants.add(new String[]{artist, song.album, dur});
         variants.add(new String[]{artist, "", dur});
         if (!first.equals(artist)) {
+            variants.add(new String[]{first, song.album, dur});
             variants.add(new String[]{first, "", dur});
         }
+        variants.add(new String[]{artist, song.album, "0"});
         variants.add(new String[]{artist, "", "0"});
+        if (!first.equals(artist)) {
+            variants.add(new String[]{first, "", "0"});
+        }
         java.util.Set<String> seen = new java.util.HashSet<>();
         for (String[] v : variants) {
         StringBuilder qs = new StringBuilder()
@@ -835,8 +939,15 @@ public final class LyricsEngine {
         }
         if (data != null && !metadataMatches(data, song)) data = null;
         // v1.10.0: get yang hanya plain tidak mengunci --
-        // search masih dicoba mencari yang synced.
-        if (data == null || data.optString("syncedLyrics").isEmpty()) {
+        // search masih dicoba mencari yang synced. Synced
+        // yang timing-nya tidak masuk akal (versi lain)
+        // juga tidak mengunci: search bisa menemukan
+        // entri durasi/album yang benar.
+        boolean getSyncedOk = data != null
+                && !data.optString("syncedLyrics").isEmpty()
+                && timingSane(parseLrc(
+                        data.optString("syncedLyrics")), song);
+        if (!getSyncedOk) {
             String sq = "track_name=" + enc(title) + "&artist_name=" + enc(artist);
             r = http("GET", "https://lrclib.net/api/search?" + sq, h, null);
             JSONObject plainData = data;
@@ -939,11 +1050,17 @@ public final class LyricsEngine {
         // coba juga tanpa album dan artis pertama saja.
         // Hasil tetap wajib lolos metadataMatches ketat.
         String artist = cleanArtist(song.artist);
+        // {artis, album, pakaiDurasi}: durasi kiriman
+        // komunitas bisa beda beberapa detik dari YTM;
+        // varian tanpa durasi jadi usaha terakhir dan
+        // hasilnya tetap wajib lolos metadataMatches.
         String[][] variants = {
                 {artist, song.album == null ? ""
-                        : cleanTitle(song.album)},
-                {artist, ""},
-                {firstArtist(artist), ""}};
+                        : cleanTitle(song.album), "1"},
+                {artist, "", "1"},
+                {firstArtist(artist), "", "1"},
+                {artist, "", "0"},
+                {firstArtist(artist), "", "0"}};
         java.util.Set<String> seen = new java.util.HashSet<>();
         for (String[] v : variants) {
             StringBuilder qs = new StringBuilder()
@@ -952,7 +1069,7 @@ public final class LyricsEngine {
             if (!v[1].trim().isEmpty()) {
                 qs.append("&album=").append(enc(v[1]));
             }
-            if (song.durationSec > 0) {
+            if ("1".equals(v[2]) && song.durationSec > 0) {
                 qs.append("&duration=").append(song.durationSec);
             }
             String url = "https://unison.betterlyrics.org/lyrics?" + qs;
@@ -1061,9 +1178,19 @@ public final class LyricsEngine {
         List<JSONObject> shelves = new ArrayList<>();
         InnerTube.findAll(page, "musicDescriptionShelfRenderer", shelves);
         if (shelves.isEmpty()) return null;
-        String text = InnerTube.runsText(shelves.get(0).optJSONObject("description"));
-        String footer = InnerTube.runsText(shelves.get(0).optJSONObject("footer"));
-        if (text.isEmpty()) return null;
+        // Shelf pertama bisa kosong (header); ambil shelf
+        // pertama yang benar-benar berisi lirik.
+        String text = "", footer = "";
+        for (JSONObject shelf : shelves) {
+            text = InnerTube.runsText(
+                    shelf.optJSONObject("description"));
+            if (!text.trim().isEmpty()) {
+                footer = InnerTube.runsText(
+                        shelf.optJSONObject("footer"));
+                break;
+            }
+        }
+        if (text.trim().isEmpty()) return null;
         Result res = new Result();
         res.plain = text;
         res.source = "YouTube Music";
@@ -1655,6 +1782,9 @@ public final class LyricsEngine {
     private static HttpResult http(String method, String url,
                                    Map<String, String> headers, String body) {
         HttpResult r = httpOnce(method, url, headers, body);
+        if (r.status == 429 || r.status >= 500 || r.status < 0) {
+            HTTP_ERROR.set(true);
+        }
         if (r.status == 429 || r.status == 502 || r.status == 503
                 || r.status == 504 || r.status == -2) {
             try { Thread.sleep(500); } catch (InterruptedException e) {
@@ -1662,6 +1792,10 @@ public final class LyricsEngine {
                 return r;
             }
             HttpResult retry = httpOnce(method, url, headers, body);
+            if (retry.status == 429 || retry.status >= 500
+                    || retry.status < 0) {
+                HTTP_ERROR.set(true);
+            }
             if (retry.status != -1 && retry.status != -2) return retry;
             if (r.status > 0) return r;
             return retry;

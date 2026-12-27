@@ -26,6 +26,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.SystemClock;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -214,6 +215,19 @@ public class PlayerService extends Service {
     private final Random random = new Random();
     private int pendingSeekMs = 0;
     private boolean prepared = false;
+    // Subset B: crossfade volume sekuensial (fade-out ujung
+    // lagu -> fade-in lagu berikut) pada MediaPlayer yang
+    // sama; jalur stream/route terkunci tidak disentuh.
+    // fadeInPending hanya untuk pindah lagu, bukan retry/
+    // resume lagu yang sama (volume dipulihkan penuh di sana).
+    private Runnable fadeRunnable;
+    private Runnable crossfadeTicker;
+    private float currentVolume = 1f;
+    private boolean fadeInPending = false;
+    private int fadeInMs = 0;
+    private boolean manualFadePending = false;
+    private int manualFadeTarget = -1;
+    private boolean fadingOut = false;
     private String currentVideoId = "";
     private Bitmap artwork;
     private String artworkFor = "";
@@ -387,12 +401,12 @@ public class PlayerService extends Service {
     }
 
     private void jumpToInternal(int target) {
+        if (finishManualFadeIfPending()) return;
         synchronized (queue) {
             if (target < 0 || target >= queue.size()) return;
             if (index >= 0 && index != target) history.push(index);
         }
-        pendingSeekMs = 0;
-        loadAndPlay(target);
+        transitionTo(target, true);
     }
 
     /**
@@ -556,6 +570,15 @@ public class PlayerService extends Service {
             index = idx;
             song = queue.get(idx);
         }
+        // Subset B: ketuk lagu lain selagi lagu bunyi (antrean
+        // baru/skip setelah gagal) ikut fade-in crossfade;
+        // transisi next/prev/jump sudah mengatur fadeInPending
+        // sendiri (termasuk batas manual) dan tidak ditimpa.
+        if (!fadeInPending && playing && prepared
+                && !song.videoId.equals(currentVideoId)) {
+            fadeInMs = AudioFx.crossfadeMs(this);
+            fadeInPending = fadeInMs > 0;
+        }
         currentVideoId = song.videoId;
         buffering = true;
         wantPlay = true;
@@ -598,6 +621,21 @@ public class PlayerService extends Service {
             currentCandidates = new ArrayList<>();
             candidateIdx = 0;
             startPlayerInternal(song, local, downloaded);
+        } else if (AudioFx.isOfflineMode(this)) {
+            // Mode offline: lagu streaming yang tidak terunduh
+            // tidak mulai (tanpa resolve jaringan). Antrean/
+            // indeks tetap, jadi mematikan mode lalu ketuk
+            // putar memulihkan lagu yang sama. Lagu unduhan di
+            // atas tetap jalan seperti biasa.
+            buffering = false;
+            playing = false;
+            wantPlay = false;
+            lastError = "Mode offline aktif: lagu ini belum "
+                    + "diunduh";
+            releasePlayer();
+            updateSessionAndNotification();
+            emit("state");
+            return;
         } else {
             resolveAndPlay(song, hasAuthSession(), false);
         }
@@ -870,6 +908,9 @@ public class PlayerService extends Service {
      */
     private void preloadNext() {
         if (shuffle) return;
+        // Mode offline: jangan resolve/unduh segmen lagu
+        // berikutnya lewat jaringan.
+        if (AudioFx.isOfflineMode(this)) return;
         final InnerTube.Song nextSong;
         synchronized (queue) {
             if (index < 0 || index + 1 >= queue.size()) return;
@@ -1490,21 +1531,15 @@ public class PlayerService extends Service {
         return total > 10 && total < b.length ? total : 0;
     }
 
-    /** Keep the newest 12 cached songs (~35MB). */
+    /**
+     * Batas cache lagu dari Pengaturan (subset B): otomatis
+     * = perilaku lama (12 lagu terbaru), selain itu batas
+     * byte pilihan pengguna. Logika trim di Downloads
+     * supaya Pengaturan bisa menegakkannya segera juga;
+     * file lagu yang sedang diputar tidak pernah dihapus.
+     */
     private void pruneHlsCache(File keep) {
-        try {
-            File[] files = keep.getParentFile().listFiles(
-                    (d, name) -> name.contains("_v4."));
-            if (files == null || files.length <= 12) return;
-            java.util.Arrays.sort(files, (a, b) -> Long.compare(
-                    b.lastModified(), a.lastModified()));
-            for (int i = 12; i < files.length; i++) {
-                if (!files[i].equals(keep)) {
-                    //noinspection ResultOfMethodCallIgnored
-                    files[i].delete();
-                }
-            }
-        } catch (Throwable ignored) {}
+        Downloads.trimSongCache(this, keep, currentLocalFile);
     }
 
     /**
@@ -1679,6 +1714,14 @@ public class PlayerService extends Service {
                 .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                 .build());
         mp.setWakeMode(getApplicationContext(), PowerManager.PARTIAL_WAKE_LOCK);
+        // Subset B: equalizer ditempel ke sesi pemutar ini
+        // (gagal = diam, pemutaran jalan seperti biasa) dan
+        // volume awal 0 hanya bila pindah lagu dengan
+        // crossfade; retry/resume lagu sama selalu penuh.
+        AudioFx.attach(this, mp);
+        currentVolume = fadeInPending ? 0f : 1f;
+        try { mp.setVolume(currentVolume, currentVolume); }
+        catch (Throwable ignored) {}
         try {
             Map<String, String> headers = new HashMap<>();
             headers.put("User-Agent", stream.userAgent == null
@@ -1756,6 +1799,7 @@ public class PlayerService extends Service {
                         if (wantPlay && requestFocus()) {
                             try { p.start(); } catch (Exception ignored) {}
                             playing = true;
+                            onPlaybackStarted(p);
                         }
                         emit("state");
                     }
@@ -1763,6 +1807,7 @@ public class PlayerService extends Service {
             } else if (wantPlay && requestFocus()) {
                 p.start();
                 playing = true;
+                onPlaybackStarted(p);
             } else {
                 playing = false;
             }
@@ -1777,6 +1822,7 @@ public class PlayerService extends Service {
             if (wantPlay && requestFocus()) {
                 try { p.start(); } catch (Exception ignored) {}
                 playing = true;
+                onPlaybackStarted(p);
             }
             updateSessionAndNotification();
             emit("state");
@@ -1802,6 +1848,11 @@ public class PlayerService extends Service {
             if (p != player || !prepared) return false;
             if (what == MediaPlayer.MEDIA_INFO_BUFFERING_START) {
                 buffering = true;
+                // Stall di ujung lagu: jangan biarkan fade-out
+                // membuat lagu senyap selagi buffering.
+                if (fadingOut && !manualFadePending) {
+                    cancelFadeRestore();
+                }
                 emit("state");
                 armWatchdog(song, mp, token, STALL_WATCHDOG_MS, true);
             } else if (what == MediaPlayer.MEDIA_INFO_BUFFERING_END) {
@@ -1925,15 +1976,23 @@ public class PlayerService extends Service {
             next(false);
         } else if (repeat == 1 && !queue.isEmpty()) {
             history.clear();
+            fadeInMs = AudioFx.crossfadeMs(this);
+            fadeInPending = fadeInMs > 0;
             loadAndPlay(0);
         } else if (autoplay) {
             // Radio extension may still be in flight; wait briefly then retry.
             main.postDelayed(() -> {
                 if (hasNext()) next(false);
-                else { playing = false; updateSessionAndNotification(); emit("state"); }
+                else {
+                    cancelFadeRestore();
+                    playing = false;
+                    updateSessionAndNotification();
+                    emit("state");
+                }
             }, 2500);
             maybeExtendRadio();
         } else {
+            cancelFadeRestore();
             playing = false;
             updateSessionAndNotification();
             emit("state");
@@ -1950,6 +2009,7 @@ public class PlayerService extends Service {
             if (requestFocus()) {
                 player.start();
                 playing = true;
+                onPlaybackStarted(player);
             }
             updateSessionAndNotification();
             emit("state");
@@ -2035,6 +2095,9 @@ public class PlayerService extends Service {
 
     public void pause() {
         wantPlay = false;
+        // Pause membatalkan fade (termasuk transisi manual yang
+        // belum jalan) dan memulihkan volume penuh.
+        cancelFadeRestore();
         if (player != null && prepared) {
             try { if (player.isPlaying()) player.pause(); } catch (Exception ignored) {}
         }
@@ -2052,6 +2115,7 @@ public class PlayerService extends Service {
     }
 
     public void next(boolean manual) {
+        if (manual && finishManualFadeIfPending()) return;
         int target;
         synchronized (queue) {
             if (queue.isEmpty()) return;
@@ -2066,28 +2130,250 @@ public class PlayerService extends Service {
             }
             if (index >= 0) history.push(index);
         }
-        pendingSeekMs = 0;
-        loadAndPlay(target);
+        transitionTo(target, manual);
     }
 
     public void prev() {
+        if (finishManualFadeIfPending()) return;
         // Restart current song if well into it (Apple Music behaviour).
         if (positionMs() > 3000) { seekTo(0); return; }
         Integer target = history.poll();
         if (target == null) {
             synchronized (queue) { target = Math.max(0, index - 1); }
         }
-        pendingSeekMs = 0;
-        loadAndPlay(target);
+        transitionTo(target, true);
     }
 
     public void seekTo(int ms) {
         if (player != null && prepared) {
+            // Seek membatalkan fade yang sedang jalan (mis.
+            // mundur dari ujung lagu) dan memulihkan volume.
+            cancelFadeRestore();
             try { player.seekTo(Math.max(0, ms)); } catch (Exception ignored) {}
             updateSessionAndNotification();
             emit("state");
         } else {
             pendingSeekMs = Math.max(0, ms);
+        }
+    }
+
+    // ---- subset B: crossfade + equalizer hooks ------------------------------
+    // Hanya volume MediaPlayer yang digerakkan; resolusi
+    // stream, kandidat, cache file, dan route output persis
+    // seperti sebelumnya. Crossfade bersifat sekuensial
+    // (fade-out lalu fade-in, tanpa tumpang tindih dua lagu)
+    // karena pemutar tunggal yang terkunci tidak digandakan.
+
+    /** Sesi audio pemutar hidup, atau -1 bila tidak ada. */
+    public static int audioSessionId() {
+        PlayerService s = instance;
+        if (s == null || s.player == null) return -1;
+        try {
+            return s.player.getAudioSessionId();
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    /**
+     * Terapkan ulang pengaturan equalizer tersimpan ke sesi
+     * pemutar hidup (dipanggil Pengaturan saat toggle/preset/
+     * slider berubah). Return true bila efek EQ hidup;
+     * false = belum ada pemutar/sesi atau perangkat menolak
+     * efek (pengaturan tetap tersimpan, dicoba lagi saat
+     * lagu berikut diputar).
+     */
+    public static boolean refreshAudioFx() {
+        PlayerService s = instance;
+        if (s == null || s.player == null) return false;
+        final boolean[] ok = {false};
+        // AudioEffect aman dari thread mana pun, tapi samakan
+        // dengan thread pemutar supaya tidak balapan dengan
+        // releasePlayer/startPlayerInternal.
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            ok[0] = AudioFx.attach(s, s.player);
+        } else {
+            s.main.post(() -> {
+                if (s.player != null) AudioFx.attach(s, s.player);
+            });
+            ok[0] = AudioFx.isAttached();
+        }
+        return ok[0];
+    }
+
+    /** Lagu benar-benar mulai bunyi: fade-in + pantau ujung lagu. */
+    private void onPlaybackStarted(MediaPlayer mp) {
+        if (mp != player) return;
+        // Riwayat + statistik: catat saat lagu benar-benar
+        // mulai bunyi di sini (termasuk ganti lagu selagi
+        // hanya pemutar terbuka / layar terkunci). Dedupe
+        // dengan poll Main/Detail satu state di NativeData.
+        try {
+            InnerTube.Song cur = currentSong();
+            int pos = 0;
+            try { pos = mp.getCurrentPosition(); }
+            catch (Throwable ignored) {}
+            if (cur != null) {
+                NativeData.notePlaybackStarted(this,
+                        cur.toJson().toString(), pos);
+            }
+        } catch (Throwable ignored) {}
+        // Sesi bisa baru valid setelah prepare di sebagian
+        // perangkat; attach idempoten untuk sesi yang sama.
+        AudioFx.attach(this, mp);
+        if (fadeInPending) {
+            fadeInPending = false;
+            startFade(currentVolume, 1f, Math.max(1, fadeInMs), null);
+        }
+        startCrossfadeTicker();
+    }
+
+    /**
+     * Pindah lagu dengan crossfade. Transisi otomatis
+     * (lagu habis) langsung load (fade-out sudah jalan di
+     * ujung lagu) lalu fade-in penuh; transisi manual
+     * fade-out singkat (maks 700ms) dulu supaya skip terasa
+     * responsif, fade-in maks 900ms.
+     */
+    private void transitionTo(final int target, boolean manual) {
+        int cfMs = AudioFx.crossfadeMs(this);
+        fadeInMs = manual ? Math.min(cfMs, 900) : cfMs;
+        fadeInPending = cfMs > 0;
+        if (manual && cfMs > 0 && playing && prepared
+                && player != null) {
+            manualFadePending = true;
+            manualFadeTarget = target;
+            startFade(currentVolume, 0f, Math.min(cfMs, 700), () -> {
+                manualFadePending = false;
+                manualFadeTarget = -1;
+                pendingSeekMs = 0;
+                loadAndPlay(target);
+            });
+        } else {
+            pendingSeekMs = 0;
+            loadAndPlay(target);
+        }
+    }
+
+    /**
+     * Ketuk next/prev lagi saat fade-out manual masih jalan:
+     * selesaikan transisi yang sudah dipilih sekarang juga
+     * (bukan menumpuk target/history ganda). Return true
+     * bila ada transisi pending yang diselesaikan.
+     */
+    private boolean finishManualFadeIfPending() {
+        if (!manualFadePending) return false;
+        int target = manualFadeTarget;
+        cancelFade();
+        pendingSeekMs = 0;
+        if (target >= 0) loadAndPlay(target);
+        return true;
+    }
+
+    private void applyVolume(float v) {
+        currentVolume = Math.max(0f, Math.min(1f, v));
+        if (player != null) {
+            try {
+                player.setVolume(currentVolume, currentVolume);
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    private void startFade(float from, float to, int durationMs,
+                           Runnable done) {
+        cancelFadeRunnable();
+        fadingOut = to < from;
+        if (durationMs <= 0 || player == null) {
+            applyVolume(to);
+            if (done != null) done.run();
+            return;
+        }
+        final MediaPlayer mp = player;
+        final long startAt = SystemClock.uptimeMillis();
+        fadeRunnable = new Runnable() {
+            @Override public void run() {
+                if (player != mp) {
+                    fadeRunnable = null;
+                    return;
+                }
+                float f = Math.min(1f,
+                        (SystemClock.uptimeMillis() - startAt)
+                                / (float) durationMs);
+                float eased = f * f * (3f - 2f * f);
+                applyVolume(from + (to - from) * eased);
+                if (f < 1f) {
+                    main.postDelayed(this, 50);
+                } else {
+                    fadeRunnable = null;
+                    if (done != null) done.run();
+                }
+            }
+        };
+        main.post(fadeRunnable);
+    }
+
+    private void cancelFadeRunnable() {
+        if (fadeRunnable != null) {
+            main.removeCallbacks(fadeRunnable);
+            fadeRunnable = null;
+        }
+        fadingOut = false;
+    }
+
+    /** Batalkan fade tanpa menjalankan callback transisinya. */
+    private void cancelFade() {
+        cancelFadeRunnable();
+        manualFadePending = false;
+        manualFadeTarget = -1;
+    }
+
+    /** Batalkan fade + volume penuh + tidak ada fade-in tertunda. */
+    private void cancelFadeRestore() {
+        cancelFade();
+        fadeInPending = false;
+        applyVolume(1f);
+    }
+
+    /**
+     * Pantau ujung lagu tiap 150ms selagi prepared: mulai
+     * fade-out tepat crossfadeMs sebelum habis, hanya bila
+     * memang ada lagu berikut (antrean/repeat-all/autoplay)
+     * dan bukan repeat-one. Durasi memakai durationMs()
+     * yang sudah menghormati metadata untuk file ADTS.
+     */
+    private void startCrossfadeTicker() {
+        if (crossfadeTicker != null) return;
+        crossfadeTicker = new Runnable() {
+            @Override public void run() {
+                if (player == null || !prepared) {
+                    crossfadeTicker = null;
+                    return;
+                }
+                try {
+                    int cfMs = AudioFx.crossfadeMs(PlayerService.this);
+                    if (cfMs > 0 && playing && !buffering
+                            && fadeRunnable == null
+                            && !manualFadePending && repeat != 2
+                            && (hasNext() || repeat == 1 || autoplay)) {
+                        int dur = durationMs();
+                        int remaining = dur - positionMs();
+                        if (dur > cfMs + 2000 && remaining > 300
+                                && remaining <= cfMs) {
+                            startFade(currentVolume, 0f,
+                                    remaining, null);
+                        }
+                    }
+                } catch (Throwable ignored) {}
+                main.postDelayed(this, 150);
+            }
+        };
+        main.postDelayed(crossfadeTicker, 150);
+    }
+
+    private void stopCrossfadeTicker() {
+        if (crossfadeTicker != null) {
+            main.removeCallbacks(crossfadeTicker);
+            crossfadeTicker = null;
         }
     }
 
@@ -2123,10 +2409,19 @@ public class PlayerService extends Service {
                     return;
                 }
                 try {
-                    if (player.isPlaying()) {
-                        int pos = player.getCurrentPosition();
-                        if (pos > 0) lastKnownPosMs = pos;
+                    int pos = player.getCurrentPosition();
+                    if (player.isPlaying() && pos > 0) {
+                        lastKnownPosMs = pos;
                     }
+                    // Detik dengar statistik diakumulasi dari
+                    // service juga (pemutar saja/layar terkunci);
+                    // state bersama NativeData mencegah dobel
+                    // dengan poll Main/Detail.
+                    InnerTube.Song cur = currentSong();
+                    NativeData.observePlayback(PlayerService.this,
+                            cur == null ? null
+                                    : cur.toJson().toString(),
+                            playing && player.isPlaying(), pos);
                 } catch (Exception ignored) {}
                 main.postDelayed(this, 500);
             }
@@ -2135,6 +2430,13 @@ public class PlayerService extends Service {
 
     private void releasePlayer() {
         waitingSeekStart = false;
+        // Subset B: fade/ticker berhenti bersama pemutar ini;
+        // fadeInPending SENGAJA dipertahankan supaya lagu
+        // berikut tetap fade-in, dan EQ sesi lama dilepas
+        // sebelum sesi baru ditempeli di startPlayerInternal.
+        cancelFade();
+        stopCrossfadeTicker();
+        AudioFx.release();
         if (hlsWatchdog != null) {
             main.removeCallbacks(hlsWatchdog);
             hlsWatchdog = null;
@@ -2156,6 +2458,7 @@ public class PlayerService extends Service {
     /** Autoplay: keep the queue topped up with radio songs. */
     private void maybeExtendRadio() {
         if (!autoplay || radioFetchInFlight) return;
+        if (AudioFx.isOfflineMode(this)) return;
         final InnerTube.Song cur = currentSong();
         if (cur == null) return;
         int remaining;

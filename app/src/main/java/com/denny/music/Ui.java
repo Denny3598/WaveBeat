@@ -78,14 +78,18 @@ public final class Ui {
                                                boolean oval) {
         GradientDrawable bg = new GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                // v1.7.6 (Denny): liquid glass lebih kelihatan
-                // frosted-nya, isi belakang tetap tembus lembut.
-                p.dark ? new int[]{0x8CFFFFFF, 0x592C2C2E, 0x661C1C1E}
-                       : new int[]{0xD9FFFFFF, 0xB3FFFFFF, 0x8CF2F2F7});
+                // Denny: bottom/mini bar (termasuk menyusut) lebih
+                // kaca dan judul/penyanyi jelas terbaca -- frosted
+                // lebih pekat (seperti backdrop blur) + sorotan atas
+                // + tepi terang, isi belakang tinggal bayangan
+                // lembut, tidak lagi menembus tulisan. Letak/ukuran
+                // tidak berubah.
+                p.dark ? new int[]{0x99FFFFFF, 0x8C2C2C2E, 0xA61C1C1E}
+                       : new int[]{0xF2FFFFFF, 0xE6FFFFFF, 0xD9F2F2F7});
         if (oval) bg.setShape(GradientDrawable.OVAL);
         else bg.setCornerRadius(dp(ctx, 999));
         bg.setStroke(Math.max(1, dp(ctx, 1)),
-                p.dark ? 0x99FFFFFF : 0xF2FFFFFF);
+                p.dark ? 0xB3FFFFFF : 0xFFFFFFFF);
         return bg;
     }
 
@@ -96,13 +100,17 @@ public final class Ui {
                                                    boolean dragging) {
         GradientDrawable bg = new GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                p.dark ? new int[]{dragging ? 0x99FFFFFF : 0x73FFFFFF,
-                        0x4DFFFFFF, 0x33FFFFFF}
-                       : new int[]{dragging ? 0xE6FFFFFF : 0xD9FFFFFF,
-                        0x99FFFFFF, 0x40000000});
+                // Sama seperti liquidGlass: lebih frosted/pekat
+                // supaya ikon+label bottom bar jelas, tetap kaca.
+                p.dark ? new int[]{dragging ? 0xB3FFFFFF : 0x8CFFFFFF,
+                        0x73FFFFFF, 0x59FFFFFF}
+                       : new int[]{dragging ? 0xF2FFFFFF : 0xE6FFFFFF,
+                        0xD9FFFFFF, 0xE6F2F2F7});
         bg.setCornerRadius(dp(ctx, 999));
+        // Tepi oval tema terang sedikit abu supaya oval tetap
+        // kelihatan di atas dock kaca putih.
         bg.setStroke(Math.max(1, dp(ctx, 1)),
-                p.dark ? 0x99FFFFFF : 0xE6FFFFFF);
+                p.dark ? 0xB3FFFFFF : 0x1F000000);
         return bg;
     }
 
@@ -1156,24 +1164,8 @@ public final class Ui {
         cover.setBackgroundColor(p.surface2);
         Img.load(cover, item.thumbnail, Math.max(160, widthDp * 2));
         coverWrap.addView(cover, new FrameLayout.LayoutParams(w, w));
-        if ("mix".equals(item.kind) || "playlist".equals(item.kind)
-                || "tile".equals(item.kind)) {
-            FrameLayout badge = new FrameLayout(ctx);
-            GradientDrawable bg = new GradientDrawable();
-            bg.setShape(GradientDrawable.OVAL);
-            bg.setColor(0x59000000);
-            badge.setBackground(bg);
-            IconView play = new IconView(ctx, IconView.PLAY);
-            play.setIconColor(Color.WHITE);
-            badge.addView(play, centered(dp(ctx, 13), dp(ctx, 13)));
-            FrameLayout.LayoutParams blp =
-                    new FrameLayout.LayoutParams(dp(ctx, 26), dp(ctx, 26));
-            blp.gravity = Gravity.TOP | Gravity.START;
-            blp.leftMargin = dp(ctx, 8);
-            blp.topMargin = dp(ctx, 8);
-            coverWrap.addView(badge, blp);
-            badge.setOnClickListener(v -> host.playItem(item, null));
-        }
+        // Denny: tombol play kecil di kartu Beranda dihilangkan;
+        // ketuk kartu tetap membuka halamannya seperti biasa.
         col.addView(coverWrap, new LinearLayout.LayoutParams(w, w));
         TextView title = oneLine(text(ctx, item.title, 15, false, p.text));
         title.setTypeface(font(ctx, 700));

@@ -78,6 +78,87 @@ public final class Downloads {
         return videoId != null && IN_PROGRESS.contains(videoId);
     }
 
+    /** Total byte semua file unduhan yang masih ada. */
+    public static long totalBytes(Context ctx) {
+        long total = 0;
+        for (InnerTube.Song s : list(ctx)) {
+            File f = fileFor(ctx, s.videoId);
+            if (f != null) total += f.length();
+        }
+        return total;
+    }
+
+    /** "3,2 MB" / "512 KB" / "1,1 GB" (koma desimal Indonesia). */
+    public static String formatBytes(long bytes) {
+        if (bytes < 1024L * 1024L) {
+            return Math.max(0, bytes / 1024L) + " KB";
+        }
+        if (bytes < 1024L * 1024L * 1024L) {
+            return trim1(bytes / (1024f * 1024f)) + " MB";
+        }
+        return trim1(bytes / (1024f * 1024f * 1024f)) + " GB";
+    }
+
+    private static String trim1(float v) {
+        String s = String.format(java.util.Locale.US, "%.1f", v);
+        if (s.endsWith(".0")) s = s.substring(0, s.length() - 2);
+        return s.replace('.', ',');
+    }
+
+    /**
+     * Tegakkan batas cache lagu (Pengaturan > Batas cache):
+     * file cache lagu di cacheDir/hls (*_v4.aac/*.prog, bukan
+     * file .part yang sedang ditulis dan bukan unduhan
+     * offline di files/downloads) dihapus dari yang paling
+     * lama sampai di bawah batas. Batas 0/"otomatis" =
+     * perilaku lama persis (12 lagu terbaru). File keep,
+     * alsoKeep, dan file lagu yang sedang diputar tidak
+     * pernah dihapus. Return jumlah file yang dihapus.
+     * Dipanggil PlayerService setelah cache baru tersimpan
+     * dan Pengaturan segera setelah batas diganti.
+     */
+    public static int trimSongCache(Context ctx, File keep,
+                                    File alsoKeep) {
+        if (ctx == null) return 0;
+        int deleted = 0;
+        try {
+            File dir = new File(ctx.getCacheDir(), "hls");
+            File[] files = dir.listFiles((d, name) ->
+                    name.contains("_v4.") && !name.endsWith(".part"));
+            if (files == null || files.length == 0) return 0;
+            java.util.Arrays.sort(files, (a, b) -> Long.compare(
+                    b.lastModified(), a.lastModified()));
+            File playing = null;
+            try {
+                PlayerService svc = PlayerService.instance;
+                if (svc != null) playing = svc.currentLocalFileInfo();
+            } catch (Throwable ignored) {}
+            long limit = AudioFx.cacheLimitBytes(ctx);
+            long total = 0;
+            for (int i = 0; i < files.length; i++) {
+                File f = files[i];
+                boolean protectedFile = f.equals(keep)
+                        || f.equals(alsoKeep)
+                        || f.equals(playing);
+                if (limit <= 0) {
+                    if (i >= 12 && !protectedFile && f.delete()) {
+                        deleted++;
+                    }
+                } else {
+                    total += f.length();
+                    if (total > limit && !protectedFile) {
+                        long len = f.length();
+                        if (f.delete()) {
+                            deleted++;
+                            total -= len;
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return deleted;
+    }
+
     public static List<InnerTube.Song> list(Context ctx) {
         List<InnerTube.Song> out = new ArrayList<>();
         try {
@@ -147,6 +228,15 @@ public final class Downloads {
             if (cb != null) cb.onDone(true, "Sudah terunduh");
             return;
         }
+        // Mode offline: hanya lagu unduhan, tidak ada unduhan
+        // baru (jaringan) sampai mode dimatikan di Pengaturan.
+        if (AudioFx.isOfflineMode(app)) {
+            if (cb != null) {
+                cb.onDone(false, "Mode offline aktif, "
+                        + "matikan dulu di Pengaturan untuk mengunduh");
+            }
+            return;
+        }
         if (!IN_PROGRESS.add(song.videoId)) {
             if (cb != null) cb.onDone(false, "Sedang diunduh…");
             return;
@@ -186,6 +276,9 @@ public final class Downloads {
                     okCount++;
                     continue;
                 }
+                // Mode offline: yang belum terunduh dilewati,
+                // yang sudah terunduh tetap terhitung.
+                if (AudioFx.isOfflineMode(app)) continue;
                 if (!IN_PROGRESS.add(s.videoId)) continue;
                 try {
                     if (downloadBlocking(app, s)) okCount++;

@@ -134,6 +134,16 @@ public class PlayerActivity extends Activity {
     private boolean sheetMorphing = false;
     private float sheetFraction = 0f; // posisi berjalan morph/drag
     private int sheetAnimToken = 0;
+    // Kerja berat (bake cover, render lirik) yang datang
+    // di tengah morph ditahan sampai mendarat: menjalankannya
+    // di tengah animasi memaksa hardware layer full-screen
+    // diraster ulang dan frame morph patah.
+    private final List<Runnable> morphDeferred = new ArrayList<>();
+
+    private void deferDuringMorph(Runnable r) {
+        if (sheetMorphing) morphDeferred.add(r);
+        else r.run();
+    }
     private final Rect miniRect = new Rect(); // koordinat asli mini bar
     private final Rect panelClip = new Rect();
     private int panelAnimToken = 0;
@@ -307,11 +317,7 @@ public class PlayerActivity extends Activity {
         Window w = getWindow();
         w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         w.setStatusBarColor(Color.TRANSPARENT);
-        // v1.3.0 (Denny): player screen always on.
-        // v1.5.7: bisa dimatikan di Pengaturan (default nyala).
-        if (SettingsActivity.savedKeepScreen(this)) {
-            w.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        }
+        applyKeepScreen();
         w.setNavigationBarColor(Color.TRANSPARENT);
         if (android.os.Build.VERSION.SDK_INT >= 30) {
             w.setDecorFitsSystemWindows(false);
@@ -327,6 +333,27 @@ public class PlayerActivity extends Activity {
             applyInsets();
             return insets;
         });
+    }
+
+    /**
+     * "Layar selalu nyala" satu pengaturan untuk pemutar
+     * DAN halaman lirik: keduanya satu window yang sama,
+     * flag dipasang/dilepas di window ini dan ditegaskan
+     * lagi tiap onResume + tiap panel lirik dibuka, jadi
+     * perubahan di Pengaturan langsung berlaku di kedua
+     * mode tanpa membuka ulang pemutar.
+     */
+    private void applyKeepScreen() {
+        try {
+            Window w = getWindow();
+            if (SettingsActivity.savedKeepScreen(this)) {
+                w.addFlags(
+                        WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            } else {
+                w.clearFlags(
+                        WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            }
+        } catch (Throwable ignored) {}
     }
 
     private void applyInsets() {
@@ -1526,6 +1553,7 @@ public class PlayerActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        applyKeepScreen();
         if (shadeView != null) applyShade(shadeView);
         updateMotionFade(); // v1.8.1 shade overlay ikut tema
         if (motionPlayer != null && panelMode == MODE_NONE) {
@@ -1627,20 +1655,26 @@ public class PlayerActivity extends Activity {
             slp.gravity = Gravity.TOP;
             sheet.setLayoutParams(slp);
         }
-        FrameLayout.LayoutParams clp =
-                (FrameLayout.LayoutParams) content.getLayoutParams();
-        if (clp.height != screenH || clp.gravity != Gravity.TOP) {
-            clp.height = screenH;
-            clp.gravity = Gravity.TOP;
-            content.setLayoutParams(clp);
-        }
+        // content sudah MATCH_PARENT di sheet full-screen;
+        // mengubah height-nya di sini dan mengembalikannya
+        // saat mendarat hanya memicu relayout penuh di frame
+        // pertama dan terakhir morph (hitch yang terasa).
         sheet.setPivotX(0f);
         sheet.setPivotY(0f);
         // Hardware layer: isi sheet diraster sekali, lalu
         // scale/translation/alpha murni komposit GPU.
         sheet.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         sheet.setClipToOutline(true);
-        sheet.setBackgroundColor(motionFadeColor);
+        if (!(sheet.getBackground() instanceof ColorDrawable)
+                || ((ColorDrawable) sheet.getBackground()).getColor()
+                        != motionFadeColor) {
+            sheet.setBackgroundColor(motionFadeColor);
+        }
+        // Grabber ikut sheet apa adanya (alpha sheet yang
+        // memudarkannya); alpha grabber TIDAK diubah per
+        // frame -- itu menginvalidate hardware layer dan
+        // meraster ulang seluruh hierarki tiap frame.
+        if (grabber != null) grabber.setAlpha(1f);
         final boolean wasMorphing = sheetMorphing;
         sheetMorphing = true;
         // TextureView cover bergerak tidak ikut hardware
@@ -1698,14 +1732,15 @@ public class PlayerActivity extends Activity {
                     if (spinner != null && lastBuffering) {
                         spinner.setVisibility(View.VISIBLE);
                     }
-                    FrameLayout.LayoutParams c =
-                            (FrameLayout.LayoutParams)
-                                    content.getLayoutParams();
-                    if (c.height
-                            != ViewGroup.LayoutParams.MATCH_PARENT) {
-                        c.height =
-                                ViewGroup.LayoutParams.MATCH_PARENT;
-                        content.setLayoutParams(c);
+                    // Kerja berat yang ditahan selama morph
+                    // dijalankan sekarang, setelah layer lepas.
+                    if (!morphDeferred.isEmpty()) {
+                        List<Runnable> pending =
+                                new ArrayList<>(morphDeferred);
+                        morphDeferred.clear();
+                        for (Runnable r : pending) {
+                            try { r.run(); } catch (Throwable ignored) {}
+                        }
                     }
                     // Morph selesai: cover bergerak boleh tampil.
                     if (motionView != null && motionPlayer != null
@@ -1767,10 +1802,8 @@ public class PlayerActivity extends Activity {
         // karena outline ikut terskala bersama sheet.
         sheet.setMorphRadius(Math.min(dp(66),
                 dp(30) * (1f - e) / sy));
-        if (grabber != null) {
-            grabber.setAlpha(Math.max(0f,
-                    Math.min(1f, (e - 0.65f) / 0.35f)));
-        }
+        // Tanpa mutasi anak per frame di sini: hanya
+        // transform sheet + radius outline terkuantisasi.
     }
 
     private void closeToPrevious() {
@@ -1912,7 +1945,8 @@ public class PlayerActivity extends Activity {
         updatePreview(lyricClockPos()); // v1.8.0 clock+offset
         if (lyrics == null) {
             final String vid = songVid;
-            LyricsEngine.fetch(this, cur, result -> {
+            LyricsEngine.fetch(this, cur, result ->
+                    deferDuringMorph(() -> {
                 if (!vid.equals(songVid) || finishing) return;
                 lyrics = result;
                 lyricsLoading = false;
@@ -1925,7 +1959,7 @@ public class PlayerActivity extends Activity {
                 updatePreview(lyricClockPos()); // v1.8.0 clock+offset
                 updateLyricsProgress(PlayerService.positionMs(), true);
                 updateLyricsSourceChip();
-            });
+                    }));
         }
         if (panelMode == MODE_QUEUE) buildQueue(true);
     }
@@ -2041,7 +2075,9 @@ public class PlayerActivity extends Activity {
             return;
         }
         final String vid = cur.videoId;
-        ImageLoader.load(url, 800, bmp -> {
+        // Bake cover (fade/blur/warna) berat di main thread:
+        // jangan di tengah morph buka/tutup.
+        ImageLoader.load(url, 800, bmp -> deferDuringMorph(() -> {
             if (!vid.equals(coverForVid) || finishing) return;
             if (bmp == null) return;
             rawCover = bmp;
@@ -2074,7 +2110,7 @@ public class PlayerActivity extends Activity {
             updateMotionFade();
             crossfadeBg(motionBackdrop);
             if (sheet != null) sheet.setBackgroundColor(motionFadeColor);
-        });
+        }));
     }
 
     // ---- v1.6.7 warna dinamis dari cover ----
@@ -3224,6 +3260,7 @@ public class PlayerActivity extends Activity {
     // the cover has mostly passed it. No overlap, no jump.
 
     private void openPanel(int mode) {
+        applyKeepScreen(); // pemutar + lirik satu flag
         if (panelAnimating || finishing) return;
         if (panelMode != MODE_NONE) {
             switchPanel(mode);
@@ -4107,8 +4144,12 @@ public class PlayerActivity extends Activity {
                 {"LyricsPlus", "Lirik lengkap + info lagu"},
                 {"UNISON", "Lirik sinkron komunitas"},
                 {"YouTube Music", "Lirik dari YouTube Music"}};
-        java.util.function.BiConsumer<String, Boolean> addRow =
-                (src, ok) -> {
+        // state: 0 memeriksa, 1 tersedia, 2 tidak tersedia
+        // (kosong beneran), 3 gagal dimuat (jaringan/server/
+        // timeout -- bisa dicoba lagi, bukan "tidak ada").
+        java.util.function.BiConsumer<String, Integer> addRow =
+                (src, state) -> {
+            boolean ok = state == 1;
             boolean isActive = src.equals(active);
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
@@ -4124,8 +4165,11 @@ public class PlayerActivity extends Activity {
             LinearLayout meta = new LinearLayout(this);
             meta.setOrientation(LinearLayout.VERTICAL);
             TextView name = text(src + (ok ? ""
-                    : "  \u00b7  tidak tersedia"), 16.5f, isActive,
-                    ok ? pal.text : pal.muted);
+                    : state == 0 ? "  \u00b7  memeriksa\u2026"
+                    : state == 3
+                            ? "  \u00b7  gagal dimuat, ketuk untuk coba lagi"
+                            : "  \u00b7  tidak tersedia"),
+                    16.5f, isActive, ok ? pal.text : pal.muted);
             meta.addView(name);
             String d = "";
             for (String[] e : desc) if (e[0].equals(src)) d = e[1];
@@ -4143,7 +4187,7 @@ public class PlayerActivity extends Activity {
             }
             rows.addView(row);
         };
-        for (String src : LyricsEngine.SOURCES) addRow.accept(src, false);
+        for (String src : LyricsEngine.SOURCES) addRow.accept(src, 0);
         handler.removeCallbacks(hideControlsRunnable);
         Dialog dialog = SongMenu.showPopup(this, insetBottom,
                 panelView, true);
@@ -4152,13 +4196,35 @@ public class PlayerActivity extends Activity {
         final String vid = cur.videoId;
         LyricsEngine.fetchAllSources(this, cur, available -> {
             if (finishing || !vid.equals(songVid)) return;
+            boolean anyError = false;
+            for (String src : LyricsEngine.SOURCES) {
+                if (!available.containsKey(src)
+                        && LyricsEngine.sourceHadError(vid, src)) {
+                    anyError = true;
+                }
+            }
             sub.setText(available.isEmpty()
-                    ? "Tidak ada sumber lain untuk lagu ini"
+                    ? anyError
+                            ? "Sebagian sumber gagal dimuat, ketuk untuk coba lagi"
+                            : "Tidak ada sumber lain untuk lagu ini"
                     : "Ketuk untuk ganti, lagu tetap jalan");
             rows.removeAllViews();
             for (String src : LyricsEngine.SOURCES) {
                 boolean ok = available.containsKey(src);
-                addRow.accept(src, ok);
+                boolean failed = !ok
+                        && LyricsEngine.sourceHadError(vid, src);
+                addRow.accept(src, ok ? 1 : failed ? 3 : 2);
+                if (failed) {
+                    View row = rows.getChildAt(
+                            rows.getChildCount() - 1);
+                    row.setOnClickListener(v -> {
+                        dialog.dismiss();
+                        // Probe ulang: sumber yang sudah
+                        // ketemu dari cache, yang gagal
+                        // dicoba lagi (tidak di-cache).
+                        showLyricsSourcePicker();
+                    });
+                }
                 if (ok) {
                     final LyricsEngine.Result r = available.get(src);
                     View row = rows.getChildAt(rows.getChildCount() - 1);
@@ -4233,10 +4299,19 @@ public class PlayerActivity extends Activity {
         panelView.addView(divider(lineColor));
 
         panelView.addView(menuItem(IconView.PLAYLIST_ADD, "Tambah ke playlist",
-                textColor, () -> handBack("addToPlaylist", cur, dialogBox[0])));
+                textColor, () -> {
+                    if (dialogBox[0] != null) dialogBox[0].dismiss();
+                    // Langsung dari pemutar (seperti artis/album):
+                    // sheet playlist yang sama dengan popup lagu
+                    // lain, pemutar tetap terbuka.
+                    SongMenu.showPlaylists(playerHost(), cur, true);
+                }));
         panelView.addView(divider(lineColor));
         panelView.addView(menuItem(IconView.RADIO, "Mulai radio dari lagu ini",
-                textColor, () -> handBack("radio", cur, dialogBox[0])));
+                textColor, () -> {
+                    if (dialogBox[0] != null) dialogBox[0].dismiss();
+                    SongMenu.startRadio(playerHost(), cur);
+                }));
         panelView.addView(divider(lineColor));
         panelView.addView(menuItem(IconView.SHARE, "Bagikan", textColor, () -> {
             if (dialogBox[0] != null) dialogBox[0].dismiss();
@@ -4257,11 +4332,13 @@ public class PlayerActivity extends Activity {
                 || (cur.artistId != null && !cur.artistId.isEmpty())) {
             panelView.addView(divider(lineColor));
             panelView.addView(menuItem(IconView.ARTIST, "Lihat Artis",
-                    textColor, () -> handBack("artist", cur, dialogBox[0])));
+                    textColor, () -> openArtistAlbum(true, cur,
+                            dialogBox[0])));
         }
         panelView.addView(divider(lineColor));
         panelView.addView(menuItem(IconView.ALBUM, "Lihat Album",
-                textColor, () -> handBack("album", cur, dialogBox[0])));
+                textColor, () -> openArtistAlbum(false, cur,
+                        dialogBox[0])));
         // v1.7.5 (Denny): unduh offline + timer tidur.
         panelView.addView(divider(lineColor));
         boolean downloaded = Downloads.isDownloaded(this, cur.videoId);
@@ -4766,16 +4843,163 @@ public class PlayerActivity extends Activity {
         return card;
     }
 
-    /** Queue a handback action for the WebView and return to it. */
-    private void handBack(String type, InnerTube.Song cur, Dialog dialog) {
+    /**
+     * Lihat Artis/Album dari popup pemutar: langsung ke
+     * halaman DetailActivity. Akar lama tidak terjadi
+     * apa-apa: handBack mengirim {"type","song":{...}}
+     * sedangkan MainActivity.handlePending membaca
+     * browseId/playlistId/title di level atas (selalu
+     * kosong) lalu diam. Sekarang ID dipastikan dulu
+     * (artis UC..., album MPREb...; kosong/tertukar dicari
+     * ulang lewat nama), Detail dibuka di atas, lalu
+     * pemutar ditutup tanpa morph supaya tombol kembali
+     * dari halaman artis/album mendarat di halaman utama
+     * dengan mini bar, bukan balik ke pemutar penuh.
+     */
+    private void openArtistAlbum(boolean artist,
+                                 final InnerTube.Song cur,
+                                 Dialog dialog) {
+        if (dialog != null) dialog.dismiss();
+        String id = artist ? cur.artistId : cur.albumId;
+        boolean sane = artist ? SongMenu.artistIdSane(id)
+                : SongMenu.albumIdSane(id);
+        if (sane) {
+            Api.Item item = new Api.Item();
+            item.kind = artist ? "artist" : "album";
+            item.browseId = id;
+            item.title = artist ? nz(cur.artist) : nz(cur.album);
+            item.artist = nz(cur.artist);
+            item.artistId = nz(cur.artistId);
+            item.album = nz(cur.album);
+            item.albumId = nz(cur.albumId);
+            item.thumbnail = nz(cur.thumbnail);
+            openDetailAndClosePlayer(item);
+            return;
+        }
+        toast(artist ? "Mencari artis…" : "Mencari album…");
+        final InnerTube.Song probe =
+                InnerTube.Song.fromJson(cur.toJson());
+        if (!SongMenu.artistIdSane(probe.artistId)) probe.artistId = "";
+        if (!SongMenu.albumIdSane(probe.albumId)) probe.albumId = "";
+        Ui.io(() -> {
+            Api.Item found = null;
+            try {
+                found = artist ? Api.resolveArtist(probe)
+                        : Api.resolveAlbum(probe);
+            } catch (Throwable ignored) {}
+            final Api.Item result = found;
+            Ui.main(() -> {
+                if (finishing || isFinishing()) return;
+                if (result != null
+                        && !nz(result.browseId).isEmpty()) {
+                    if (nz(result.thumbnail).isEmpty()) {
+                        result.thumbnail = nz(cur.thumbnail);
+                    }
+                    openDetailAndClosePlayer(result);
+                } else {
+                    toast(artist ? "Halaman artis tidak ditemukan"
+                            : "Halaman album tidak ditemukan");
+                }
+            });
+        });
+    }
+
+    private void openDetailAndClosePlayer(Api.Item item) {
         try {
-            JSONObject action = new JSONObject()
-                    .put("type", type)
-                    .put("song", cur.toJson());
-            NativeData.setPendingWebAction(action.toString());
-        } catch (Exception ignored) {}
-        dialog.dismiss();
-        closeToPrevious();
+            Intent i = new Intent(this, DetailActivity.class);
+            i.putExtra("kind", nz(item.kind));
+            i.putExtra("browseId", nz(item.browseId));
+            i.putExtra("playlistId", nz(item.playlistId));
+            i.putExtra("videoId", nz(item.videoId));
+            i.putExtra("title", nz(item.title));
+            i.putExtra("subtitle", nz(item.subtitle));
+            i.putExtra("thumbnail", nz(item.thumbnail));
+            i.putExtra("artist", nz(item.artist));
+            i.putExtra("artistId", nz(item.artistId));
+            i.putExtra("album", nz(item.album));
+            i.putExtra("albumId", nz(item.albumId));
+            startActivity(i);
+            finishing = true;
+            finish();
+            overridePendingTransition(0, 0);
+        } catch (Throwable t) {
+            toast("Halaman gagal dibuka");
+        }
+    }
+
+    private static String nz(String s) { return s == null ? "" : s; }
+
+    /**
+     * Host adapter supaya popup pemutar memakai jalur yang
+     * sama dengan popup lagu lain (SongMenu.showPlaylists /
+     * startRadio) langsung dari pemutar. Jalur lama handBack
+     * ke MainActivity.handlePending rusak: addToPlaylist
+     * tidak ditangani dan radio hanya pindah tab, lagunya
+     * hilang. handlePending sekarang juga diperbaiki sebagai
+     * cadangan, tapi pemutar tidak lagi bergantung padanya.
+     */
+    private Host playerHost() {
+        return new Host() {
+            @Override public android.content.Context ctx() {
+                return PlayerActivity.this;
+            }
+            @Override public boolean dark() {
+                return "dark".equals(NativeData.theme(
+                        PlayerActivity.this));
+            }
+            @Override public int insetTop() { return insetTop; }
+            @Override public int insetBottom() { return insetBottom; }
+            @Override public void playSongs(
+                    java.util.List<InnerTube.Song> songs, int index) {
+                if (songs == null || songs.isEmpty()) return;
+                try {
+                    org.json.JSONArray arr = new org.json.JSONArray();
+                    for (InnerTube.Song song : songs) {
+                        arr.put(song.toJson());
+                    }
+                    Intent i = new Intent(PlayerActivity.this,
+                            PlayerService.class)
+                            .setAction(PlayerService.ACTION_PLAY_QUEUE)
+                            .putExtra("queue", arr.toString())
+                            .putExtra("index", Math.max(0, Math.min(
+                                    index, songs.size() - 1)));
+                    if (android.os.Build.VERSION.SDK_INT >= 26) {
+                        startForegroundService(i);
+                    } else {
+                        startService(i);
+                    }
+                } catch (Throwable t) {
+                    toast("Lagu gagal diputar");
+                }
+            }
+            @Override public void playItem(Api.Item item,
+                    java.util.List<Api.Item> context) {
+                if (item != null && "song".equals(item.kind)) {
+                    playSongs(java.util.Collections.singletonList(
+                            item.toSong()), 0);
+                } else if (item != null) {
+                    openItem(item);
+                }
+            }
+            @Override public void openItem(Api.Item item) {
+                if (item == null) return;
+                if ("song".equals(item.kind)) {
+                    playItem(item, null);
+                    return;
+                }
+                openDetailAndClosePlayer(item);
+            }
+            @Override public void songMenu(InnerTube.Song song) {
+                showSongMenu();
+            }
+            @Override public void toast(String msg) {
+                PlayerActivity.this.toast(msg);
+            }
+            @Override public String accountName() { return ""; }
+            @Override public String accountPhoto() { return ""; }
+            @Override public void avatarClicked() {}
+            @Override public void registerScroll(View scrollView) {}
+        };
     }
 
     // ---- small helpers -------------------------------------------------------------

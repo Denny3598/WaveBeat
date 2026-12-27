@@ -44,6 +44,32 @@ public class SettingsActivity extends Activity {
     private Ui.P p;
     private SharedPreferences prefs;
 
+    // Subset B: sub-halaman di dalam activity yang sama
+    // (manifest tidak diubah): Equalizer monokrom dan daftar
+    // Unduhan offline. Tombol kembali sistem kembali ke
+    // Pengaturan utama dulu, bukan keluar aplikasi.
+    private static final int PAGE_MAIN = 0;
+    private static final int PAGE_EQUALIZER = 1;
+    private static final int PAGE_DOWNLOADS = 2;
+    private int page = PAGE_MAIN;
+
+    @Override
+    public void onBackPressed() {
+        if (page != PAGE_MAIN) {
+            build();
+        } else {
+            super.onBackPressed();
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        // Unduhan bisa selesai/terhapus selagi halaman daftar
+        // terbuka (mis. kembali dari pemutar): segarkan daftar.
+        if (page == PAGE_DOWNLOADS) showDownloadsPage();
+    }
+
     private String t(String id, String english) {
         // v1.7.6 (Denny): bahasa dibanyakin -- selain id/en,
         // teks Pengaturan ikut kamus Lang; yang belum ada di
@@ -63,6 +89,11 @@ public class SettingsActivity extends Activity {
         p = Ui.palette(dark);
         setupWindow();
         build();
+        // Arah mode offline: langsung ke daftar Unduhan.
+        if (getIntent() != null && "downloads".equals(
+                getIntent().getStringExtra("page"))) {
+            showDownloadsPage();
+        }
     }
 
     private void setupWindow() {
@@ -112,6 +143,7 @@ public class SettingsActivity extends Activity {
     }
 
     private void build() {
+        page = PAGE_MAIN;
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(dark ? p.bg : 0xFFF5F5F7);
         ScrollView scroll = new ScrollView(this);
@@ -189,6 +221,21 @@ public class SettingsActivity extends Activity {
                     PlayerService.autoplay = on;
                     prefs.edit().putBoolean("autoplay", on).apply();
                 }));
+        g2.addView(divider());
+        g2.addView(valueRow(Ui.IconView.WAVE, 0xFF4F46E5, 0xFF06B6D4,
+                t("Crossfade", "Crossfade"),
+                t("Lagu memudar halus saat berganti",
+                        "Songs fade smoothly between tracks"),
+                crossfadeLabel(), this::pickCrossfade));
+        g2.addView(divider());
+        g2.addView(valueRow(Ui.IconView.SORT, 0xFF111111, 0xFF4B4B4F,
+                t("Equalizer", "Equalizer"),
+                t("Atur bass, vokal, dan treble",
+                        "Adjust bass, vocals, and treble"),
+                AudioFx.eqEnabled(this)
+                        ? AudioFx.eqPresetLabel(this)
+                        : t("Mati", "Off"),
+                this::showEqualizerPage));
         col.addView(g2);
 
         // ---- LIRIK ----
@@ -210,6 +257,41 @@ public class SettingsActivity extends Activity {
         // ---- UNDUHAN & CACHE ----
         col.addView(sectionLabel(t("UNDUHAN & CACHE", "DOWNLOADS & CACHE")));
         LinearLayout g4 = group();
+        java.util.List<InnerTube.Song> downloaded = Downloads.list(this);
+        g4.addView(valueRow(Ui.IconView.DOWNLOAD, 0xFF2563EB, 0xFF06B6D4,
+                t("Unduhan offline", "Offline downloads"),
+                t("Lagu tersimpan di perangkat ini",
+                        "Songs saved on this device"),
+                downloaded.isEmpty()
+                        ? t("Belum ada", "None yet")
+                        : downloaded.size() + " "
+                                + t("lagu", "songs") + " \u2022 "
+                                + Downloads.formatBytes(
+                                        Downloads.totalBytes(this)),
+                this::showDownloadsPage));
+        g4.addView(divider());
+        g4.addView(switchRow(Ui.IconView.RADIO, 0xFF334155, 0xFF64748B,
+                t("Mode offline", "Offline mode"),
+                t("Hanya lagu unduhan yang diputar",
+                        "Only downloaded songs play"),
+                AudioFx.isOfflineMode(this), on -> {
+                    prefs.edit()
+                            .putBoolean(AudioFx.KEY_OFFLINE_MODE, on)
+                            .apply();
+                    toast(on
+                            ? t("Mode offline aktif: hanya lagu "
+                                            + "unduhan",
+                                    "Offline mode on: downloads only")
+                            : t("Mode offline mati",
+                                    "Offline mode off"));
+                }));
+        g4.addView(divider());
+        g4.addView(valueRow(Ui.IconView.DISC, 0xFF475569, 0xFF94A3B8,
+                t("Batas cache", "Cache limit"),
+                t("Cache lagu streaming maksimum",
+                        "Maximum streaming song cache"),
+                cacheLimitLabel(), this::pickCacheLimit));
+        g4.addView(divider());
         g4.addView(valueRow(Ui.IconView.TRASH, 0xFFEF4444, 0xFFEC4899,
                 t("Hapus cache", "Clear cache"),
                 cacheSizeLabel(),
@@ -580,11 +662,9 @@ public class SettingsActivity extends Activity {
 
     private interface BoolFn { void run(boolean on); }
 
-    private View switchRow(int iconType, int colorFrom, int colorTo,
-                           String label, String sub, boolean on, BoolFn fn) {
-        LinearLayout row = rowBase(iconType, colorFrom, colorTo, label, sub);
+    /** Switch berwarna (ON merah-pink seperti mockup). */
+    private Switch coloredSwitch(boolean on, BoolFn fn) {
         Switch sw = new Switch(this);
-        // Switch ON merah-pink seperti mockup.
         try {
             sw.setThumbTintList(android.content.res.ColorStateList
                     .valueOf(0xFFFFFFFF));
@@ -594,6 +674,13 @@ public class SettingsActivity extends Activity {
         } catch (Throwable ignored) {}
         sw.setChecked(on);
         sw.setOnCheckedChangeListener((b, checked) -> fn.run(checked));
+        return sw;
+    }
+
+    private View switchRow(int iconType, int colorFrom, int colorTo,
+                           String label, String sub, boolean on, BoolFn fn) {
+        LinearLayout row = rowBase(iconType, colorFrom, colorTo, label, sub);
+        Switch sw = coloredSwitch(on, fn);
         row.addView(sw);
         row.setOnClickListener(v -> sw.setChecked(!sw.isChecked()));
         return row;
@@ -743,6 +830,66 @@ public class SettingsActivity extends Activity {
         });
     }
 
+    private String crossfadeLabel() {
+        int sec = AudioFx.crossfadeSec(this);
+        return sec <= 0 ? t("Mati", "Off")
+                : sec + " " + t("detik", "seconds");
+    }
+
+    private void pickCrossfade() {
+        final int[] options = {0, 2, 4, 6, 8, 10};
+        String[] labels = new String[options.length];
+        int checked = 0;
+        for (int i = 0; i < options.length; i++) {
+            labels[i] = options[i] == 0
+                    ? t("Mati", "Off")
+                    : options[i] + " " + t("detik", "seconds");
+            if (options[i] == AudioFx.crossfadeSec(this)) checked = i;
+        }
+        pick(t("Crossfade", "Crossfade"), labels, checked, which -> {
+            prefs.edit()
+                    .putInt(AudioFx.KEY_CROSSFADE_SEC, options[which])
+                    .apply();
+            recreate();
+        });
+    }
+
+    private String cacheLimitLabel() {
+        int mb = AudioFx.cacheLimitMb(this);
+        if (mb <= 0) return t("Otomatis", "Automatic");
+        return mb >= 1024 ? (mb / 1024) + " GB" : mb + " MB";
+    }
+
+    private void pickCacheLimit() {
+        final int[] options = {0, 100, 250, 500, 1024};
+        String[] labels = {
+                t("Otomatis (12 lagu terbaru)",
+                        "Automatic (12 newest songs)"),
+                "100 MB", "250 MB", "500 MB", "1 GB"};
+        int checked = 0;
+        for (int i = 0; i < options.length; i++) {
+            if (options[i] == AudioFx.cacheLimitMb(this)) checked = i;
+        }
+        pick(t("Batas cache", "Cache limit"), labels, checked, which -> {
+            prefs.edit()
+                    .putInt(AudioFx.KEY_CACHE_LIMIT_MB, options[which])
+                    .apply();
+            // Tegakkan sekarang juga, bukan menunggu lagu
+            // berikut selesai di-cache.
+            Ui.io(() -> {
+                int deleted = Downloads.trimSongCache(
+                        SettingsActivity.this, null, null);
+                Ui.main(() -> {
+                    if (deleted > 0) {
+                        toast(t("Cache dipangkas sesuai batas",
+                                "Cache trimmed to the limit"));
+                    }
+                    recreate();
+                });
+            });
+        });
+    }
+
     private void pickLyricSource() {
         String[] labels = {t("Otomatis", "Automatic"), "lrc.red",
                 "Better Lyrics", "LRCLIB", "LyricsPlus", "UNISON",
@@ -768,17 +915,724 @@ public class SettingsActivity extends Activity {
         }
     }
 
+    /**
+     * Ukuran lirik: ketuk baris langsung menampilkan PREVIEW
+     * (Denny) -- contoh baris lirik pada skala persis pemutar
+     * (26sp x 0,85/1/1,15, baris aktif tebal, baris berikut
+     * redup) yang berubah seketika saat pilihan diketuk,
+     * bukan daftar pilihan buta. Ikon flat standar saja.
+     */
     private void pickLyricSize() {
-        String[] labels = {t("Kecil", "Small"), t("Sedang", "Medium"),
-                t("Besar", "Large")};
+        final String[] keys = {"small", "medium", "large"};
+        final String[] labels = {t("Kecil", "Small"),
+                t("Sedang", "Medium"), t("Besar", "Large")};
+        final float[] scales = {0.85f, 1f, 1.15f};
         String cur = prefs.getString("lyricSize", "medium");
-        int checked = "small".equals(cur) ? 0 : "large".equals(cur) ? 2 : 1;
-        pick(t("Ukuran lirik", "Lyrics size"), labels, checked, which -> {
-            prefs.edit().putString("lyricSize",
-                    which == 0 ? "small" : which == 2 ? "large" : "medium")
-                    .apply();
+        final int[] selected = {"small".equals(cur) ? 0
+                : "large".equals(cur) ? 2 : 1};
+
+        LinearLayout panel = SongMenu.newPanel(this, p);
+        panel.addView(popupTitle(t("Ukuran lirik", "Lyrics size")));
+
+        // Kartu preview sederhana: latar netral, teks lirik
+        // contoh tiga baris seperti di pemutar.
+        LinearLayout preview = new LinearLayout(this);
+        preview.setOrientation(LinearLayout.VERTICAL);
+        preview.setGravity(Gravity.CENTER_VERTICAL);
+        preview.setPadding(Ui.dp(this, 20), Ui.dp(this, 18),
+                Ui.dp(this, 20), Ui.dp(this, 18));
+        GradientDrawable previewBg = new GradientDrawable();
+        previewBg.setColor(dark ? p.surface2 : 0xFFF5F5F7);
+        previewBg.setCornerRadius(Ui.dp(this, 20));
+        preview.setBackground(previewBg);
+        final TextView linePrev = Ui.text(this,
+                t("Baris lirik sebelumnya", "Previous lyric line"),
+                26 * scales[selected[0]] * 0.72f, true, p.muted);
+        final TextView lineActive = Ui.text(this,
+                t("Ini contoh lirik lagu", "This is a lyric preview"),
+                26 * scales[selected[0]], true, p.text);
+        lineActive.setTypeface(Ui.font(this, 800));
+        final TextView lineNext = Ui.text(this,
+                t("Baris lirik berikutnya", "Next lyric line"),
+                26 * scales[selected[0]] * 0.72f, true, p.muted);
+        preview.addView(linePrev);
+        LinearLayout.LayoutParams activeLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        activeLp.topMargin = Ui.dp(this, 8);
+        activeLp.bottomMargin = Ui.dp(this, 8);
+        preview.addView(lineActive, activeLp);
+        preview.addView(lineNext);
+        LinearLayout.LayoutParams previewLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        previewLp.leftMargin = Ui.dp(this, 8);
+        previewLp.rightMargin = Ui.dp(this, 8);
+        panel.addView(preview, previewLp);
+
+        // Pilihan Kecil/Sedang/Besar: chip flat, terpilih
+        // terisi warna teks (monokrom), preview ikut berubah.
+        LinearLayout chips = new LinearLayout(this);
+        chips.setOrientation(LinearLayout.HORIZONTAL);
+        chips.setPadding(Ui.dp(this, 8), Ui.dp(this, 14),
+                Ui.dp(this, 8), Ui.dp(this, 4));
+        final TextView[] chipViews = new TextView[keys.length];
+        for (int i = 0; i < keys.length; i++) {
+            final int which = i;
+            TextView chip = Ui.text(this, labels[i], 15,
+                    i == selected[0], p.text);
+            chip.setGravity(Gravity.CENTER);
+            chip.setPadding(0, Ui.dp(this, 11), 0, Ui.dp(this, 11));
+            chip.setOnClickListener(v -> {
+                selected[0] = which;
+                prefs.edit().putString("lyricSize", keys[which])
+                        .apply();
+                float scale = scales[which];
+                lineActive.setTextSize(
+                        android.util.TypedValue.COMPLEX_UNIT_SP,
+                        26 * scale);
+                linePrev.setTextSize(
+                        android.util.TypedValue.COMPLEX_UNIT_SP,
+                        26 * scale * 0.72f);
+                lineNext.setTextSize(
+                        android.util.TypedValue.COMPLEX_UNIT_SP,
+                        26 * scale * 0.72f);
+                for (int j = 0; j < chipViews.length; j++) {
+                    styleMonoChip(chipViews[j], j == which);
+                }
+            });
+            chipViews[i] = chip;
+            styleMonoChip(chip, i == selected[0]);
+            LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (i > 0) chipLp.leftMargin = Ui.dp(this, 8);
+            chips.addView(chip, chipLp);
+        }
+        panel.addView(chips);
+
+        final android.app.Dialog[] dlg = new android.app.Dialog[1];
+        TextView done = Ui.text(this, t("Selesai", "Done"),
+                16, true, p.text);
+        done.setGravity(Gravity.CENTER);
+        done.setPadding(0, Ui.dp(this, 13), 0, Ui.dp(this, 13));
+        done.setOnClickListener(v -> {
+            if (dlg[0] != null) dlg[0].dismiss();
             recreate();
         });
+        panel.addView(done);
+        dlg[0] = frostedPanel(panel);
+    }
+
+    /** Chip pilihan monokrom: terpilih terisi hitam/putih. */
+    private void styleMonoChip(TextView chip, boolean selected) {
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(Ui.dp(this, 999));
+        if (selected) {
+            bg.setColor(dark ? 0xFFF5F5F7 : 0xFF111111);
+            chip.setTextColor(dark ? 0xFF111111 : 0xFFFFFFFF);
+        } else {
+            bg.setColor(Color.TRANSPARENT);
+            bg.setStroke(Math.max(1, Ui.dp(this, 1)),
+                    dark ? 0xFF3A3A3C : 0xFFD1D1D6);
+            chip.setTextColor(p.text);
+        }
+        chip.setBackground(bg);
+    }
+
+    // ---- sub-halaman subset B: Equalizer + Unduhan offline ------------------
+    // Sederhana, ikon flat standar (Ui.IconView), tanpa 3D/
+    // emoji. Equalizer monokrom penuh (hitam/putih/abu);
+    // satu-satunya warna adalah switch ON merah-pink.
+
+    /** Kerangka sub-halaman: header kembali + judul tengah. */
+    private LinearLayout subPage(String title) {
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(dark ? p.bg : 0xFFF5F5F7);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(Ui.dp(this, 18), insetTop() + Ui.dp(this, 10),
+                Ui.dp(this, 18), Ui.dp(this, 44));
+        scroll.addView(col, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(scroll, Ui.matchParent());
+
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        FrameLayout back = circleBtn(Ui.IconView.CHEVRON_LEFT);
+        back.setOnClickListener(v -> build());
+        head.addView(back, new LinearLayout.LayoutParams(
+                Ui.dp(this, 42), Ui.dp(this, 42)));
+        TextView titleTv = Ui.text(this, title, 25, true, p.text);
+        titleTv.setGravity(Gravity.CENTER);
+        head.addView(titleTv, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        head.addView(new View(this), new LinearLayout.LayoutParams(
+                Ui.dp(this, 42), Ui.dp(this, 42)));
+        col.addView(head);
+        setContentView(root);
+        return col;
+    }
+
+    private void showEqualizerPage() {
+        page = PAGE_EQUALIZER;
+        final boolean attached = PlayerService.refreshAudioFx();
+        final int[] bands = AudioFx.eqBands(this);
+        final boolean[] enabled = {AudioFx.eqEnabled(this)};
+        final String[] preset = {AudioFx.eqPreset(this)};
+
+        LinearLayout col = subPage(t("Equalizer", "Equalizer"));
+
+        LinearLayout card = group();
+        LinearLayout inner = new LinearLayout(this);
+        inner.setOrientation(LinearLayout.VERTICAL);
+        inner.setPadding(Ui.dp(this, 18), Ui.dp(this, 18),
+                Ui.dp(this, 18), Ui.dp(this, 18));
+        card.addView(inner);
+        LinearLayout.LayoutParams cardLp = topLp(18);
+        col.addView(card, cardLp);
+
+        // Kepala kartu: ikon flat monokrom + status + switch
+        // berwarna (satu-satunya warna di halaman ini).
+        LinearLayout headRow = new LinearLayout(this);
+        headRow.setOrientation(LinearLayout.HORIZONTAL);
+        headRow.setGravity(Gravity.CENTER_VERTICAL);
+        FrameLayout iconCircle = new FrameLayout(this);
+        GradientDrawable circleBg = new GradientDrawable();
+        circleBg.setShape(GradientDrawable.OVAL);
+        circleBg.setColor(dark ? 0xFFF5F5F7 : 0xFF111111);
+        iconCircle.setBackground(circleBg);
+        Ui.IconView barsIcon = new Ui.IconView(this, Ui.IconView.BARS);
+        barsIcon.setIconColor(dark ? 0xFF111111 : 0xFFFFFFFF);
+        iconCircle.addView(barsIcon,
+                Ui.centered(Ui.dp(this, 26), Ui.dp(this, 26)));
+        headRow.addView(iconCircle, new LinearLayout.LayoutParams(
+                Ui.dp(this, 52), Ui.dp(this, 52)));
+        LinearLayout meta = new LinearLayout(this);
+        meta.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams metaLp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        metaLp.leftMargin = Ui.dp(this, 14);
+        meta.addView(Ui.oneLine(Ui.text(this,
+                t("Equalizer", "Equalizer"), 19, true, p.text)));
+        final TextView status = Ui.oneLine(Ui.text(this, "",
+                14, false, p.muted));
+        LinearLayout.LayoutParams statusLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        statusLp.topMargin = Ui.dp(this, 3);
+        meta.addView(status, statusLp);
+        headRow.addView(meta, metaLp);
+        inner.addView(headRow);
+
+        // Slider vertikal 5 band.
+        final EqSliderView[] sliders =
+                new EqSliderView[AudioFx.BAND_COUNT];
+        final TextView[] dbLabels = new TextView[AudioFx.BAND_COUNT];
+        String[] freqs = AudioFx.freqLabels();
+        LinearLayout sliderRow = new LinearLayout(this);
+        sliderRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams sliderRowLp = topLp(22);
+        inner.addView(sliderRow, sliderRowLp);
+
+        // Chip preset (dibuat sebelum slider supaya callback
+        // slider bisa membersihkan pilihan preset).
+        android.widget.HorizontalScrollView chipScroll =
+                new android.widget.HorizontalScrollView(this);
+        chipScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout chipRow = new LinearLayout(this);
+        chipRow.setOrientation(LinearLayout.HORIZONTAL);
+        chipRow.setPadding(Ui.dp(this, 2), Ui.dp(this, 2),
+                Ui.dp(this, 2), Ui.dp(this, 2));
+        chipScroll.addView(chipRow);
+        final TextView[] chipViews =
+                new TextView[AudioFx.PRESET_KEYS.length];
+
+        final Runnable refreshStatus = () -> {
+            String presetName = AudioFx.PRESET_CUSTOM.equals(preset[0])
+                    ? t("Kustom", "Custom")
+                    : AudioFx.eqPresetLabel(this);
+            status.setText((enabled[0]
+                    ? t("Aktif", "On") : t("Mati", "Off"))
+                    + " \u2022 " + presetName);
+            for (int i = 0; i < chipViews.length; i++) {
+                if (chipViews[i] != null) {
+                    styleMonoChip(chipViews[i],
+                            AudioFx.PRESET_KEYS[i].equals(preset[0]));
+                }
+            }
+        };
+        final Runnable saveAndApply = () -> {
+            AudioFx.saveEq(this, enabled[0], preset[0], bands);
+            PlayerService.refreshAudioFx();
+            refreshStatus.run();
+        };
+        final Runnable refreshEnabledLook = () -> {
+            float alpha = enabled[0] ? 1f : 0.35f;
+            sliderRow.setAlpha(alpha);
+            chipScroll.setAlpha(alpha);
+            for (EqSliderView s : sliders) {
+                if (s != null) s.setEnabled(enabled[0]);
+            }
+            for (TextView chip : chipViews) {
+                if (chip != null) chip.setClickable(enabled[0]);
+            }
+        };
+
+        for (int i = 0; i < AudioFx.BAND_COUNT; i++) {
+            final int band = i;
+            LinearLayout column = new LinearLayout(this);
+            column.setOrientation(LinearLayout.VERTICAL);
+            column.setGravity(Gravity.CENTER_HORIZONTAL);
+            TextView db = Ui.text(this,
+                    AudioFx.dbLabel(bands[band]), 12.5f, true, p.text);
+            db.setGravity(Gravity.CENTER);
+            dbLabels[band] = db;
+            column.addView(db);
+            EqSliderView slider = new EqSliderView(bands[band],
+                    level -> {
+                        bands[band] = level;
+                        preset[0] = AudioFx.PRESET_CUSTOM;
+                        dbLabels[band].setText(AudioFx.dbLabel(level));
+                        saveAndApply.run();
+                    });
+            slider.setContentDescription(freqs[band]);
+            sliders[band] = slider;
+            LinearLayout.LayoutParams sliderLp =
+                    new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            Ui.dp(this, 210));
+            sliderLp.topMargin = Ui.dp(this, 8);
+            sliderLp.bottomMargin = Ui.dp(this, 8);
+            column.addView(slider, sliderLp);
+            TextView freq = Ui.text(this, freqs[band],
+                    12, false, p.muted);
+            freq.setGravity(Gravity.CENTER);
+            column.addView(freq);
+            sliderRow.addView(column, new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        }
+
+        for (int i = 0; i < AudioFx.PRESET_KEYS.length; i++) {
+            final int which = i;
+            TextView chip = Ui.text(this, AudioFx.PRESET_NAMES[i],
+                    14.5f, true, p.text);
+            chip.setGravity(Gravity.CENTER);
+            chip.setPadding(Ui.dp(this, 16), Ui.dp(this, 10),
+                    Ui.dp(this, 16), Ui.dp(this, 10));
+            chip.setOnClickListener(v -> {
+                System.arraycopy(AudioFx.PRESET_BANDS[which], 0,
+                        bands, 0, AudioFx.BAND_COUNT);
+                preset[0] = AudioFx.PRESET_KEYS[which];
+                for (int b = 0; b < AudioFx.BAND_COUNT; b++) {
+                    sliders[b].setLevel(bands[b]);
+                    dbLabels[b].setText(AudioFx.dbLabel(bands[b]));
+                }
+                saveAndApply.run();
+            });
+            chipViews[i] = chip;
+            LinearLayout.LayoutParams chipLp =
+                    new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (i > 0) chipLp.leftMargin = Ui.dp(this, 8);
+            chipRow.addView(chip, chipLp);
+        }
+        LinearLayout.LayoutParams chipScrollLp = topLp(20);
+        inner.addView(chipScroll, chipScrollLp);
+
+        // Atur ulang: kembali Flat, keadaan toggle tetap.
+        TextView reset = Ui.text(this, t("Atur ulang", "Reset"),
+                15, true, p.text);
+        reset.setGravity(Gravity.CENTER);
+        reset.setPadding(0, Ui.dp(this, 12), 0, Ui.dp(this, 12));
+        GradientDrawable resetBg = new GradientDrawable();
+        resetBg.setCornerRadius(Ui.dp(this, 999));
+        resetBg.setStroke(Math.max(1, Ui.dp(this, 1)),
+                dark ? 0xFF3A3A3C : 0xFFD1D1D6);
+        reset.setBackground(resetBg);
+        reset.setOnClickListener(v -> {
+            java.util.Arrays.fill(bands, 0);
+            preset[0] = "flat";
+            for (int b = 0; b < AudioFx.BAND_COUNT; b++) {
+                sliders[b].setLevel(0);
+                dbLabels[b].setText(AudioFx.dbLabel(0));
+            }
+            saveAndApply.run();
+        });
+        LinearLayout.LayoutParams resetLp = topLp(16);
+        inner.addView(reset, resetLp);
+
+        // Switch ditambah terakhir ke kepala kartu supaya
+        // callback-nya bisa memakai refreshEnabledLook.
+        headRow.addView(coloredSwitch(enabled[0], on -> {
+            enabled[0] = on;
+            saveAndApply.run();
+            refreshEnabledLook.run();
+        }));
+
+        refreshStatus.run();
+        refreshEnabledLook.run();
+
+        TextView note = Ui.text(this, attached
+                ? t("Equalizer diterapkan langsung ke lagu "
+                                + "yang sedang diputar.",
+                        "The equalizer applies live to the "
+                                + "song now playing.")
+                : PlayerService.audioSessionId() < 0
+                        ? t("Putar lagu dulu supaya equalizer "
+                                        + "langsung terdengar. "
+                                        + "Pengaturan tetap disimpan "
+                                        + "dan dipakai saat lagu diputar.",
+                                "Play a song first to hear the "
+                                        + "equalizer live. Settings "
+                                        + "are saved and apply when "
+                                        + "a song plays.")
+                        : t("Equalizer tidak tersedia di perangkat "
+                                        + "ini. Pengaturan tetap "
+                                        + "disimpan dan dicoba lagi "
+                                        + "saat lagu berikutnya diputar.",
+                                "The equalizer is unavailable on "
+                                        + "this device. Settings are "
+                                        + "saved and retried on the "
+                                        + "next song."),
+                13.5f, false, p.muted);
+        note.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams noteLp = topLp(16);
+        noteLp.leftMargin = Ui.dp(this, 12);
+        noteLp.rightMargin = Ui.dp(this, 12);
+        col.addView(note, noteLp);
+    }
+
+    /**
+     * Slider vertikal satu band equalizer, monokrom: rel abu,
+     * isi dari titik 0 dB ke ibu jari hitam/putih. Sentuh/
+     * seret untuk mengubah; level dibulatkan 0,5 dB oleh
+     * AudioFx.levelFromFraction.
+     */
+    private class EqSliderView extends View {
+        private int level;
+        private final java.util.function.IntConsumer onLevel;
+        private final android.graphics.Paint paint =
+                new android.graphics.Paint(
+                        android.graphics.Paint.ANTI_ALIAS_FLAG);
+
+        EqSliderView(int initialLevel,
+                     java.util.function.IntConsumer onLevel) {
+            super(SettingsActivity.this);
+            this.level = AudioFx.clampBand(initialLevel);
+            this.onLevel = onLevel;
+        }
+
+        void setLevel(int newLevel) {
+            level = AudioFx.clampBand(newLevel);
+            invalidate();
+        }
+
+        @Override
+        protected void onDraw(android.graphics.Canvas canvas) {
+            super.onDraw(canvas);
+            float cx = getWidth() / 2f;
+            float top = Ui.dp(getContext(), 14);
+            float bottom = getHeight() - Ui.dp(getContext(), 14);
+            float trackW = Ui.dp(getContext(), 6);
+            float fraction = AudioFx.fractionFromLevel(level);
+            float thumbY = bottom - fraction * (bottom - top);
+            float centerY = (top + bottom) / 2f;
+            int mono = dark ? 0xFFF5F5F7 : 0xFF111111;
+            int track = dark ? 0xFF3A3A3C : 0xFFE3E3E8;
+            // Rel.
+            paint.setStyle(android.graphics.Paint.Style.FILL);
+            paint.setColor(track);
+            canvas.drawRoundRect(new android.graphics.RectF(
+                    cx - trackW / 2f, top, cx + trackW / 2f, bottom),
+                    trackW / 2f, trackW / 2f, paint);
+            // Isi dari 0 dB (tengah) ke posisi ibu jari.
+            paint.setColor(mono);
+            canvas.drawRoundRect(new android.graphics.RectF(
+                    cx - trackW / 2f, Math.min(centerY, thumbY),
+                    cx + trackW / 2f, Math.max(centerY, thumbY)),
+                    trackW / 2f, trackW / 2f, paint);
+            // Tanda 0 dB.
+            paint.setColor(dark ? 0xFF636366 : 0xFFAEAEB2);
+            canvas.drawCircle(cx, centerY,
+                    Ui.dp(getContext(), 2), paint);
+            // Ibu jari: lingkaran monokrom + titik latar.
+            paint.setColor(mono);
+            canvas.drawCircle(cx, thumbY,
+                    Ui.dp(getContext(), 12), paint);
+            paint.setColor(dark ? 0xFF111111 : 0xFFFFFFFF);
+            canvas.drawCircle(cx, thumbY,
+                    Ui.dp(getContext(), 4.5f), paint);
+        }
+
+        @Override
+        public boolean onTouchEvent(android.view.MotionEvent event) {
+            if (!isEnabled()) return false;
+            switch (event.getActionMasked()) {
+                case android.view.MotionEvent.ACTION_DOWN:
+                case android.view.MotionEvent.ACTION_MOVE: {
+                    if (getParent() != null) {
+                        getParent().requestDisallowInterceptTouchEvent(
+                                true);
+                    }
+                    float top = Ui.dp(getContext(), 14);
+                    float bottom = getHeight()
+                            - Ui.dp(getContext(), 14);
+                    float fraction = bottom <= top ? 0.5f
+                            : 1f - (event.getY() - top)
+                                    / (bottom - top);
+                    int newLevel = AudioFx.levelFromFraction(fraction);
+                    if (newLevel != level) {
+                        level = newLevel;
+                        invalidate();
+                        onLevel.accept(level);
+                    }
+                    return true;
+                }
+                case android.view.MotionEvent.ACTION_UP:
+                case android.view.MotionEvent.ACTION_CANCEL:
+                    if (getParent() != null) {
+                        getParent().requestDisallowInterceptTouchEvent(
+                                false);
+                    }
+                    performClick();
+                    return true;
+                default:
+                    return super.onTouchEvent(event);
+            }
+        }
+
+        @Override
+        public boolean performClick() {
+            return super.performClick();
+        }
+    }
+
+    private void showDownloadsPage() {
+        page = PAGE_DOWNLOADS;
+        final java.util.List<InnerTube.Song> songs =
+                Downloads.list(this);
+        java.util.Collections.reverse(songs); // terbaru di atas
+        LinearLayout col = subPage(
+                t("Unduhan offline", "Offline downloads"));
+
+        TextView summary = Ui.text(this, songs.isEmpty()
+                ? t("Belum ada lagu tersimpan di perangkat ini",
+                        "No songs saved on this device yet")
+                : songs.size() + " " + t("lagu", "songs")
+                        + " \u2022 " + Downloads.formatBytes(
+                                Downloads.totalBytes(this))
+                        + (AudioFx.isOfflineMode(this)
+                                ? " \u2022 " + t("mode offline aktif",
+                                        "offline mode on")
+                                : ""),
+                14, false, p.muted);
+        LinearLayout.LayoutParams summaryLp = topLp(14);
+        summaryLp.leftMargin = Ui.dp(this, 6);
+        col.addView(summary, summaryLp);
+
+        if (songs.isEmpty()) {
+            LinearLayout card = group();
+            LinearLayout inner = new LinearLayout(this);
+            inner.setOrientation(LinearLayout.VERTICAL);
+            inner.setGravity(Gravity.CENTER_HORIZONTAL);
+            inner.setPadding(Ui.dp(this, 24), Ui.dp(this, 32),
+                    Ui.dp(this, 24), Ui.dp(this, 32));
+            FrameLayout iconCircle = new FrameLayout(this);
+            GradientDrawable circleBg = new GradientDrawable();
+            circleBg.setShape(GradientDrawable.OVAL);
+            circleBg.setColor(p.surface2);
+            iconCircle.setBackground(circleBg);
+            Ui.IconView dl = new Ui.IconView(this, Ui.IconView.DOWNLOAD);
+            dl.setIconColor(p.muted);
+            dl.setStrokeUnits(2f);
+            iconCircle.addView(dl,
+                    Ui.centered(Ui.dp(this, 30), Ui.dp(this, 30)));
+            inner.addView(iconCircle, new LinearLayout.LayoutParams(
+                    Ui.dp(this, 68), Ui.dp(this, 68)));
+            TextView emptyTitle = Ui.text(this,
+                    t("Belum ada unduhan", "No downloads yet"),
+                    18, true, p.text);
+            emptyTitle.setGravity(Gravity.CENTER);
+            LinearLayout.LayoutParams emptyTitleLp = topLp(16);
+            inner.addView(emptyTitle, emptyTitleLp);
+            TextView emptySub = Ui.text(this,
+                    t("Unduh lagu dari menu titik tiga pada lagu, "
+                                    + "lalu lagu tersimpan muncul di "
+                                    + "sini dan bisa diputar tanpa "
+                                    + "internet.",
+                            "Download a song from its three-dot menu; "
+                                    + "saved songs appear here and "
+                                    + "play without internet."),
+                    14, false, p.muted);
+            emptySub.setGravity(Gravity.CENTER);
+            LinearLayout.LayoutParams emptySubLp = topLp(8);
+            inner.addView(emptySub, emptySubLp);
+            card.addView(inner);
+            col.addView(card, topLp(14));
+            return;
+        }
+
+        // Putar semua: pill flat monokrom, ikon play standar.
+        LinearLayout playAll = new LinearLayout(this);
+        playAll.setOrientation(LinearLayout.HORIZONTAL);
+        playAll.setGravity(Gravity.CENTER);
+        playAll.setPadding(0, Ui.dp(this, 14), 0, Ui.dp(this, 14));
+        GradientDrawable playAllBg = new GradientDrawable();
+        playAllBg.setCornerRadius(Ui.dp(this, 999));
+        playAllBg.setColor(dark ? 0xFFF5F5F7 : 0xFF111111);
+        playAll.setBackground(playAllBg);
+        Ui.IconView playIcon = new Ui.IconView(this, Ui.IconView.PLAY);
+        playIcon.setIconColor(dark ? 0xFF111111 : 0xFFFFFFFF);
+        playAll.addView(playIcon, new LinearLayout.LayoutParams(
+                Ui.dp(this, 20), Ui.dp(this, 20)));
+        TextView playAllText = Ui.text(this,
+                "  " + t("Putar semua", "Play all"), 16, true,
+                dark ? 0xFF111111 : 0xFFFFFFFF);
+        playAll.addView(playAllText);
+        playAll.setOnClickListener(v -> playDownloads(songs, 0));
+        col.addView(playAll, topLp(14));
+
+        LinearLayout listCard = group();
+        for (int i = 0; i < songs.size(); i++) {
+            final int index = i;
+            final InnerTube.Song song = songs.get(i);
+            if (i > 0) listCard.addView(divider());
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(Ui.dp(this, 14), Ui.dp(this, 10),
+                    Ui.dp(this, 10), Ui.dp(this, 10));
+            Ui.RoundImage cover = new Ui.RoundImage(this, 10);
+            cover.setBackgroundColor(p.surface2);
+            // Mode offline: jangan sentuh jaringan hanya
+            // untuk sampul; placeholder flat saja.
+            if (!AudioFx.isOfflineMode(this)
+                    && song.thumbnail != null
+                    && song.thumbnail.startsWith("http")) {
+                Img.load(cover, song.thumbnail, 160);
+            }
+            row.addView(cover, new LinearLayout.LayoutParams(
+                    Ui.dp(this, 52), Ui.dp(this, 52)));
+            LinearLayout meta = new LinearLayout(this);
+            meta.setOrientation(LinearLayout.VERTICAL);
+            LinearLayout.LayoutParams metaLp =
+                    new LinearLayout.LayoutParams(0,
+                            ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            metaLp.leftMargin = Ui.dp(this, 13);
+            meta.addView(Ui.oneLine(Ui.text(this,
+                    song.title == null || song.title.isEmpty()
+                            ? t("Tanpa judul", "Untitled")
+                            : song.title,
+                    16, true, p.text)));
+            java.io.File file = Downloads.fileFor(this, song.videoId);
+            String sub = (song.artist == null ? "" : song.artist)
+                    + (song.durationSec > 0
+                            ? " \u2022 " + durationLabel(
+                                    song.durationSec)
+                            : "")
+                    + (file != null
+                            ? " \u2022 " + Downloads.formatBytes(
+                                    file.length())
+                            : "");
+            TextView subTv = Ui.oneLine(Ui.text(this, sub,
+                    13.5f, false, p.muted));
+            LinearLayout.LayoutParams subLp =
+                    new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT);
+            subLp.topMargin = Ui.dp(this, 3);
+            meta.addView(subTv, subLp);
+            row.addView(meta, metaLp);
+            FrameLayout trashBtn = new FrameLayout(this);
+            Ui.IconView trash = new Ui.IconView(this, Ui.IconView.TRASH);
+            trash.setIconColor(p.muted);
+            trash.setStrokeUnits(1.9f);
+            trashBtn.addView(trash,
+                    Ui.centered(Ui.dp(this, 21), Ui.dp(this, 21)));
+            trashBtn.setContentDescription(
+                    t("Hapus unduhan", "Delete download"));
+            trashBtn.setOnClickListener(v -> confirmDeleteDownload(song));
+            row.addView(trashBtn, new LinearLayout.LayoutParams(
+                    Ui.dp(this, 42), Ui.dp(this, 42)));
+            row.setOnClickListener(v -> playDownloads(songs, index));
+            listCard.addView(row);
+        }
+        col.addView(listCard, topLp(14));
+
+        TextView note = Ui.text(this,
+                t("Ketuk lagu untuk memutar unduhan dari lagu itu. "
+                                + "File tersimpan di perangkat dan "
+                                + "tetap bisa diputar tanpa internet.",
+                        "Tap a song to play downloads from there. "
+                                + "Files stay on this device and "
+                                + "play without internet."),
+                13.5f, false, p.muted);
+        note.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams noteLp = topLp(16);
+        noteLp.leftMargin = Ui.dp(this, 12);
+        noteLp.rightMargin = Ui.dp(this, 12);
+        col.addView(note, noteLp);
+    }
+
+    private static String durationLabel(int durationSec) {
+        int m = durationSec / 60;
+        int s = durationSec % 60;
+        return m + ":" + (s < 10 ? "0" : "") + s;
+    }
+
+    /** Putar antrean unduhan offline mulai dari indeks ini. */
+    private void playDownloads(java.util.List<InnerTube.Song> songs,
+                               int index) {
+        if (songs == null || songs.isEmpty()) return;
+        try {
+            JSONArray queue = new JSONArray();
+            for (InnerTube.Song s : songs) queue.put(s.toJson());
+            Intent intent = new Intent(this, PlayerService.class)
+                    .setAction(PlayerService.ACTION_PLAY_QUEUE)
+                    .putExtra("queue", queue.toString())
+                    .putExtra("index",
+                            Math.max(0, Math.min(index,
+                                    songs.size() - 1)));
+            if (Build.VERSION.SDK_INT >= 26) {
+                startForegroundService(intent);
+            } else {
+                startService(intent);
+            }
+            toast(t("Memutar unduhan offline",
+                    "Playing offline downloads"));
+            startActivity(new Intent(this, PlayerActivity.class));
+        } catch (Throwable t) {
+            toast(t("Lagu gagal diputar", "Could not play the song"));
+        }
+    }
+
+    private void confirmDeleteDownload(final InnerTube.Song song) {
+        InnerTube.Song current = PlayerService.currentSong();
+        boolean playingThis = current != null
+                && song.videoId.equals(current.videoId)
+                && PlayerService.playing;
+        confirm(t("Hapus unduhan?", "Delete download?"),
+                (song.title == null ? "" : song.title)
+                        + t(" dihapus dari perangkat. Lagu tetap "
+                                        + "bisa diputar lewat streaming "
+                                        + "dan diunduh lagi nanti.",
+                                " will be removed from this device. "
+                                        + "It can still stream and be "
+                                        + "downloaded again later.")
+                        + (playingThis
+                                ? t(" Lagu ini sedang diputar.",
+                                        " This song is now playing.")
+                                : ""),
+                t("Hapus", "Delete"), () -> {
+                    Downloads.delete(this, song.videoId);
+                    toast(t("Unduhan dihapus", "Download deleted"));
+                    showDownloadsPage();
+                });
     }
 
     // ---- cache / account / about / diagnostics ------------------------------

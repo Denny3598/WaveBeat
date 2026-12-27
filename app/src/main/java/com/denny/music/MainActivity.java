@@ -60,6 +60,8 @@ public class MainActivity extends Activity implements Host {
 
     private FrameLayout root;
     private FrameLayout tabContainer;
+    private FrameLayout offlineOverlay;
+    private boolean offlineWasActive = false;
     private Host.TabPage[] pages = new Host.TabPage[5];
     private int activeTab = TAB_HOME;
 
@@ -98,6 +100,7 @@ public class MainActivity extends Activity implements Host {
         @Override
         public void run() {
             try { refreshMini(); } catch (Throwable ignored) {}
+            try { updateOfflineOverlay(); } catch (Throwable ignored) {}
             main.postDelayed(this, 500);
         }
     };
@@ -416,8 +419,22 @@ public class MainActivity extends Activity implements Host {
                 if (!item.browseId.isEmpty() || !item.playlistId.isEmpty()) {
                     openItem(item);
                 }
-            } else if ("radio".equals(type)) {
-                selectTab(TAB_RADIO, true);
+            } else if ("addToPlaylist".equals(type)
+                    || "radio".equals(type)) {
+                // handBack pemutar mengirim {"type","song":{...}};
+                // dulu radio hanya pindah tab dan addToPlaylist
+                // tidak ditangani sama sekali (diam). Sekarang
+                // keduanya benar-benar dijalankan dari lagu itu.
+                JSONObject songJson = o.optJSONObject("song");
+                InnerTube.Song song = songJson == null ? null
+                        : InnerTube.Song.fromJson(songJson);
+                if (song == null || song.videoId.isEmpty()) {
+                    if ("radio".equals(type)) selectTab(TAB_RADIO, true);
+                } else if ("addToPlaylist".equals(type)) {
+                    SongMenu.showPlaylists(this, song, false);
+                } else {
+                    SongMenu.startRadio(this, song);
+                }
             } else if ("favoritesChanged".equals(type)) {
                 if (pages[TAB_LIBRARY] != null) pages[TAB_LIBRARY].refresh(true);
             }
@@ -863,6 +880,8 @@ public class MainActivity extends Activity implements Host {
         root.setBackgroundColor(p.bg);
         tabContainer = new FrameLayout(this);
         root.addView(tabContainer, Ui.matchParent());
+        offlineOverlay = buildOfflineOverlay(p);
+        root.addView(offlineOverlay, Ui.matchParent());
 
         dockWrap = new FrameLayout(this);
         dockWrap.setClipChildren(false);
@@ -1069,7 +1088,10 @@ public class MainActivity extends Activity implements Host {
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         metaLp.leftMargin = Ui.dp(this, 11);
         miniTitle = Ui.oneLine(Ui.text(this, "", 15, true, p.text));
-        miniArtist = Ui.oneLine(Ui.text(this, "", 13, false, p.muted));
+        // Denny: penyanyi mini bar jelas terbaca di atas kaca
+        // (bukan muted pudar), ukuran/letak tetap.
+        miniArtist = Ui.oneLine(Ui.text(this, "", 13, false,
+                p.dark ? 0xFFE5E5EA : 0xFF48484A));
         meta.addView(miniTitle);
         meta.addView(miniArtist);
         row.addView(meta, metaLp);
@@ -1173,6 +1195,15 @@ public class MainActivity extends Activity implements Host {
 
     private void refreshMini() {
         InnerTube.Song song = PlayerService.currentSong();
+        // Riwayat + statistik dengar: catat lagu yang benar-benar
+        // diputar lewat observasi poll ini (PlayerService tidak
+        // mencatat; lihat NativeData.observePlayback).
+        try {
+            NativeData.observePlayback(this,
+                    song == null ? null : song.toJson().toString(),
+                    PlayerService.isPlaying(),
+                    PlayerService.positionMs());
+        } catch (Throwable ignored) {}
         hasSong = song != null;
         if (!hasSong) {
             mini.setVisibility(View.GONE);
@@ -1200,7 +1231,15 @@ public class MainActivity extends Activity implements Host {
     private void selectTab(int tab, boolean animate) {
         int prevTab = activeTab;
         activeTab = tab;
-        if (pages[tab] == null) pages[tab] = createPage(tab);
+        // Mode offline: Beranda/Jelajahi/Radio/Cari tidak
+        // dibuat/dimuat (onShow = muat jaringan); overlay
+        // sederhana menutupinya dan mengarah ke unduhan/
+        // Perpus. Perpus (lokal) tetap jalan.
+        boolean offlineBlock = AudioFx.isOfflineMode(this)
+                && tab != TAB_LIBRARY;
+        if (!offlineBlock && pages[tab] == null) {
+            pages[tab] = createPage(tab);
+        }
         View oldView = tabContainer.getChildCount() > 0
                 ? tabContainer.getChildAt(0) : null;
         View newView = pages[tab] == null ? null : pages[tab].view();
@@ -1233,7 +1272,9 @@ public class MainActivity extends Activity implements Host {
             } else if (oldView != null) {
                 tabContainer.removeView(oldView);
             }
-            try { pages[tab].onShow(); } catch (Throwable ignored) {}
+            if (!offlineBlock) {
+                try { pages[tab].onShow(); } catch (Throwable ignored) {}
+            }
         }
         Ui.P p = Ui.palette(dark);
         for (int i = 0; i < 5; i++) {
@@ -1255,6 +1296,102 @@ public class MainActivity extends Activity implements Host {
                     .start();
         }
         movePill(tab, animate);
+        updateOfflineOverlay();
+    }
+
+    /** Overlay mode offline: pesan simple + arah unduhan/Perpus. */
+    private FrameLayout buildOfflineOverlay(Ui.P p) {
+        FrameLayout overlay = new FrameLayout(this);
+        overlay.setBackgroundColor(p.bg);
+        overlay.setClickable(true);
+        overlay.setVisibility(View.GONE);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setGravity(Gravity.CENTER_HORIZONTAL);
+        col.setPadding(Ui.dp(this, 36), 0, Ui.dp(this, 36), 0);
+        Ui.IconView icon = new Ui.IconView(this, Ui.IconView.DOWNLOAD);
+        icon.setIconColor(p.muted);
+        icon.setStrokeUnits(1.8f);
+        col.addView(icon, new LinearLayout.LayoutParams(
+                Ui.dp(this, 44), Ui.dp(this, 44)));
+        TextView title = Ui.text(this, "Mode offline aktif", 22,
+                true, p.text);
+        title.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        titleLp.topMargin = Ui.dp(this, 18);
+        col.addView(title, titleLp);
+        TextView sub = Ui.text(this,
+                "Halaman ini butuh internet. Lagu yang sudah "
+                        + "diunduh tetap bisa diputar.", 15, false,
+                p.muted);
+        sub.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        subLp.topMargin = Ui.dp(this, 10);
+        col.addView(sub, subLp);
+        TextView openDownloads = Ui.text(this,
+                "Buka Unduhan offline", 16, true, p.bg);
+        openDownloads.setGravity(Gravity.CENTER);
+        openDownloads.setPadding(Ui.dp(this, 26), Ui.dp(this, 14),
+                Ui.dp(this, 26), Ui.dp(this, 14));
+        openDownloads.setBackground(Ui.rounded(p.text, Ui.dp(this, 999)));
+        openDownloads.setOnClickListener(v -> {
+            try {
+                startActivity(new Intent(this, SettingsActivity.class)
+                        .putExtra("page", "downloads"));
+                overridePendingTransition(0, 0);
+            } catch (Throwable t) {
+                selectTab(TAB_LIBRARY, true);
+            }
+        });
+        LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        btnLp.topMargin = Ui.dp(this, 26);
+        col.addView(openDownloads, btnLp);
+        TextView toLibrary = Ui.text(this, "Ke Perpus", 16, true,
+                p.text);
+        toLibrary.setGravity(Gravity.CENTER);
+        toLibrary.setPadding(Ui.dp(this, 26), Ui.dp(this, 14),
+                Ui.dp(this, 26), Ui.dp(this, 14));
+        toLibrary.setOnClickListener(v -> selectTab(TAB_LIBRARY, true));
+        col.addView(toLibrary);
+        FrameLayout.LayoutParams colLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        colLp.gravity = Gravity.CENTER;
+        overlay.addView(col, colLp);
+        return overlay;
+    }
+
+    /**
+     * Tampilkan/sembunyikan overlay offline mengikuti
+     * AudioFx.isOfflineMode + tab aktif. Mematikan mode
+     * memulihkan tab aktif (dibuat/dimuat lagi bila tadi
+     * ditahan). Dipanggil dari selectTab + poll + onResume
+     * lewat poll, jadi balik dari Pengaturan langsung benar.
+     */
+    private void updateOfflineOverlay() {
+        if (offlineOverlay == null) return;
+        boolean offline = AudioFx.isOfflineMode(this);
+        boolean show = offline && activeTab != TAB_LIBRARY;
+        offlineOverlay.setVisibility(show ? View.VISIBLE : View.GONE);
+        if (offlineWasActive && !offline
+                && activeTab != TAB_LIBRARY) {
+            offlineWasActive = false; // cegah pulih dobel
+            // Pulih: halaman yang belum sempat dibuat dibuat
+            // sekarang; yang sudah ada disegarkan lewat onShow.
+            if (pages[activeTab] == null) {
+                selectTab(activeTab, false);
+            } else {
+                try { pages[activeTab].onShow(); }
+                catch (Throwable ignored) {}
+            }
+        }
+        offlineWasActive = offline;
     }
 
     private Host.TabPage createPage(int tab) {

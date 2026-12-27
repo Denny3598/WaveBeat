@@ -1,8 +1,12 @@
 package com.denny.music;
 
 import android.content.Context;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.RectF;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.util.TypedValue;
@@ -23,6 +27,7 @@ import org.json.JSONObject;
 
 import java.text.Collator;
 import java.util.ArrayList;
+import java.util.Calendar;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -237,18 +242,6 @@ public final class TabsLibrarySearch {
             View card = Ui.itemCard(host, item, round, 158);
             if (onTap != null) {
                 card.setOnClickListener(v -> onTap.tap(item));
-                // Play badge (playlist/mix/tile) also records the tap.
-                try {
-                    View coverWrap = ((LinearLayout) card).getChildAt(0);
-                    if (coverWrap instanceof FrameLayout
-                            && ((FrameLayout) coverWrap).getChildCount() > 1) {
-                        ((FrameLayout) coverWrap).getChildAt(1)
-                                .setOnClickListener(v -> {
-                                    onTap.tap(item);
-                                    host.playItem(item, null);
-                                });
-                    }
-                } catch (Throwable ignored) {}
             }
             LinearLayout.LayoutParams clp =
                     (LinearLayout.LayoutParams) card.getLayoutParams();
@@ -381,6 +374,143 @@ public final class TabsLibrarySearch {
                     "Belum ada artis yang kamu subscribe.", false),
     };
 
+    // ---- Statistik dengar --------------------------------------------------
+    // Data: NativeData KEY_PLAY_STATS (event per lagu diputar,
+    // playedSec = detik benar-benar didengar). Mock:
+    // mock/wavebeat-statistik-dengar{,-kartu}.png -- ikuti aplikasi,
+    // sederhana, ikon standar flat, logo WaveBeat garis-garis saja.
+
+    private static class StatEvent {
+        String videoId = "", title = "", artist = "", thumbnail = "";
+        long ts = 0;
+        double playedSec = 0;
+    }
+
+    private static List<StatEvent> statEvents(Host host) {
+        List<StatEvent> out = new ArrayList<>();
+        try {
+            JSONObject root = new JSONObject(
+                    NativeData.playStatsJson(host.ctx()));
+            JSONArray a = root.optJSONArray("events");
+            if (a == null) return out;
+            for (int i = 0; i < a.length(); i++) {
+                JSONObject o = a.optJSONObject(i);
+                if (o == null) continue;
+                StatEvent e = new StatEvent();
+                e.videoId = o.optString("videoId");
+                e.title = o.optString("title");
+                e.artist = o.optString("artist");
+                e.thumbnail = o.optString("thumbnail");
+                e.ts = o.optLong("ts");
+                e.playedSec = o.optDouble("playedSec", 0);
+                out.add(e);
+            }
+        } catch (Throwable ignored) {}
+        return out;
+    }
+
+    /** period: 0 minggu ini (Senin-), 1 bulan ini, 2 semua.
+     *  Event ts=0 (seed riwayat lama) hanya masuk "Semua". */
+    private static List<StatEvent> statPeriod(List<StatEvent> all,
+                                              int period) {
+        if (period == 2) return all;
+        Calendar cal = Calendar.getInstance();
+        cal.set(Calendar.HOUR_OF_DAY, 0);
+        cal.set(Calendar.MINUTE, 0);
+        cal.set(Calendar.SECOND, 0);
+        cal.set(Calendar.MILLISECOND, 0);
+        if (period == 1) {
+            cal.set(Calendar.DAY_OF_MONTH, 1);
+        } else {
+            int dow = cal.get(Calendar.DAY_OF_WEEK); // Min=1..Sab=7
+            cal.add(Calendar.DAY_OF_YEAR, -((dow + 5) % 7));
+        }
+        long from = cal.getTimeInMillis();
+        List<StatEvent> out = new ArrayList<>();
+        for (StatEvent e : all) if (e.ts >= from) out.add(e);
+        return out;
+    }
+
+    private static double statTotalSec(List<StatEvent> events) {
+        double s = 0;
+        for (StatEvent e : events) s += Math.max(0, e.playedSec);
+        return s;
+    }
+
+    /** 1228 -> "1.228" (pemisah ribuan Indonesia). */
+    private static String fmtThousands(long n) {
+        String s = String.valueOf(Math.abs(n));
+        StringBuilder b = new StringBuilder();
+        for (int i = 0; i < s.length(); i++) {
+            if (i > 0 && (s.length() - i) % 3 == 0) b.append('.');
+            b.append(s.charAt(i));
+        }
+        return (n < 0 ? "-" : "") + b;
+    }
+
+    /** Detik -> "24 jam 36 mnt" / "36 mnt" / "0 mnt". */
+    private static String fmtJamMnt(double sec) {
+        long mnt = Math.round(sec / 60.0);
+        if (mnt < 60) return mnt + " mnt";
+        return (mnt / 60) + " jam " + (mnt % 60) + " mnt";
+    }
+
+    /** Detik -> "3,4 jam" (>= 1 jam) / "36 mnt". */
+    private static String fmtJamDesimal(double sec) {
+        if (sec < 3600) return Math.round(sec / 60.0) + " mnt";
+        double jam = sec / 3600.0;
+        String s = String.format(Locale.ROOT, "%.1f", jam)
+                .replace('.', ',');
+        if (s.endsWith(",0")) s = s.substring(0, s.length() - 2);
+        return s + " jam";
+    }
+
+    private static GradientDrawable statGradient(float radiusPx) {
+        GradientDrawable g = new GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                new int[]{0xFF5B21B6, 0xFFA21CAF, 0xFFEC4899});
+        g.setCornerRadius(radiusPx);
+        return g;
+    }
+
+    /** Logo WaveBeat garis-garis saja: batang vertikal membulat
+     *  tinggi bervariasi, tanpa ikon/not lain. */
+    private static class BarsView extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final float[] heights;
+
+        BarsView(Context ctx, int color, float[] heights) {
+            super(ctx);
+            this.heights = heights;
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(color);
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            int n = heights.length;
+            if (n == 0 || getWidth() <= 0 || getHeight() <= 0) return;
+            float slot = getWidth() / (float) n;
+            float w = slot * 0.52f;
+            for (int i = 0; i < n; i++) {
+                float h = Math.max(w, heights[i] * getHeight());
+                float x = i * slot + (slot - w) / 2f;
+                float y = (getHeight() - h) / 2f;
+                canvas.drawRoundRect(new RectF(x, y, x + w, y + h),
+                        w / 2f, w / 2f, paint);
+            }
+        }
+    }
+
+    private static BarsView waveBars(Host host, int color,
+                                     int wDp, int hDp) {
+        BarsView v = new BarsView(host.ctx(), color,
+                new float[]{0.35f, 0.6f, 0.9f, 0.5f, 1f, 0.65f,
+                        0.85f, 0.45f, 0.7f, 0.35f});
+        v.setLayoutParams(lp(dp(host, wDp), dp(host, hDp)));
+        return v;
+    }
+
     private static class LibraryPage implements Host.TabPage {
         private final Host host;
         private final FrameLayout root;
@@ -389,6 +519,7 @@ public final class TabsLibrarySearch {
         private final Set<String> loading = new HashSet<>();
         private final Map<String, List<Runnable>> waiters = new HashMap<>();
         private LinearLayout loginWrap;
+        private LinearLayout statsWrap;
         private LinearLayout favoritesWrap;
         private Overlay overlay;
         private boolean built = false;
@@ -442,6 +573,10 @@ public final class TabsLibrarySearch {
             loginWrap = col(ctx);
             content.addView(loginWrap);
 
+            // Satu kartu Statistik dengar di atas Playlist.
+            statsWrap = col(ctx);
+            content.addView(statsWrap);
+
             for (final LibSection sec : LIB_SECTIONS) {
                 LinearLayout wrap = col(ctx);
                 LinearLayout.LayoutParams wlp = lp(
@@ -481,6 +616,7 @@ public final class TabsLibrarySearch {
                                 + "akunmu tampil di sini setelah masuk. Ketuk "
                                 + "avatar di Beranda, atau tombol di bawah ini."));
             }
+            renderStatsCard();
             for (LibSection sec : LIB_SECTIONS) renderSection(sec);
             renderFavorites();
         }
@@ -499,7 +635,10 @@ public final class TabsLibrarySearch {
                     return;
                 }
                 if (podcastShelves == null) {
-                    body.addView(mutedBlock(host, "Memuat podcast…"));
+                    body.addView(mutedBlock(host,
+                            AudioFx.isOfflineMode(host.ctx())
+                                    ? "Mode offline aktif."
+                                    : "Memuat podcast…"));
                     fetchPodcast();
                 } else if (podcastShelves.isEmpty()) {
                     body.addView(mutedBlock(host, sec.empty));
@@ -523,7 +662,12 @@ public final class TabsLibrarySearch {
             }
             List<Api.Item> items = cache.get(sec.key);
             if (items == null) {
-                body.addView(mutedBlock(host, "Memuat…"));
+                body.addView(mutedBlock(host,
+                        AudioFx.isOfflineMode(host.ctx())
+                                ? "Mode offline aktif. Lagu unduhan "
+                                        + "ada di Pengaturan > "
+                                        + "Unduhan offline."
+                                : "Memuat…"));
             } else {
                 List<Api.Item> visible = visibleItems(sec, items);
                 if (visible.isEmpty()) {
@@ -574,6 +718,8 @@ public final class TabsLibrarySearch {
         }
 
         private void fetchPodcast() {
+            // Mode offline: jangan muat podcast jaringan.
+            if (AudioFx.isOfflineMode(host.ctx())) return;
             if (podcastLoading || podcastShelves != null) return;
             podcastLoading = true;
             final int gen = generation;
@@ -594,6 +740,10 @@ public final class TabsLibrarySearch {
         }
 
         private void ensureLoad() {
+            // Mode offline: Perpus lokal saja (statistik,
+            // favorit, riwayat); rak akun tidak dimuat.
+            // Mematikan mode lalu buka Perpus lagi memuatnya.
+            if (AudioFx.isOfflineMode(host.ctx())) return;
             if (!loggedIn()) return;
             for (LibSection sec : LIB_SECTIONS) {
                 if (!cache.containsKey(sec.key)) fetch(sec, null);
@@ -664,6 +814,7 @@ public final class TabsLibrarySearch {
                 renderAll();
                 ensureLoad();
             } else {
+                renderStatsCard();
                 renderFavorites();
                 ensureLoad();
             }
@@ -914,6 +1065,429 @@ public final class TabsLibrarySearch {
                 return true;
             });
             return cell;
+        }
+
+        // ---- Statistik dengar -------------------------------------------
+
+        private String statsAccountName() {
+            String name = nz(host.accountName()).trim();
+            return name.isEmpty() ? "Denny Damara Official" : name;
+        }
+
+        /** Satu kartu gradasi di atas Playlist (mock kartu). */
+        private void renderStatsCard() {
+            if (statsWrap == null) return;
+            statsWrap.removeAllViews();
+            Context ctx = host.ctx();
+            List<StatEvent> all = statEvents(host);
+            long menit = Math.round(statTotalSec(all) / 60.0);
+
+            LinearLayout card = col(ctx);
+            card.setBackground(statGradient(dp(host, 24)));
+            card.setPadding(dp(host, 20), dp(host, 18),
+                    dp(host, 20), dp(host, 18));
+            card.setElevation(dp(host, 6));
+            LinearLayout.LayoutParams cardLp = lp(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            cardLp.leftMargin = dp(host, 20);
+            cardLp.rightMargin = dp(host, 20);
+            cardLp.topMargin = dp(host, 18);
+            card.setLayoutParams(cardLp);
+
+            LinearLayout top = row(ctx);
+            TextView label = Ui.text(ctx, "STATISTIK DENGAR", 13,
+                    true, Color.WHITE);
+            label.setLetterSpacing(0.12f);
+            top.addView(label, weightLp());
+            top.addView(waveBars(host, Color.WHITE, 54, 22));
+            card.addView(top);
+
+            TextView big = Ui.text(ctx, fmtThousands(menit), 44,
+                    true, Color.WHITE);
+            big.setTypeface(Ui.font(ctx, 800));
+            LinearLayout.LayoutParams bigLp = lp(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            bigLp.topMargin = dp(host, 10);
+            card.addView(big, bigLp);
+
+            TextView unit = Ui.text(ctx, "MENIT DIDENGARKAN", 13,
+                    true, 0xE6FFFFFF);
+            unit.setLetterSpacing(0.12f);
+            card.addView(unit);
+
+            LinearLayout bottom = row(ctx);
+            bottom.setGravity(Gravity.BOTTOM);
+            LinearLayout meta = col(ctx);
+            TextView name = Ui.oneLine(Ui.text(ctx,
+                    statsAccountName(), 16, true, Color.WHITE));
+            meta.addView(name);
+            TextView sub = Ui.oneLine(Ui.text(ctx,
+                    fmtThousands(all.size())
+                            + " lagu diputar \u00b7 Semua waktu",
+                    14, false, 0xE6FFFFFF));
+            meta.addView(sub);
+            bottom.addView(meta, weightLp());
+            TextView detail = Ui.text(ctx, "Lihat detail \u203a", 15,
+                    true, Color.WHITE);
+            bottom.addView(detail);
+            LinearLayout.LayoutParams bottomLp = lp(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            bottomLp.topMargin = dp(host, 16);
+            card.addView(bottom, bottomLp);
+
+            card.setOnClickListener(v -> openStats());
+            statsWrap.addView(card);
+        }
+
+        /** Halaman Statistik dengar (mock halaman). */
+        private void openStats() {
+            Context ctx = host.ctx();
+            Ui.P p = Ui.palette(host.dark());
+            LinearLayout content = overlay.show();
+            LinearLayout head = row(ctx);
+            head.setPadding(dp(host, 20), host.insetTop() + dp(host, 10),
+                    dp(host, 20), dp(host, 10));
+            head.addView(Ui.glassCircle(host,
+                    Ui.IconView.CHEVRON_LEFT, v -> overlay.hide()));
+            TextView title = Ui.text(ctx, "Statistik dengar", 26,
+                    true, p.text);
+            LinearLayout.LayoutParams titleLp = lp(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            titleLp.leftMargin = dp(host, 14);
+            head.addView(title, titleLp);
+            content.addView(head);
+            LinearLayout body = col(ctx);
+            content.addView(body);
+            renderStatsBody(body, 0);
+        }
+
+        private void renderStatsBody(LinearLayout body, int period) {
+            Context ctx = host.ctx();
+            Ui.P p = Ui.palette(host.dark());
+            body.removeAllViews();
+            List<StatEvent> events = statPeriod(statEvents(host), period);
+            double totalSec = statTotalSec(events);
+
+            // Chip periode.
+            LinearLayout chips = row(ctx);
+            chips.setPadding(dp(host, 20), dp(host, 4),
+                    dp(host, 20), dp(host, 16));
+            String[] labels = {"Minggu ini", "Bulan ini", "Semua"};
+            for (int i = 0; i < labels.length; i++) {
+                final int per = i;
+                TextView chip = Ui.text(ctx, labels[i], 15, true,
+                        per == period ? Color.WHITE : p.muted);
+                chip.setGravity(Gravity.CENTER);
+                chip.setPadding(dp(host, 18), dp(host, 9),
+                        dp(host, 18), dp(host, 9));
+                chip.setBackground(per == period
+                        ? statGradient(dp(host, 999))
+                        : Ui.rounded(p.surface, dp(host, 999)));
+                chip.setOnClickListener(v -> renderStatsBody(body, per));
+                LinearLayout.LayoutParams chipLp = lp(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT);
+                if (i > 0) chipLp.leftMargin = dp(host, 10);
+                chips.addView(chip, chipLp);
+            }
+            body.addView(chips);
+
+            // Kartu total.
+            LinearLayout hero = col(ctx);
+            hero.setBackground(statGradient(dp(host, 24)));
+            hero.setPadding(dp(host, 20), dp(host, 18),
+                    dp(host, 20), dp(host, 18));
+            LinearLayout.LayoutParams heroLp = lp(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            heroLp.leftMargin = dp(host, 20);
+            heroLp.rightMargin = dp(host, 20);
+            hero.setLayoutParams(heroLp);
+            LinearLayout heroTop = row(ctx);
+            Ui.IconView clock = new Ui.IconView(ctx, Ui.IconView.CLOCK);
+            clock.setIconColor(Color.WHITE);
+            clock.setStrokeUnits(1.9f);
+            heroTop.addView(clock, lp(dp(host, 24), dp(host, 24)));
+            TextView heroLabel = Ui.text(ctx, "Total waktu dengar",
+                    16, true, 0xE6FFFFFF);
+            LinearLayout.LayoutParams hlLp = lp(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            hlLp.leftMargin = dp(host, 10);
+            heroTop.addView(heroLabel, hlLp);
+            hero.addView(heroTop);
+            TextView heroBig = Ui.text(ctx, fmtJamMnt(totalSec), 38,
+                    true, Color.WHITE);
+            heroBig.setTypeface(Ui.font(ctx, 800));
+            LinearLayout.LayoutParams hbLp = lp(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            hbLp.topMargin = dp(host, 8);
+            hero.addView(heroBig, hbLp);
+            LinearLayout heroBottom = row(ctx);
+            heroBottom.setGravity(Gravity.BOTTOM);
+            String periodWord = period == 0 ? "minggu ini"
+                    : period == 1 ? "bulan ini" : "semua waktu";
+            heroBottom.addView(Ui.oneLine(Ui.text(ctx,
+                    fmtThousands(events.size()) + " lagu diputar "
+                            + periodWord, 15, false, 0xE6FFFFFF)),
+                    weightLp());
+            heroBottom.addView(waveBars(host, Color.WHITE, 72, 30));
+            hero.addView(heroBottom);
+            body.addView(hero);
+
+            if (events.isEmpty()) {
+                body.addView(mutedBlock(host,
+                        "Belum ada lagu diputar pada periode ini."));
+                return;
+            }
+
+            boolean dated = false;
+            for (StatEvent e : events) if (e.ts > 0) dated = true;
+            if (dated) body.addView(statsPerHari(events));
+            body.addView(statsTopSongs(events));
+            body.addView(statsTopArtists(events));
+        }
+
+        /** Kartu Per hari: total per hari Sen-Min pada periode. */
+        private View statsPerHari(List<StatEvent> events) {
+            Context ctx = host.ctx();
+            Ui.P p = Ui.palette(host.dark());
+            double[] perDay = new double[7]; // 0=Sen .. 6=Min
+            Calendar cal = Calendar.getInstance();
+            for (StatEvent e : events) {
+                if (e.ts <= 0) continue;
+                cal.setTimeInMillis(e.ts);
+                int idx = (cal.get(Calendar.DAY_OF_WEEK) + 5) % 7;
+                perDay[idx] += Math.max(0, e.playedSec);
+            }
+            double max = 0;
+            int maxIdx = -1;
+            for (int i = 0; i < 7; i++) {
+                if (perDay[i] > max) { max = perDay[i]; maxIdx = i; }
+            }
+            LinearLayout card = col(ctx);
+            card.setBackground(Ui.rounded(p.surface, dp(host, 20)));
+            card.setPadding(dp(host, 18), dp(host, 16),
+                    dp(host, 18), dp(host, 14));
+            LinearLayout.LayoutParams cardLp = lp(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            cardLp.leftMargin = dp(host, 20);
+            cardLp.rightMargin = dp(host, 20);
+            cardLp.topMargin = dp(host, 16);
+            card.setLayoutParams(cardLp);
+            LinearLayout head = row(ctx);
+            head.addView(waveBars(host, 0xFF7C3AED, 26, 18));
+            TextView t = Ui.text(ctx, "Per hari", 18, true, p.text);
+            LinearLayout.LayoutParams tLp = lp(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            tLp.leftMargin = dp(host, 10);
+            head.addView(t, tLp);
+            card.addView(head);
+
+            LinearLayout bars = row(ctx);
+            bars.setGravity(Gravity.BOTTOM);
+            LinearLayout.LayoutParams barsLp = lp(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            barsLp.topMargin = dp(host, 12);
+            String[] days = {"Sen", "Sel", "Rab", "Kam", "Jum",
+                    "Sab", "Min"};
+            for (int i = 0; i < 7; i++) {
+                LinearLayout colDay = col(ctx);
+                colDay.setGravity(Gravity.CENTER_HORIZONTAL);
+                TextView val = Ui.text(ctx,
+                        i == maxIdx && max > 0
+                                ? fmtJamDesimal(max) : "",
+                        13, true, 0xFFDB2777);
+                val.setGravity(Gravity.CENTER);
+                colDay.addView(val);
+                int hDp = max > 0
+                        ? Math.max(14, (int) Math.round(
+                                14 + 62 * perDay[i] / max))
+                        : 14;
+                View bar = new View(ctx);
+                bar.setBackground(i == maxIdx && max > 0
+                        ? statGradient(dp(host, 10))
+                        : Ui.rounded(p.dark ? 0xFF3B3554 : 0xFFDDD6FE,
+                                dp(host, 10)));
+                LinearLayout.LayoutParams barLp = lp(dp(host, 34),
+                        dp(host, hDp));
+                barLp.topMargin = dp(host, 6);
+                colDay.addView(bar, barLp);
+                TextView day = Ui.text(ctx, days[i], 13, false,
+                        p.muted);
+                day.setGravity(Gravity.CENTER);
+                LinearLayout.LayoutParams dayLp = lp(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT);
+                dayLp.topMargin = dp(host, 8);
+                colDay.addView(day, dayLp);
+                bars.addView(colDay, new LinearLayout.LayoutParams(0,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            }
+            card.addView(bars, barsLp);
+            return card;
+        }
+
+        private View statsSectionTitle(int iconType, int iconColor,
+                                       String title) {
+            Context ctx = host.ctx();
+            Ui.P p = Ui.palette(host.dark());
+            LinearLayout head = row(ctx);
+            head.setPadding(dp(host, 20), dp(host, 24),
+                    dp(host, 20), dp(host, 10));
+            Ui.IconView icon = new Ui.IconView(ctx, iconType);
+            icon.setIconColor(iconColor);
+            icon.setStrokeUnits(1.9f);
+            head.addView(icon, lp(dp(host, 26), dp(host, 26)));
+            TextView t = Ui.text(ctx, title, 21, true, p.text);
+            LinearLayout.LayoutParams tLp = lp(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            tLp.leftMargin = dp(host, 10);
+            head.addView(t, tLp);
+            return head;
+        }
+
+        /** Lagu paling sering: 3 teratas menurut jumlah putar. */
+        private View statsTopSongs(List<StatEvent> events) {
+            Context ctx = host.ctx();
+            Ui.P p = Ui.palette(host.dark());
+            Map<String, StatEvent> byId = new HashMap<>();
+            Map<String, int[]> counts = new HashMap<>();
+            Map<String, Double> secs = new HashMap<>();
+            for (StatEvent e : events) {
+                String key = e.videoId.isEmpty()
+                        ? e.title + "|" + e.artist : e.videoId;
+                byId.put(key, e);
+                int[] c = counts.get(key);
+                if (c == null) { c = new int[1]; counts.put(key, c); }
+                c[0]++;
+                Double s = secs.get(key);
+                secs.put(key, (s == null ? 0 : s)
+                        + Math.max(0, e.playedSec));
+            }
+            List<String> keys = new ArrayList<>(counts.keySet());
+            Collections.sort(keys, (a, b) -> {
+                int c = Integer.compare(counts.get(b)[0],
+                        counts.get(a)[0]);
+                return c != 0 ? c : Double.compare(secs.get(b),
+                        secs.get(a));
+            });
+            LinearLayout wrap = col(ctx);
+            wrap.addView(statsSectionTitle(Ui.IconView.WAVE, 0xFFDB2777, "Lagu paling sering"));
+            int rank = 0;
+            for (String key : keys) {
+                if (rank++ >= 3) break;
+                StatEvent e = byId.get(key);
+                LinearLayout r = row(ctx);
+                r.setPadding(dp(host, 20), dp(host, 7),
+                        dp(host, 20), dp(host, 7));
+                TextView num = Ui.text(ctx, String.valueOf(rank), 18,
+                        true, rank == 1 ? 0xFFDB2777 : p.muted);
+                num.setGravity(Gravity.CENTER);
+                r.addView(num, lp(dp(host, 28),
+                        ViewGroup.LayoutParams.WRAP_CONTENT));
+                FrameLayout coverWrap = new FrameLayout(ctx);
+                Ui.RoundImage cover = new Ui.RoundImage(ctx, 12);
+                cover.setBackground(statGradient(dp(host, 12)));
+                coverWrap.addView(cover, new FrameLayout.LayoutParams(
+                        dp(host, 52), dp(host, 52)));
+                if (!nz(e.thumbnail).isEmpty()) {
+                    Img.load(cover, e.thumbnail, 160);
+                } else {
+                    Ui.IconView wave = new Ui.IconView(ctx,
+                            Ui.IconView.WAVE);
+                    wave.setIconColor(Color.WHITE);
+                    coverWrap.addView(wave, Ui.centered(dp(host, 26),
+                            dp(host, 26)));
+                }
+                LinearLayout.LayoutParams coverLp = lp(dp(host, 52),
+                        dp(host, 52));
+                coverLp.leftMargin = dp(host, 8);
+                r.addView(coverWrap, coverLp);
+                LinearLayout meta = col(ctx);
+                meta.addView(Ui.oneLine(Ui.text(ctx, e.title, 17,
+                        true, p.text)));
+                meta.addView(Ui.oneLine(Ui.text(ctx, e.artist, 14,
+                        false, p.muted)));
+                LinearLayout.LayoutParams metaLp = weightLp();
+                metaLp.leftMargin = dp(host, 14);
+                r.addView(meta, metaLp);
+                TextView pill = Ui.text(ctx, counts.get(key)[0] + "\u00d7",
+                        15, true, 0xFFDB2777);
+                pill.setBackground(Ui.rounded(
+                        p.dark ? 0xFF3A2432 : 0xFFFCE7F3, dp(host, 999)));
+                pill.setPadding(dp(host, 12), dp(host, 5),
+                        dp(host, 12), dp(host, 5));
+                r.addView(pill);
+                wrap.addView(r);
+            }
+            return wrap;
+        }
+
+        /** Artis paling sering: 3 teratas menurut waktu dengar. */
+        private View statsTopArtists(List<StatEvent> events) {
+            Context ctx = host.ctx();
+            Ui.P p = Ui.palette(host.dark());
+            Map<String, Double> secs = new HashMap<>();
+            Map<String, Integer> counts = new HashMap<>();
+            for (StatEvent e : events) {
+                String artist = nz(e.artist).trim();
+                if (artist.isEmpty()) continue;
+                Double s = secs.get(artist);
+                secs.put(artist, (s == null ? 0 : s)
+                        + Math.max(0, e.playedSec));
+                Integer c = counts.get(artist);
+                counts.put(artist, (c == null ? 0 : c) + 1);
+            }
+            List<String> artists = new ArrayList<>(secs.keySet());
+            Collections.sort(artists, (a, b) -> {
+                int c = Double.compare(secs.get(b), secs.get(a));
+                return c != 0 ? c : Integer.compare(counts.get(b),
+                        counts.get(a));
+            });
+            LinearLayout wrap = col(ctx);
+            wrap.addView(statsSectionTitle(Ui.IconView.PERSON, 0xFF7C3AED, "Artis paling sering"));
+            int rank = 0;
+            for (String artist : artists) {
+                if (rank++ >= 3) break;
+                LinearLayout r = row(ctx);
+                r.setPadding(dp(host, 20), dp(host, 7),
+                        dp(host, 20), dp(host, 7));
+                TextView num = Ui.text(ctx, String.valueOf(rank), 18,
+                        true, rank == 1 ? 0xFFDB2777 : p.muted);
+                num.setGravity(Gravity.CENTER);
+                r.addView(num, lp(dp(host, 28),
+                        ViewGroup.LayoutParams.WRAP_CONTENT));
+                TextView initial = Ui.text(ctx,
+                        artist.substring(0, 1).toUpperCase(Locale.ROOT),
+                        20, true, Color.WHITE);
+                initial.setGravity(Gravity.CENTER);
+                GradientDrawable circle = statGradient(dp(host, 999));
+                initial.setBackground(circle);
+                LinearLayout.LayoutParams initLp = lp(dp(host, 52),
+                        dp(host, 52));
+                initLp.leftMargin = dp(host, 8);
+                r.addView(initial, initLp);
+                TextView name = Ui.oneLine(Ui.text(ctx, artist, 17,
+                        true, p.text));
+                LinearLayout.LayoutParams nameLp = weightLp();
+                nameLp.leftMargin = dp(host, 14);
+                r.addView(name, nameLp);
+                r.addView(Ui.text(ctx,
+                        fmtJamDesimal(secs.get(artist)), 16, false,
+                        p.muted));
+                wrap.addView(r);
+            }
+            return wrap;
         }
 
         // ---- Riwayat ----------------------------------------------------

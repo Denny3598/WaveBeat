@@ -71,6 +71,13 @@ public final class NativeData {
     public static final String KEY_LYRIC_OFFSETS = "__lyric_offsets__";
     /** v1.6.8 sort by per halaman playlist/album (JSON object). */
     public static final String KEY_PLAYLIST_SORTS = "__playlist_sorts__";
+    /**
+     * Statistik dengar: {"seeded":bool,"events":[{videoId,title,
+     * artist,thumbnail,durationSec,ts,playedSec}]}. Bukan "music-*":
+     * di luar export/import WebView. Riwayatnya sendiri tetap di
+     * KEY_HISTORY ("music-history", bentuk sama seperti WebView).
+     */
+    public static final String KEY_PLAY_STATS = "__play_stats__";
 
     public static String playlistSort(Context ctx, String key) {
         if (ctx == null || key == null || key.isEmpty()) return "";
@@ -402,5 +409,234 @@ public final class NativeData {
     private static JSONArray favoritesArray(Context ctx) {
         Object v = parse(favoritesJson(ctx));
         return v instanceof JSONArray ? (JSONArray) v : new JSONArray();
+    }
+
+    // ---- riwayat + statistik dengar ------------------------------------------
+    //
+    // Akar riwayat kosong: tidak ada jalur native yang menulis
+    // "music-history" -- hanya dibaca Perpustakaan dan dulu ditulis
+    // WebView (localStorage). PlayerService tidak mencatat apa pun.
+    // Pencatatan sekarang lewat observasi lagu yang sedang diputar
+    // dari MainActivity (poll mini bar, hanya saat resume) dan
+    // DetailActivity (poll mini bar, tetap jalan di bawah pemutar).
+    // State observasi statis + synchronized di sini, jadi poller
+    // Main/Detail dan PlayerService (notePlaybackStarted +
+    // ticker posisi) tidak pernah mencatat/menghitung dobel:
+    // semua lewat observePlayback yang sama. Lagu yang berganti
+    // selagi hanya pemutar yang terbuka / layar terkunci tetap
+    // tercatat dari PlayerService saat benar-benar mulai bunyi.
+
+    private static final int HISTORY_MAX = 100;
+    private static final int STATS_EVENTS_MAX = 1000;
+    private static String obsVid = "";
+    private static boolean obsRecorded = false;
+    private static long obsLastMs = 0;
+    private static int obsPrevPosMs = -1;
+    private static double obsUnflushedSec = 0;
+    private static JSONObject statsCache = null;
+
+    /**
+     * Amati lagu saat ini dari poll mini bar. songJson null/kosong =
+     * tidak ada lagu. Sekali lagu benar-benar diputar (playing),
+     * lagu masuk riwayat (terbaru di depan, tanpa duplikat) dan
+     * satu event statistik dibuat; detik dengar diakumulasi dari
+     * gerak posisi (seek maju tidak ikut terhitung, kembali dari
+     * pemutar tetap terhitung) dan disimpan berkala.
+     */
+    public static synchronized void observePlayback(Context ctx,
+            String songJson, boolean playing, int positionMs) {
+        if (ctx == null) return;
+        try {
+            JSONObject song = null;
+            String vid = "";
+            if (songJson != null && !songJson.isEmpty()) {
+                song = new JSONObject(songJson);
+                vid = song.optString("videoId");
+            }
+            long now = System.currentTimeMillis();
+            if (vid.isEmpty()) {
+                flushStats(ctx, true);
+                obsVid = "";
+                obsRecorded = false;
+                obsPrevPosMs = -1;
+                obsLastMs = now;
+                return;
+            }
+            if (!vid.equals(obsVid)) {
+                flushStats(ctx, true);
+                obsVid = vid;
+                obsRecorded = false;
+                obsPrevPosMs = -1;
+                obsLastMs = now;
+            }
+            // Ulang satu lagu: posisi balik ke awal setelah jauh.
+            if (playing && obsRecorded && obsPrevPosMs > 15000
+                    && positionMs >= 0 && positionMs < 2000) {
+                flushStats(ctx, true);
+                obsRecorded = false;
+            }
+            if (playing && !obsRecorded) {
+                recordPlay(ctx, song, now);
+                obsRecorded = true;
+                obsLastMs = now;
+                obsPrevPosMs = positionMs;
+                return;
+            }
+            if (playing && obsRecorded) {
+                double elapsed = Math.max(0, now - obsLastMs) / 1000.0;
+                double add = Math.min(elapsed, 2.0);
+                if (positionMs >= 0 && obsPrevPosMs >= 0) {
+                    double posDelta = (positionMs - obsPrevPosMs) / 1000.0;
+                    if (posDelta > 0) {
+                        // Gerak posisi wajar (termasuk jeda observasi
+                        // selagi di pemutar); seek maju dibatasi
+                        // waktu nyata yang berlalu.
+                        add = Math.min(posDelta, elapsed + 1.0);
+                    } else {
+                        add = 0;
+                    }
+                }
+                if (add > 0) {
+                    JSONObject ev = currentEvent(ctx);
+                    if (ev != null) {
+                        ev.put("playedSec",
+                                ev.optDouble("playedSec", 0) + add);
+                        obsUnflushedSec += add;
+                    }
+                }
+                if (obsUnflushedSec >= 4) flushStats(ctx, false);
+            } else if (!playing) {
+                flushStats(ctx, false);
+            }
+            obsLastMs = now;
+            if (positionMs >= 0) obsPrevPosMs = positionMs;
+        } catch (Throwable ignored) {}
+    }
+
+    /**
+     * PlayerService: lagu benar-benar mulai bunyi (onPrepared/
+     * seek-complete/resume). Delegasi ke observePlayback supaya
+     * dedupe dengan poll Main/Detail satu state: lagu sama yang
+     * dilanjutkan tidak dicatat ulang, lagu baru/ulang dari awal
+     * dicatat sekali, detik dengar lanjut diakumulasi ticker.
+     */
+    public static synchronized void notePlaybackStarted(Context ctx,
+            String songJson, int positionMs) {
+        observePlayback(ctx, songJson, true, positionMs);
+    }
+
+    private static void recordPlay(Context ctx, JSONObject song,
+                                   long now) throws Exception {
+        String vid = song.optString("videoId");
+        // Riwayat: terbaru di depan, duplikat videoId dibuang.
+        Object hv = parse(historyJson(ctx));
+        JSONArray cur = hv instanceof JSONArray
+                ? (JSONArray) hv : new JSONArray();
+        JSONArray hist = new JSONArray();
+        hist.put(song);
+        for (int i = 0; i < cur.length() && hist.length() < HISTORY_MAX;
+             i++) {
+            JSONObject o = cur.optJSONObject(i);
+            if (o != null && vid.equals(o.optString("videoId"))) continue;
+            hist.put(cur.opt(i));
+        }
+        prefs(ctx).edit().putString(KEY_HISTORY, hist.toString())
+                .commit();
+        // Event statistik.
+        JSONObject root = statsRoot(ctx);
+        JSONArray events = root.optJSONArray("events");
+        if (events == null) {
+            events = new JSONArray();
+            root.put("events", events);
+        }
+        JSONObject ev = new JSONObject();
+        ev.put("videoId", vid);
+        ev.put("title", song.optString("title"));
+        ev.put("artist", song.optString("artist"));
+        ev.put("thumbnail", song.optString("thumbnail"));
+        ev.put("durationSec", song.optInt("durationSec"));
+        ev.put("ts", now);
+        ev.put("playedSec", 0);
+        events.put(ev);
+        while (events.length() > STATS_EVENTS_MAX) events.remove(0);
+        flushStats(ctx, true);
+    }
+
+    /** Event terakhir bila masih lagu yang sama, else null. */
+    private static JSONObject currentEvent(Context ctx) {
+        try {
+            JSONArray events = statsRoot(ctx).optJSONArray("events");
+            if (events == null || events.length() == 0) return null;
+            JSONObject ev = events.optJSONObject(events.length() - 1);
+            return ev != null && obsVid.equals(ev.optString("videoId"))
+                    ? ev : null;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static void flushStats(Context ctx, boolean commit) {
+        if (statsCache == null) return;
+        if (!commit && obsUnflushedSec <= 0) return;
+        obsUnflushedSec = 0;
+        SharedPreferences.Editor ed = prefs(ctx).edit()
+                .putString(KEY_PLAY_STATS, statsCache.toString());
+        if (commit) ed.commit(); else ed.apply();
+    }
+
+    /**
+     * Akar statistik (cache proses). Pertama kali: bila riwayat lama
+     * sudah ada tapi statistik belum, riwayat itu dijadikan event
+     * awal bertanda ts=0 (tanggal tidak diketahui -- hanya masuk
+     * hitungan "Semua", playedSec = durasi lagu) supaya kartu tidak
+     * mulai dari nol padahal riwayat ada. Sekali saja.
+     */
+    private static JSONObject statsRoot(Context ctx) {
+        if (statsCache != null) return statsCache;
+        Object v = parse(prefs(ctx).getString(KEY_PLAY_STATS, null));
+        if (v instanceof JSONObject) {
+            statsCache = (JSONObject) v;
+            return statsCache;
+        }
+        JSONObject root = new JSONObject();
+        JSONArray events = new JSONArray();
+        try {
+            root.put("seeded", true);
+            Object hv = parse(historyJson(ctx));
+            if (hv instanceof JSONArray) {
+                JSONArray hist = (JSONArray) hv;
+                // Riwayat terbaru-di-depan; event kronologis.
+                for (int i = hist.length() - 1; i >= 0; i--) {
+                    JSONObject o = hist.optJSONObject(i);
+                    if (o == null
+                            || o.optString("videoId").isEmpty()) continue;
+                    JSONObject ev = new JSONObject();
+                    ev.put("videoId", o.optString("videoId"));
+                    ev.put("title", o.optString("title"));
+                    ev.put("artist", o.optString("artist"));
+                    ev.put("thumbnail", o.optString("thumbnail"));
+                    ev.put("durationSec", o.optInt("durationSec"));
+                    ev.put("ts", 0);
+                    ev.put("playedSec",
+                            Math.max(0, o.optInt("durationSec")));
+                    events.put(ev);
+                }
+            }
+            root.put("events", events);
+        } catch (Throwable ignored) {}
+        statsCache = root;
+        prefs(ctx).edit().putString(KEY_PLAY_STATS, root.toString())
+                .apply();
+        return statsCache;
+    }
+
+    /** JSON statistik dengar (lihat KEY_PLAY_STATS). */
+    public static synchronized String playStatsJson(Context ctx) {
+        if (ctx == null) return "{\"events\":[]}";
+        try {
+            return statsRoot(ctx).toString();
+        } catch (Throwable t) {
+            return "{\"events\":[]}";
+        }
     }
 }
