@@ -1668,6 +1668,7 @@ public final class TabsLibrarySearch {
         private boolean builtDark;
         private String builtPhoto = "";
         private int seq = 0;
+        private int allSeq = 0;
         private Runnable pendingSearch = null;
 
         SearchPage(Host host) {
@@ -2013,11 +2014,17 @@ public final class TabsLibrarySearch {
                 return;
             }
             for (Api.Section section : usable) {
-                results.addView(resultSection(section));
+                results.addView(resultSection(section, q));
             }
         }
 
-        private View resultSection(Api.Section section) {
+        /**
+         * Section hasil Cari (Denny): lagu/episode maks 5
+         * baris; kartu/artis/playlist/podcast maks 2x2;
+         * simbol \u203a besar sejajar judul di kanan, klik
+         * membuka semua hasil pencarian section itu.
+         */
+        private View resultSection(Api.Section section, String q) {
             Context ctx = host.ctx();
             LinearLayout wrap = col(ctx);
             LinearLayout.LayoutParams wlp = lp(
@@ -2027,20 +2034,17 @@ public final class TabsLibrarySearch {
             wrap.setLayoutParams(wlp);
             String title = nz(section.title).isEmpty()
                     ? "Hasil" : section.title;
-            wrap.addView(sectionHead(host, title, null, null));
+            wrap.addView(searchSectionHead(title,
+                    () -> openAllResults(section, q)));
 
             List<Api.Item> items = section.items;
             boolean songSection = title.equalsIgnoreCase("Lagu")
+                    || title.equalsIgnoreCase("Episode")
                     || allSongs(items);
             boolean artistSection = title.equalsIgnoreCase("Artis");
             if (songSection) {
-                final List<Api.Item> songs = new ArrayList<>();
-                for (Api.Item i : items) {
-                    if ("song".equals(i.kind)
-                            && !nz(i.videoId).isEmpty()) songs.add(i);
-                }
-                List<Api.Item> shown = songs.isEmpty() ? items : songs;
-                int limit = Math.min(15, shown.size());
+                List<Api.Item> shown = songItemsOf(items);
+                int limit = Math.min(5, shown.size());
                 for (int i = 0; i < limit; i++) {
                     final Api.Item item = shown.get(i);
                     View rowView = Ui.songRow(host, item, shown, true);
@@ -2051,15 +2055,161 @@ public final class TabsLibrarySearch {
                     wrap.addView(rowView);
                 }
             } else {
-                // Album & Single / Artis (round) / Playlist card shelves.
-                wrap.addView(cardShelf(host, items, artistSection,
-                        item -> {
-                            addRecentSearch(ctx, item);
-                            host.openItem(item);
-                        },
-                        artistSection ? 8 : 12));
+                wrap.addView(cardGrid2x2(items, artistSection,
+                        Math.min(4, items.size())));
             }
             return wrap;
+        }
+
+        private List<Api.Item> songItemsOf(List<Api.Item> items) {
+            List<Api.Item> songs = new ArrayList<>();
+            for (Api.Item i : items) {
+                if ("song".equals(i.kind)
+                        && !nz(i.videoId).isEmpty()) songs.add(i);
+            }
+            return songs.isEmpty() ? items : songs;
+        }
+
+        private View searchSectionHead(String title, Runnable click) {
+            Context ctx = host.ctx();
+            Ui.P p = Ui.palette(host.dark());
+            LinearLayout head = row(ctx);
+            head.setPadding(dp(host, 20), 0, dp(host, 20), dp(host, 12));
+            TextView t = Ui.oneLine(Ui.text(ctx, title, 22, true, p.text));
+            t.setGravity(Gravity.CENTER_VERTICAL);
+            t.setIncludeFontPadding(false);
+            head.addView(t, new LinearLayout.LayoutParams(0,
+                    dp(host, 34), 1f));
+            head.addView(Ui.sectionChevron(host, click));
+            return head;
+        }
+
+        /** Grid kartu 2 kolom; maks 4 = 2x2 di depan. */
+        private View cardGrid2x2(List<Api.Item> items, boolean round,
+                                 int limit) {
+            Context ctx = host.ctx();
+            LinearLayout wrap = col(ctx);
+            int screenWDp = Math.round(ctx.getResources()
+                    .getDisplayMetrics().widthPixels
+                    / ctx.getResources().getDisplayMetrics().density);
+            int cardWDp = (screenWDp - 40 - 14) / 2;
+            int shown = Math.min(limit, items.size());
+            for (int i = 0; i < shown; i += 2) {
+                LinearLayout rowView = row(ctx);
+                rowView.setGravity(Gravity.TOP);
+                rowView.setPadding(dp(host, 20), 0, dp(host, 20), 0);
+                LinearLayout.LayoutParams rowLp = lp(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT);
+                if (i > 0) rowLp.topMargin = dp(host, 18);
+                rowView.setLayoutParams(rowLp);
+                for (int c = 0; c < 2 && i + c < shown; c++) {
+                    final Api.Item item = items.get(i + c);
+                    View card = Ui.itemCard(host, item, round, cardWDp);
+                    card.setOnClickListener(v -> {
+                        addRecentSearch(ctx, item);
+                        host.openItem(item);
+                    });
+                    LinearLayout.LayoutParams clp =
+                            (LinearLayout.LayoutParams)
+                                    card.getLayoutParams();
+                    if (c > 0) clp.leftMargin = dp(host, 14);
+                    rowView.addView(card);
+                }
+                wrap.addView(rowView);
+            }
+            return wrap;
+        }
+
+        /** Semua hasil pencarian section yang diklik simbolnya. */
+        private void openAllResults(Api.Section section, String q) {
+            Context ctx = host.ctx();
+            Ui.P p = Ui.palette(host.dark());
+            String title = nz(section.title).isEmpty()
+                    ? "Hasil" : section.title;
+            boolean songSection = title.equalsIgnoreCase("Lagu")
+                    || title.equalsIgnoreCase("Episode")
+                    || allSongs(section.items);
+            boolean artistSection = title.equalsIgnoreCase("Artis");
+            final int mySeq = ++allSeq;
+            results.removeAllViews();
+            LinearLayout head = row(ctx);
+            head.setPadding(dp(host, 20), dp(host, 14),
+                    dp(host, 20), dp(host, 10));
+            head.addView(Ui.glassCircle(host,
+                    Ui.IconView.CHEVRON_LEFT,
+                    v -> renderSections(lastSections, lastQuery)));
+            TextView t = Ui.oneLine(Ui.text(ctx, title, 28, true, p.text));
+            LinearLayout.LayoutParams tlp = weightLp();
+            tlp.leftMargin = dp(host, 14);
+            head.addView(t, tlp);
+            results.addView(head);
+            LinearLayout body = col(ctx);
+            results.addView(body);
+            renderAllBody(body, section.items, songSection,
+                    artistSection);
+            // Ambil semua hasil section ini dari server
+            // (continuation), gabung tanpa duplikat.
+            Ui.io(() -> {
+                List<Api.Item> fetched = new ArrayList<>();
+                try {
+                    fetched = Api.searchSectionAll(q, title);
+                } catch (Throwable ignored) {}
+                final List<Api.Item> all = mergeItems(
+                        fetched, section.items);
+                Ui.main(() -> {
+                    if (mySeq != allSeq) return;
+                    if (!q.equals(query.trim())) return;
+                    renderAllBody(body, all, songSection,
+                            artistSection);
+                });
+            });
+        }
+
+        private List<Api.Item> mergeItems(List<Api.Item> first,
+                                          List<Api.Item> second) {
+            List<Api.Item> out = new ArrayList<>();
+            java.util.Set<String> seen = new java.util.HashSet<>();
+            List<List<Api.Item>> both = new ArrayList<>();
+            both.add(first);
+            both.add(second);
+            for (List<Api.Item> list : both) {
+                if (list == null) continue;
+                for (Api.Item i : list) {
+                    if (i == null || nz(i.title).isEmpty()) continue;
+                    String id = !nz(i.videoId).isEmpty() ? i.videoId
+                            : !nz(i.browseId).isEmpty() ? i.browseId
+                            : i.title;
+                    if (seen.add(id)) out.add(i);
+                }
+            }
+            return out;
+        }
+
+        private void renderAllBody(LinearLayout body,
+                                   List<Api.Item> items,
+                                   boolean songSection,
+                                   boolean artistSection) {
+            Context ctx = host.ctx();
+            body.removeAllViews();
+            if (items == null || items.isEmpty()) {
+                body.addView(Ui.empty(host, "Tidak ada hasil.", null));
+                return;
+            }
+            if (songSection) {
+                List<Api.Item> shown = songItemsOf(items);
+                for (Api.Item item : shown) {
+                    View rowView = Ui.songRow(host, item, shown, true);
+                    rowView.setOnClickListener(v -> {
+                        addRecentSearch(ctx, item);
+                        host.playItem(item, shown);
+                    });
+                    body.addView(rowView);
+                }
+            } else {
+                body.addView(cardGrid2x2(items, artistSection,
+                        items.size()));
+            }
         }
 
         private boolean allSongs(List<Api.Item> items) {

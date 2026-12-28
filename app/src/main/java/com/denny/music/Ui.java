@@ -1050,8 +1050,11 @@ public final class Ui {
         IconView icon = new IconView(ctx, iconType);
         icon.setIconColor(p.text);
         icon.setStrokeUnits(1.8f);
-        b.addView(icon, centered(dp(ctx, 19), dp(ctx, 19)));
-        b.setLayoutParams(new LinearLayout.LayoutParams(dp(ctx, 38), dp(ctx, 38)));
+        // Denny: tombol kembali/sortir diperbesar lagi
+        // (38 -> 48dp, ikon ikut membesar) di semua tempat
+        // yang memakai lingkaran kaca ini.
+        b.addView(icon, centered(dp(ctx, 24), dp(ctx, 24)));
+        b.setLayoutParams(new LinearLayout.LayoutParams(dp(ctx, 48), dp(ctx, 48)));
         if (click != null) b.setOnClickListener(click);
         return b;
     }
@@ -1305,6 +1308,46 @@ public final class Ui {
     public static View sectionView(Host host, Api.Section section,
                                    boolean cards, Runnable chevronClick,
                                    int cardRows) {
+        return sectionView(host, section, cards, chevronClick,
+                cardRows, null, 0);
+    }
+
+    /**
+     * Simbol › section: diperbesar lagi (34 -> 46sp) dan
+     * dikunci dalam kotak setinggi judul supaya titik
+     * tengah optiknya sejajar tengah judul section 22sp
+     * di semua tempat (Beranda, Rilis baru, Cari, dll).
+     * Glyph › duduk di baseline, jadi digeser naik sedikit
+     * dari tengah kotak teksnya.
+     */
+    public static TextView sectionChevron(Host host,
+                                          Runnable click) {
+        Context ctx = host.ctx();
+        TextView chevron = text(ctx, "›", 46, true, ACCENT);
+        chevron.setGravity(Gravity.CENTER);
+        chevron.setIncludeFontPadding(false);
+        chevron.setPadding(dp(ctx, 16), 0, dp(ctx, 2), 0);
+        chevron.setTranslationY(-dp(ctx, 2));
+        chevron.setContentDescription("Lihat semua");
+        if (click != null) {
+            chevron.setOnClickListener(v -> click.run());
+        }
+        chevron.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 34)));
+        return chevron;
+    }
+
+    /**
+     * seeAllTextClick != null: tulisan "Lihat semua" di ujung
+     * kanan judul section (halaman artis, Denny: jangan
+     * simbol). frontLimit > 0: yang tampil di depan dibatasi
+     * sebanyak itu, sisanya lewat Lihat semua.
+     */
+    public static View sectionView(Host host, Api.Section section,
+                                   boolean cards, Runnable chevronClick,
+                                   int cardRows,
+                                   Runnable seeAllTextClick,
+                                   int frontLimit) {
         Context ctx = host.ctx();
         P p = palette(host.dark());
         LinearLayout wrap = new LinearLayout(ctx);
@@ -1318,23 +1361,33 @@ public final class Ui {
         LinearLayout head = new LinearLayout(ctx);
         head.setOrientation(LinearLayout.VERTICAL);
         head.setPadding(dp(ctx, 20), 0, dp(ctx, 20), dp(ctx, 12));
-        if (chevronClick != null) {
+        if (chevronClick != null || seeAllTextClick != null) {
             LinearLayout titleRow = new LinearLayout(ctx);
             titleRow.setOrientation(LinearLayout.HORIZONTAL);
             titleRow.setGravity(Gravity.CENTER_VERTICAL);
-            titleRow.addView(oneLine(text(ctx, section.title, 22,
-                    true, p.text)), new LinearLayout.LayoutParams(0,
-                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            // Denny: tanda panah kurang besar -- dibesarkan
-            // (34sp) dan sejajar tengah dengan judul section
-            // 22sp di semua tempat (Beranda, Rilis baru, dll).
-            TextView chevron = text(ctx, "\u203a", 34, true, ACCENT);
-            chevron.setGravity(Gravity.CENTER);
-            chevron.setIncludeFontPadding(false);
-            chevron.setPadding(dp(ctx, 14), 0, dp(ctx, 2), 0);
-            chevron.setContentDescription("Lihat semua");
-            chevron.setOnClickListener(v -> chevronClick.run());
-            titleRow.addView(chevron);
+            TextView titleTv = oneLine(text(ctx, section.title, 22,
+                    true, p.text));
+            titleTv.setGravity(Gravity.CENTER_VERTICAL);
+            titleTv.setIncludeFontPadding(false);
+            titleRow.addView(titleTv, new LinearLayout.LayoutParams(0,
+                    dp(ctx, 34), 1f));
+            if (chevronClick != null) {
+                titleRow.addView(sectionChevron(host, chevronClick));
+            } else {
+                // Halaman artis: tulisan Lihat semua di ujung
+                // judul section, sejajar tengah judulnya.
+                TextView seeAll = text(ctx, "Lihat semua", 16,
+                        false, ACCENT);
+                seeAll.setGravity(Gravity.CENTER_VERTICAL);
+                seeAll.setIncludeFontPadding(false);
+                seeAll.setPadding(dp(ctx, 16), 0, 0, 0);
+                seeAll.setOnClickListener(
+                        v -> seeAllTextClick.run());
+                titleRow.addView(seeAll,
+                        new LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.WRAP_CONTENT,
+                                dp(ctx, 34)));
+            }
             head.addView(titleRow);
         } else {
             head.addView(oneLine(text(ctx, section.title, 22, true,
@@ -1347,6 +1400,9 @@ public final class Ui {
 
         List<Api.Item> items = section.items == null
                 ? new ArrayList<>() : section.items;
+        if (frontLimit > 0 && items.size() > frontLimit) {
+            items = new ArrayList<>(items.subList(0, frontLimit));
+        }
         long songs = 0;
         for (Api.Item i : items) if ("song".equals(i.kind)) songs++;
         boolean songShelf = !cards && songs >= Math.max(1, items.size() * 3 / 4);

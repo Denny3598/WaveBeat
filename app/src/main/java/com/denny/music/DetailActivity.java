@@ -91,6 +91,12 @@ public class DetailActivity extends Activity implements Host {
     private FrameLayout backBtn;
     private FrameLayout sortBtn;
     private FrameLayout shareBtn; // v1.8.5 Denny: share halaman artis
+    private ExplorePages explorePages;
+    private int prevShareVis = View.GONE, prevSortVis = View.GONE;
+    private FrameLayout artistPlayBtn;
+    private Ui.IconView artistPlayIcon;
+    private int signatureColor = 0;
+    private String signatureFor = "";
     private LinearLayout songListBox;
     private LinearLayout bottomBar;
     private FrameLayout detailMini;
@@ -260,6 +266,12 @@ public class DetailActivity extends Activity implements Host {
     }
 
     @Override
+    public void onBackPressed() {
+        if (explorePages != null && explorePages.handleBack()) return;
+        super.onBackPressed();
+    }
+
+    @Override
     public void finish() {
         super.finish();
         // v1.2.0: dock+mini diam saat halaman ditutup.
@@ -397,20 +409,25 @@ public class DetailActivity extends Activity implements Host {
                 ViewGroup.LayoutParams.WRAP_CONTENT));
         root.addView(scroll, Ui.matchParent());
 
-        backBtn = glassButton(Ui.IconView.CHEVRON_LEFT, 40,
-                v -> finish());
+        // Denny: tombol kembali/berbagi artis+album dan
+        // kembali/sortir playlist diperbesar lagi (52dp).
+        backBtn = glassButton(Ui.IconView.CHEVRON_LEFT, 52,
+                v -> {
+                    if (explorePages == null
+                            || !explorePages.handleBack()) finish();
+                });
         FrameLayout.LayoutParams backLp = new FrameLayout.LayoutParams(
-                Ui.dp(this, 40), Ui.dp(this, 40));
+                Ui.dp(this, 52), Ui.dp(this, 52));
         backLp.gravity = Gravity.TOP | Gravity.START;
         backLp.leftMargin = Ui.dp(this, 16);
         root.addView(backBtn, backLp);
 
         // v1.8.5 (Denny foto Jennie): tombol share pojok
         // kanan atas halaman artis, ala liquid glass.
-        shareBtn = glassButton(Ui.IconView.SHARE, 40,
+        shareBtn = glassButton(Ui.IconView.SHARE, 52,
                 v -> shareArtist());
         FrameLayout.LayoutParams shareLp = new FrameLayout.LayoutParams(
-                Ui.dp(this, 40), Ui.dp(this, 40));
+                Ui.dp(this, 52), Ui.dp(this, 52));
         shareLp.gravity = Gravity.TOP | Gravity.END;
         shareLp.rightMargin = Ui.dp(this, 16);
         shareBtn.setVisibility("artist".equals(item.kind)
@@ -418,14 +435,28 @@ public class DetailActivity extends Activity implements Host {
                 ? View.VISIBLE : View.GONE);
         root.addView(shareBtn, shareLp);
 
-        sortBtn = glassButton(Ui.IconView.SORT, 44, v -> showSortMenu());
+        sortBtn = glassButton(Ui.IconView.SORT, 52, v -> showSortMenu());
         FrameLayout.LayoutParams sortLp = new FrameLayout.LayoutParams(
-                Ui.dp(this, 44), Ui.dp(this, 44));
+                Ui.dp(this, 52), Ui.dp(this, 52));
         sortLp.gravity = Gravity.TOP | Gravity.END;
         sortLp.rightMargin = Ui.dp(this, 16);
         sortBtn.setVisibility(View.GONE);
         root.addView(sortBtn, sortLp);
 
+        // Halaman semua isi section artis (Lihat semua):
+        // overlay di atas konten, di bawah dock/mini.
+        explorePages = new ExplorePages(this, root);
+        explorePages.setStackListener(empty -> {
+            if (!empty) {
+                prevShareVis = shareBtn.getVisibility();
+                prevSortVis = sortBtn.getVisibility();
+                shareBtn.setVisibility(View.GONE);
+                sortBtn.setVisibility(View.GONE);
+            } else {
+                shareBtn.setVisibility(prevShareVis);
+                sortBtn.setVisibility(prevSortVis);
+            }
+        });
         buildBottomBar(p);
         setContentView(root);
         applyInsets();
@@ -468,8 +499,11 @@ public class DetailActivity extends Activity implements Host {
         String name = firstNonEmpty(
                 detail == null ? "" : detail.title, item.title);
         String id = firstNonEmpty(item.browseId, item.artistId);
-        String text = name + (id.isEmpty() ? ""
-                : "\nhttps://music.youtube.com/channel/" + id);
+        String link = id.isEmpty() ? ""
+                : id.startsWith("UC")
+                        ? "\nhttps://music.youtube.com/channel/" + id
+                        : "\nhttps://music.youtube.com/browse/" + id;
+        String text = name + link;
         Intent send = new Intent(Intent.ACTION_SEND)
                 .setType("text/plain")
                 .putExtra(Intent.EXTRA_TEXT, text);
@@ -681,8 +715,20 @@ public class DetailActivity extends Activity implements Host {
 
         sortBtn.setVisibility(!isArtist && originalSongs.size() > 1
                 ? View.VISIBLE : View.GONE);
-        if (shareBtn != null) shareBtn.setVisibility(
-                isArtist ? View.VISIBLE : View.GONE);
+        if (shareBtn != null) {
+            // Berbagi tampil di artis dan album; di album ia
+            // duduk di kiri tombol sortir (sebelumnya album
+            // belum punya tombol berbagi).
+            shareBtn.setVisibility(isArtist || isAlbum
+                    ? View.VISIBLE : View.GONE);
+            FrameLayout.LayoutParams slp =
+                    (FrameLayout.LayoutParams)
+                            shareBtn.getLayoutParams();
+            slp.rightMargin = Ui.dp(this,
+                    isAlbum && sortBtn.getVisibility() == View.VISIBLE
+                            ? 78 : 16);
+            shareBtn.setLayoutParams(slp);
+        }
 
         if (loading) {
             content.addView(Ui.loading(this, "Memuat…"));
@@ -719,15 +765,26 @@ public class DetailActivity extends Activity implements Host {
             if (isArtist) heading = "Top songs";
             if (isAlbum) heading = "";
             if (!heading.isEmpty() && !heading.equals(title)) {
-                TextView h = Ui.text(this, heading, 22, true, p.text);
-                h.setPadding(Ui.dp(this, 20), Ui.dp(this, 4),
-                        Ui.dp(this, 20), Ui.dp(this, 6));
-                content.addView(Ui.oneLine(h));
+                if (isArtist && displayedSongs.size() > 8) {
+                    final String topHeading = heading;
+                    content.addView(artistHeadingRow(p, heading,
+                            () -> openArtistAll(topHeading,
+                                    displayedSongs)));
+                } else {
+                    TextView h = Ui.text(this, heading, 22, true, p.text);
+                    h.setPadding(Ui.dp(this, 20), Ui.dp(this, 4),
+                            Ui.dp(this, 20), Ui.dp(this, 6));
+                    content.addView(Ui.oneLine(h));
+                }
             }
             if (isArtist) {
-                // v1.7.0 (Denny): Top songs 4 rows per page, swipe
-                // sideways like DJ Emps reference.
-                content.addView(Ui.pagedSongs(this, displayedSongs));
+                // Top songs tampil di depan maks 8 (2 halaman
+                // 4 baris geser); sisanya lewat Lihat semua.
+                List<Api.Item> front = displayedSongs.size() > 8
+                        ? new ArrayList<>(
+                                displayedSongs.subList(0, 8))
+                        : displayedSongs;
+                content.addView(Ui.pagedSongs(this, front));
             } else {
                 songListBox = new LinearLayout(this);
                 songListBox.setOrientation(LinearLayout.VERTICAL);
@@ -737,7 +794,8 @@ public class DetailActivity extends Activity implements Host {
         }
 
         for (Api.Section s : ordered) {
-            content.addView(Ui.sectionView(this, s, !isPureSongShelf(s)));
+            content.addView(isArtist ? artistSectionView(s)
+                    : Ui.sectionView(this, s, !isPureSongShelf(s)));
         }
 
         String bio = d == null ? "" : nz(d.description);
@@ -748,7 +806,120 @@ public class DetailActivity extends Activity implements Host {
         }
 
         for (Api.Section s : rilis) {
-            content.addView(Ui.sectionView(this, s, !isPureSongShelf(s)));
+            content.addView(isArtist ? artistSectionView(s)
+                    : Ui.sectionView(this, s, !isPureSongShelf(s)));
+        }
+    }
+
+
+    /** Judul section artis + tulisan Lihat semua di ujungnya. */
+    private View artistHeadingRow(Ui.P p, String heading,
+                                  Runnable seeAll) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(Ui.dp(this, 20), Ui.dp(this, 4),
+                Ui.dp(this, 20), Ui.dp(this, 6));
+        TextView h = Ui.oneLine(Ui.text(this, heading, 22, true, p.text));
+        h.setGravity(Gravity.CENTER_VERTICAL);
+        h.setIncludeFontPadding(false);
+        row.addView(h, new LinearLayout.LayoutParams(0,
+                Ui.dp(this, 34), 1f));
+        TextView a = Ui.text(this, "Lihat semua", 16, false, Ui.ACCENT);
+        a.setGravity(Gravity.CENTER_VERTICAL);
+        a.setIncludeFontPadding(false);
+        a.setPadding(Ui.dp(this, 16), 0, 0, 0);
+        a.setOnClickListener(v -> seeAll.run());
+        row.addView(a, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 34)));
+        return row;
+    }
+
+    /**
+     * Section halaman artis: yang banyak ditambah tulisan
+     * Lihat semua di ujung judul (bukan simbol). Tampil di
+     * depan: kartu maks 6, lagu maks 8 (2 halaman 4 baris);
+     * klik Lihat semua membuka semua isi section itu
+     * (grid Selengkapnya server bila ada).
+     */
+    private View artistSectionView(Api.Section s) {
+        boolean songShelf = isPureSongShelf(s);
+        int front = songShelf ? 8 : 6;
+        boolean many = s.items.size() > front
+                || !nz(s.moreBrowseId).isEmpty();
+        final Api.Section sec = s;
+        return Ui.sectionView(this, s, !songShelf, null, 1,
+                many ? () -> {
+                    if (explorePages != null) {
+                        explorePages.openSectionAll(sec);
+                    }
+                } : null,
+                front);
+    }
+
+    private void openArtistAll(String heading, List<Api.Item> items) {
+        if (explorePages == null) return;
+        explorePages.openSectionAll(
+                new Api.Section(heading, "", new ArrayList<>(items)));
+    }
+
+    /** Warna dominan signature (piksel opak terbanyak). */
+    private static int dominantColor(Bitmap bmp) {
+        if (bmp == null) return 0;
+        try {
+            int w = bmp.getWidth(), h = bmp.getHeight();
+            int step = Math.max(1, Math.min(w, h) / 120);
+            java.util.Map<Integer, long[]> buckets =
+                    new java.util.HashMap<>();
+            for (int y = 0; y < h; y += step) {
+                for (int x = 0; x < w; x += step) {
+                    int c = bmp.getPixel(x, y);
+                    int a = Color.alpha(c);
+                    if (a < 160) continue;
+                    int key = ((Color.red(c) >> 4) << 8)
+                            | ((Color.green(c) >> 4) << 4)
+                            | (Color.blue(c) >> 4);
+                    long[] v = buckets.get(key);
+                    if (v == null) {
+                        v = new long[4];
+                        buckets.put(key, v);
+                    }
+                    v[0] += a;
+                    v[1] += (long) Color.red(c) * a;
+                    v[2] += (long) Color.green(c) * a;
+                    v[3] += (long) Color.blue(c) * a;
+                }
+            }
+            long[] best = null;
+            for (long[] v : buckets.values()) {
+                if (best == null || v[0] > best[0]) best = v;
+            }
+            if (best == null || best[0] == 0) return 0;
+            return Color.rgb((int) (best[1] / best[0]),
+                    (int) (best[2] / best[0]),
+                    (int) (best[3] / best[0]));
+        } catch (Throwable t) {
+            return 0;
+        }
+    }
+
+    /**
+     * Tombol Putar halaman artis warnanya sama dengan warna
+     * signature bila ada signature; ikon menyesuaikan kontras.
+     */
+    private void applyArtistPlayColor() {
+        if (artistPlayBtn == null || signatureColor == 0) return;
+        GradientDrawable bg = new GradientDrawable();
+        bg.setShape(GradientDrawable.OVAL);
+        bg.setColor(signatureColor);
+        artistPlayBtn.setBackground(bg);
+        if (artistPlayIcon != null) {
+            double lum = (0.299 * Color.red(signatureColor)
+                    + 0.587 * Color.green(signatureColor)
+                    + 0.114 * Color.blue(signatureColor)) / 255.0;
+            artistPlayIcon.setIconColor(
+                    lum > 0.6 ? 0xFF1D1D1F : Color.WHITE);
+            artistPlayIcon.invalidate();
         }
     }
 
@@ -798,16 +969,22 @@ public class DetailActivity extends Activity implements Host {
             hero.addView(heroFade, fadeLp);
         }
         if (isArtist) {
-            TextView name = Ui.text(this, title, 36, true, Color.WHITE);
+            TextView name = Ui.text(this, title, 72, true, Color.WHITE);
             name.setGravity(Gravity.CENTER);
             // tanpa bayangan hitam sekeliling nama (Denny)
             name.setTag("artistName");
+            // Sebesar mock Jennie; nama panjang mengecil
+            // otomatis supaya tidak kepotong tepi.
+            name.setSingleLine(true);
+            name.setAutoSizeTextTypeUniformWithConfiguration(
+                    28, 72, 2,
+                    android.util.TypedValue.COMPLEX_UNIT_SP);
             name.setPadding(Ui.dp(this, 20), 0, Ui.dp(this, 20), 0);
             FrameLayout.LayoutParams nameLp = new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT);
             nameLp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-            nameLp.bottomMargin = Math.round(height * 0.09f);
+            nameLp.bottomMargin = Math.round(height * 0.05f);
             hero.addView(name, nameLp);
             // v1.7.1 (Denny): Apple Music artist logo over the
             // still hero photo; hidden until a logo is found.
@@ -815,10 +992,12 @@ public class DetailActivity extends Activity implements Host {
             logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
             logo.setTag("artistLogo");
             logo.setVisibility(View.GONE);
+            // Signature sebesar mock Jennie: 94% lebar layar
+            // x 150dp (sebelumnya 72% x 84dp).
             FrameLayout.LayoutParams logoLp = new FrameLayout.LayoutParams(
-                    Math.round(width * 0.72f), Ui.dp(this, 84));
+                    Math.round(width * 0.94f), Ui.dp(this, 150));
             logoLp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-            logoLp.bottomMargin = Math.round(height * 0.07f);
+            logoLp.bottomMargin = Math.round(height * 0.03f);
             hero.addView(logo, logoLp);
         }
         hero.setLayoutParams(new LinearLayout.LayoutParams(
@@ -851,6 +1030,9 @@ public class DetailActivity extends Activity implements Host {
             final View nm = name;
             Img.load(url, 1000, bmp -> {
                 if (bmp == null || destroyed) return;
+                signatureColor = dominantColor(bmp);
+                signatureFor = title;
+                applyArtistPlayColor();
                 lg.setImageBitmap(bmp);
                 lg.setVisibility(View.VISIBLE);
                 if (nm != null) nm.setVisibility(View.GONE);
@@ -1033,6 +1215,9 @@ public class DetailActivity extends Activity implements Host {
             playIcon.setIconColor(0xFF1D1D1F);
             play.addView(playIcon, Ui.centered(Ui.dp(this, 34),
                     Ui.dp(this, 34)));
+            artistPlayBtn = play;
+            artistPlayIcon = playIcon;
+            applyArtistPlayColor();
             play.setOnClickListener(v -> playItems(displayedSongs, 0));
             LinearLayout.LayoutParams playLp =
                     new LinearLayout.LayoutParams(
@@ -2109,6 +2294,9 @@ public class DetailActivity extends Activity implements Host {
             if (items.isEmpty()) continue;
             Api.Section copy = new Api.Section(nz(s.title), nz(s.subtitle),
                     items);
+            copy.moreBrowseId = nz(s.moreBrowseId);
+            copy.moreParams = nz(s.moreParams);
+            copy.videoShelf = s.videoShelf;
             out.add(copy);
         }
         return out;

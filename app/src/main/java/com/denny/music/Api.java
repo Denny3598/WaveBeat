@@ -2446,50 +2446,73 @@ public final class Api {
             "EgWKAQJQAWoMEA4QChADEAQQCRAF",   // v1.8.2 podcasts
             "EgWKAQJIAWoMEA4QChADEAQQCRAF"};  // v1.8.2 episodes
 
-    /** Satu grup pencarian saja (satu request). */
+    /**
+     * Filter kind satu grup pencarian (dipakai halaman pertama
+     * dan halaman continuation searchSectionAll, supaya aturan
+     * audio-only/kind-nya persis sama). true = item diterima;
+     * kind/playlistId item disesuaikan di sini.
+     */
+    private static boolean acceptSearchItem(int kind, Item i) {
+        if (kind == 0 && !nz(i.videoId).isEmpty()
+                && !isVideoSong(i)) {
+            i.kind = "song";
+            return true;
+        } else if (kind == 1 && !nz(i.browseId).isEmpty()) {
+            if ("song".equals(i.kind)) i.kind = "album";
+            return true;
+        } else if (kind == 2 && !nz(i.browseId).isEmpty()) {
+            i.kind = "artist";
+            return true;
+        } else if (kind == 3 && !nz(i.browseId).isEmpty()) {
+            i.kind = "playlist";
+            if (nz(i.playlistId).isEmpty()
+                    && i.browseId.startsWith("VL")) {
+                i.playlistId = i.browseId.substring(2);
+            }
+            return true;
+        } else if (kind == 4 && !nz(i.browseId).isEmpty()) {
+            i.kind = "podcast";
+            return true;
+        } else if (kind == 5 && !nz(i.videoId).isEmpty()
+                && !isVideoSong(i)) {
+            i.kind = "song"; // episode
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Parse + filter + dedupe renderer pencarian ke out (seen
+     * dipertahankan antar halaman). Mengembalikan jumlah item
+     * baru yang benar-benar ditambahkan.
+     */
+    private static int collectSearchItems(int kind,
+            List<JSONObject> renderers, List<Item> out,
+            Set<String> seen) {
+        int added = 0;
+        if (renderers == null) return 0;
+        for (JSONObject r : renderers) {
+            Item i = parseListItem(r);
+            if (nz(i.title).isEmpty()) continue;
+            if (!acceptSearchItem(kind, i)) continue;
+            String key = !nz(i.videoId).isEmpty()
+                    ? i.videoId : i.browseId;
+            if (key.isEmpty() || !seen.add(key)) continue;
+            out.add(sanitize(i));
+            added++;
+        }
+        return added;
+    }
+
+    /** Satu grup pencarian saja (satu request, halaman pertama). */
     private static List<Item> searchGroup(int kind, String q) {
         JSONObject root = InnerTube.postYtm("search",
                 payload("query", q, "params", SEARCH_PARAMS[kind]));
         List<Item> out = new ArrayList<>();
-        for (JSONObject r : findAll(root,
-                "musicResponsiveListItemRenderer")) {
-            Item i = parseListItem(r);
-            if (nz(i.title).isEmpty()) continue;
-            if (kind == 0 && !nz(i.videoId).isEmpty()
-                    && !isVideoSong(i)) {
-                i.kind = "song";
-                out.add(i);
-            } else if (kind == 1 && !nz(i.browseId).isEmpty()) {
-                if ("song".equals(i.kind)) i.kind = "album";
-                out.add(i);
-            } else if (kind == 2 && !nz(i.browseId).isEmpty()) {
-                i.kind = "artist";
-                out.add(i);
-            } else if (kind == 3 && !nz(i.browseId).isEmpty()) {
-                i.kind = "playlist";
-                if (nz(i.playlistId).isEmpty()
-                        && i.browseId.startsWith("VL")) {
-                    i.playlistId = i.browseId.substring(2);
-                }
-                out.add(i);
-            } else if (kind == 4 && !nz(i.browseId).isEmpty()) {
-                i.kind = "podcast";
-                out.add(i);
-            } else if (kind == 5 && !nz(i.videoId).isEmpty()
-                    && !isVideoSong(i)) {
-                i.kind = "song"; // episode
-                out.add(i);
-            }
-        }
-        Set<String> seen = new HashSet<>();
-        List<Item> deduped = new ArrayList<>();
-        for (Item i : out) {
-            String key = !nz(i.videoId).isEmpty()
-                    ? i.videoId : i.browseId;
-            if (key.isEmpty() || !seen.add(key)) continue;
-            deduped.add(sanitize(i));
-        }
-        return deduped;
+        collectSearchItems(kind,
+                findAll(root, "musicResponsiveListItemRenderer"),
+                out, new HashSet<>());
+        return out;
     }
 
     /** [songs, albums, artists, playlists, podcasts, episodes]. */
@@ -2525,6 +2548,204 @@ public final class Api {
         return out;
     }
 
+    /** Judul section Cari -> indeks grup SEARCH_PARAMS (-1: tidak dikenal). */
+    private static int searchKindOfTitle(String sectionTitle) {
+        String t = nz(sectionTitle).trim();
+        if ("Lagu".equalsIgnoreCase(t)) return 0;
+        if ("Album & Single".equalsIgnoreCase(t)) return 1;
+        if ("Artis".equalsIgnoreCase(t)) return 2;
+        if ("Playlist".equalsIgnoreCase(t)) return 3;
+        if ("Podcast".equalsIgnoreCase(t)) return 4;
+        if ("Episode".equalsIgnoreCase(t)) return 5;
+        return -1;
+    }
+
+    /** Renderer list-item dari array contents/continuationItems. */
+    private static void addSearchRenderers(JSONArray contents,
+            List<JSONObject> out) {
+        if (contents == null) return;
+        for (int i = 0; i < contents.length(); i++) {
+            JSONObject c = contents.optJSONObject(i);
+            JSONObject r = c == null ? null
+                    : obj(c, "musicResponsiveListItemRenderer");
+            if (r != null) out.add(r);
+        }
+    }
+
+    /**
+     * Renderer halaman continuation pencarian. Format baru:
+     * appendContinuationItemsAction.continuationItems; format
+     * lama: musicShelfContinuation/musicPlaylistShelfContinuation
+     * .contents; selain itu fallback semua list-item di respons
+     * (mis. sectionListContinuation). Bila format baru/lama ada
+     * tapi kosong, hasilnya kosong (pemanggil berhenti), bukan
+     * fallback yang bisa mengulang halaman sebelumnya.
+     */
+    private static List<JSONObject> searchContinuationRenderers(
+            JSONObject root) {
+        List<JSONObject> out = new ArrayList<>();
+        if (root == null) return out;
+        List<JSONObject> appends = findAll(root,
+                "appendContinuationItemsAction");
+        if (!appends.isEmpty()) {
+            for (JSONObject a : appends) {
+                addSearchRenderers(arr(a, "continuationItems"), out);
+            }
+            return out;
+        }
+        List<JSONObject> shelves = findAll(root,
+                "musicShelfContinuation");
+        shelves.addAll(findAll(root,
+                "musicPlaylistShelfContinuation"));
+        if (!shelves.isEmpty()) {
+            for (JSONObject sh : shelves) {
+                addSearchRenderers(arr(sh, "contents"), out);
+            }
+            return out;
+        }
+        return findAll(root, "musicResponsiveListItemRenderer");
+    }
+
+    /** Token dari satu continuationItemRenderer ("" bila tidak ada). */
+    private static String continuationItemToken(JSONObject cir) {
+        JSONObject ep = cir == null ? null
+                : obj(cir, "continuationEndpoint");
+        JSONObject cmd = ep == null ? null
+                : obj(ep, "continuationCommand");
+        return cmd == null ? "" : str(cmd, "token");
+    }
+
+    /**
+     * Token continuationItemRenderer terakhir di dalam node
+     * (item continuation ada di akhir contents rak/append).
+     */
+    private static String lastContinuationItemToken(Object node) {
+        List<JSONObject> cirs = new ArrayList<>();
+        findAll(node, "continuationItemRenderer", cirs);
+        String token = "";
+        for (JSONObject cir : cirs) {
+            String t = continuationItemToken(cir);
+            if (!t.isEmpty()) token = t;
+        }
+        return token;
+    }
+
+    /** Token nextContinuationData pertama di dalam node. */
+    private static String firstNextContinuationToken(Object node) {
+        List<JSONObject> nexts = new ArrayList<>();
+        findAll(node, "nextContinuationData", nexts);
+        for (JSONObject n : nexts) {
+            String t = str(n, "continuation");
+            if (!t.isEmpty()) return t;
+        }
+        return "";
+    }
+
+    /**
+     * Token halaman berikut pencarian: utamakan
+     * continuationItemRenderer di append/rak pencarian, lalu
+     * continuations nextContinuationData di rak, terakhir
+     * pencarian menyeluruh (format lama). "" = tidak ada lagi.
+     */
+    private static String searchContinuationToken(JSONObject root) {
+        if (root == null) return "";
+        String[] scopes = {"appendContinuationItemsAction",
+                "musicShelfRenderer", "musicPlaylistShelfRenderer",
+                "musicShelfContinuation",
+                "musicPlaylistShelfContinuation"};
+        for (String key : scopes) {
+            for (JSONObject scope : findAll(root, key)) {
+                String t = lastContinuationItemToken(scope);
+                if (!t.isEmpty()) return t;
+            }
+        }
+        String t = lastContinuationItemToken(root);
+        if (!t.isEmpty()) return t;
+        for (String key : scopes) {
+            for (JSONObject scope : findAll(root, key)) {
+                t = firstNextContinuationToken(scope);
+                if (!t.isEmpty()) return t;
+            }
+        }
+        return firstNextContinuationToken(root);
+    }
+
+    private static String responseVisitorData(JSONObject root) {
+        JSONObject rc = root == null ? null
+                : obj(root, "responseContext");
+        return rc == null ? "" : str(rc, "visitorData");
+    }
+
+    /**
+     * SEMUA hasil satu section Cari (klik simbol section):
+     * halaman pertama grup itu lalu ikuti token continuation
+     * search sampai habis, maks 10 halaman continuation
+     * tambahan. Berhenti bila token kosong/sudah pernah dipakai
+     * atau halaman berikut tidak menambah item baru. Dedupe
+     * antar halaman, filter kind persis searchGroup. Blocking,
+     * panggil di luar main thread; tidak pernah throw, hasil
+     * sebagian dikembalikan bila halaman lanjutan gagal.
+     * Judul tidak dikenal / query kosong -> daftar kosong.
+     */
+    public static List<Item> searchSectionAll(String query,
+                                              String sectionTitle) {
+        final String q = nz(query).trim();
+        final int kind = searchKindOfTitle(sectionTitle);
+        if (q.isEmpty() || kind < 0) return new ArrayList<>();
+        List<Item> out = cachedPage(
+                "search-all|" + kind + "|" + q.toLowerCase(),
+                2 * 60 * 1000L,
+                () -> searchSectionAllUncached(kind, q),
+                Api::copyItems,
+                v -> v != null && !v.isEmpty());
+        return out == null ? new ArrayList<>() : out;
+    }
+
+    private static List<Item> searchSectionAllUncached(int kind,
+                                                       String q) {
+        List<Item> out = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        JSONObject root;
+        try {
+            root = InnerTube.postYtm("search",
+                    payload("query", q, "params",
+                            SEARCH_PARAMS[kind]));
+        } catch (Throwable t) {
+            return out;
+        }
+        collectSearchItems(kind,
+                findAll(root, "musicResponsiveListItemRenderer"),
+                out, seen);
+        String token = searchContinuationToken(root);
+        String visitorData = responseVisitorData(root);
+        Set<String> usedTokens = new HashSet<>();
+        for (int page = 0; page < 10; page++) {
+            if (token.isEmpty() || !usedTokens.add(token)) break;
+            JSONObject more;
+            try {
+                JSONObject p = payload("continuation", token);
+                // Seperti continuation Beranda: visitorData respons
+                // sebelumnya ikut supaya halaman berikut terisi.
+                if (!visitorData.isEmpty()) {
+                    p.put("__visitorData", visitorData);
+                }
+                more = InnerTube.postYtm("search", p);
+            } catch (Throwable t) {
+                break;
+            }
+            if (more == null) break;
+            int added = collectSearchItems(kind,
+                    searchContinuationRenderers(more), out, seen);
+            String nextToken = searchContinuationToken(more);
+            String vd = responseVisitorData(more);
+            if (!vd.isEmpty()) visitorData = vd;
+            if (added == 0) break;
+            if (nextToken.isEmpty() || nextToken.equals(token)) break;
+            token = nextToken;
+        }
+        return out;
+    }
+
     /** Grouped search: Lagu / Album & Single / Artis / Playlist. */
     public static List<Section> search(String q) {
         String key = nz(q).trim().toLowerCase();
@@ -2538,13 +2759,17 @@ public final class Api {
 
     private static List<Section> buildSearchSections(
             List<List<Item>> g) {
+        // Denny: section Cari jangan dipotong di data -- simpan
+        // SEMUA hasil halaman pertama tiap grup; batas tampil
+        // (lagu/episode maks 5, kartu maks 2x2) diatur UI, dan
+        // simbol section membuka searchSectionAll().
         List<Section> out = new ArrayList<>();
-        addSearchSection(out, "Lagu", g.get(0), 15);
-        addSearchSection(out, "Album & Single", g.get(1), 12);
-        addSearchSection(out, "Artis", g.get(2), 8);
-        addSearchSection(out, "Playlist", g.get(3), 12);
-        addSearchSection(out, "Podcast", g.get(4), 12);
-        addSearchSection(out, "Episode", g.get(5), 12);
+        addSearchSection(out, "Lagu", g.get(0));
+        addSearchSection(out, "Album & Single", g.get(1));
+        addSearchSection(out, "Artis", g.get(2));
+        addSearchSection(out, "Playlist", g.get(3));
+        addSearchSection(out, "Podcast", g.get(4));
+        addSearchSection(out, "Episode", g.get(5));
         return out;
     }
 
@@ -2633,12 +2858,9 @@ public final class Api {
     }
 
     private static void addSearchSection(List<Section> out, String title,
-                                         List<Item> items, int cap) {
+                                         List<Item> items) {
         if (items == null || items.isEmpty()) return;
-        if (items.size() > cap) {
-            items = new ArrayList<>(items.subList(0, cap));
-        }
-        out.add(new Section(title, "", items));
+        out.add(new Section(title, "", new ArrayList<>(items)));
     }
 
     // ---- Detail (openBrowse/headerInfo/continuation/renderBrowse data) --------

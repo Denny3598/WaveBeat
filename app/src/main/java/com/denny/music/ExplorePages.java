@@ -31,6 +31,24 @@ public final class ExplorePages {
     private final List<View> stack = new ArrayList<>();
     private int gen = 0;
 
+    public interface StackListener {
+        void onStackChanged(boolean empty);
+    }
+
+    private StackListener stackListener;
+
+    public void setStackListener(StackListener l) {
+        stackListener = l;
+    }
+
+    private void notifyStack() {
+        if (stackListener != null) {
+            try {
+                stackListener.onStackChanged(stack.isEmpty());
+            } catch (Throwable ignored) {}
+        }
+    }
+
     public ExplorePages(Host host, FrameLayout parent) {
         this.host = host;
         this.ctx = host.ctx();
@@ -95,6 +113,7 @@ public final class ExplorePages {
         overlay.addView(page, Ui.matchParent());
         overlay.setVisibility(View.VISIBLE);
         stack.add(page);
+        notifyStack();
         int w = overlay.getWidth();
         if (w > 0 && stack.size() > 1) {
             page.setTranslationX(w * 0.35f);
@@ -109,6 +128,7 @@ public final class ExplorePages {
         if (stack.isEmpty()) return;
         gen++; // buang hasil muatan halaman yang ditutup
         View page = stack.remove(stack.size() - 1);
+        notifyStack();
         if (stack.isEmpty()) {
             overlay.setVisibility(View.GONE);
             overlay.removeView(page);
@@ -193,12 +213,28 @@ public final class ExplorePages {
         });
     }
 
-    /** Grid 2 kolom semua kartu. */
+    /** Grid 2 kolom semua kartu; section lagu jadi baris lagu. */
     private void renderAllCards(LinearLayout body, List<Api.Item> items,
                                 boolean videoShelf) {
         Ui.P p = Ui.palette(host.dark());
         if (items == null || items.isEmpty()) {
             body.addView(Ui.empty(host, "Tidak ada isi.", null));
+            return;
+        }
+        long songs = 0;
+        for (Api.Item i : items) {
+            if ("song".equals(i.kind)
+                    && !nz(i.videoId).isEmpty()) songs++;
+        }
+        if (!videoShelf && songs >= Math.max(1, items.size() * 3 / 4)) {
+            List<Api.Item> songItems = new ArrayList<>();
+            for (Api.Item i : items) {
+                if ("song".equals(i.kind)
+                        && !nz(i.videoId).isEmpty()) songItems.add(i);
+            }
+            for (Api.Item i : songItems) {
+                body.addView(Ui.songRow(host, i, songItems, true));
+            }
             return;
         }
         int pad = Ui.dp(ctx, 20);
