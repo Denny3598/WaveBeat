@@ -99,6 +99,9 @@ public class PlayerActivity extends Activity {
     private AudioManager audioManager;
     private float density;
     private int insetTop, insetBottom;
+    private boolean insetsKnown = false;
+    private boolean pendingOpenMorph = false;
+    private boolean insetsDirtyDuringMorph = false;
 
     // Views
     private FrameLayout root, stage, panelContent;
@@ -309,7 +312,27 @@ public class PlayerActivity extends Activity {
                     mi.getIntExtra("miniRight", 0),
                     mi.getIntExtra("miniBottom", 0));
         }
-        morphSheet(true, null);
+        // Denny 2026-12-28: posisi pemutar turun saat pertama
+        // dibuka lalu naik lagi setelah lirik dibuka-tutup.
+        // Akarnya morph mulai sebelum inset pertama tiba:
+        // applyLowerNoneHeight ditahan selama morph, jadi
+        // geometri akhir (foto kedua) baru diterapkan saat
+        // panel lirik ditutup. Morph yang sama persis kini
+        // dimulai setelah inset + layout pertama mendarat,
+        // jadi posisi awal = posisi akhir terkunci.
+        if (insetsKnown) {
+            morphSheet(true, null);
+        } else {
+            pendingOpenMorph = true;
+            // Cadangan bila inset tidak pernah datang.
+            root.postDelayed(() -> {
+                if (pendingOpenMorph && !finishing) {
+                    pendingOpenMorph = false;
+                    applyInsets();
+                    morphSheet(true, null);
+                }
+            }, 400);
+        }
         overridePendingTransition(0, 0);
     }
 
@@ -330,7 +353,22 @@ public class PlayerActivity extends Activity {
         w.getDecorView().setOnApplyWindowInsetsListener((v, insets) -> {
             insetTop = insets.getSystemWindowInsetTop();
             insetBottom = insets.getSystemWindowInsetBottom();
-            applyInsets();
+            insetsKnown = true;
+            if (sheetMorphing) {
+                // Jangan relayout di tengah morph (frame patah
+                // + posisi bergeser); terapkan saat mendarat.
+                insetsDirtyDuringMorph = true;
+            } else {
+                applyInsets();
+            }
+            if (pendingOpenMorph) {
+                pendingOpenMorph = false;
+                // Layout pertama selesai dulu, baru morph yang
+                // sama dimulai dari geometri terkunci.
+                root.postOnAnimation(() -> {
+                    if (!finishing) morphSheet(true, null);
+                });
+            }
             return insets;
         });
     }
@@ -630,8 +668,18 @@ public class PlayerActivity extends Activity {
 
         panelContent = new FrameLayout(this);
         panelContent.setClipChildren(true); // v1.6.1 baris di luar viewport tidak menggambar menimpa header/chip (dobel/kepotong)
-        panel.addView(panelContent, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        // Denny 2026-12-28: kata "crazy" kepotong ujung kanan.
+        // Akarnya clip panelContent persis di padding panel
+        // (26dp), sedangkan baris aktif terskala 1,03 dari
+        // pivot kiri sehingga ujung teks melewati clip itu.
+        // Clip dilebarkan 14dp ke dua sisi; posisi/lebar teks
+        // dan antrean dikompensasi persis di bawah, jadi
+        // tata letak tidak berubah, hanya huruf utuh.
+        LinearLayout.LayoutParams pcLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        pcLp.leftMargin = -dp(14);
+        pcLp.rightMargin = -dp(14);
+        panel.addView(panelContent, pcLp);
 
         // Lyrics scroll (fills the whole panel height).
         lyricsScroll = new ScrollView(this);
@@ -693,8 +741,10 @@ public class PlayerActivity extends Activity {
             return false;
         });
         FrameLayout.LayoutParams lsLp = matchParent();
-        lsLp.leftMargin = -dp(6); // bleed bayangan/skala lirik utuh di dalam clip
-        lsLp.rightMargin = -dp(6);
+        // Kompensasi bleed panelContent di atas: x dan lebar
+        // scroll (dan teks lirik) persis seperti sebelumnya.
+        lsLp.leftMargin = dp(8);
+        lsLp.rightMargin = dp(8);
         panelContent.addView(lyricsScroll, lsLp);
 
         // Queue: header + sub + scrolling rows filling to the scrubber.
@@ -741,7 +791,10 @@ public class PlayerActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT));
         queueBox.addView(queueScroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        panelContent.addView(queueBox, matchParent());
+        FrameLayout.LayoutParams qbLp = matchParent();
+        qbLp.leftMargin = dp(14); // kompensasi bleed panelContent
+        qbLp.rightMargin = dp(14);
+        panelContent.addView(queueBox, qbLp);
     }
 
     private FrameLayout buildAutoplayPill() {
@@ -1728,6 +1781,14 @@ public class PlayerActivity extends Activity {
                     sheet.setScaleY(1f);
                     sheet.setAlpha(1f);
                     sheet.setLayerType(View.LAYER_TYPE_NONE, null);
+                    // Geometri akhir dikunci persis seperti
+                    // setelah lirik dibuka-tutup (foto kedua),
+                    // termasuk inset yang tiba di tengah morph.
+                    if (insetsDirtyDuringMorph) {
+                        insetsDirtyDuringMorph = false;
+                    }
+                    applyInsets();
+                    applyLowerNoneHeight();
                     if (grabber != null) grabber.setAlpha(1f);
                     if (spinner != null && lastBuffering) {
                         spinner.setVisibility(View.VISIBLE);
@@ -1764,7 +1825,13 @@ public class PlayerActivity extends Activity {
             if (token != sheetAnimToken) return;
             applySheetFraction(from, screenW, screenH);
             sheet.buildLayer();
-            if (token == sheetAnimToken) sheetAnimator.start();
+            // Animator mulai frame BERIKUTNYA: raster layer
+            // tidak lagi dibayar di frame pertama gerakan
+            // (kedip hitam/loncat di awal). Animasi, durasi
+            // dan easing tidak diganti, hanya dimuluskan.
+            sheet.postOnAnimation(() -> {
+                if (token == sheetAnimToken) sheetAnimator.start();
+            });
         });
     }
 
@@ -2075,9 +2142,23 @@ public class PlayerActivity extends Activity {
             return;
         }
         final String vid = cur.videoId;
+        // Cover yang sudah di cache diterapkan SEKARANG,
+        // sebelum morph buka: callback async lama tiba di
+        // tengah morph lalu ditahan sampai mendarat, jadi
+        // yang mengembang sheet gelap kosong = kedip hitam.
+        Bitmap cachedCover = ImageLoader.peek(url);
+        if (cachedCover != null) {
+            applyCoverBitmap(cachedCover, vid);
+            return;
+        }
         // Bake cover (fade/blur/warna) berat di main thread:
         // jangan di tengah morph buka/tutup.
         ImageLoader.load(url, 800, bmp -> deferDuringMorph(() -> {
+            applyCoverBitmap(bmp, vid);
+        }));
+    }
+
+    private void applyCoverBitmap(Bitmap bmp, String vid) {
             if (!vid.equals(coverForVid) || finishing) return;
             if (bmp == null) return;
             rawCover = bmp;
@@ -2110,7 +2191,6 @@ public class PlayerActivity extends Activity {
             updateMotionFade();
             crossfadeBg(motionBackdrop);
             if (sheet != null) sheet.setBackgroundColor(motionFadeColor);
-        }));
     }
 
     // ---- v1.6.7 warna dinamis dari cover ----
@@ -6933,6 +7013,10 @@ public class PlayerActivity extends Activity {
                         return size() > 80;
                     }
                 };
+
+        static Bitmap peek(String url) {
+            synchronized (CACHE) { return CACHE.get(url); }
+        }
 
         static void load(String url, int targetPx, Callback cb) {
             synchronized (CACHE) {

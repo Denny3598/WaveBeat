@@ -137,10 +137,12 @@ public final class Updater {
                 String apkName = "WaveBeat-v" + latest + ".apk";
                 String apkUrl = "https://github.com/Denny3598/WaveBeat"
                         + "/releases/download/v" + latest + "/" + apkName;
-                String notes = "🎚️ Seekbar sama seperti gambar\n"
-                        + "🎤 Cahaya lirik hanya di huruf\n"
-                        + "✨ Animasi buka-tutup pemutar lebih mulus\n"
-                        + "🔄 Dialog pembaruan dibenerin";
+                // Denny 2026-12-28: changelog tiap update harus
+                // berubah sesuai kerja, jangan itu-itu saja.
+                // Akarnya notes di-hardcode di sini sejak lama.
+                // Sekarang diambil dari description Release versi
+                // itu sendiri (atom GitHub, tanpa kuota API).
+                String notes = fetchReleaseNotes(tag);
                 activity.runOnUiThread(() -> {
                     if (activity.isFinishing() || activity.isDestroyed()) {
                         reportManual(activity, manual,
@@ -157,6 +159,55 @@ public final class Updater {
                 inFlight = false;
             }
         }, "wavebeat-updater").start();
+    }
+
+
+    /** Changelog asli Release tag ini dari atom GitHub. */
+    private static String fetchReleaseNotes(String tag) {
+        try {
+            HttpURLConnection conn = open(
+                    "https://github.com/Denny3598/WaveBeat/releases.atom");
+            conn.setInstanceFollowRedirects(true);
+            if (conn.getResponseCode() != 200) return "";
+            StringBuilder sb = new StringBuilder();
+            try (BufferedReader br = new BufferedReader(
+                    new InputStreamReader(conn.getInputStream(),
+                            StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = br.readLine()) != null) {
+                    sb.append(line).append('\n');
+                    if (sb.length() > 262144) break;
+                }
+            }
+            String feed = sb.toString();
+            int idAt = feed.indexOf("/" + tag + "</id>");
+            if (idAt < 0) return "";
+            int c0 = feed.indexOf("<content", idAt);
+            int c1 = c0 < 0 ? -1 : feed.indexOf("</content>", c0);
+            if (c0 < 0 || c1 < 0) return "";
+            int gt = feed.indexOf('>', c0);
+            String html = feed.substring(gt + 1, c1);
+            // Atom meng-escape HTML; kembalikan lalu buang tag.
+            html = html.replace("&lt;", "<").replace("&gt;", ">")
+                    .replace("&quot;", "\"").replace("&#39;", "'")
+                    .replace("&amp;", "&");
+            html = html.replaceAll("(?is)<h2>.*?</h2>", "");
+            html = html.replaceAll("(?i)<br\\s*/?>", "\n");
+            html = html.replaceAll("(?i)</p>", "\n");
+            html = html.replaceAll("<[^>]+>", "");
+            StringBuilder out = new StringBuilder();
+            for (String raw : html.split("\n")) {
+                String line = raw.trim();
+                if (line.isEmpty()) continue;
+                if (line.toLowerCase(java.util.Locale.ROOT)
+                        .startsWith("full changelog")) continue;
+                if (out.length() > 0) out.append("\n");
+                out.append(line);
+            }
+            return out.toString();
+        } catch (Throwable t) {
+            return "";
+        }
     }
 
     /**
