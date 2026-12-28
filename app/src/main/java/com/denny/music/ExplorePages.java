@@ -181,16 +181,23 @@ public final class ExplorePages {
                 if (!section.videoShelf && Api.isVideoSong(i)) {
                     continue;
                 }
-                String id = !nz(i.videoId).isEmpty() ? i.videoId
-                        : !nz(i.browseId).isEmpty() ? i.browseId
-                        : i.title;
+                String id = !nz(i.browseId).isEmpty()
+                        ? "b:" + i.browseId
+                        : !nz(i.videoId).isEmpty()
+                                ? "v:" + i.videoId
+                                : "t:" + i.title.trim().toLowerCase()
+                                        + "|" + nz(i.artist).trim()
+                                                .toLowerCase();
                 if (seen.add(id)) out.add(i);
             }
         }
         return out;
     }
 
-    /** Semua kartu Selengkapnya Rilis baru (grid YT Music). */
+    /** Semua kartu Selengkapnya (grid YT Music). Bila grid
+     *  gagal/kosong/belum lengkap, kartu awal section tetap
+     *  tampil disertai keterangan gagal + coba lagi -- tidak
+     *  diam-diam dianggap sudah semuanya. */
     private void openMoreAll(Api.Section section) {
         LinearLayout col = pushPage(nz(section.title),
                 nz(section.subtitle));
@@ -199,18 +206,57 @@ public final class ExplorePages {
             renderAllCards(body, section.items, section.videoShelf);
             return;
         }
+        loadMoreAll(body, section);
+    }
+
+    private void loadMoreAll(LinearLayout body,
+                             Api.Section section) {
+        body.removeAllViews();
         body.addView(Ui.loading(host, "Memuat…"));
         final int myGen = ++gen;
         Ui.io(() -> {
-            List<Api.Item> items = Api.browseGridItems(
+            Api.GridResult result = Api.browseGridResult(
                     section.moreBrowseId, section.moreParams);
             Ui.main(() -> {
                 if (myGen != gen) return;
                 body.removeAllViews();
-                renderAllCards(body, mergedAll(section, items),
+                if (result.incomplete) {
+                    body.addView(loadFailure(
+                            "Sebagian kartu belum bisa dimuat. "
+                                    + "Yang tampil di bawah ini "
+                                    + "belum tentu semuanya.",
+                            () -> loadMoreAll(body, section)));
+                }
+                renderAllCards(body,
+                        mergedAll(section, result.items),
                         section.videoShelf);
             });
         });
+    }
+
+    /** Keterangan gagal muat + ketuk untuk coba lagi. */
+    private View loadFailure(String label, Runnable retry) {
+        Ui.P p = Ui.palette(host.dark());
+        LinearLayout col = new LinearLayout(ctx);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setGravity(Gravity.CENTER);
+        col.setPadding(Ui.dp(ctx, 24), Ui.dp(ctx, 20),
+                Ui.dp(ctx, 24), Ui.dp(ctx, 4));
+        TextView t = Ui.text(ctx, label, 15, false, p.muted);
+        t.setGravity(Gravity.CENTER);
+        col.addView(t);
+        TextView btn = Ui.text(ctx, "Coba lagi", 15, true,
+                Ui.ACCENT);
+        btn.setGravity(Gravity.CENTER);
+        btn.setPadding(Ui.dp(ctx, 18), Ui.dp(ctx, 12),
+                Ui.dp(ctx, 18), Ui.dp(ctx, 12));
+        btn.setOnClickListener(v -> retry.run());
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = Ui.dp(ctx, 6);
+        col.addView(btn, lp);
+        return col;
     }
 
     /** Grid 2 kolom semua kartu; section lagu jadi baris lagu. */

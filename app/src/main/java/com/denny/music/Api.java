@@ -24,7 +24,9 @@ import java.util.concurrent.Future;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.CountDownLatch;
 import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
@@ -100,6 +102,23 @@ public final class Api {
             this.title = nz(title);
             this.subtitle = nz(subtitle);
             if (items != null) this.items = items;
+        }
+    }
+
+    /** Hasil grid Selengkapnya/perpustakaan beserta status
+     *  kelengkapannya. incomplete=true berarti hasil yang
+     *  tampil belum tentu semua: halaman lanjutan gagal,
+     *  kosong, berulang, atau batas aman tercapai. Hasil
+     *  seperti itu tidak boleh di-cache sebagai final. */
+    public static class GridResult {
+        public List<Item> items = new ArrayList<>();
+        public boolean incomplete = false;
+
+        public GridResult() {}
+
+        public GridResult(List<Item> items, boolean incomplete) {
+            if (items != null) this.items = items;
+            this.incomplete = incomplete;
         }
     }
 
@@ -420,6 +439,11 @@ public final class Api {
             }
         }
         return out;
+    }
+
+    private static GridResult copyGridResult(GridResult in) {
+        if (in == null) return new GridResult(new ArrayList<>(), true);
+        return new GridResult(copyItems(in.items), in.incomplete);
     }
 
     private static Mood copyMood(Mood m) {
@@ -1391,7 +1415,7 @@ public final class Api {
     // immediately, refreshes via homeSections() in the background,
     // then saveHomeCache(ctx, fresh) so the next cold start is
     // current. Envelope in NativeData (KEY_HOME_CACHE):
-    //   {"v":1,"savedAt":<millis>,"sections":[
+    //   {"v":2,"savedAt":<millis>,"sections":[
     //     {"title":..,"subtitle":..,"items":[{<all Item fields>}]}]}
     // Empty Item fields are omitted (deserialize restores the ""
     // defaults), so the round-trip is lossless for every field.
@@ -1399,11 +1423,15 @@ public final class Api {
     // sections, 20 items each) so a normal Beranda is never
     // truncated, while a corrupt/hostile value stays bounded.
 
-    private static final int HOME_CACHE_VERSION = 1;
+    private static final int HOME_CACHE_VERSION = 2;
     private static final int HOME_CACHE_MAX_SECTIONS = 24;
     private static final int HOME_CACHE_MAX_ITEMS = 64;
     private static final int HOME_CACHE_MAX_CHARS = 512 * 1024;
     private static final int HOME_CACHE_MAX_FIELD = 2048;
+    // moreParams adalah alamat halaman Selengkapnya; tokennya
+    // bisa jauh lebih panjang dari field biasa dan tidak boleh
+    // dipotong/dibuang oleh batas 2048 di atas.
+    private static final int HOME_CACHE_MAX_MORE_PARAMS = 128 * 1024;
 
     /**
      * Last saved Beranda sections, ready to render on cold start.
@@ -1453,7 +1481,7 @@ public final class Api {
                             cacheField(str(so, "subtitle")), list);
                     sec.moreBrowseId = cacheField(
                             str(so, "moreBrowseId"));
-                    sec.moreParams = cacheField(
+                    sec.moreParams = cacheMoreParams(
                             str(so, "moreParams"));
                     sec.videoShelf = so.optBoolean("videoShelf");
                     out.add(sec);
@@ -1498,7 +1526,7 @@ public final class Api {
                 so.put("title", cacheField(s.title));
                 putCacheField(so, "subtitle", s.subtitle);
                 putCacheField(so, "moreBrowseId", s.moreBrowseId);
-                putCacheField(so, "moreParams", s.moreParams);
+                putCacheMoreParams(so, s.moreParams);
                 if (s.videoShelf) so.put("videoShelf", true);
                 so.put("items", items);
                 arr.put(so);
@@ -1563,6 +1591,20 @@ public final class Api {
             throws Exception {
         String s = cacheField(v);
         if (!s.isEmpty()) o.put(key, s);
+    }
+
+    private static void putCacheMoreParams(JSONObject o, String v)
+            throws Exception {
+        String s = nz(v);
+        if (!s.isEmpty()
+                && s.length() <= HOME_CACHE_MAX_MORE_PARAMS) {
+            o.put("moreParams", s);
+        }
+    }
+
+    private static String cacheMoreParams(String s) {
+        String v = nz(s);
+        return v.length() > HOME_CACHE_MAX_MORE_PARAMS ? "" : v;
     }
 
     /** Never null; an over-long field is corrupt, so it reads as "". */
@@ -1922,33 +1964,251 @@ public final class Api {
         }
     }
 
-    /** Halaman Selengkapnya (grid semua kartu). */
-    public static List<Item> browseGridItems(String browseId,
-                                             String params) {
-        List<Item> out = cachedPage(
-                "grid|" + nz(browseId) + "|" + nz(params),
-                5 * 60 * 1000L,
-                () -> browseGridItemsUncached(browseId, params),
-                Api::copyItems,
-                v -> v != null && !v.isEmpty());
-        return out == null ? new ArrayList<>() : out;
+    // ---- grid continuation bersama (Selengkapnya + Perpus) ------
+    // Denny (2026-12-28): halaman Lihat Semua terasa terbatas.
+    // Akarnya dua: grid Selengkapnya hanya dibaca satu respons,
+    // dan perpustakaan (Album dll.) hanya halaman pertama --
+    // token continuation grid tidak pernah diikuti. Helper ini
+    // dipakai keduanya: ikuti token sampai habis (batas aman),
+    // dedupe urutan server, dan laporkan incomplete bila ada
+    // halaman yang gagal/kosong/berulang/tidak menambah item
+    // padahal server masih memberi token, atau batas tercapai.
+
+    private interface GridPageParser {
+        List<Item> parse(JSONObject root, boolean continuation);
     }
 
-    private static List<Item> browseGridItemsUncached(
-            String browseId, String params) {
-        try {
-            List<Item> out = new ArrayList<>();
-            Set<String> seen = new HashSet<>();
-            for (Section s : parseShelvesOrdered(
-                    browseRoot(browseId, params))) {
-                for (Item i : s.items) {
-                    String id = homeItemId(i);
-                    if (!id.isEmpty() && seen.add(id)) out.add(i);
-                }
+    /** Kunci dedupe grid: browseId dulu supaya album berbeda
+     *  yang berbagi videoId lagu utama tidak runtuh jadi satu,
+     *  lalu videoId, terakhir judul+artis. */
+    private static String gridItemKey(Item i) {
+        if (i == null) return "";
+        if (!nz(i.browseId).isEmpty()) return "b:" + i.browseId;
+        if (!nz(i.videoId).isEmpty()) return "v:" + i.videoId;
+        return "t:" + nz(i.title).trim().toLowerCase()
+                + "|" + nz(i.artist).trim().toLowerCase();
+    }
+
+    private static int addGridItems(List<Item> candidates,
+                                    List<Item> out,
+                                    Set<String> seen) {
+        int added = 0;
+        if (candidates == null) return 0;
+        for (Item i : candidates) {
+            if (i == null || nz(i.title).isEmpty()) continue;
+            if (!seen.add(gridItemKey(i))) continue;
+            out.add(i);
+            added++;
+        }
+        return added;
+    }
+
+    /** Item dari array renderer (contents/items/continuationItems)
+     *  dengan parser yang sama seperti rak/grid biasa. */
+    private static List<Item> rendererArrayItems(JSONArray arrItems) {
+        List<Item> items = new ArrayList<>();
+        if (arrItems == null) return items;
+        for (int i = 0; i < arrItems.length(); i++) {
+            JSONObject c = arrItems.optJSONObject(i);
+            if (c == null) continue;
+            JSONObject list = obj(c, "musicResponsiveListItemRenderer");
+            JSONObject two = obj(c, "musicTwoRowItemRenderer");
+            JSONObject multi = obj(c, "musicMultiRowListItemRenderer");
+            Item item = null;
+            if (list != null) item = parseListItem(list);
+            else if (two != null) item = parseTwoRow(two);
+            else if (multi != null) item = parseMultiRow(multi);
+            if (item != null && !item.title.isEmpty()) items.add(item);
+        }
+        return items;
+    }
+
+    /**
+     * Item halaman continuation grid. Format baru:
+     * appendContinuationItemsAction.continuationItems; format
+     * lama: gridContinuation.items (atau .contents). Bila salah
+     * satu wadah itu ada, hanya isinya yang dipakai (kosong =
+     * kosong, pemanggil berhenti) supaya fallback tidak
+     * mengulang halaman sebelumnya. Tanpa wadah itu, fallback
+     * rak biasa dari respons.
+     */
+    private static List<Item> gridContinuationItems(JSONObject root) {
+        List<Item> out = new ArrayList<>();
+        if (root == null) return out;
+        List<JSONObject> appends = findAll(root,
+                "appendContinuationItemsAction");
+        if (!appends.isEmpty()) {
+            for (JSONObject a : appends) {
+                out.addAll(rendererArrayItems(
+                        arr(a, "continuationItems")));
             }
             return out;
+        }
+        List<JSONObject> grids = findAll(root, "gridContinuation");
+        if (!grids.isEmpty()) {
+            for (JSONObject g : grids) {
+                JSONArray items = arr(g, "items");
+                if (items == null) items = arr(g, "contents");
+                out.addAll(rendererArrayItems(items));
+            }
+            return out;
+        }
+        for (Section s : parseShelvesOrdered(root)) {
+            out.addAll(s.items);
+        }
+        return out;
+    }
+
+    /** Token continuation di dalam lingkup renderer tertentu:
+     *  continuationItemRenderer terakhir dulu, lalu
+     *  continuations[].nextContinuationData pertama. */
+    private static String gridTokenInScopes(JSONObject root,
+                                            String... keys) {
+        for (String key : keys) {
+            for (JSONObject scope : findAll(root, key)) {
+                String t = lastContinuationItemToken(scope);
+                if (!t.isEmpty()) return t;
+            }
+        }
+        for (String key : keys) {
+            for (JSONObject scope : findAll(root, key)) {
+                String t = firstNextContinuationToken(scope);
+                if (!t.isEmpty()) return t;
+            }
+        }
+        return "";
+    }
+
+    /**
+     * Token halaman berikut grid. Halaman pertama: token di
+     * dalam gridRenderer (format baru continuationItemRenderer
+     * di akhir items, format lama continuations). Halaman
+     * continuation: token di append/gridContinuation. Terakhir
+     * pencarian menyeluruh sebagai fallback format tak dikenal.
+     */
+    private static String gridContinuationToken(JSONObject root,
+                                                boolean continuation) {
+        if (root == null) return "";
+        String t = continuation
+                ? gridTokenInScopes(root,
+                        "appendContinuationItemsAction",
+                        "gridContinuation")
+                : gridTokenInScopes(root, "gridRenderer");
+        if (!t.isEmpty()) return t;
+        t = lastContinuationItemToken(root);
+        if (!t.isEmpty()) return t;
+        return firstNextContinuationToken(root);
+    }
+
+    /**
+     * Ikuti continuation grid dari respons pertama sampai
+     * habis. maxContinuationPages adalah batas aman halaman
+     * tambahan. firstPage (boleh null) dipanggil sekali dengan
+     * item halaman pertama yang sudah didedupe, supaya rak
+     * depan Perpus bisa tampil sebelum halaman berikut selesai.
+     * emptyIsFailure: grid Selengkapnya yang kosong berarti
+     * gagal dimuat; perpustakaan kosong bisa memang kosong.
+     */
+    private static GridResult loadGridContinuation(
+            JSONObject firstRoot, int maxContinuationPages,
+            boolean emptyIsFailure, GridPageParser parser,
+            Consumer<List<Item>> firstPage) {
+        List<Item> out = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        if (firstRoot == null) {
+            return new GridResult(out, true);
+        }
+        addGridItems(parser.parse(firstRoot, false), out, seen);
+        if (firstPage != null) {
+            try { firstPage.accept(copyItems(out)); }
+            catch (Throwable ignored) {}
+        }
+        String token = gridContinuationToken(firstRoot, false);
+        String visitorData = responseVisitorData(firstRoot);
+        Set<String> usedTokens = new HashSet<>();
+        boolean incomplete = false;
+        int page = 0;
+        while (!token.isEmpty()) {
+            if (page >= maxContinuationPages
+                    || !usedTokens.add(token)) {
+                incomplete = true;
+                break;
+            }
+            page++;
+            JSONObject more;
+            try {
+                JSONObject p = payload("continuation", token);
+                // Seperti continuation Beranda/pencarian:
+                // visitorData respons sebelumnya ikut supaya
+                // halaman berikut terisi.
+                if (!visitorData.isEmpty()) {
+                    p.put("__visitorData", visitorData);
+                }
+                more = InnerTube.postYtm("browse", p);
+            } catch (Throwable t) {
+                more = null;
+            }
+            if (more == null) {
+                incomplete = true;
+                break;
+            }
+            int added = addGridItems(
+                    parser.parse(more, true), out, seen);
+            String nextToken = gridContinuationToken(more, true);
+            String vd = responseVisitorData(more);
+            if (!vd.isEmpty()) visitorData = vd;
+            if (added == 0) {
+                // Halaman berikut tidak menambah apa-apa:
+                // berhenti. Bila server masih memberi token,
+                // hasilnya belum tentu lengkap.
+                if (!nextToken.isEmpty()) incomplete = true;
+                break;
+            }
+            if (nextToken.equals(token)) {
+                incomplete = true;
+                break;
+            }
+            token = nextToken;
+        }
+        if (emptyIsFailure && out.isEmpty()) incomplete = true;
+        return new GridResult(out, incomplete);
+    }
+
+    /** Halaman Selengkapnya (grid semua kartu) + statusnya.
+     *  Hanya hasil lengkap yang di-cache; hasil sebagian
+     *  dikembalikan apa adanya dengan incomplete=true supaya
+     *  UI menampilkan kegagalan + coba lagi, bukan diam-diam
+     *  menganggap kartu awal sudah semuanya. */
+    public static GridResult browseGridResult(String browseId,
+                                              String params) {
+        GridResult out = cachedPage(
+                "grid|" + nz(browseId) + "|" + nz(params),
+                5 * 60 * 1000L,
+                () -> browseGridResultUncached(browseId, params),
+                Api::copyGridResult,
+                v -> v != null && !v.incomplete
+                        && v.items != null && !v.items.isEmpty());
+        return out == null
+                ? new GridResult(new ArrayList<>(), true) : out;
+    }
+
+    private static GridResult browseGridResultUncached(
+            String browseId, String params) {
+        try {
+            return loadGridContinuation(
+                    browseRoot(browseId, params), 10, true,
+                    (root, continuation) -> {
+                        if (continuation) {
+                            return gridContinuationItems(root);
+                        }
+                        List<Item> items = new ArrayList<>();
+                        for (Section s : parseShelvesOrdered(root)) {
+                            items.addAll(s.items);
+                        }
+                        return items;
+                    }, null);
         } catch (Throwable t) {
-            return new ArrayList<>();
+            return new GridResult(new ArrayList<>(), true);
         }
     }
 
@@ -2057,60 +2317,188 @@ public final class Api {
      * ("artis" also accepted, the JS id). Empty when signed out.
      */
     public static List<Item> libraryItems(String key) {
-        List<Item> out = cachedPage("library|" + nz(key),
-                3 * 60 * 1000L,
-                () -> libraryItemsUncached(key),
-                Api::copyItems,
-                v -> v != null && !v.isEmpty());
-        return out == null ? new ArrayList<>() : out;
+        return libraryResult(key, null).items;
     }
 
-    private static List<Item> libraryItemsUncached(String key) {
+    /** Satu muatan perpustakaan yang sedang berjalan: pemanggil
+     *  berikutnya bergabung (join) ke muatan yang sama dan
+     *  ikut menerima halaman pertama begitu tiba, bukan
+     *  menembak jaringan dobel. */
+    private static class LibraryLoad {
+        final CountDownLatch done = new CountDownLatch(1);
+        final List<Consumer<List<Item>>> firstCallbacks =
+                new ArrayList<>();
+        List<Item> firstItems = null;
+        GridResult result = null;
+    }
+
+    private static final Map<String, LibraryLoad> LIBRARY_LOADS =
+            new ConcurrentHashMap<>();
+
+    /**
+     * Perpustakaan lengkap + statusnya. Halaman pertama
+     * dikirim ke firstPage (boleh null) segera setelah tiba
+     * supaya rak depan Perpus tampil cepat; halaman
+     * continuation dilengkapi di belakang dan hasil akhir
+     * dikembalikan di sini (halaman Lihat Semua menunggu/
+     * bergabung ke hasil ini). Hanya hasil lengkap yang
+     * di-cache sebagai final; hasil sebagian tidak.
+     */
+    public static GridResult libraryResult(
+            String key, Consumer<List<Item>> firstPage) {
+        String fullKey = pageKey("library|" + nz(key));
+        GridResult hit = pageCacheGet(fullKey, Api::copyGridResult);
+        if (hit != null) return hit;
+        final LibraryLoad load;
+        boolean owner;
+        List<Item> firstNow = null;
+        synchronized (LIBRARY_LOADS) {
+            LibraryLoad existing = LIBRARY_LOADS.get(fullKey);
+            if (existing == null) {
+                load = new LibraryLoad();
+                LIBRARY_LOADS.put(fullKey, load);
+                owner = true;
+            } else {
+                load = existing;
+                owner = false;
+            }
+            if (firstPage != null) {
+                if (load.firstItems != null) {
+                    firstNow = copyItems(load.firstItems);
+                } else {
+                    load.firstCallbacks.add(firstPage);
+                }
+            }
+        }
+        if (firstNow != null && firstPage != null) {
+            try { firstPage.accept(firstNow); }
+            catch (Throwable ignored) {}
+        }
+        if (!owner) {
+            try { load.done.await(); }
+            catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return new GridResult(new ArrayList<>(), true);
+            }
+            return load.result == null
+                    ? new GridResult(new ArrayList<>(), true)
+                    : copyGridResult(load.result);
+        }
+        GridResult result;
         try {
-            LibSection sec = libSection(key);
-            if (sec == null || !loggedIn()) return new ArrayList<>();
-            JSONObject root = browseRoot(sec.browseId, null);
-            List<Item> items = new ArrayList<>();
-            if (root == null) return items;
-            Set<String> seen = new HashSet<>();
-            List<Item> candidates = new ArrayList<>();
-            for (Section s : parseShelves(root)) candidates.addAll(s.items);
-            for (JSONObject r : findAll(root, "musicResponsiveListItemRenderer")) {
+            result = libraryResultUncached(key, items -> {
+                List<Consumer<List<Item>>> callbacks;
+                synchronized (LIBRARY_LOADS) {
+                    load.firstItems = copyItems(items);
+                    callbacks = new ArrayList<>(
+                            load.firstCallbacks);
+                    load.firstCallbacks.clear();
+                }
+                for (Consumer<List<Item>> cb : callbacks) {
+                    try { cb.accept(copyItems(items)); }
+                    catch (Throwable ignored) {}
+                }
+            });
+        } catch (Throwable t) {
+            result = new GridResult(new ArrayList<>(), true);
+        }
+        if (result == null) {
+            result = new GridResult(new ArrayList<>(), true);
+        }
+        if (!result.incomplete && result.items != null
+                && !result.items.isEmpty()) {
+            pageCachePut(fullKey, result, 3 * 60 * 1000L,
+                    Api::copyGridResult);
+        }
+        synchronized (LIBRARY_LOADS) {
+            load.result = copyGridResult(result);
+            LIBRARY_LOADS.remove(fullKey, load);
+        }
+        load.done.countDown();
+        return copyGridResult(result);
+    }
+
+    private static GridResult libraryResultUncached(
+            String key, Consumer<List<Item>> firstPage) {
+        LibSection sec = libSection(key);
+        if (sec == null || !loggedIn()) {
+            // Belum masuk: memang kosong, bukan kegagalan.
+            return new GridResult(new ArrayList<>(), false);
+        }
+        try {
+            return loadGridContinuation(
+                    browseRoot(sec.browseId, null), 40, false,
+                    (root, continuation) ->
+                            libraryPageItems(sec, root, continuation),
+                    firstPage);
+        } catch (Throwable t) {
+            return new GridResult(new ArrayList<>(), true);
+        }
+    }
+
+    /**
+     * Item satu halaman perpustakaan, sudah disaring dan
+     * kind-nya dibetulkan. Halaman pertama: rak + semua
+     * renderer list/two-row/multi-row seperti dulu (dedupe
+     * di helper bersama). Halaman continuation: wadah
+     * append/gridContinuation; tanpa wadah itu, cara yang
+     * sama seperti halaman pertama.
+     */
+    private static List<Item> libraryPageItems(LibSection sec,
+                                               JSONObject root,
+                                               boolean continuation) {
+        List<Item> candidates = new ArrayList<>();
+        if (root == null) return candidates;
+        if (continuation
+                && (!findAll(root, "appendContinuationItemsAction")
+                        .isEmpty()
+                    || !findAll(root, "gridContinuation")
+                        .isEmpty())) {
+            candidates.addAll(gridContinuationItems(root));
+        } else {
+            for (Section s : parseShelves(root)) {
+                candidates.addAll(s.items);
+            }
+            for (JSONObject r : findAll(root,
+                    "musicResponsiveListItemRenderer")) {
                 candidates.add(parseListItem(r));
             }
-            for (JSONObject r : findAll(root, "musicTwoRowItemRenderer")) {
+            for (JSONObject r : findAll(root,
+                    "musicTwoRowItemRenderer")) {
                 candidates.add(parseTwoRow(r));
             }
-            for (JSONObject r : findAll(root, "musicMultiRowListItemRenderer")) {
+            for (JSONObject r : findAll(root,
+                    "musicMultiRowListItemRenderer")) {
                 candidates.add(parseMultiRow(r));
             }
-            for (Item i : candidates) {
-                if (i == null || nz(i.title).isEmpty()) continue;
-                if (isVideoSong(i)) continue;
-                if (ADD_PODCAST_RE.matcher(i.title.trim()).matches()) continue;
-                String k = !nz(i.videoId).isEmpty() ? i.videoId
-                        : !nz(i.browseId).isEmpty() ? i.browseId : i.title;
-                if (!seen.add(k)) continue;
-                if ("artis".equals(sec.id)
-                        || nz(i.browseId).startsWith("UC")) {
-                    // v1.7.1 (Denny): subscribe items are artists
-                    // (UC channel id); forcing playlist made their
-                    // page keep the Video section.
-                    i.kind = "artist";
-                } else if ("subscribe".equals(sec.id) && !"song".equals(i.kind)) {
-                    i.kind = "playlist"; // square cards, as approved
-                } else if (!"song".equals(i.kind) || nz(i.videoId).isEmpty()) {
-                    i.kind = sec.kind;
-                }
-                if (nz(i.playlistId).isEmpty() && nz(i.browseId).startsWith("VL")) {
-                    i.playlistId = i.browseId.substring(2);
-                }
-                items.add(sanitize(i));
-            }
-            return items;
-        } catch (Throwable t) {
-            return new ArrayList<>();
         }
+        List<Item> items = new ArrayList<>();
+        for (Item i : candidates) {
+            if (i == null || nz(i.title).isEmpty()) continue;
+            if (isVideoSong(i)) continue;
+            if (ADD_PODCAST_RE.matcher(i.title.trim()).matches()) {
+                continue;
+            }
+            if ("artis".equals(sec.id)
+                    || nz(i.browseId).startsWith("UC")) {
+                // v1.7.1 (Denny): subscribe items are artists
+                // (UC channel id); forcing playlist made their
+                // page keep the Video section.
+                i.kind = "artist";
+            } else if ("subscribe".equals(sec.id)
+                    && !"song".equals(i.kind)) {
+                i.kind = "playlist"; // square cards, as approved
+            } else if (!"song".equals(i.kind)
+                    || nz(i.videoId).isEmpty()) {
+                i.kind = sec.kind;
+            }
+            if (nz(i.playlistId).isEmpty()
+                    && nz(i.browseId).startsWith("VL")) {
+                i.playlistId = i.browseId.substring(2);
+            }
+            items.add(sanitize(i));
+        }
+        return items;
     }
 
     // ---- Radio (resolveRadioTiles + fetchRadioShelves + fillMixArtwork) -------

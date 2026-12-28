@@ -1667,19 +1667,27 @@ public class MainActivity extends Activity implements Host {
                 boolean cards = i == 0
                         || section.title.toLowerCase()
                         .contains("dengarkan lagi");
-                // Section kartu: simbol \u203a besar setara judul,
-                // klik membuka halaman semua kartunya. Section
-                // lagu paged tidak diberi simbol.
+                // Section kartu: tulisan Lihat Semua membuka
+                // halaman semua kartunya. Section lagu paged
+                // tidak diberi tulisan itu. Denny: tulisan hanya
+                // tampil bila memang ada isi tambahan -- server
+                // memberi halaman Selengkapnya, atau kartu section
+                // lebih banyak dari 20 yang dirender rak Beranda.
+                // Section personal tanpa halaman lanjutan tidak
+                // lagi menjanjikan isi yang tidak ada.
                 long songCount = 0;
                 for (Api.Item it : section.items) {
                     if ("song".equals(it.kind)) songCount++;
                 }
                 boolean songShelf = !cards && songCount
                         >= Math.max(1, section.items.size() * 3 / 4);
+                boolean hasMore = section.moreBrowseId != null
+                        && !section.moreBrowseId.isEmpty()
+                        || section.items.size() > 20;
                 final Api.Section sec = section;
                 col.addView(Ui.sectionView(MainActivity.this, section,
                         cards,
-                        songShelf ? null
+                        songShelf || !hasMore ? null
                                 : () -> explorePages.openSectionAll(sec),
                         1));
                 i++;

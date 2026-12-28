@@ -526,6 +526,11 @@ public final class TabsLibrarySearch {
         private final Map<String, List<Api.Item>> cache = new HashMap<>();
         private final Map<String, LinearLayout> bodies = new HashMap<>();
         private final Set<String> loading = new HashSet<>();
+        // Section yang hasil terakhirnya belum lengkap
+        // (halaman lanjutan gagal/batas tercapai): Lihat
+        // Semua menampilkan keterangan + coba lagi, dan
+        // hasil sebagian ini tidak dianggap final.
+        private final Set<String> incompleteKeys = new HashSet<>();
         private final Map<String, List<Runnable>> waiters = new HashMap<>();
         private LinearLayout loginWrap;
         private LinearLayout statsWrap;
@@ -575,8 +580,21 @@ public final class TabsLibrarySearch {
             scroll.addView(content);
             root.addView(scroll, Ui.matchParent());
 
-            View historyBtn = Ui.glassCircle(host, Ui.IconView.CLOCK,
-                    v -> openHistory());
+            // Tombol riwayat seperti mock disetujui Denny:
+            // kaca frosted yang sama persis dengan tombol
+            // kembali/berbagi/sortir (Ui.topGlassCircle,
+            // visual 45dp, sentuh 48dp, ikon jam hitam),
+            // sejajar tengah avatar. Margin kanan negatif
+            // mengimbangi spacer header 12dp + tepi sentuh
+            // 1,5dp sehingga celah visual ke avatar ~7,5dp
+            // seperti mock (~17px pada screenshot 907px).
+            View historyBtn = Ui.topGlassCircle(host,
+                    Ui.IconView.CLOCK, v -> openHistory());
+            LinearLayout.LayoutParams historyLp =
+                    (LinearLayout.LayoutParams)
+                            historyBtn.getLayoutParams();
+            historyLp.rightMargin = -dp(host, 6);
+            historyBtn.setLayoutParams(historyLp);
             content.addView(Ui.header(host, "Perpustakaan", historyBtn));
 
             loginWrap = col(ctx);
@@ -771,17 +789,41 @@ public final class TabsLibrarySearch {
             if (!loading.add(sec.key)) return;
             final int gen = generation;
             Ui.io(() -> {
-                List<Api.Item> items;
+                Api.GridResult result;
                 try {
-                    items = cleanItems(Api.libraryItems(sec.key));
+                    result = Api.libraryResult(sec.key, first -> {
+                        // Halaman pertama tiba: rak depan tampil
+                        // sekarang, halaman berikut dilengkapi di
+                        // belakang. Penunggu Lihat Semua belum
+                        // dijalankan sampai hasil akhir tiba.
+                        List<Api.Item> firstItems =
+                                cleanItems(first);
+                        Ui.main(() -> {
+                            if (gen != generation) return;
+                            if (!cache.containsKey(sec.key)
+                                    || incompleteKeys
+                                            .contains(sec.key)) {
+                                cache.put(sec.key, firstItems);
+                                renderSection(sec);
+                            }
+                        });
+                    });
                 } catch (Throwable t) {
-                    items = new ArrayList<>();
+                    result = new Api.GridResult(
+                            new ArrayList<>(), true);
                 }
-                final List<Api.Item> result = items;
+                final Api.GridResult finalResult = result;
+                final List<Api.Item> items =
+                        cleanItems(result.items);
                 Ui.main(() -> {
                     loading.remove(sec.key);
                     if (gen != generation) return;
-                    cache.put(sec.key, result);
+                    cache.put(sec.key, items);
+                    if (finalResult.incomplete) {
+                        incompleteKeys.add(sec.key);
+                    } else {
+                        incompleteKeys.remove(sec.key);
+                    }
                     renderSection(sec);
                     List<Runnable> list = waiters.remove(sec.key);
                     if (list != null) {
@@ -799,6 +841,7 @@ public final class TabsLibrarySearch {
                 generation++;
                 loading.clear();
                 cache.clear();
+                incompleteKeys.clear();
                 Api.invalidatePageCache("library|");
                 Api.invalidatePageCache("podcast");
                 podcastShelves = null; // v1.8.2
@@ -822,6 +865,7 @@ public final class TabsLibrarySearch {
                 generation++;
                 loading.clear();
                 cache.clear();
+                incompleteKeys.clear();
                 renderAll();
                 ensureLoad();
             } else {
@@ -855,7 +899,9 @@ public final class TabsLibrarySearch {
             if ("podcast".equals(sec.key)) {
                 List<Api.Item> saved = loggedIn()
                         ? cache.get(sec.key) : null;
-                if (saved == null || saved.isEmpty()) {
+                if ((saved == null || saved.isEmpty())
+                        && !incompleteKeys.contains(sec.key)
+                        && !loading.contains(sec.key)) {
                     if (podcastShelves == null) {
                         body.addView(Ui.loading(host, "Memuat Podcast…"));
                         fetchPodcast();
@@ -884,7 +930,13 @@ public final class TabsLibrarySearch {
                                 + "halaman ini setelah masuk."));
                 return;
             }
-            if (cache.containsKey(sec.key)) {
+            if (loading.contains(sec.key)) {
+                // Bergabung ke muatan yang sedang berjalan:
+                // halaman ini menunggu hasil lengkapnya, bukan
+                // menampilkan halaman pertama seolah semuanya.
+                body.addView(Ui.loading(host, "Memuat " + sec.label + "…"));
+                fetch(sec, render);
+            } else if (cache.containsKey(sec.key)) {
                 render.run();
             } else {
                 body.addView(Ui.loading(host, "Memuat " + sec.label + "…"));
@@ -958,6 +1010,7 @@ public final class TabsLibrarySearch {
                         if (done) {
                             host.toast("Playlist \u201c" + title + "\u201d dibuat");
                             cache.remove(sec.key);
+                            incompleteKeys.remove(sec.key);
                             fetch(sec, () -> {
                                 renderSection(sec);
                                 renderGrid(sec, body, sorted[0]);
@@ -980,6 +1033,42 @@ public final class TabsLibrarySearch {
             }, 250);
         }
 
+        /** Keterangan hasil belum lengkap + ketuk coba lagi. */
+        private View libraryFailure(final LibSection sec,
+                                    final LinearLayout body,
+                                    final boolean sorted) {
+            Context ctx = host.ctx();
+            Ui.P p = Ui.palette(host.dark());
+            LinearLayout col = col(ctx);
+            col.setGravity(Gravity.CENTER);
+            col.setPadding(dp(host, 24), dp(host, 20),
+                    dp(host, 24), dp(host, 4));
+            TextView t = Ui.text(ctx,
+                    "Sebagian " + sec.label
+                            + " belum bisa dimuat. Yang tampil "
+                            + "di bawah ini belum tentu semuanya.",
+                    15, false, p.muted);
+            t.setGravity(Gravity.CENTER);
+            col.addView(t);
+            TextView btn = Ui.text(ctx, "Coba lagi", 15, true,
+                    Ui.ACCENT);
+            btn.setGravity(Gravity.CENTER);
+            btn.setPadding(dp(host, 18), dp(host, 12),
+                    dp(host, 18), dp(host, 12));
+            btn.setOnClickListener(v -> {
+                body.removeAllViews();
+                body.addView(Ui.loading(host,
+                        "Memuat " + sec.label + "…"));
+                fetch(sec, () -> renderGrid(sec, body, sorted));
+            });
+            LinearLayout.LayoutParams lp = lp(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.topMargin = dp(host, 6);
+            col.addView(btn, lp);
+            return col;
+        }
+
         private void renderGrid(LibSection sec, LinearLayout body,
                                 boolean sorted) {
             body.removeAllViews();
@@ -989,13 +1078,22 @@ public final class TabsLibrarySearch {
                 return;
             }
             if (items.isEmpty()) {
-                body.addView(Ui.empty(host, sec.empty, () -> {
-                    cache.remove(sec.key);
-                    body.removeAllViews();
-                    body.addView(Ui.loading(host,
-                            "Memuat " + sec.label + "…"));
-                    fetch(sec, () -> renderGrid(sec, body, sorted));
-                }));
+                boolean incomplete =
+                        incompleteKeys.contains(sec.key);
+                body.addView(Ui.empty(host,
+                        incomplete
+                                ? sec.label
+                                        + " belum bisa dimuat. "
+                                        + "Periksa koneksi lalu "
+                                        + "coba lagi."
+                                : sec.empty,
+                        () -> {
+                            body.removeAllViews();
+                            body.addView(Ui.loading(host,
+                                    "Memuat " + sec.label + "…"));
+                            fetch(sec, () -> renderGrid(
+                                    sec, body, sorted));
+                        }));
                 return;
             }
             List<Api.Item> list = new ArrayList<>(
@@ -1003,6 +1101,9 @@ public final class TabsLibrarySearch {
             if (list.isEmpty()) {
                 body.addView(Ui.empty(host, sec.empty, null));
                 return;
+            }
+            if (incompleteKeys.contains(sec.key)) {
+                body.addView(libraryFailure(sec, body, sorted));
             }
             if (sorted) {
                 final Collator collator =
@@ -1097,7 +1198,6 @@ public final class TabsLibrarySearch {
             card.setBackground(statGradient(dp(host, 24)));
             card.setPadding(dp(host, 20), dp(host, 18),
                     dp(host, 20), dp(host, 18));
-            card.setElevation(dp(host, 6));
             LinearLayout.LayoutParams cardLp = lp(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT);
