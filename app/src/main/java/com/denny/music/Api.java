@@ -46,6 +46,8 @@ public final class Api {
         // v1.1.2 audio-only: MUSIC_VIDEO_TYPE_ATV = audio track;
         // OMV/UGC/etc = video. "" when the renderer carries none.
         public String musicVideoType = "";
+        // Tangga lagu: peringkat + arah (naik/turun/tetap).
+        public String rank = "", trend = "";
 
         public InnerTube.Song toSong() {
             InnerTube.Song s = new InnerTube.Song();
@@ -81,6 +83,10 @@ public final class Api {
     public static class Section {
         public String title = "", subtitle = "";
         public List<Item> items = new ArrayList<>();
+        // Tombol Selengkapnya YT Music (moreContentButton).
+        public String moreBrowseId = "", moreParams = "";
+        // Rak Video musik: tampil, tapi klik ditukar versi audio.
+        public boolean videoShelf = false;
 
         public Section() {}
 
@@ -94,6 +100,13 @@ public final class Api {
     public static class Mood {
         public String title = "", params = "", browseId = "", thumbnail = "";
         public int color = 0xFF444444; // ARGB
+    }
+
+    /** Section halaman Jenis musik & suasana (Untuk Anda /
+     *  Mood & momen / Genre), urutan persis YT Music. */
+    public static class MoodSection {
+        public String title = "";
+        public List<Mood> buttons = new ArrayList<>();
     }
 
     public static class Detail {
@@ -150,6 +163,8 @@ public final class Api {
         i.playlistId = nz(i.playlistId);
         i.subtitle = nz(i.subtitle);
         i.musicVideoType = nz(i.musicVideoType);
+        i.rank = nz(i.rank);
+        i.trend = nz(i.trend);
         return i;
     }
 
@@ -179,6 +194,21 @@ public final class Api {
         if (params != null && !params.isEmpty()) {
             try { p.put("params", params); } catch (Exception ignored) {}
         }
+        return InnerTube.postYtm("browse", p);
+    }
+
+    /** Browse dengan formData negara (Tangga lagu Indonesia). */
+    private static JSONObject browseRootCountry(String browseId,
+                                                String country) {
+        if (browseId == null || browseId.isEmpty()) return null;
+        JSONObject p = payload("browseId", browseId);
+        try {
+            org.json.JSONArray vals = new org.json.JSONArray();
+            vals.put(country);
+            JSONObject form = new JSONObject();
+            form.put("selectedValues", vals);
+            p.put("formData", form);
+        } catch (Exception ignored) {}
         return InnerTube.postYtm("browse", p);
     }
 
@@ -355,7 +385,12 @@ public final class Api {
             for (Section s : shelves) {
                 List<Item> items = audioOnlyItems(s.items);
                 if (!items.isEmpty()) {
-                    out.add(new Section(s.title, nz(s.subtitle), items));
+                    Section ns = new Section(s.title,
+                            nz(s.subtitle), items);
+                    ns.moreBrowseId = nz(s.moreBrowseId);
+                    ns.moreParams = nz(s.moreParams);
+                    ns.videoShelf = s.videoShelf;
+                    out.add(ns);
                 }
             }
         }
@@ -491,6 +526,16 @@ public final class Api {
         item.thumbnail = thumbOf(it);
         item.subtitle = joinParts(subParts);
         item.musicVideoType = musicVideoTypeOf(it);
+        // Tangga lagu Artis teratas: customIndexColumn =
+        // peringkat + ikon naik/turun/tetap.
+        JSONObject cic = obj(obj(it, "customIndexColumn"),
+                "musicCustomIndexColumnRenderer");
+        if (cic != null) {
+            item.rank = runsText(obj(cic, "text")).trim();
+            String icon = str(obj(cic, "icon"), "iconType");
+            item.trend = icon.contains("UP") ? "naik"
+                    : icon.contains("DOWN") ? "turun" : "tetap";
+        }
         return sanitize(item);
     }
 
@@ -616,6 +661,31 @@ public final class Api {
         return items;
     }
 
+    /** Item gridRenderer (Sorotan / Selengkapnya / hero). */
+    private static List<Item> gridItems(JSONObject grid) {
+        List<Item> items = new ArrayList<>();
+        JSONArray arrItems = grid == null ? null : arr(grid, "items");
+        if (arrItems == null) return items;
+        for (int i = 0; i < arrItems.length(); i++) {
+            JSONObject c = arrItems.optJSONObject(i);
+            if (c == null) continue;
+            JSONObject list = obj(c, "musicResponsiveListItemRenderer");
+            JSONObject two = obj(c, "musicTwoRowItemRenderer");
+            JSONObject multi = obj(c, "musicMultiRowListItemRenderer");
+            Item item = null;
+            if (list != null) item = parseListItem(list);
+            else if (two != null) item = parseTwoRow(two);
+            else if (multi != null) item = parseMultiRow(multi);
+            if (item != null && !item.title.isEmpty()) items.add(item);
+        }
+        return items;
+    }
+
+    private static boolean isVideoShelfTitle(String title) {
+        return Pattern.compile("video musik|music videos",
+                Pattern.CASE_INSENSITIVE).matcher(nz(title)).find();
+    }
+
     private static List<Section> parseShelves(JSONObject root) {
         List<Section> shelves = new ArrayList<>();
         if (root == null) return shelves;
@@ -633,8 +703,29 @@ public final class Api {
                     sub = runsText(obj(h, "strapline"));
                     if (sub.isEmpty()) sub = runsText(obj(h, "subtitle"));
                 }
-                addShelf(shelves, seen, title, sub, shelfItems(sh));
+                Section sec = addShelf(shelves, seen, title, sub,
+                        shelfItems(sh));
+                if (sec != null && h != null) {
+                    JSONObject more = obj(obj(h, "moreContentButton"),
+                            "buttonRenderer");
+                    Nav mnav = navInfo(more == null ? null
+                            : obj(more, "navigationEndpoint"));
+                    sec.moreBrowseId = nz(mnav.browseId);
+                    sec.moreParams = nz(mnav.params);
+                }
             }
+        }
+        // gridRenderer: Sorotan (Christmas/OPM/Songwriters),
+        // halaman Selengkapnya, hero Rilis baru. Grid tombol
+        // navigasi (Jenis musik) tidak punya item kartu ->
+        // kosong, terlewati sendiri.
+        for (JSONObject g : findAll(root, "gridRenderer")) {
+            JSONObject header = obj(g, "header");
+            JSONObject gh = header == null ? null
+                    : obj(header, "gridHeaderRenderer");
+            String title = gh == null ? ""
+                    : runsText(obj(gh, "title"));
+            addShelf(shelves, seen, title, "", gridItems(g));
         }
         for (String key : new String[]{"musicShelfRenderer",
                 "musicPlaylistShelfRenderer"}) {
@@ -646,15 +737,90 @@ public final class Api {
         return shelves;
     }
 
-    private static void addShelf(List<Section> shelves, Set<String> seen,
-                                 String title, String subtitle, List<Item> items) {
-        if (items == null || items.isEmpty()) return;
+    /**
+     * parseShelves urutan dokumen (halaman Eksplorasi baru:
+     * Sorotan grid harus di depan rak carousel, persis
+     * YT Music). Parser lama tidak diubah urutannya.
+     */
+    private static List<Section> parseShelvesOrdered(JSONObject root) {
+        List<Section> shelves = new ArrayList<>();
+        if (root != null) {
+            walkShelves(root, shelves, new HashSet<>());
+        }
+        return shelves;
+    }
+
+    private static void walkShelves(Object node, List<Section> shelves,
+                                    Set<String> seen) {
+        if (node instanceof JSONArray) {
+            JSONArray a = (JSONArray) node;
+            for (int i = 0; i < a.length(); i++) {
+                walkShelves(a.opt(i), shelves, seen);
+            }
+            return;
+        }
+        if (!(node instanceof JSONObject)) return;
+        JSONObject o = (JSONObject) node;
+        JSONObject carousel = obj(o, "musicCarouselShelfRenderer");
+        if (carousel == null) {
+            carousel = obj(o, "musicImmersiveCarouselShelfRenderer");
+        }
+        if (carousel != null) {
+            JSONObject header = obj(carousel, "header");
+            JSONObject h = header == null ? null : obj(header,
+                    "musicCarouselShelfBasicHeaderRenderer");
+            String title = h == null ? "" : runsText(obj(h, "title"));
+            String sub = "";
+            if (h != null) {
+                sub = runsText(obj(h, "strapline"));
+                if (sub.isEmpty()) sub = runsText(obj(h, "subtitle"));
+            }
+            Section sec = addShelf(shelves, seen, title, sub,
+                    shelfItems(carousel));
+            if (sec != null && h != null) {
+                JSONObject more = obj(obj(h, "moreContentButton"),
+                        "buttonRenderer");
+                Nav mnav = navInfo(more == null ? null
+                        : obj(more, "navigationEndpoint"));
+                sec.moreBrowseId = nz(mnav.browseId);
+                sec.moreParams = nz(mnav.params);
+            }
+            return; // jangan masuk lagi ke isi rak
+        }
+        JSONObject grid = obj(o, "gridRenderer");
+        if (grid != null) {
+            JSONObject header = obj(grid, "header");
+            JSONObject gh = header == null ? null
+                    : obj(header, "gridHeaderRenderer");
+            String title = gh == null ? ""
+                    : runsText(obj(gh, "title"));
+            addShelf(shelves, seen, title, "", gridItems(grid));
+            return;
+        }
+        JSONObject shelf = obj(o, "musicShelfRenderer");
+        if (shelf == null) shelf = obj(o, "musicPlaylistShelfRenderer");
+        if (shelf != null) {
+            addShelf(shelves, seen, runsText(obj(shelf, "title")), "",
+                    shelfItems(shelf));
+            return;
+        }
+        Iterator<String> it = o.keys();
+        while (it.hasNext()) walkShelves(o.opt(it.next()), shelves, seen);
+    }
+
+    private static Section addShelf(List<Section> shelves,
+            Set<String> seen, String title, String subtitle,
+            List<Item> items) {
+        if (items == null || items.isEmpty()) return null;
         Item first = items.get(0);
         String firstId = !first.videoId.isEmpty() ? first.videoId
                 : !first.browseId.isEmpty() ? first.browseId : first.title;
         String key = nz(title) + "|" + firstId;
-        if (!seen.add(key)) return;
-        shelves.add(new Section(nz(title), nz(subtitle), items));
+        if (!seen.add(key)) return null;
+        Section sec = new Section(nz(title), nz(subtitle), items);
+        sec.videoShelf = isVideoShelfTitle(sec.title);
+        shelves.add(sec);
+        return sec;
     }
 
     // ---- Beranda (home assembly, port of HOME-ASSEMBLE + fetchers) -----------
@@ -1309,6 +1475,173 @@ public final class Api {
             return audioOnlyShelves(parseShelves(browseRoot(browseId, params)));
         } catch (Throwable t) {
             return new ArrayList<>();
+        }
+    }
+
+    /**
+     * Halaman Jenis musik & suasana: section persis YT Music
+     * (Untuk Anda bila login, Mood & momen, Genre), tombol
+     * lengkap dengan browseId+params masing-masing. Berbeda
+     * dari fetchMoods Jelajahi yang membuang pintasan.
+     */
+    public static List<MoodSection> moodSections() {
+        List<MoodSection> out = new ArrayList<>();
+        try {
+            JSONObject root = browseRoot("FEmusic_moods_and_genres", null);
+            if (root == null) return out;
+            for (JSONObject g : findAll(root, "gridRenderer")) {
+                JSONObject header = obj(g, "header");
+                JSONObject gh = header == null ? null
+                        : obj(header, "gridHeaderRenderer");
+                String title = gh == null ? ""
+                        : runsText(obj(gh, "title"));
+                MoodSection sec = new MoodSection();
+                sec.title = nz(title);
+                JSONArray items = arr(g, "items");
+                Set<String> seen = new HashSet<>();
+                if (items != null) {
+                    for (int i = 0; i < items.length(); i++) {
+                        JSONObject it = items.optJSONObject(i);
+                        Mood m = moodButton(it == null ? null : obj(it,
+                                "musicNavigationButtonRenderer"));
+                        if (m != null && seen.add(
+                                m.browseId + "|" + m.params)) {
+                            sec.buttons.add(m);
+                        }
+                    }
+                }
+                if (!sec.title.isEmpty() && !sec.buttons.isEmpty()) {
+                    out.add(sec);
+                }
+            }
+        } catch (Throwable ignored) {}
+        return out;
+    }
+
+    /**
+     * Halaman tombol suasana/genre: section persis YT Music
+     * urutan dokumen. Rak Video musik tetap tampil (ditandai
+     * videoShelf, klik ditukar versi audio); lagu video di
+     * rak lain dibuang seperti biasa.
+     */
+    public static List<Section> categoryShelves(String browseId,
+                                                String params) {
+        try {
+            List<Section> out = new ArrayList<>();
+            for (Section s : parseShelvesOrdered(
+                    browseRoot(browseId, params))) {
+                List<Item> items = s.videoShelf
+                        ? new ArrayList<>(s.items)
+                        : audioOnlyItems(s.items);
+                if (items.isEmpty()) continue;
+                Section ns = new Section(s.title, nz(s.subtitle), items);
+                ns.moreBrowseId = nz(s.moreBrowseId);
+                ns.moreParams = nz(s.moreParams);
+                ns.videoShelf = s.videoShelf;
+                out.add(ns);
+            }
+            return out;
+        } catch (Throwable t) {
+            return new ArrayList<>();
+        }
+    }
+
+    /** Tangga lagu Indonesia: Tangga lagu video + Artis
+     *  teratas (peringkat+tren), tanpa Lihat semua. */
+    public static List<Section> chartsSections() {
+        try {
+            List<Section> out = new ArrayList<>();
+            for (Section s : parseShelvesOrdered(
+                    browseRootCountry("FEmusic_charts", "ID"))) {
+                if (nz(s.title).isEmpty() || s.items.isEmpty()) continue;
+                List<Item> items = audioOnlyItems(s.items);
+                if (items.isEmpty()) continue;
+                Section ns = new Section(s.title, nz(s.subtitle), items);
+                ns.videoShelf = s.videoShelf;
+                out.add(ns);
+            }
+            return out;
+        } catch (Throwable t) {
+            return new ArrayList<>();
+        }
+    }
+
+    /**
+     * Rilis baru: hero grid di atas (RELEASED + Rilis Baru
+     * Mix bila akun punya, anonim hanya Rilis Baru Mix),
+     * lalu Album & single + Video musik dengan Selengkapnya.
+     * Hero dikembalikan sebagai section judul kosong.
+     */
+    public static List<Section> newReleasesSections() {
+        try {
+            List<Section> out = new ArrayList<>();
+            for (Section s : parseShelvesOrdered(
+                    browseRoot("FEmusic_new_releases", null))) {
+                List<Item> items = s.videoShelf
+                        ? new ArrayList<>(s.items)
+                        : audioOnlyItems(s.items);
+                if (items.isEmpty()) continue;
+                Section ns = new Section(s.title, nz(s.subtitle), items);
+                ns.moreBrowseId = nz(s.moreBrowseId);
+                ns.moreParams = nz(s.moreParams);
+                ns.videoShelf = s.videoShelf;
+                out.add(ns);
+            }
+            return out;
+        } catch (Throwable t) {
+            return new ArrayList<>();
+        }
+    }
+
+    /** Halaman Selengkapnya (grid semua kartu). */
+    public static List<Item> browseGridItems(String browseId,
+                                             String params) {
+        try {
+            List<Item> out = new ArrayList<>();
+            Set<String> seen = new HashSet<>();
+            for (Section s : parseShelvesOrdered(
+                    browseRoot(browseId, params))) {
+                for (Item i : s.items) {
+                    String id = homeItemId(i);
+                    if (!id.isEmpty() && seen.add(id)) out.add(i);
+                }
+            }
+            return out;
+        } catch (Throwable t) {
+            return new ArrayList<>();
+        }
+    }
+
+    /**
+     * Versi audio resmi lagu video (rak Video musik):
+     * tukar ke ATV, tidak pernah memutar versi video.
+     * Null bila tidak ada versi audio.
+     */
+    public static Item audioVersion(Item item) {
+        try {
+            if (item == null) return null;
+            if (!isVideoSong(item)) return item;
+            InnerTube.Song audio = InnerTube.searchAudioVersion(
+                    item.title, item.artist, item.album,
+                    item.videoId, item.durationSec);
+            if (audio == null || nz(audio.videoId).isEmpty()) return null;
+            Item out = new Item();
+            out.kind = "song";
+            out.videoId = audio.videoId;
+            out.title = nz(item.title);
+            out.artist = nz(item.artist).isEmpty()
+                    ? nz(audio.artist) : item.artist;
+            out.artistId = nz(item.artistId);
+            out.album = nz(item.album);
+            out.albumId = nz(item.albumId);
+            out.thumbnail = nz(item.thumbnail).isEmpty()
+                    ? nz(audio.thumbnail) : item.thumbnail;
+            out.durationSec = audio.durationSec > 0
+                    ? audio.durationSec : item.durationSec;
+            out.musicVideoType = "MUSIC_VIDEO_TYPE_ATV";
+            return sanitize(out);
+        } catch (Throwable t) {
+            return null;
         }
     }
 

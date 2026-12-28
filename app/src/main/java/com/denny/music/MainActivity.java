@@ -92,6 +92,7 @@ public class MainActivity extends Activity implements Host {
     private String miniForVid = "";
 
     private JSONObject account;
+    private ExplorePages explorePages;
     private WebView exportWeb;
     private View splashOverlay;
     private android.media.MediaPlayer splashPlayer;
@@ -384,6 +385,8 @@ public class MainActivity extends Activity implements Host {
 
     @Override
     public void onBackPressed() {
+        if (activeTab == TAB_HOME && explorePages != null
+                && explorePages.handleBack()) return;
         if (activeTab != TAB_HOME) selectTab(TAB_HOME, true);
         else moveTaskToBack(true);
     }
@@ -1593,6 +1596,9 @@ public class MainActivity extends Activity implements Host {
                 ViewGroup.LayoutParams.WRAP_CONTENT));
         wrap.addView(scroll, Ui.matchParent());
         registerScroll(scroll);
+        // Halaman Eksplorasi + semua kartu: overlay di dalam
+        // Beranda, dock/mini tetap di atasnya seperti mock.
+        explorePages = new ExplorePages(this, wrap);
 
         final boolean[] loaded = {false};
         final boolean[] loading = {false};
@@ -1610,10 +1616,25 @@ public class MainActivity extends Activity implements Host {
                 boolean cards = i == 0
                         || section.title.toLowerCase()
                         .contains("dengarkan lagi");
-                col.addView(Ui.sectionView(
-                        MainActivity.this, section, cards));
+                // Section kartu: simbol \u203a besar setara judul,
+                // klik membuka halaman semua kartunya. Section
+                // lagu paged tidak diberi simbol.
+                long songCount = 0;
+                for (Api.Item it : section.items) {
+                    if ("song".equals(it.kind)) songCount++;
+                }
+                boolean songShelf = !cards && songCount
+                        >= Math.max(1, section.items.size() * 3 / 4);
+                final Api.Section sec = section;
+                col.addView(Ui.sectionView(MainActivity.this, section,
+                        cards,
+                        songShelf ? null
+                                : () -> explorePages.openSectionAll(sec),
+                        1));
                 i++;
             }
+            // Eksplorasi paling bawah Beranda.
+            col.addView(explorePages.explorationSection());
         };
         try {
             List<Api.Section> cached = Api.cachedHomeSections(this);

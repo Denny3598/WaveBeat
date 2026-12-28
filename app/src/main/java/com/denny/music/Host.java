@@ -28,6 +28,26 @@ public interface Host {
     /** Song item: play. Other kinds: open DetailActivity. */
     void openItem(Api.Item item);
 
+    /** Rak Video musik: tukar ke versi audio resmi dulu,
+     *  tidak pernah memutar versi video. */
+    default void playVideoAsAudio(Api.Item item) {
+        if (item == null) return;
+        toast("Memuat versi audio\u2026");
+        Ui.io(() -> {
+            Api.Item audio = Api.audioVersion(item);
+            Ui.main(() -> {
+                if (audio == null || audio.videoId.isEmpty()) {
+                    toast("Versi audio tidak ditemukan");
+                } else {
+                    java.util.List<InnerTube.Song> songs =
+                            new java.util.ArrayList<>();
+                    songs.add(audio.toSong());
+                    playSongs(songs, 0);
+                }
+            });
+        });
+    }
+
     void songMenu(InnerTube.Song song);
 
     /** Long-press: same menu, floating centre popup (v1.6.6). */

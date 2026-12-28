@@ -527,7 +527,9 @@ public final class Ui {
                 // pemutar yang sudah disetujui tidak berubah.
                 SUN = 42, AUTOPLAY = 43,
                 // v1.7.5 (Denny): unduh offline.
-                DOWNLOAD = 44, NEXT2 = 45;
+                DOWNLOAD = 44, NEXT2 = 45,
+                // Kartu Eksplorasi Beranda (Denny, 2026-12-28).
+                CHART = 46, SMILE = 47;
 
         private int type;
         private int color = Color.BLACK;
@@ -595,6 +597,19 @@ public final class Ui {
                     c.drawCircle(12, 12, 8.5f, stroke);
                     path(c, new float[][]{{15.5f, 8.5f}, {13.5f, 13.5f},
                             {8.5f, 15.5f}, {10.5f, 10.5f}}, true, fill);
+                    break;
+                case CHART:
+                    path(c, new float[][]{{3.5f, 17.5f}, {9, 11},
+                            {13, 14}, {20.5f, 5.5f}}, false, stroke);
+                    path(c, new float[][]{{15, 5.5f}, {20.5f, 5.5f},
+                            {20.5f, 11}}, false, stroke);
+                    break;
+                case SMILE:
+                    c.drawCircle(12, 12, 8.5f, stroke);
+                    c.drawCircle(8.8f, 10, 1.15f, fill);
+                    c.drawCircle(15.2f, 10, 1.15f, fill);
+                    c.drawArc(new RectF(7.5f, 8.5f, 16.5f, 16.5f),
+                            25, 130, false, stroke);
                     break;
                 case RADIO:
                     c.drawCircle(12, 12, 2.2f, stroke);
@@ -1246,7 +1261,21 @@ public final class Ui {
      * paged 4-row pages with next-page peek + dots, mixed sections use
      * a card shelf.
      */
-    public static View sectionView(Host host, Api.Section section, boolean cards) {
+    public static View sectionView(Host host, Api.Section section,
+                                   boolean cards) {
+        return sectionView(host, section, cards, null, 1);
+    }
+
+    /**
+     * chevronClick != null: simbol \u203a besar setara judul
+     * section, sejajar di kanan judul (Denny: Lihat semua
+     * diganti simbol saja), klik membuka halaman semua kartu.
+     * cardRows=2: kartu 2 baris geser samping (Album & single
+     * Rilis baru).
+     */
+    public static View sectionView(Host host, Api.Section section,
+                                   boolean cards, Runnable chevronClick,
+                                   int cardRows) {
         Context ctx = host.ctx();
         P p = palette(host.dark());
         LinearLayout wrap = new LinearLayout(ctx);
@@ -1260,7 +1289,25 @@ public final class Ui {
         LinearLayout head = new LinearLayout(ctx);
         head.setOrientation(LinearLayout.VERTICAL);
         head.setPadding(dp(ctx, 20), 0, dp(ctx, 20), dp(ctx, 12));
-        head.addView(oneLine(text(ctx, section.title, 22, true, p.text)));
+        if (chevronClick != null) {
+            LinearLayout titleRow = new LinearLayout(ctx);
+            titleRow.setOrientation(LinearLayout.HORIZONTAL);
+            titleRow.setGravity(Gravity.CENTER_VERTICAL);
+            titleRow.addView(oneLine(text(ctx, section.title, 22,
+                    true, p.text)), new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            // Simbol sama besar judul (22sp), sejajar tengah.
+            TextView chevron = text(ctx, "\u203a", 22, true, ACCENT);
+            chevron.setGravity(Gravity.CENTER);
+            chevron.setPadding(dp(ctx, 14), 0, 0, 0);
+            chevron.setContentDescription("Lihat semua");
+            chevron.setOnClickListener(v -> chevronClick.run());
+            titleRow.addView(chevron);
+            head.addView(titleRow);
+        } else {
+            head.addView(oneLine(text(ctx, section.title, 22, true,
+                    p.text)));
+        }
         if (section.subtitle != null && !section.subtitle.isEmpty()) {
             head.addView(oneLine(text(ctx, section.subtitle, 13, true, p.muted)));
         }
@@ -1279,14 +1326,50 @@ public final class Ui {
             LinearLayout row = new LinearLayout(ctx);
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setPadding(dp(ctx, 20), 0, dp(ctx, 20), dp(ctx, 2));
-            int shown = 0;
-            for (Api.Item item : items) {
-                if (shown++ >= 20) break;
-                View card = itemCard(host, item, "artist".equals(item.kind), 158);
-                LinearLayout.LayoutParams clp = (LinearLayout.LayoutParams)
-                        card.getLayoutParams();
-                if (shown > 1) clp.leftMargin = dp(ctx, 14);
-                row.addView(card);
+            if (cardRows >= 2) {
+                // 2 baris kartu geser samping, kartu berikut
+                // mengintip di tepi kanan kedua baris.
+                int cap = Math.min(items.size(), 24);
+                for (int i = 0; i < cap; i += 2) {
+                    LinearLayout colPair = new LinearLayout(ctx);
+                    colPair.setOrientation(LinearLayout.VERTICAL);
+                    for (int r = 0; r < 2 && i + r < cap; r++) {
+                        Api.Item item = items.get(i + r);
+                        View card = itemCard(host, item,
+                                "artist".equals(item.kind), 128);
+                        if (section.videoShelf) {
+                            card.setOnClickListener(v ->
+                                    host.playVideoAsAudio(item));
+                        }
+                        LinearLayout.LayoutParams clp =
+                                (LinearLayout.LayoutParams)
+                                        card.getLayoutParams();
+                        if (r > 0) clp.topMargin = dp(ctx, 16);
+                        colPair.addView(card);
+                    }
+                    LinearLayout.LayoutParams plp =
+                            new LinearLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                                    ViewGroup.LayoutParams.WRAP_CONTENT);
+                    if (i > 0) plp.leftMargin = dp(ctx, 14);
+                    row.addView(colPair, plp);
+                }
+            } else {
+                int shown = 0;
+                for (Api.Item item : items) {
+                    if (shown++ >= 20) break;
+                    View card = itemCard(host, item,
+                            "artist".equals(item.kind), 158);
+                    if (section.videoShelf) {
+                        card.setOnClickListener(v ->
+                                host.playVideoAsAudio(item));
+                    }
+                    LinearLayout.LayoutParams clp =
+                            (LinearLayout.LayoutParams)
+                                    card.getLayoutParams();
+                    if (shown > 1) clp.leftMargin = dp(ctx, 14);
+                    row.addView(card);
+                }
             }
             hsv.addView(row);
             wrap.addView(hsv);

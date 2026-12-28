@@ -5466,19 +5466,44 @@ public class PlayerActivity extends Activity {
                     .build();
         }
 
+        /**
+         * Denny (2026-12-28): lirik preview ada yang putus di
+         * beberapa bait -- huruf mengecil otomatis sampai
+         * seluruh baris muat di ruangnya, tidak dipotong
+         * ellipsis. Ukuran dasar tetap; hanya bait panjang
+         * yang mengecil, bait normal tidak berubah.
+         */
+        private StaticLayout fitLayout(String t, TextPaint tp,
+                                       float baseSp, int width,
+                                       int maxLines) {
+            float sp = getResources().getDisplayMetrics().scaledDensity;
+            StaticLayout lay = null;
+            for (float scale = 1f; scale >= 0.48f; scale -= 0.04f) {
+                tp.setTextSize(baseSp * scale * sp);
+                lay = makeLayout(t, tp, width, maxLines);
+                boolean cut = false;
+                for (int i = 0; i < lay.getLineCount(); i++) {
+                    if (lay.getEllipsisCount(i) > 0) cut = true;
+                }
+                if (!cut) return lay;
+            }
+            return lay;
+        }
+
         private void ensureLayout(int width) {
             if (layout != null && width == layoutWidth) return;
             layoutWidth = width;
             int w = Math.max(1, width - dp(16));
             // v1.6.9: tanpa simbol musik kanan-kiri.
-            layout = makeLayout(text, paint, w, 2);
+            layout = fitLayout(text, paint, 20.5f, w, 2);
             romLayout = romText == null ? null
-                    : makeLayout(romText, romPaint, w, 2);
+                    : fitLayout(romText, romPaint, 12.5f, w, 2);
             backingLayout = line == null || !line.hasBacking() ? null
-                    : makeLayout("(" + line.backingText.trim() + ")",
-                            backingPaint, w, 1);
+                    : fitLayout("(" + line.backingText.trim() + ")",
+                            backingPaint, 13.5f, w, 1);
             backingRomLayout = backingRomText == null ? null
-                    : makeLayout(backingRomText, backingRomPaint, w, 1);
+                    : fitLayout(backingRomText, backingRomPaint,
+                            11.5f, w, 1);
         }
 
         @Override
