@@ -3,20 +3,30 @@ package com.denny.music;
 import android.app.Application;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
+import android.os.Build;
 
 import java.io.PrintWriter;
 import java.io.StringWriter;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
 
 /**
  * Application entry: installs a lightweight crash recorder so the
  * next launch can show Denny (and us) what actually crashed, instead
  * of guessing without logcat. The crash itself is never swallowed:
  * after recording, the previous handler runs as usual.
+ *
+ * The short toast is shown once per crash, but the full record is
+ * kept for Pengaturan -> Diagnostik aplikasi until a newer crash
+ * replaces it.
  */
 public class MusicApp extends Application {
 
     private static final String PREFS = "crash_log";
     private static final String KEY = "last_crash";
+    private static final String KEY_SHOWN = "last_crash_shown_at";
 
     @Override
     public void onCreate() {
@@ -34,6 +44,7 @@ public class MusicApp extends Application {
                 getSharedPreferences(PREFS, MODE_PRIVATE).edit()
                         .putString(KEY, System.currentTimeMillis() + "\n"
                                 + thread.getName() + "\n" + trace)
+                        .remove(KEY_SHOWN)
                         .commit();
             } catch (Throwable ignored) {}
             if (previous != null) {
@@ -45,14 +56,20 @@ public class MusicApp extends Application {
         });
     }
 
-    /** Short human summary of the last recorded crash, or null. Clears it. */
+    /**
+     * Short human summary of the last recorded crash, or null.
+     * Shown once per crash; the full record stays available in
+     * Diagnostik aplikasi.
+     */
     public static String consumeLastCrashSummary(Context ctx) {
         try {
             SharedPreferences p = ctx.getSharedPreferences(PREFS, MODE_PRIVATE);
             String raw = p.getString(KEY, null);
             if (raw == null || raw.isEmpty()) return null;
-            p.edit().remove(KEY).apply();
             String[] lines = raw.split("\n");
+            String stamp = lines.length > 0 ? lines[0].trim() : "";
+            if (stamp.equals(p.getString(KEY_SHOWN, ""))) return null;
+            p.edit().putString(KEY_SHOWN, stamp).apply();
             StringBuilder sb = new StringBuilder();
             // lines[0]=time, lines[1]=thread, lines[2]=exception, then frames.
             if (lines.length > 2) sb.append(lines[2].trim());
@@ -66,6 +83,68 @@ public class MusicApp extends Application {
             return sb.toString();
         } catch (Throwable t) {
             return null;
+        }
+    }
+
+    /**
+     * Full app diagnostics for Pengaturan -> Diagnostik aplikasi:
+     * app/device identity plus the last crash, its likely cause
+     * (exception + first WaveBeat frame) and the recorded trace.
+     */
+    public static String appDiagnostics(Context ctx) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("WaveBeat");
+        try {
+            PackageInfo info = ctx.getPackageManager()
+                    .getPackageInfo(ctx.getPackageName(), 0);
+            sb.append(" v").append(info.versionName)
+                    .append(" (").append(info.versionCode).append(")");
+        } catch (Throwable ignored) {}
+        sb.append("\nAndroid ").append(Build.VERSION.RELEASE)
+                .append(" (API ").append(Build.VERSION.SDK_INT).append(")")
+                .append("\nPerangkat: ").append(Build.MANUFACTURER)
+                .append(" ").append(Build.MODEL).append("\n\n");
+        try {
+            SharedPreferences p = ctx.getSharedPreferences(PREFS, MODE_PRIVATE);
+            String raw = p.getString(KEY, null);
+            if (raw == null || raw.isEmpty()) {
+                sb.append("Belum ada crash yang tercatat.");
+                return sb.toString();
+            }
+            String[] lines = raw.split("\n", 3);
+            long at = 0;
+            try { at = Long.parseLong(lines[0].trim()); }
+            catch (Throwable ignored) {}
+            sb.append("Crash terakhir");
+            if (at > 0) {
+                sb.append(": ").append(new SimpleDateFormat(
+                        "dd MMM yyyy HH:mm:ss", Locale.getDefault())
+                        .format(new Date(at)));
+            }
+            if (lines.length > 1 && !lines[1].trim().isEmpty()) {
+                sb.append("\nThread: ").append(lines[1].trim());
+            }
+            String trace = lines.length > 2 ? lines[2] : "";
+            String[] traceLines = trace.split("\n");
+            String exception = traceLines.length > 0
+                    ? traceLines[0].trim() : "";
+            String firstAppFrame = "";
+            for (String line : traceLines) {
+                String l = line.trim();
+                if (l.contains("com.denny.music")) {
+                    firstAppFrame = l;
+                    break;
+                }
+            }
+            sb.append("\n\nPenyebab:\n").append(exception);
+            if (!firstAppFrame.isEmpty()) {
+                sb.append("\n").append(firstAppFrame);
+            }
+            sb.append("\n\nCatatan lengkap:\n").append(trace);
+            return sb.toString();
+        } catch (Throwable t) {
+            sb.append("Catatan crash tidak bisa dibaca.");
+            return sb.toString();
         }
     }
 }

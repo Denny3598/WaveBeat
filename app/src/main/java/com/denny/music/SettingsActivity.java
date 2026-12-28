@@ -367,9 +367,16 @@ public class SettingsActivity extends Activity {
                 }));
         g6.addView(divider());
         g6.addView(valueRow(Ui.IconView.WRENCH, 0xFF64748B, 0xFF334155,
-                t("Diagnostik", "Diagnostics"),
+                t("Diagnostik pemutaran lagu",
+                        "Song playback diagnostics"),
                 t("Catatan putar terakhir", "Last playback log"),
                 "", this::showDiagnostics));
+        g6.addView(divider());
+        g6.addView(valueRow(Ui.IconView.WRENCH, 0xFFEF4444, 0xFFF97316,
+                t("Diagnostik aplikasi", "App diagnostics"),
+                t("Catatan crash terakhir dan penyebabnya",
+                        "Last crash log and its cause"),
+                "", this::showAppDiagnostics));
         col.addView(g6);
 
         // Tulisan paling bawah Pengaturan ("WaveBeat /
@@ -3435,14 +3442,33 @@ public class SettingsActivity extends Activity {
 
     private void showDiagnostics() {
         TextView tv = Ui.text(this,
-                t("Diagnostik putar terakhir:\n", "Last playback diagnostics:\n")
+                t("Diagnostik pemutaran lagu:\n",
+                        "Song playback diagnostics:\n")
                         + InnerTube.diagSummary(),
                 12.5f, false, p.text);
         tv.setTextIsSelectable(true);
         int pad = Ui.dp(this, 20);
         tv.setPadding(pad, pad, pad, pad);
         LinearLayout panel = SongMenu.newPanel(this, p);
-        panel.addView(popupTitle(t("Diagnostik", "Diagnostics")));
+        panel.addView(popupTitle(t("Diagnostik pemutaran lagu",
+                "Song playback diagnostics")));
+        panel.addView(tv);
+        frostedPanel(panel);
+    }
+
+    /** Diagnostik aplikasi terpisah dari diagnostik
+     *  pemutaran lagu: crash terakhir tetap tersimpan
+     *  sesudah toast ringkasnya tampil, jadi penyebabnya
+     *  bisa dibuka lagi di sini dan disalin. */
+    private void showAppDiagnostics() {
+        TextView tv = Ui.text(this, MusicApp.appDiagnostics(this),
+                12.5f, false, p.text);
+        tv.setTextIsSelectable(true);
+        int pad = Ui.dp(this, 20);
+        tv.setPadding(pad, pad, pad, pad);
+        LinearLayout panel = SongMenu.newPanel(this, p);
+        panel.addView(popupTitle(t("Diagnostik aplikasi",
+                "App diagnostics")));
         panel.addView(tv);
         frostedPanel(panel);
     }

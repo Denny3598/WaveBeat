@@ -201,8 +201,14 @@ public final class LyricsEngine {
     /** Pilihan efektif: per lagu menang, lalu sumber utama
      *  Pengaturan, lalu otomatis (urutan Denny). */
     private static String effectivePref(Context ctx, String videoId) {
-        String pref = effectivePref(ctx, videoId);
-        if (!pref.isEmpty()) return pref;
+        // Pilihan per lagu dibaca dari NativeData. Jangan
+        // memanggil effectivePref sendiri di sini: rekursi
+        // tanpa henti itu yang membuat StackOverflowError
+        // dan crash saat pemutar dibuka (v1.11.0).
+        String pref = NativeData.lyricSource(ctx, videoId);
+        for (String src : SOURCES) {
+            if (src.equals(pref)) return pref;
+        }
         String main = NativeData.mainLyricSource(ctx);
         for (String src : SOURCES) {
             if (src.equals(main)) return main;
