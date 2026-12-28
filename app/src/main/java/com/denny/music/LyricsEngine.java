@@ -1100,84 +1100,211 @@ public final class LyricsEngine {
         return lastEnd <= (song.durationSec + 15) * 1000;
     }
 
+    /**
+     * Artis featuring dari judul "(feat. X)" / artis
+     * "A feat. X", atau "". cleanTitle/cleanArtist
+     * membuangnya, padahal kunci cache Better Lyrics
+     * kadang memakai artis lengkapnya (terbukti live
+     * 2026-12-28: "Left and Right" hanya 200 dengan
+     * a="Charlie Puth & Jung Kook" + album, 401 dengan
+     * a="Charlie Puth" saja; sebaliknya "Problem" hanya
+     * 200 dengan a="Ariana Grande" saja). Jadi kedua
+     * bentuk wajib ditanya.
+     */
+    private static String featuredArtist(InnerTube.Song song) {
+        String[] srcs = {song.title, song.artist};
+        Pattern pat = Pattern.compile(
+                "\\b(?:feat\\.?|ft\\.?|featuring)\\s+"
+                        + "([^\\)\\],]+)",
+                Pattern.CASE_INSENSITIVE);
+        for (String src : srcs) {
+            if (src == null) continue;
+            Matcher m = pat.matcher(src);
+            if (m.find()) {
+                String f = cleanArtist(m.group(1)).trim();
+                if (!f.isEmpty()) return f;
+            }
+        }
+        return "";
+    }
+
     private static Result providerBetterLyrics(InnerTube.Song song) throws Exception {
         // API ini cache-first: tanpa API key hanya query
         // yang persis sama dengan kunci cache yang dijawab,
-        // sisanya 401. Kunci cache memuat album+durasi
-        // (docs.betterlyrics.org), tapi entri lama bisa
-        // ter-cache tanpa album (kasus NEON v1.6.6) atau
-        // dengan nama album yang beda dari YTM. Terbukti
-        // live 2026-12-26: Prince Ali & CLIK CLAK 401 pada
-        // s+a+d, 200 pada s+a+al+d; Teh Hijau & Light
-        // Switch 200 di keduanya; album salah (Manusia
-        // untuk Teh Hijau) 401. Jadi coba varian berurutan
-        // sampai 200, jangan berhenti di 401 pertama.
+        // sisanya 401. Kunci cache memuat judul+artis+
+        // album+durasi (docs.betterlyrics.org), dan bentuk
+        // artisnya tidak konsisten antarlagu (lihat
+        // featuredArtist). Urutan varian: bentuk artis
+        // paling mungkin dulu (artis pertama, lalu
+        // "pertama & featuring", "pertama, featuring",
+        // artis lengkap), tiap bentuk dengan album lalu
+        // tanpa album, durasi persis; sesudah itu judul
+        // asli ber-feat, album tanpa embel/ber-"- Single",
+        // durasi sekitar +-1..+-4 dtk (server menerima
+        // jendela sempit di sekitar durasi tersimpan),
+        // dan terakhir tanpa durasi. Validasi metadata
+        // hasil tetap ketat; judul/artis query selalu
+        // judul+artis lagu ini sendiri.
         String title = cleanTitle(song.title);
+        String rawTitle = song.title == null ? ""
+                : TITLE_JUNK.matcher(song.title).replaceAll("")
+                        .trim();
         String artist = cleanArtist(song.artist);
-        String album = song.album == null ? "" : cleanTitle(song.album);
         String first = firstArtist(artist);
+        String feat = featuredArtist(song);
+        List<String> artists = new ArrayList<>();
+        artists.add(first);
+        if (!feat.isEmpty()
+                && !normText(feat).equals(normText(first))) {
+            artists.add(first + " & " + feat);
+            artists.add(first + ", " + feat);
+        }
+        if (!artist.equals(first)) artists.add(artist);
+        String album = song.album == null ? "" : cleanTitle(song.album);
         // Album YTM sering berembel "(Original Motion
-        // Picture Soundtrack)" dsb; kunci cache bisa
-        // terdaftar tanpa embel itu.
+        // Picture Soundtrack)" / "- Single" dsb; kunci
+        // cache bisa terdaftar tanpa/dengan embel itu.
         String bareAlbum = stripBracketed(album).trim();
-        // Denny 2026-12-28 (Problem / Ariana Grande feat.
-        // Iggy Azalea tampil tidak tersedia padahal ada):
-        // terbukti live kunci cache memakai artis PERTAMA
-        // saja -- artis lengkap 401, "Ariana Grande" +
-        // album/tanpa album 200; Dark Horse sama (Katy
-        // Perry 200, + Juicy J 401). Jadi artis pertama
-        // ditanya LEBIH DULU, bukan sesudah artis lengkap.
-        // Durasi juga divariasikan di sekitar durasi lagu:
-        // server menerima jendela sempit di sekitar durasi
-        // tersimpan (Problem: 192-196 diterima, 190-191
-        // 401), jadi durasi app yang meleset beberapa detik
-        // dari audio resmi masih ketemu lewat varian
-        // -1/+1/-2/+2. Urutan: durasi persis untuk semua
-        // kombinasi artis/album dulu, baru durasi sekitar
-        // untuk kombinasi paling mungkin, tanpa durasi
-        // terakhir. Validasi metadata hasil tetap ketat.
-        // {artis, album, durasi ("" = tanpa durasi)}
-        List<String[]> variants = new ArrayList<>();
-        String[] artists = first.equals(artist)
-                ? new String[]{artist}
-                : new String[]{first, artist};
         List<String> albums = new ArrayList<>();
         albums.add(album);
         if (!bareAlbum.isEmpty() && !bareAlbum.equals(album)) {
             albums.add(bareAlbum);
         }
+        String noSingle = album.replaceAll(
+                "(?i)\\s*-\\s*(single|ep)\\s*$", "").trim();
+        if (!noSingle.isEmpty() && !albums.contains(noSingle)) {
+            albums.add(noSingle);
+        }
+        if (!album.isEmpty()
+                && !album.toLowerCase().endsWith("- single")) {
+            albums.add(album + " - Single");
+        }
         albums.add("");
-        if (song.durationSec > 0) {
-            String exact = String.valueOf(song.durationSec);
-            for (String a : artists) {
-                for (String al : albums) {
-                    variants.add(new String[]{a, al, exact});
+        Result r = betterLyricsVariants(song, title, rawTitle,
+                artists, albums, song.durationSec);
+        if (r != null) return r;
+        // Album/durasi lagu kosong (rak Beranda dsb tidak
+        // selalu membawanya): kunci cache memuat keduanya,
+        // jadi query tanpa album/durasi hampir selalu
+        // meleset 401 walau liriknya ada. Lengkapi dari
+        // pencarian YTM yang cocok persis judul+artis+
+        // durasi, lalu tanya lagi dengan album/durasi itu.
+        if (album.isEmpty() || song.durationSec <= 0) {
+            InnerTube.Song found = findSongMetadata(song, first);
+            if (found != null) {
+                List<String> albums2 = new ArrayList<>();
+                String fa = cleanTitle(found.album);
+                if (!fa.isEmpty()) albums2.add(fa);
+                String fb = stripBracketed(fa).trim();
+                if (!fb.isEmpty() && !albums2.contains(fb)) {
+                    albums2.add(fb);
+                }
+                albums2.add("");
+                int dur = song.durationSec > 0
+                        ? song.durationSec : found.durationSec;
+                r = betterLyricsVariants(song, title, rawTitle,
+                        artists, albums2, dur);
+                if (r != null) return r;
+            }
+        }
+        return null;
+    }
+
+    /** Metadata album/durasi lagu ini dari pencarian YTM:
+     *  hanya hasil yang judulnya persis, artisnya cocok,
+     *  dan durasinya dekat (bila durasi lagu diketahui). */
+    private static InnerTube.Song findSongMetadata(
+            InnerTube.Song song, String first) {
+        try {
+            String q = cleanTitle(song.title) + " " + first;
+            for (Api.Section sec : Api.search(q)) {
+                for (Api.Item it : sec.items) {
+                    if (!"song".equals(it.kind)) continue;
+                    if (!titleMatches(it.title, song)) continue;
+                    String hitArtist = normText(
+                            cleanArtist(it.artist));
+                    String wantArtist = normText(
+                            cleanArtist(song.artist));
+                    if (!artistMatches(hitArtist, wantArtist)
+                            && !artistMatches(hitArtist,
+                                    normText(first))) {
+                        continue;
+                    }
+                    if (song.durationSec > 0
+                            && it.durationSec > 0
+                            && Math.abs(it.durationSec
+                                    - song.durationSec) > 4) {
+                        continue;
+                    }
+                    if ((it.album == null || it.album.isEmpty())
+                            && it.durationSec <= 0) {
+                        continue;
+                    }
+                    return it.toSong();
                 }
             }
-            int[] offsets = {-1, 1, -2, 2};
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    private static Result betterLyricsVariants(InnerTube.Song song,
+            String title, String rawTitle, List<String> artists,
+            List<String> albums, int durationSec) throws Exception {
+        // {judul, artis, album, durasi ("" = tanpa durasi)}
+        List<String[]> variants = new ArrayList<>();
+        if (durationSec > 0) {
+            String exact = String.valueOf(durationSec);
+            for (String a : artists) {
+                variants.add(new String[]{title, a,
+                        albums.get(0), exact});
+                variants.add(new String[]{title, a, "", exact});
+            }
+            // Varian sekunder hanya dua bentuk artis
+            // pertama supaya lagu yang memang belum
+            // ter-cache tidak membakar puluhan request
+            // (rate limit + jaringan lambat).
+            List<String> mainArtists = artists.subList(0,
+                    Math.min(2, artists.size()));
+            // Judul asli ber-feat + album lain.
+            if (!rawTitle.isEmpty() && !rawTitle.equals(title)) {
+                for (String a : mainArtists) {
+                    variants.add(new String[]{rawTitle, a,
+                            albums.get(0), exact});
+                }
+            }
+            for (int i = 1; i < albums.size() - 1; i++) {
+                for (String a : mainArtists) {
+                    variants.add(new String[]{title, a,
+                            albums.get(i), exact});
+                }
+            }
+            int[] offsets = {-1, 1, -2, 2, -3, 3, -4, 4};
             for (int off : offsets) {
-                int d = song.durationSec + off;
+                int d = durationSec + off;
                 if (d <= 0) continue;
                 String ds = String.valueOf(d);
-                variants.add(new String[]{first, album, ds});
-                variants.add(new String[]{first, "", ds});
-                if (!first.equals(artist)) {
-                    variants.add(new String[]{artist, album, ds});
+                variants.add(new String[]{title, artists.get(0),
+                        albums.get(0), ds});
+                variants.add(new String[]{title, artists.get(0),
+                        "", ds});
+                if (mainArtists.size() > 1) {
+                    variants.add(new String[]{title,
+                            mainArtists.get(1), albums.get(0), ds});
                 }
             }
         }
         for (String a : artists) {
-            variants.add(new String[]{a, album, ""});
-            variants.add(new String[]{a, "", ""});
+            variants.add(new String[]{title, a, albums.get(0), ""});
+            variants.add(new String[]{title, a, "", ""});
         }
         java.util.Set<String> seen = new java.util.HashSet<>();
         for (String[] v : variants) {
             StringBuilder qs = new StringBuilder()
-                    .append("s=").append(enc(title))
-                    .append("&a=").append(enc(v[0]));
-            if (!v[1].isEmpty()) qs.append("&al=").append(enc(v[1]));
-            if (!v[2].isEmpty()) {
-                qs.append("&d=").append(v[2]);
+                    .append("s=").append(enc(v[0]))
+                    .append("&a=").append(enc(v[1]));
+            if (!v[2].isEmpty()) qs.append("&al=").append(enc(v[2]));
+            if (!v[3].isEmpty()) {
+                qs.append("&d=").append(v[3]);
             }
             if (!seen.add(qs.toString())) continue;
             HttpResult r = http("GET",

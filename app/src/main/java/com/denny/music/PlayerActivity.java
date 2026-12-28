@@ -170,6 +170,11 @@ public class PlayerActivity extends Activity {
     // stream cannot cancel/restart it on every MOVE event.
     private boolean lowerShowTarget = true;
     private long hideTimerArmedAt = 0;
+    // Denny 2026-12-28: di halaman lirik pemutar muncul
+    // hanya bila digeser ke bawah; geser ke atas tidak
+    // memunculkannya otomatis.
+    private float lyricsTouchDownX = 0, lyricsTouchDownY = 0;
+    private boolean lyricsSwipeShown = false;
     private int lowerFullHeight = 0;
     private ValueAnimator lowerAnimator;
     private int lowerAnimToken = 0; // v1.1.3 supersede guard
@@ -3884,18 +3889,39 @@ public class PlayerActivity extends Activity {
 
     @Override
     public boolean dispatchTouchEvent(MotionEvent e) {
-        // Any touch in lyrics mode (scroll down, tap, controls)
-        // brings the bottom block back and restarts the 5s count.
-        if (panelMode == MODE_LYRICS
-                && (e.getActionMasked() == MotionEvent.ACTION_DOWN
-                    || e.getActionMasked() == MotionEvent.ACTION_MOVE)) {
-            // Scroll juga me-restart timer, tapi jangan
-            // remove/postDelayed + cek animator tiap MOVE.
-            long now = System.currentTimeMillis();
-            if (e.getActionMasked() == MotionEvent.ACTION_DOWN
-                    || now - hideTimerArmedAt > 1000) {
-                hideTimerArmedAt = now;
-                showControls(true);
+        if (panelMode == MODE_LYRICS) {
+            int action = e.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                lyricsTouchDownX = e.getX();
+                lyricsTouchDownY = e.getY();
+                lyricsSwipeShown = false;
+                if (!lowerHidden) {
+                    // Kontrol sedang tampil: sentuhan hanya
+                    // me-restart hitungan 5 dtk seperti dulu.
+                    hideTimerArmedAt = System.currentTimeMillis();
+                    showControls(true);
+                }
+            } else if (action == MotionEvent.ACTION_MOVE) {
+                if (!lowerHidden) {
+                    long now = System.currentTimeMillis();
+                    if (now - hideTimerArmedAt > 1000) {
+                        hideTimerArmedAt = now;
+                        showControls(true);
+                    }
+                } else if (!lyricsSwipeShown) {
+                    // Kontrol tersembunyi: hanya geser ke
+                    // bawah (jari turun, dominan vertikal)
+                    // yang memunculkan pemutar; geser ke
+                    // atas / ketuk tidak memunculkannya.
+                    float dy = e.getY() - lyricsTouchDownY;
+                    float dx = e.getX() - lyricsTouchDownX;
+                    if (dy > dp(28) && dy > Math.abs(dx)) {
+                        lyricsSwipeShown = true;
+                        hideTimerArmedAt =
+                                System.currentTimeMillis();
+                        showControls(true);
+                    }
+                }
             }
         }
         return super.dispatchTouchEvent(e);

@@ -1998,6 +1998,8 @@ public class SettingsActivity extends Activity {
                 {"Drift", "Jalur lambat yang mengembara",
                         "A slow, wandering path"}};
         final View[] radioDots = new View[4];
+        final java.util.List<Fx8dView> miniDiagrams =
+                new java.util.ArrayList<>();
         for (int i = 0; i < modes.length; i++) {
             final int mode = i;
             LinearLayout row = new LinearLayout(this);
@@ -2023,6 +2025,8 @@ public class SettingsActivity extends Activity {
             row.addView(meta, metaLp);
             Fx8dView mini = new Fx8dView(false);
             mini.setMode(mode);
+            mini.setSpeedSec(prefs.getInt("fx8dSpeed", 13));
+            miniDiagrams.add(mini);
             row.addView(mini, new LinearLayout.LayoutParams(
                     Ui.dp(this, 74), Ui.dp(this, 44)));
             row.setOnClickListener(v -> {
@@ -2041,7 +2045,12 @@ public class SettingsActivity extends Activity {
                         "How fast it goes around."),
                 "fx8dSpeed", 13, 4, 30,
                 v -> v + " " + t("dtk/putaran", "s a lap"),
-                v -> diagram.setSpeedSec(v)));
+                v -> {
+                    diagram.setSpeedSec(v);
+                    for (Fx8dView mini : miniDiagrams) {
+                        mini.setSpeedSec(v);
+                    }
+                }));
         d8Body.addView(fxSliderRowCb(0xFF0D9488, "\u2194",
                 t("Kedalaman", "Depth"),
                 t("Seberapa jauh ke sisi. Terbaik dengan "
@@ -2071,6 +2080,9 @@ public class SettingsActivity extends Activity {
             }
             if (diagramHolder[0] != null) {
                 diagramHolder[0].setRunning(enabled[0]);
+            }
+            for (Fx8dView mini : miniDiagrams) {
+                mini.setRunning(enabled[0]);
             }
         };
         masterRow.addView(coloredSwitch(enabled[0], on -> {
@@ -2512,7 +2524,12 @@ public class SettingsActivity extends Activity {
      * Figure-8, Drift jalur mengembara), seperti foto Denny.
      */
     private class Fx8dView extends View {
-        private final boolean animated;
+        // Denny 2026-12-28: titik mini-diagram pilihan
+        // (Orbit/Bounce/Figure-8/Drift) juga bergerak
+        // mengikuti garisnya, bukan diam di satu titik;
+        // diagram besar dan mini sama-sama beranimasi,
+        // bedanya hanya ukuran titik/kepala.
+        private final boolean big;
         private boolean running = true;
         private int mode = 2;
         private int speedSec = 13;
@@ -2523,12 +2540,22 @@ public class SettingsActivity extends Activity {
                 new android.graphics.Paint(
                         android.graphics.Paint.ANTI_ALIAS_FLAG);
 
-        Fx8dView(boolean animated) {
+        Fx8dView(boolean big) {
             super(SettingsActivity.this);
-            this.animated = animated;
+            this.big = big;
         }
 
-        void setMode(int m) { mode = m; invalidate(); }
+        void setMode(int m) {
+            mode = m;
+            if (!big) {
+                // Fase awal mini berbeda per pilihan supaya
+                // titiknya langsung terlihat di jalurnya.
+                phase = m == 0 ? 0 : m == 1 ? Math.PI / 2
+                        : m == 3 ? 2.2 : Math.PI / 2;
+                lastMs = 0;
+            }
+            invalidate();
+        }
         void setRunning(boolean r) {
             running = r;
             lastMs = 0;
@@ -2550,15 +2577,24 @@ public class SettingsActivity extends Activity {
                     y = 0;
                     break;
                 case 3: // Drift
-                    x = 0.7 * Math.sin(t * 0.7)
-                            + 0.3 * Math.sin(t * 1.9 + 1.3);
-                    y = 0.55 * Math.sin(t * 1.1 + 0.6)
-                            + 0.25 * Math.cos(t * 2.3);
+                    // Frekuensi bulat (periodik 2pi): rumus
+                    // lama 0,7/1,9/1,1/2,3 tidak periodik,
+                    // jadi setelah satu putaran titik keluar
+                    // dari garis yang digambar (terbukti di
+                    // video Denny). |x|<=1, |y|<=0,8.
+                    x = 0.65 * Math.sin(t)
+                            + 0.35 * Math.sin(2 * t + 1.3);
+                    y = 0.55 * Math.sin(2 * t + 0.6)
+                            + 0.25 * Math.cos(3 * t);
                     break;
                 default: // Figure-8 (lemniskat)
+                    // Faktor x lama 1,35 membuat garis
+                    // dimentokkan ke pinggir dan titik
+                    // kepotong di tepi (foto Denny);
+                    // sekarang |x|<=1 seperti mode lain.
                     double s = Math.sin(t), c = Math.cos(t);
                     double den = 1 + s * s;
-                    x = c / den * 1.35;
+                    x = c / den;
                     y = s * c / den * 1.5;
                     break;
             }
@@ -2572,12 +2608,20 @@ public class SettingsActivity extends Activity {
             super.onDraw(canvas);
             float cx = getWidth() / 2f;
             float cy = getHeight() / 2f;
-            float rx = getWidth() * 0.40f;
-            float ry = getHeight() * 0.40f;
+            // Garis jangan dimentokkan ke pinggir: sisakan
+            // ruang selebar halo titik + 4dp di semua sisi
+            // supaya titik tidak pernah kepotong tepi.
+            float halo = Ui.dp(getContext(), big ? 15 : 8);
+            float rx = Math.min(getWidth() * 0.40f,
+                    cx - halo - Ui.dp(getContext(), 4));
+            float ry = Math.min(getHeight() * 0.40f,
+                    cy - halo - Ui.dp(getContext(), 4));
+            rx = Math.max(rx, Ui.dp(getContext(), 8));
+            ry = Math.max(ry, Ui.dp(getContext(), 6));
             // Jalur.
             android.graphics.Path path = new android.graphics.Path();
-            for (int i = 0; i <= 90; i++) {
-                float[] pt = pointAt(i / 90.0 * Math.PI * 2,
+            for (int i = 0; i <= 180; i++) {
+                float[] pt = pointAt(i / 180.0 * Math.PI * 2,
                         cx, cy, rx, ry);
                 if (i == 0) path.moveTo(pt[0], pt[1]);
                 else path.lineTo(pt[0], pt[1]);
@@ -2592,7 +2636,7 @@ public class SettingsActivity extends Activity {
             paint.setStyle(android.graphics.Paint.Style.FILL);
             paint.setColor(dark ? 0xFF3A3A3C : 0xFFE3E3E8);
             float headR = Math.min(getWidth(), getHeight())
-                    * (animated ? 0.13f : 0.20f);
+                    * (big ? 0.13f : 0.20f);
             canvas.drawCircle(cx, cy, headR, paint);
             canvas.drawCircle(cx - headR, cy, headR * 0.32f, paint);
             canvas.drawCircle(cx + headR, cy, headR * 0.32f, paint);
@@ -2602,8 +2646,9 @@ public class SettingsActivity extends Activity {
             nose.lineTo(cx, cy - headR * 1.35f);
             nose.close();
             canvas.drawPath(nose, paint);
-            // Titik ungu bergerak.
-            if (animated && running) {
+            // Titik ungu bergerak mengikuti garisnya
+            // (diagram besar dan mini-diagram pilihan).
+            if (running) {
                 long now = System.currentTimeMillis();
                 if (lastMs > 0 && isShown()) {
                     phase += (now - lastMs) / 1000.0 / speedSec
@@ -2611,17 +2656,15 @@ public class SettingsActivity extends Activity {
                 }
                 lastMs = now;
             }
-            double t = animated ? phase
-                    : (mode == 0 ? 0 : mode == 1 ? Math.PI / 2
-                            : mode == 3 ? 2.2 : Math.PI / 2);
+            double t = phase;
             float[] dot = pointAt(t, cx, cy, rx, ry);
             paint.setColor(0x338B5CF6);
             canvas.drawCircle(dot[0], dot[1],
-                    Ui.dp(getContext(), animated ? 15 : 8), paint);
+                    halo, paint);
             paint.setColor(0xFF8B5CF6);
             canvas.drawCircle(dot[0], dot[1],
-                    Ui.dp(getContext(), animated ? 8 : 5), paint);
-            if (animated && running && isShown()) {
+                    Ui.dp(getContext(), big ? 8 : 5), paint);
+            if (running && isShown()) {
                 postInvalidateDelayed(33);
             }
         }
