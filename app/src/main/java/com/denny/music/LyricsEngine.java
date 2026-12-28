@@ -219,6 +219,17 @@ public final class LyricsEngine {
         });
     }
 
+    /** Baru saja terbukti kosong (server menjawab tidak
+     *  ada), bukan gagal jaringan. Hanya untuk melewati
+     *  tanya-ulang sesaat di rantai otomatis; picker
+     *  memakai TTL-nya sendiri yang lebih panjang. */
+    private static boolean emptyProbedFresh(String key) {
+        if (Boolean.TRUE.equals(SOURCE_ERROR.get(key))) return false;
+        Long at = SOURCE_PROBE_AT.get(key);
+        return at != null
+                && System.currentTimeMillis() - at < 2 * 60 * 1000L;
+    }
+
     private static boolean anySourceError(String vid) {
         for (String src : SOURCES) {
             if (sourceHadError(vid, src)) return true;
@@ -289,7 +300,35 @@ public final class LyricsEngine {
         java.util.Map<String, Result> all =
                 new java.util.concurrent.ConcurrentHashMap<>();
         java.util.List<java.util.concurrent.Future<?>> fs = new ArrayList<>();
-        for (String src : SOURCES) {
+        // 2026-12-28 audit: sumber yang baru saja (<2 mnt)
+        // terbukti kosong (server menjawab, bukan gagal
+        // jaringan) tidak ditanya ulang di rantai otomatis
+        // -- dulu pass retry fetch() dan buka-ulang player
+        // menembak ulang SEMUA varian sumber kosong,
+        // berebut bandwidth jaringan lambat dengan sumber
+        // yang gagal dan memang perlu dicoba lagi. Sumber
+        // gagal jaringan TIDAK pernah dilewati di sini.
+        boolean[] skippedEmpty = new boolean[SOURCES.length];
+        String vid = song.videoId == null ? "" : song.videoId;
+        for (int i = 0; i < SOURCES.length; i++) {
+            String src = SOURCES[i];
+            String key = vid + "|" + src;
+            boolean cachedHit = SOURCE_CACHE.containsKey(key);
+            if (!cachedHit && emptyProbedFresh(key)) {
+                skippedEmpty[i] = true;
+                fs.add(null);
+                continue;
+            }
+            // YouTube Music ditunda (lihat loop di bawah):
+            // payload next-nya 21-24 KB (terbukti live
+            // 2026-12-28, tidak ter-gzip) hanya untuk lirik
+            // plain prioritas terakhir; menembaknya bersamaan
+            // di jaringan 2,91 KB/s mencuri bandwidth sumber
+            // synced di atasnya. Picker tetap memprobe semua.
+            if (i == SOURCES.length - 1 && !cachedHit) {
+                fs.add(null);
+                continue;
+            }
             fs.add(IO.submit(() -> {
                 Result x = fetchSourceSync(ctx, song, src);
                 if (usable(x)) all.put(src, x);
@@ -316,10 +355,48 @@ public final class LyricsEngine {
         Result plainFallback = null;
         while (true) {
             long elapsed = System.currentTimeMillis() - startMs;
+            // Jalankan YouTube Music hanya bila belum ada
+            // hasil apa pun dari 5 sumber atas dan mereka
+            // sudah selesai, atau sudah 10 dtk belum ada
+            // hasil (jaringan lambat: plain YTM mulai
+            // diunduh selagi sumber atas masih berjuang,
+            // tenggat 30 dtk di bawah yang menampungnya).
+            int last = SOURCES.length - 1;
+            if (fs.get(last) == null && !skippedEmpty[last]) {
+                boolean anyUsable = false;
+                for (Result y : all.values()) {
+                    if (usable(y)) { anyUsable = true; break; }
+                }
+                boolean topDone = true;
+                for (int i = 0; i < last; i++) {
+                    if (!skippedEmpty[i]
+                            && (fs.get(i) == null
+                                || !fs.get(i).isDone())) {
+                        topDone = false;
+                        break;
+                    }
+                }
+                if (!anyUsable && (topDone || elapsed >= 10000)) {
+                    String src = SOURCES[last];
+                    fs.set(last, IO.submit(() -> {
+                        Result x = fetchSourceSync(ctx, song, src);
+                        if (usable(x)) all.put(src, x);
+                    }));
+                }
+            }
             boolean pending = false;
             plainFallback = null;
             for (int i = 0; i < SOURCES.length; i++) {
-                if (!fs.get(i).isDone()) {
+                boolean done = skippedEmpty[i]
+                        || (fs.get(i) != null && fs.get(i).isDone());
+                if (!done) {
+                    // Tinggal YTM yang belum jalan dan sudah
+                    // ada plain dari sumber di atasnya: plain
+                    // YTM tidak akan mengalahkan plain itu,
+                    // jangan menunggu tenggat untuknya.
+                    if (i == last && plainFallback != null) {
+                        return plainFallback;
+                    }
                     // Sumber atas masih jalan: cari synced
                     // terbaik di bawahnya yang sudah datang.
                     Result lower = null;
@@ -484,6 +561,18 @@ public final class LyricsEngine {
         });
     }
 
+    // Satu fetch per lagu+sumber pada satu waktu (audit
+    // 2026-12-28): dulu tenggat fetchSync/picker yang
+    // habis membiarkan fetch lama tetap jalan, lalu buka
+    // ulang player/picker/retry menembak fetch KEDUA yang
+    // sama persis -- di jaringan lambat keduanya berebut
+    // bandwidth dan sama-sama tidak selesai. Sekarang
+    // pemanggil berikutnya ikut menunggu fetch yang
+    // sedang jalan itu.
+    private static final Map<String,
+            java.util.concurrent.Future<Result>> SOURCE_IN_FLIGHT =
+            new ConcurrentHashMap<>();
+
     public static Result fetchSourceSync(Context ctx, InnerTube.Song song,
                                          String source) {
         String key = (song == null ? "" : song.videoId) + "|" + source;
@@ -493,6 +582,38 @@ public final class LyricsEngine {
             SOURCE_PROBE_AT.remove(key);
             return c;
         }
+        java.util.concurrent.FutureTask<Result> mine =
+                new java.util.concurrent.FutureTask<>(
+                        () -> fetchSourceUncached(ctx, song, source, key));
+        java.util.concurrent.Future<Result> running =
+                SOURCE_IN_FLIGHT.putIfAbsent(key, mine);
+        if (running == null) {
+            running = mine;
+            mine.run();
+        }
+        Result r = null;
+        try {
+            r = running.get();
+        } catch (Exception ignored) {
+            if (ignored instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
+        } finally {
+            if (running == mine) SOURCE_IN_FLIGHT.remove(key, mine);
+        }
+        // Thread yang ikut menunggu tidak melihat flag
+        // HTTP_ERROR thread pemilik fetch; cerminkan dari
+        // tanda error sumbernya supaya picker/retry tetap
+        // membedakan gagal jaringan dari kosong beneran.
+        if (!usable(r)
+                && Boolean.TRUE.equals(SOURCE_ERROR.get(key))) {
+            HTTP_ERROR.set(true);
+        }
+        return r;
+    }
+
+    private static Result fetchSourceUncached(Context ctx,
+            InnerTube.Song song, String source, String key) {
         Result r = null;
         boolean failed = false;
         HTTP_ERROR.set(false);
@@ -548,6 +669,25 @@ public final class LyricsEngine {
             queries.add(title + " " + artist);
             queries.add(artist);
         }
+        // Judul dwibahasa "뛰어(JUMP)": q judul penuh dan
+        // q artis tidak menemukan apa-apa di lrc.red
+        // (terbukti live 2026-12-28), q="JUMP" menemukan
+        // BLACKPINK durasi persis. Tambah segmen kurung
+        // (+artis) sebagai query; gerbang judul/artis/
+        // durasi di bawah tetap ketat.
+        String altSeg = altTitleSegment(title);
+        if (!altSeg.isEmpty()
+                && !altSeg.equalsIgnoreCase(title)) {
+            // Query memakai segmen aslinya (kapitalisasi
+            // tidak penting untuk search), bukan norm.
+            String segRaw = bracketSegmentRaw(title);
+            if (!segRaw.isEmpty()) {
+                queries.add(segRaw);
+                if (!artist.isEmpty()) {
+                    queries.add(segRaw + " " + artist);
+                }
+            }
+        }
         if (song.album != null && !song.album.trim().isEmpty()
                 && !song.album.equalsIgnoreCase(title)) {
             queries.add(cleanTitle(song.album));
@@ -561,6 +701,8 @@ public final class LyricsEngine {
         // berikut); dulu hanya 24 hasil pertama yang dilihat.
         JSONObject hit = null;
         int hitScore = Integer.MIN_VALUE;
+        boolean hitArtistExact = false;
+        double hitDurDiff = Double.MAX_VALUE;
         // Kandidat lolos gerbang lain sebagai cadangan:
         // TTML kandidat terbaik bisa 404/parse gagal
         // padahal versi album lain yang sama persis ada.
@@ -597,9 +739,7 @@ public final class LyricsEngine {
                     // (『アラジン』より)" == "Prince Ali"
                     // (normText unicode kini mempertahankan
                     // huruf Jepang di dalam kurung itu).
-                    if (!normText(stripBracketed(
-                            cleanTitle(x.optString("title"))))
-                            .equals(normText(stripBracketed(title)))) {
+                    if (!titleMatches(x.optString("title"), song)) {
                         continue;
                     }
                     double dur = x.optDouble("duration");
@@ -630,10 +770,20 @@ public final class LyricsEngine {
                                 && durationMatches(dur, song));
                     if (!artistOk) continue;
                     int score = (albumOk ? 100 : 0)
+                            - (versionMismatch(
+                                    x.optString("title"), song)
+                                ? 150 : 0)
                             - (song.durationSec > 0 && dur > 0
                                 ? (int) Math.abs(dur
                                     - song.durationSec) : 0);
-                    if (score > hitScore) { hitScore = score; hit = x; }
+                    if (score > hitScore) {
+                        hitScore = score;
+                        hit = x;
+                        hitArtistExact = artistMatches(hitArtist, na);
+                        hitDurDiff = song.durationSec > 0 && dur > 0
+                                ? Math.abs(dur - song.durationSec)
+                                : Double.MAX_VALUE;
+                    }
                     String isrcX = x.optString("isrc");
                     if (!isrcX.isEmpty()) {
                         boolean dup = false;
@@ -653,6 +803,16 @@ public final class LyricsEngine {
                 if (hit != null && hitScore >= 97) break;
             }
             if (hit != null && hitScore >= 95) break;
+            // Kandidat judul persis + artis persis + durasi
+            // selisih <=2 dtk sudah pasti lagu yang benar
+            // walau albumnya beda edisi (single vs EP,
+            // terbukti Gnarly: album YTM "Gnarly", lrc.red
+            // "BEAUTIFUL CHAOS - EP"). Dulu paginasi lanjut
+            // sampai 8 halaman search mengejar album yang
+            // tidak ada, membuang bandwidth jaringan lambat
+            // sebelum TTML-nya sendiri diunduh.
+            if (hit != null && hitArtistExact
+                    && hitDurDiff <= 2) break;
         }
         if (hit == null || candHits.isEmpty()) return null;
         // Urut skor menurun, coba maks 3 kandidat terbaik.
@@ -723,8 +883,94 @@ public final class LyricsEngine {
         if (hit.equals(want)) return true;
         // "Tulus - Teh Hijau" (judul video) vs "Teh Hijau".
         String artist = normText(cleanArtist(song.artist));
-        return !artist.isEmpty()
-                && want.equals(artist + " " + hit);
+        if (!artist.isEmpty()
+                && want.equals(artist + " " + hit)) {
+            return true;
+        }
+        // Judul dwibahasa (terbukti live 2026-12-28):
+        // YTM "뛰어(JUMP)" -- UNISON/lrc.red menyimpan
+        // judulnya "JUMP" saja, dan hasil UNISON yang
+        // benar (lookup videoId, artis+album persis)
+        // dulu ditolak gerbang ini. Segmen kurung yang
+        // persis sama diterima sebagai judul alternatif,
+        // kecuali segmen penanda versi (Acoustic/Live/
+        // Remix/dll) yang bukan judul. Artis+durasi
+        // tetap dijaga pemanggil, jadi judul beda lagu
+        // tetap tidak lolos.
+        String altWant = altTitleSegment(wantRaw);
+        if (!altWant.isEmpty() && hit.equals(altWant)) return true;
+        String altHit = altTitleSegment(cleanTitle(hitTitle));
+        return !altHit.isEmpty() && want.equals(altHit);
+    }
+
+    /** Segmen kurung judul yang layak jadi judul
+     *  alternatif ternormalisasi, atau "" bila tidak ada /
+     *  hanya penanda versi. */
+    private static String altTitleSegment(String title) {
+        if (title == null) return "";
+        Matcher m = Pattern.compile("[\\(\\[]([^)\\]]+)[\\)\\]]")
+                .matcher(title);
+        while (m.find()) {
+            String seg = normText(m.group(1));
+            if (seg.length() < 3) continue;
+            if (seg.contains("acoustic") || seg.contains("live")
+                    || seg.contains("remix")
+                    || seg.contains("instrumental")
+                    || seg.contains("karaoke")
+                    || seg.contains("version")
+                    || seg.contains("official")
+                    || seg.contains("feat")
+                    || seg.contains("sped")
+                    || seg.contains("slowed")
+                    || seg.equals("single") || seg.equals("ep")) {
+                continue;
+            }
+            return seg;
+        }
+        return "";
+    }
+
+    /** Judul hasil berpenanda versi (Acoustic/Live/Remix/
+     *  dll) yang tidak ada di judul lagu: versi lain,
+     *  bukan versi yang diminta. Terbukti Light Switch:
+     *  entri "(Acoustic)" albumnya terhitung cocok
+     *  ("Light Switch (Acoustic) - Single") sehingga
+     *  skornya mengalahkan versi studio. Diberi penalti
+     *  besar di pemilihan kandidat, tapi tetap boleh
+     *  jadi cadangan bila hanya itu yang ada. */
+    private static boolean versionMismatch(String hitTitle,
+                                           InnerTube.Song song) {
+        if (hitTitle == null) return false;
+        String want = normText(cleanTitle(song.title));
+        Matcher m = Pattern.compile("[\\(\\[]([^)\\]]+)[\\)\\]]")
+                .matcher(hitTitle);
+        String[] marks = {"acoustic", "live", "remix",
+                "instrumental", "karaoke", "sped", "slowed",
+                "demo", "reprise"};
+        while (m.find()) {
+            String seg = normText(m.group(1));
+            for (String mark : marks) {
+                if (seg.contains(mark) && !want.contains(mark)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** Isi segmen kurung judul-alternatif pertama apa
+     *  adanya (penanda versi dilewati), atau "". */
+    private static String bracketSegmentRaw(String s) {
+        if (s == null) return "";
+        Matcher m = Pattern.compile("[\\(\\[]([^)\\]]+)[\\)\\]]")
+                .matcher(s);
+        while (m.find()) {
+            String seg = m.group(1).trim();
+            if (!altTitleSegment("(" + seg + ")").isEmpty()) {
+                return seg;
+            }
+        }
+        return "";
     }
 
     /** Buang segmen (...) dan [...] beserta isinya. */
@@ -1022,6 +1268,7 @@ public final class LyricsEngine {
         Map<String, String> h = headers("User-Agent",
                 "MusicDenny/1.0 (aplikasi musik pribadi)");
         HttpResult r = http("GET", "https://lrclib.net/api/get?" + qs, h, null);
+        int getStatus = r.status;
         JSONObject data = null;
         if (r.status == 200) {
             try { data = new JSONObject(r.body); } catch (Exception ignored) {}
@@ -1036,7 +1283,19 @@ public final class LyricsEngine {
                 && !data.optString("syncedLyrics").isEmpty()
                 && timingSane(parseLrc(
                         data.optString("syncedLyrics")), song);
-        if (!getSyncedOk) {
+        // Search LRCLIB mengembalikan lirik penuh 20 hasil
+        // sekaligus: 330-619 KB mentah / ~96 KB wire gzip
+        // (terbukti live 2026-12-28) = >30 dtk sendiri di
+        // jaringan Denny, sambil mencuri bandwidth sumber
+        // lain. Bila get gagal jaringan/server (429/5xx/
+        // timeout -- 429 terbukti terjadi untuk Teh Hijau),
+        // search hampir pasti gagal juga atau mengunduh
+        // raksasa itu; berhenti sebagai gagal dimuat
+        // (HTTP_ERROR sudah terpasang, tidak di-cache
+        // sebagai kosong) dan biarkan retry nanti.
+        // Search hanya untuk get 200-tapi-plain/timing
+        // tidak masuk akal dan get 404 beneran.
+        if (!getSyncedOk && (getStatus == 200 || getStatus == 404)) {
             String sq = "track_name=" + enc(title) + "&artist_name=" + enc(artist);
             r = http("GET", "https://lrclib.net/api/search?" + sq, h, null);
             JSONObject plainData = data;
@@ -1061,9 +1320,8 @@ public final class LyricsEngine {
                                 "syncedLyrics").isEmpty();
                         if (!synced && x.optString(
                                 "plainLyrics").isEmpty()) continue;
-                        if (!normText(stripBracketed(cleanTitle(
-                                x.optString("trackName"))))
-                                .equals(normText(stripBracketed(title)))) {
+                        if (!titleMatches(
+                                x.optString("trackName"), song)) {
                             continue;
                         }
                         boolean albumOk = albumMatches(
@@ -1085,6 +1343,9 @@ public final class LyricsEngine {
                         if (!artistOk) continue;
                         int score = (synced ? 1000 : 0)
                                 + (albumOk ? 100 : 0)
+                                - (versionMismatch(
+                                        x.optString("trackName"),
+                                        song) ? 150 : 0)
                                 - (song.durationSec > 0 && dur > 0
                                     ? (int) Math.abs(dur
                                         - song.durationSec) : 0);
@@ -1164,6 +1425,17 @@ public final class LyricsEngine {
             String url = "https://unison.betterlyrics.org/lyrics?" + qs;
             if (seen.add(url)) urls.add(url);
         }
+        // Judul dwibahasa: kiriman komunitas bisa terdaftar
+        // di segmen kurungnya saja ("JUMP" untuk
+        // "뛰어(JUMP)"); hasil tetap wajib lolos
+        // metadataMatches ketat di bawah.
+        String altSeg = bracketSegmentRaw(cleanTitle(song.title));
+        if (!altSeg.isEmpty()
+                && !altTitleSegment(cleanTitle(song.title)).isEmpty()) {
+            String url = "https://unison.betterlyrics.org/lyrics?song="
+                    + enc(altSeg) + "&artist=" + enc(artist);
+            if (seen.add(url)) urls.add(url);
+        }
         for (String url : urls) {
             HttpResult r = http("GET", url,
                     headers("User-Agent", "WaveBeat/1.0"), null);
@@ -1233,11 +1505,27 @@ public final class LyricsEngine {
         return usable(signedOut) ? signedOut : r;
     }
 
+    // browseId tab Lirik per lagu: respons next 21-24 KB
+    // (terbukti live 2026-12-28), browse-nya hanya ~3 KB.
+    // Retry anonim setelah sesi ditolak dan probe ulang
+    // tidak perlu mengunduh next lagi selama browseId-nya
+    // sudah diketahui.
+    private static final Map<String, String> YTM_BROWSE_ID =
+            new ConcurrentHashMap<>();
+
     /** next -> Lirik tab -> browse shelf. */
     private static Result providerYtmOnce(Context ctx,
                                           InnerTube.Song song)
             throws Exception {
         if (song.videoId == null || song.videoId.isEmpty()) return null;
+        String known = YTM_BROWSE_ID.get(song.videoId);
+        if (known != null && !known.isEmpty()) {
+            Result r = providerYtmBrowse(ctx, song, known);
+            if (usable(r)) return r;
+            // browseId basi/ditolak: buang dan jalan jalur
+            // next penuh sekali di bawah.
+            YTM_BROWSE_ID.remove(song.videoId, known);
+        }
         JSONObject root = innertube(ctx, "next", new JSONObject()
                 .put("videoId", song.videoId).put("isAudioOnly", true));
         if (root == null) return null;
@@ -1283,6 +1571,12 @@ public final class LyricsEngine {
             }
         }
         if (browseId.isEmpty()) return null;
+        YTM_BROWSE_ID.put(song.videoId, browseId);
+        return providerYtmBrowse(ctx, song, browseId);
+    }
+
+    private static Result providerYtmBrowse(Context ctx,
+            InnerTube.Song song, String browseId) throws Exception {
         JSONObject page = innertube(ctx, "browse",
                 new JSONObject().put("browseId", browseId));
         if (page == null) return null;
@@ -1904,7 +2198,13 @@ public final class LyricsEngine {
         if (r.status == 429 || r.status >= 500 || r.status < 0) {
             HTTP_ERROR.set(true);
         }
-        if (r.status == 429 || r.status == 502 || r.status == 503
+        // 429 tidak di-retry 500 ms kemudian: itu rate
+        // limit (terbukti LRCLIB 2026-12-28), retry secepat
+        // itu hanya memperpanjang limit dan membuang
+        // bandwidth; HTTP_ERROR di atas membuatnya tampil
+        // gagal dimuat dan pass retry fetch() yang mencoba
+        // lagi belakangan.
+        if (r.status == 502 || r.status == 503
                 || r.status == 504 || r.status == -2) {
             try { Thread.sleep(500); } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
@@ -1925,6 +2225,7 @@ public final class LyricsEngine {
     private static HttpResult httpOnce(String method, String url,
                                    Map<String, String> headers, String body) {
         HttpURLConnection c = null;
+        boolean completed = false;
         try {
             c = (HttpURLConnection) new URL(url).openConnection();
             c.setRequestMethod(method);
@@ -1959,13 +2260,20 @@ public final class LyricsEngine {
                     while ((n = r.read(buf)) > 0) sb.append(buf, 0, n);
                 }
             }
+            completed = true;
             return new HttpResult(status, sb.toString());
         } catch (java.net.SocketTimeoutException e) {
             return new HttpResult(-1, "");
         } catch (Exception e) {
             return new HttpResult(-2, "");
         } finally {
-            if (c != null) c.disconnect();
+            // Respons dibaca sampai habis: JANGAN disconnect
+            // -- itu membunuh koneksi keep-alive sehingga
+            // tiap varian query membayar handshake TLS baru
+            // (audit 2026-12-28; varian per sumber bisa 7x).
+            // Disconnect hanya untuk koneksi yang gagal di
+            // tengah jalan supaya tidak dipakai ulang.
+            if (c != null && !completed) c.disconnect();
         }
     }
 }

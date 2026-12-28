@@ -5,6 +5,7 @@ import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
+import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
@@ -194,7 +195,7 @@ public class SettingsActivity extends Activity {
                 t("Sesuaikan warna aplikasi", "Match the app colour"),
                 "", this::pickAccent));
         g1.addView(divider());
-        g1.addView(valueRow(Ui.IconView.BARS, 0xFFF97316, 0xFF8B5CF6,
+        g1.addView(logoValueRow(0xFFF97316, 0xFF8B5CF6,
                 t("Ikon aplikasi", "App icon"),
                 t("Ganti background ikon di layar utama",
                         "Change the home-screen icon background"),
@@ -259,6 +260,12 @@ public class SettingsActivity extends Activity {
                 t("Ukuran lirik", "Lyrics size"),
                 t("Atur besar teks lirik", "Set lyrics text size"),
                 lyricSizeLabel(), this::pickLyricSize));
+        g3.addView(divider());
+        g3.addView(valueRow(Ui.IconView.TEXT_A, 0xFFEC4899, 0xFFF43F5E,
+                t("Font lirik", "Lyrics font"),
+                t("Font teks lirik di pemutar",
+                        "Lyrics text font in the player"),
+                lyricFontLabel(), this::pickLyricFont));
         col.addView(g3);
 
         // ---- UNDUHAN & CACHE ----
@@ -344,7 +351,7 @@ public class SettingsActivity extends Activity {
         // ---- TENTANG ----
         col.addView(sectionLabel(t("TENTANG", "ABOUT")));
         LinearLayout g6 = group();
-        g6.addView(valueRow(Ui.IconView.BARS, 0xFF2563EB, 0xFF7C3AED,
+        g6.addView(logoValueRow(0xFF2563EB, 0xFF7C3AED,
                 t("Versi WaveBeat", "WaveBeat version"),
                 t("Aplikasi pemutar musik", "Music player app"),
                 "v" + versionName(), this::showAbout));
@@ -621,6 +628,11 @@ public class SettingsActivity extends Activity {
 
     private LinearLayout rowBase(int iconType, int colorFrom, int colorTo,
                                  String label, String sub) {
+        return rowBase(iconType, colorFrom, colorTo, label, sub, false);
+    }
+
+    private LinearLayout rowBase(int iconType, int colorFrom, int colorTo,
+                                 String label, String sub, boolean logo) {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
@@ -636,10 +648,19 @@ public class SettingsActivity extends Activity {
                 new int[]{colorFrom, colorTo});
         bg.setCornerRadius(Ui.dp(this, 13));
         iconBox.setBackground(bg);
-        Ui.IconView icon = new Ui.IconView(this, iconType);
-        icon.setIconColor(0xFFFFFFFF);
-        icon.setStrokeUnits(2.2f);
-        iconBox.addView(icon, Ui.centered(Ui.dp(this, 26), Ui.dp(this, 26)));
+        if (logo) {
+            // Garis logo persis ikon aplikasi (11 garis
+            // Ui.WaveBeatLogoView); latar tile gradasi baris
+            // tidak diubah.
+            iconBox.addView(new Ui.WaveBeatLogoView(this),
+                    Ui.centered(Ui.dp(this, 34), Ui.dp(this, 23)));
+        } else {
+            Ui.IconView icon = new Ui.IconView(this, iconType);
+            icon.setIconColor(0xFFFFFFFF);
+            icon.setStrokeUnits(2.2f);
+            iconBox.addView(icon,
+                    Ui.centered(Ui.dp(this, 26), Ui.dp(this, 26)));
+        }
         row.addView(iconBox, new LinearLayout.LayoutParams(
                 Ui.dp(this, 44), Ui.dp(this, 44)));
 
@@ -689,7 +710,21 @@ public class SettingsActivity extends Activity {
 
     private View valueRow(int iconType, int colorFrom, int colorTo,
                           String label, String sub, String value, Runnable fn) {
-        LinearLayout row = rowBase(iconType, colorFrom, colorTo, label, sub);
+        return valueRowTail(
+                rowBase(iconType, colorFrom, colorTo, label, sub),
+                value, fn);
+    }
+
+    /** Baris nilai dengan garis logo WaveBeat di tile-nya. */
+    private View logoValueRow(int colorFrom, int colorTo,
+                              String label, String sub, String value,
+                              Runnable fn) {
+        return valueRowTail(
+                rowBase(0, colorFrom, colorTo, label, sub, true),
+                value, fn);
+    }
+
+    private View valueRowTail(LinearLayout row, String value, Runnable fn) {
         if (value != null && !value.isEmpty()) {
             TextView v = Ui.oneLine(Ui.text(this, value, 15, false,
                     t("Hapus", "Clear").equals(value) ? Ui.ACCENT : p.muted));
@@ -703,42 +738,30 @@ public class SettingsActivity extends Activity {
     }
 
 
-    /** Baris Warna aksen: titik-titik warna seperti mockup. */
+    /** Warna aksen: warna persis kode lama, urutan sama. */
+    private static final int[] ACCENT_COLORS = {
+            0xFFF43F5E, 0xFF8B5CF6, 0xFF3B82F6,
+            0xFF22C55E, 0xFFF97316, 0xFFEC4899};
+
+    private String[] accentLabels() {
+        return new String[]{
+                t("Merah muda", "Pink"), t("Ungu", "Purple"),
+                t("Biru", "Blue"), t("Hijau", "Green"),
+                t("Oranye", "Orange"), t("Pink terang", "Bright pink")};
+    }
+
+    private int accentSelected() {
+        int sel = prefs.getInt("accent", 0);
+        return sel < 0 || sel >= ACCENT_COLORS.length ? 0 : sel;
+    }
+
+    /** Baris Warna aksen: nama warna saja (Denny), tanpa
+     *  lingkaran warna; lingkaran hanya di popup-nya. */
     private View accentRow(int iconType, int colorFrom, int colorTo,
                            String label, String sub, String value,
                            Runnable fn) {
-        LinearLayout row = rowBase(iconType, colorFrom, colorTo, label, sub);
-        int[] dots = {0xFFF43F5E, 0xFF8B5CF6, 0xFF3B82F6,
-                0xFF22C55E, 0xFFF97316, 0xFFEC4899};
-        int sel = Math.min(prefs.getInt("accent", 0), dots.length - 1);
-        LinearLayout dotRow = new LinearLayout(this);
-        dotRow.setOrientation(LinearLayout.HORIZONTAL);
-        dotRow.setGravity(Gravity.CENTER_VERTICAL);
-        for (int i = 0; i < dots.length; i++) {
-            FrameLayout d = new FrameLayout(this);
-            GradientDrawable bg = new GradientDrawable();
-            bg.setShape(GradientDrawable.OVAL);
-            bg.setColor(dots[i]);
-            if (i == sel) {
-                bg.setStroke(Math.max(1, Ui.dp(this, 2)), 0xFFFFFFFF);
-            }
-            d.setBackground(bg);
-            if (i == sel) {
-                Ui.IconView ck = new Ui.IconView(this, Ui.IconView.CHECK);
-                ck.setIconColor(0xFFFFFFFF);
-                ck.setStrokeUnits(2.6f);
-                d.addView(ck, Ui.centered(Ui.dp(this, 12), Ui.dp(this, 12)));
-            }
-            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
-                    Ui.dp(this, 20), Ui.dp(this, 20));
-            if (i > 0) dlp.leftMargin = Ui.dp(this, 5);
-            dotRow.addView(d, dlp);
-        }
-        row.addView(dotRow);
-        TextView chev = Ui.text(this, " \u203A", 22, false, p.muted);
-        row.addView(chev);
-        if (fn != null) row.setOnClickListener(v -> fn.run());
-        return row;
+        return valueRow(iconType, colorFrom, colorTo, label, sub,
+                accentLabels()[accentSelected()], fn);
     }
 
     // ---- pickers ------------------------------------------------------------
@@ -797,17 +820,153 @@ public class SettingsActivity extends Activity {
                 });
     }
 
+    /**
+     * Popup Warna aksen persis mock: lingkaran warna 3x2 +
+     * label, terpilih ber-ring warna itu + centang putih +
+     * label tebal, pratinjau kecil (tombol putar + bar) di
+     * bawah. Latar frosted sama popup Kualitas audio
+     * (SongMenu.newPanel + frostedPanel). Warna/urutan/pref
+     * "accent" persis kode lama.
+     */
     private void pickAccent() {
-        String[] labels = {
-                t("Merah muda", "Pink"), t("Ungu", "Purple"),
-                t("Biru", "Blue"), t("Hijau", "Green"),
-                t("Oranye", "Orange"), t("Pink terang", "Bright pink")};
-        pick(t("Warna aksen", "Accent colour"), labels,
-                prefs.getInt("accent", 0), which -> {
+        final String[] labels = accentLabels();
+        final int selected = accentSelected();
+        LinearLayout panel = SongMenu.newPanel(this, p);
+        panel.addView(popupTitle(t("Warna aksen", "Accent colour")));
+        final android.app.Dialog[] dlg = new android.app.Dialog[1];
+
+        for (int r = 0; r < 2; r++) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setPadding(Ui.dp(this, 10), Ui.dp(this, r == 0 ? 10 : 4),
+                    Ui.dp(this, 10), Ui.dp(this, 6));
+            for (int c = 0; c < 3; c++) {
+                final int which = r * 3 + c;
+                final boolean sel = which == selected;
+                LinearLayout cell = new LinearLayout(this);
+                cell.setOrientation(LinearLayout.VERTICAL);
+                cell.setGravity(Gravity.CENTER_HORIZONTAL);
+                cell.setContentDescription(labels[which]);
+
+                // Ring luar (hanya terpilih) + lingkaran warna
+                // + centang putih di tengahnya.
+                FrameLayout ring = new FrameLayout(this);
+                GradientDrawable ringBg = new GradientDrawable();
+                ringBg.setShape(GradientDrawable.OVAL);
+                ringBg.setColor(Color.TRANSPARENT);
+                if (sel) {
+                    ringBg.setStroke(Ui.dp(this, 3),
+                            ACCENT_COLORS[which]);
+                }
+                ring.setBackground(ringBg);
+                View circle = new View(this);
+                GradientDrawable circleBg = new GradientDrawable();
+                circleBg.setShape(GradientDrawable.OVAL);
+                circleBg.setColor(ACCENT_COLORS[which]);
+                circle.setBackground(circleBg);
+                ring.addView(circle, Ui.centered(
+                        Ui.dp(this, 68), Ui.dp(this, 68)));
+                if (sel) {
+                    Ui.IconView ck = new Ui.IconView(this,
+                            Ui.IconView.CHECK);
+                    ck.setIconColor(0xFFFFFFFF);
+                    ck.setStrokeUnits(3f);
+                    ring.addView(ck, Ui.centered(
+                            Ui.dp(this, 32), Ui.dp(this, 32)));
+                }
+                cell.addView(ring, new LinearLayout.LayoutParams(
+                        Ui.dp(this, 78), Ui.dp(this, 78)));
+
+                TextView label = Ui.oneLine(Ui.text(this, labels[which],
+                        15, sel, p.text));
+                label.setGravity(Gravity.CENTER);
+                LinearLayout.LayoutParams labelLp =
+                        new LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.WRAP_CONTENT);
+                labelLp.topMargin = Ui.dp(this, 7);
+                cell.addView(label, labelLp);
+                cell.setOnClickListener(v -> {
+                    if (dlg[0] != null) dlg[0].dismiss();
                     prefs.edit().putInt("accent", which).apply();
-                    toast(t("Warna aksen disimpan", "Accent colour saved"));
+                    toast(t("Warna aksen disimpan",
+                            "Accent colour saved"));
                     recreate();
                 });
+                row.addView(cell, new LinearLayout.LayoutParams(0,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            }
+            panel.addView(row);
+        }
+
+        // Pratinjau kecil: tombol putar + bar warna terpilih.
+        View div = SongMenu.divider(this, p);
+        LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                Math.max(1, Ui.dp(this, 1)));
+        divLp.leftMargin = Ui.dp(this, 16);
+        divLp.rightMargin = Ui.dp(this, 16);
+        divLp.topMargin = Ui.dp(this, 8);
+        div.setLayoutParams(divLp);
+        panel.addView(div);
+
+        final int accent = ACCENT_COLORS[selected];
+        LinearLayout preview = new LinearLayout(this);
+        preview.setOrientation(LinearLayout.HORIZONTAL);
+        preview.setGravity(Gravity.CENTER_VERTICAL);
+        preview.setPadding(Ui.dp(this, 16), Ui.dp(this, 14),
+                Ui.dp(this, 16), Ui.dp(this, 16));
+        FrameLayout play = new FrameLayout(this);
+        GradientDrawable playBg = new GradientDrawable();
+        playBg.setShape(GradientDrawable.OVAL);
+        playBg.setColor(accent);
+        play.setBackground(playBg);
+        Ui.IconView playIcon = new Ui.IconView(this, Ui.IconView.PLAY);
+        playIcon.setIconColor(0xFFFFFFFF);
+        playIcon.setFilled(true);
+        play.addView(playIcon, Ui.centered(
+                Ui.dp(this, 16), Ui.dp(this, 16)));
+        preview.addView(play, new LinearLayout.LayoutParams(
+                Ui.dp(this, 38), Ui.dp(this, 38)));
+
+        LinearLayout barCol = new LinearLayout(this);
+        barCol.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams barColLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        barColLp.leftMargin = Ui.dp(this, 14);
+        final int trackColor = dark ? 0xFF3A3A3C : 0xFF111111;
+        View bar = new View(this) {
+            @Override
+            protected void onDraw(android.graphics.Canvas canvas) {
+                super.onDraw(canvas);
+                float w = getWidth(), h = getHeight();
+                if (w <= 0 || h <= 0) return;
+                android.graphics.Paint paint =
+                        new android.graphics.Paint(
+                                android.graphics.Paint.ANTI_ALIAS_FLAG);
+                paint.setColor(trackColor);
+                canvas.drawRoundRect(new android.graphics.RectF(
+                        0, 0, w, h), h / 2f, h / 2f, paint);
+                paint.setColor(accent);
+                canvas.drawRoundRect(new android.graphics.RectF(
+                        0, 0, w * 0.45f, h), h / 2f, h / 2f, paint);
+            }
+        };
+        barCol.addView(bar, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 6)));
+        TextView previewLabel = Ui.text(this,
+                t("Pratinjau warna aksen", "Accent colour preview"),
+                13, false, p.muted);
+        LinearLayout.LayoutParams previewLabelLp =
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT);
+        previewLabelLp.topMargin = Ui.dp(this, 7);
+        barCol.addView(previewLabel, previewLabelLp);
+        preview.addView(barCol, barColLp);
+        panel.addView(preview);
+
+        dlg[0] = frostedPanel(panel);
     }
 
     private String qualityLabel() {
@@ -1040,6 +1199,127 @@ public class SettingsActivity extends Activity {
         chip.setBackground(bg);
     }
 
+    // ---- font lirik ---------------------------------------------------------
+
+    /** 12 font lirik persis mock; nilai pref "lyric_font"
+     *  adalah nama font ini (prefs wavebeat_settings yang
+     *  sama dengan lyricSource/lyricSize). File di
+     *  assets/fonts/<NamaTanpaSpasi>-Regular.ttf dan
+     *  -Bold.ttf (Pacifico hanya Regular), .b64 di
+     *  assets-src/ pola Plus Jakarta Sans. */
+    private static final String[] LYRIC_FONTS = {
+            "Plus Jakarta Sans", "Poppins", "Inter", "Montserrat",
+            "Nunito", "Quicksand", "Oswald", "Lora",
+            "Playfair Display", "Caveat", "Pacifico",
+            "JetBrains Mono"};
+
+    private String lyricFont() {
+        String cur = prefs.getString("lyric_font", LYRIC_FONTS[0]);
+        for (String f : LYRIC_FONTS) if (f.equals(cur)) return cur;
+        return LYRIC_FONTS[0];
+    }
+
+    private String lyricFontLabel() {
+        String cur = lyricFont();
+        return LYRIC_FONTS[0].equals(cur)
+                ? t("Default", "Default") : cur;
+    }
+
+    private final java.util.HashMap<String, Typeface> lyricTypefaces =
+            new java.util.HashMap<>();
+
+    /** Typeface font lirik dari assets/fonts/, seperti
+     *  Ui.font memuat Plus Jakarta Sans. */
+    private Typeface lyricTypeface(String name, boolean bold) {
+        if (LYRIC_FONTS[0].equals(name)) {
+            return Ui.font(this, bold ? 700 : 400);
+        }
+        // Pacifico hanya punya Regular: tebal dibuat sintetis.
+        boolean synthBold = bold && "Pacifico".equals(name);
+        String file = "fonts/" + name.replace(" ", "")
+                + (bold && !synthBold ? "-Bold.ttf" : "-Regular.ttf");
+        Typeface tf = lyricTypefaces.get(file);
+        if (tf == null) {
+            try {
+                tf = Typeface.createFromAsset(getAssets(), file);
+            } catch (Throwable t) {
+                tf = Ui.font(this, bold ? 700 : 400);
+            }
+            lyricTypefaces.put(file, tf);
+        }
+        return synthBold ? Typeface.create(tf, Typeface.BOLD) : tf;
+    }
+
+    /**
+     * Popup Font lirik persis mock: latar transparan frosted
+     * sama popup Kualitas audio (SongMenu.newPanel +
+     * frostedPanel), nama font dalam font itu sendiri +
+     * contoh "This is gonna be a crazy night" di bawahnya,
+     * terpilih tebal + centang hijau.
+     */
+    private void pickLyricFont() {
+        final String current = lyricFont();
+        LinearLayout panel = SongMenu.newPanel(this, p);
+        panel.addView(popupTitle(t("Font lirik", "Lyrics font")));
+        final android.app.Dialog[] dlg = new android.app.Dialog[1];
+        for (int i = 0; i < LYRIC_FONTS.length; i++) {
+            final String name = LYRIC_FONTS[i];
+            final boolean sel = name.equals(current);
+            if (i > 0) panel.addView(SongMenu.divider(this, p));
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(Ui.dp(this, 16), Ui.dp(this, 9),
+                    Ui.dp(this, 16), Ui.dp(this, 9));
+            LinearLayout meta = new LinearLayout(this);
+            meta.setOrientation(LinearLayout.VERTICAL);
+            TextView nameTv = Ui.oneLine(Ui.text(this,
+                    i == 0 ? name + " \u00B7 "
+                            + t("Default", "Default") : name,
+                    16.5f, true, p.text));
+            // Nama dalam font itu; terpilih lebih tebal lagi.
+            Typeface nameTf = lyricTypeface(name, true);
+            nameTv.setTypeface(sel && i == 0
+                    ? Ui.font(this, 800)
+                    : sel ? Typeface.create(nameTf, Typeface.BOLD)
+                    : nameTf);
+            meta.addView(nameTv);
+            TextView sample = Ui.oneLine(Ui.text(this,
+                    "This is gonna be a crazy night",
+                    14.5f, false, p.muted));
+            sample.setTypeface(lyricTypeface(name, false));
+            // Font script naik/turunnya tinggi: jangan sampai
+            // kepotong padding font yang dimatikan Ui.text.
+            if ("Caveat".equals(name) || "Pacifico".equals(name)) {
+                nameTv.setIncludeFontPadding(true);
+                sample.setIncludeFontPadding(true);
+            }
+            LinearLayout.LayoutParams sampleLp =
+                    new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT);
+            sampleLp.topMargin = Ui.dp(this, 2);
+            meta.addView(sample, sampleLp);
+            row.addView(meta, new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            if (sel) {
+                Ui.IconView ck = new Ui.IconView(this,
+                        Ui.IconView.CHECK);
+                ck.setIconColor(0xFF30D158);
+                ck.setStrokeUnits(2.8f);
+                row.addView(ck, new LinearLayout.LayoutParams(
+                        Ui.dp(this, 22), Ui.dp(this, 22)));
+            }
+            row.setOnClickListener(v -> {
+                if (dlg[0] != null) dlg[0].dismiss();
+                prefs.edit().putString("lyric_font", name).apply();
+                recreate();
+            });
+            panel.addView(row);
+        }
+        dlg[0] = frostedPanel(panel);
+    }
+
     /**
      * Halaman Ikon aplikasi (Denny, 2026-12-28) persis mock
      * yang disetujui: header kembali + judul/subjudul kiri,
@@ -1133,14 +1413,28 @@ public class SettingsActivity extends Activity {
         setContentView(root);
     }
 
-    /** Satu sel ikon: gambar membulat + label di bawahnya. */
+    /** Satu sel ikon persis mock: garis opsi (outline
+     *  membulat) mengelilingi ikon + label, ikon dikecilkan
+     *  supaya garisnya kelihatan; aktif pink tebal + label
+     *  tebal, tidak aktif garis tipis + label redup. */
     private View appIconCell(AppIcons.Option option, boolean selected) {
         LinearLayout cell = new LinearLayout(this);
         cell.setOrientation(LinearLayout.VERTICAL);
         cell.setGravity(Gravity.CENTER_HORIZONTAL);
         cell.setContentDescription(option.label);
+        cell.setPadding(Ui.dp(this, 6), Ui.dp(this, 12),
+                Ui.dp(this, 6), Ui.dp(this, 10));
+        GradientDrawable outline = new GradientDrawable();
+        outline.setColor(Color.TRANSPARENT);
+        outline.setCornerRadius(Ui.dp(this, 18));
+        outline.setStroke(Ui.dp(this, selected ? 3 : 1),
+                selected ? 0xFFEC4899 : p.line);
+        cell.setBackground(outline);
 
-        // Persegi mengikuti lebar kolom di layar berapa pun.
+        // Ikon persegi mengikuti lebar kolom dikurangi
+        // inset sel, jadi outline selalu kelihatan di layar
+        // berapa pun (sebelumnya ikon tetap 88dp memenuhi/
+        // melebihi kolom dan garisnya tertutup).
         FrameLayout frame = new FrameLayout(this) {
             @Override
             protected void onMeasure(int widthSpec, int heightSpec) {
@@ -1152,15 +1446,6 @@ public class SettingsActivity extends Activity {
                                         .EXACTLY));
             }
         };
-        frame.setPadding(Ui.dp(this, 3), Ui.dp(this, 3),
-                Ui.dp(this, 3), Ui.dp(this, 3));
-        if (selected) {
-            GradientDrawable border = new GradientDrawable();
-            border.setColor(Color.TRANSPARENT);
-            border.setCornerRadius(Ui.dp(this, 26));
-            border.setStroke(Ui.dp(this, 3), 0xFFEC4899);
-            frame.setBackground(border);
-        }
         android.widget.ImageView img =
                 new android.widget.ImageView(this);
         img.setImageResource(option.iconRes);
@@ -1168,9 +1453,12 @@ public class SettingsActivity extends Activity {
         frame.addView(img, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
-        // Ukuran ikon seperti mock (~88dp), di tengah sel.
-        cell.addView(frame, new LinearLayout.LayoutParams(
-                Ui.dp(this, 88), Ui.dp(this, 88)));
+        LinearLayout.LayoutParams frameLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        frameLp.leftMargin = Ui.dp(this, 9);
+        frameLp.rightMargin = Ui.dp(this, 9);
+        cell.addView(frame, frameLp);
 
         TextView label = Ui.oneLine(Ui.text(this, option.label,
                 13, selected, selected ? p.text : p.muted));
@@ -1178,7 +1466,7 @@ public class SettingsActivity extends Activity {
         LinearLayout.LayoutParams labelLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        labelLp.topMargin = Ui.dp(this, 6);
+        labelLp.topMargin = Ui.dp(this, 8);
         cell.addView(label, labelLp);
 
         cell.setOnClickListener(v -> {
@@ -1920,10 +2208,14 @@ public class SettingsActivity extends Activity {
         // sudut tidak ikut bergeser/hilang saat di-scroll
         // (sebelumnya latar nempel di isi yang bergerak).
         FrameLayout frame = new FrameLayout(this);
+        // Latar transparan frosted sama popup Kualitas audio
+        // (alpha 0xDB seperti SongMenu.frostedBg + blur
+        // belakang di bawah), gradasi pastelnya tetap.
         GradientDrawable bgGrad = new GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
-                new int[]{0xFFFFF1F2, 0xFFF5F3FF, 0xFFEFF6FF});
+                new int[]{0xDBFFF1F2, 0xDBF5F3FF, 0xDBEFF6FF});
         bgGrad.setCornerRadius(Ui.dp(this, 28));
+        bgGrad.setStroke(Math.max(1, Ui.dp(this, 1)), 0x1F000000);
         frame.setBackground(bgGrad);
         frame.setClipToOutline(true);
         frame.setClipChildren(true);
@@ -2123,9 +2415,18 @@ public class SettingsActivity extends Activity {
 
         dlg[0] = new AlertDialog.Builder(this).setView(frame).create();
         if (dlg[0].getWindow() != null) {
-            dlg[0].getWindow().setBackgroundDrawable(
+            Window w = dlg[0].getWindow();
+            w.setBackgroundDrawable(
                     new android.graphics.drawable.ColorDrawable(
                             Color.TRANSPARENT));
+            // Dim + blur belakang persis popup frosted lain
+            // (SongMenu.showPopup center).
+            w.setDimAmount(0.34f);
+            w.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            if (Build.VERSION.SDK_INT >= 31) {
+                w.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND);
+                w.getAttributes().setBlurBehindRadius(Ui.dp(this, 28));
+            }
         }
         dlg[0].show();
         if (dlg[0].getWindow() != null) {

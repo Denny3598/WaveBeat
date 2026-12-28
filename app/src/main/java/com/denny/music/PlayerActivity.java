@@ -109,7 +109,14 @@ public class PlayerActivity extends Activity {
     private ImageView bgA, bgB;
     private View shadeView;
     private boolean bgAFront = true;
-    private View grabber, grabTouch;
+    // Garis putih kecil tengah atas (drag handle) dihilangkan
+    // atas permintaan Denny; area sentuh tak terlihatnya tetap
+    // ada supaya swipe/tap tutup dari atas tetap jalan.
+    private View grabTouch;
+    // Nama font lirik terakhir yang diterapkan ke LyricLineView
+    // (pref "lyric_font"); dipakai onResume untuk menerapkan
+    // perubahan dari Pengaturan tanpa membuka ulang pemutar.
+    private String appliedLyricFont = null;
     private RoundedImageView bigCover, smallCover, flyCover;
     // v1.7.1 (Denny): Apple Music motion artwork over big cover.
     private TextureView motionView;
@@ -395,12 +402,6 @@ public class PlayerActivity extends Activity {
     }
 
     private void applyInsets() {
-        if (grabber != null) {
-            FrameLayout.LayoutParams lp =
-                    (FrameLayout.LayoutParams) grabber.getLayoutParams();
-            lp.topMargin = insetTop + dp(9);
-            grabber.setLayoutParams(lp);
-        }
         if (panel != null) {
             panel.setPadding(dp(26), insetTop + dp(16), dp(26), dp(4));
         }
@@ -558,18 +559,9 @@ public class PlayerActivity extends Activity {
             }
         });
 
-        // Grabber pill.
-        grabber = new View(this);
-        GradientDrawable grabBg = new GradientDrawable();
-        grabBg.setColor(0xF2FFFFFF);
-        grabBg.setCornerRadius(dp(2));
-        grabber.setBackground(grabBg);
-        grabber.setElevation(dp(4));
-        FrameLayout.LayoutParams glp = new FrameLayout.LayoutParams(dp(36), dp(4));
-        glp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-        glp.topMargin = dp(9);
-        sheet.addView(grabber, glp);
-        // Bigger invisible touch target around the pill.
+        // Tanpa garis putih drag handle (Denny): hanya area
+        // sentuh tak terlihat di tengah atas, swipe/tap tutup
+        // tetap jalan persis seperti sebelumnya.
         grabTouch = new View(this);
         FrameLayout.LayoutParams gtp = new FrameLayout.LayoutParams(dp(120), dp(36));
         gtp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
@@ -1607,6 +1599,7 @@ public class PlayerActivity extends Activity {
     protected void onResume() {
         super.onResume();
         applyKeepScreen();
+        applyLyricFontIfChanged(); // font lirik dari Pengaturan
         if (shadeView != null) applyShade(shadeView);
         updateMotionFade(); // v1.8.1 shade overlay ikut tema
         if (motionPlayer != null && panelMode == MODE_NONE) {
@@ -1644,15 +1637,24 @@ public class PlayerActivity extends Activity {
         else closeToPrevious();
     }
 
-    /** v1.7.6 (Denny): tema hitam di semua tempat -- pemutar
-     *  ikut lebih gelap saat tema hitam, cover terang tidak
-     *  bikin pemutar ikut terang. */
-    private void applyShade(View shade) {
+    /** Gradasi gelap latar blur pemutar: transparan di atas
+     *  (cover tajam tidak ikut digelapkan, shade ada di bawah
+     *  content), makin gelap ke bawah seperti foto/mock Denny
+     *  (blur warna cover memenuhi layar, bawah jauh lebih
+     *  gelap). Satu sumber untuk shadeView DAN overlay melt
+     *  cover bergerak (backdropMelt) supaya keduanya persis
+     *  sama dan tidak ada sambungan di tepi cover. Tema hitam
+     *  tetap lebih gelap lagi (v1.7.6). */
+    private int[] playerShadeColors() {
         boolean dark = "dark".equals(NativeData.theme(this));
+        return dark ? new int[]{0x33000000, 0x73000000, 0xB3000000}
+                    : new int[]{0x00000000, 0x29000000, 0x6B000000};
+    }
+
+    private void applyShade(View shade) {
         GradientDrawable shadeGrad = new GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                dark ? new int[]{0x33000000, 0x66000000, 0x99000000}
-                     : new int[]{0x00000000, 0x14000000, 0x3D000000});
+                playerShadeColors());
         shade.setBackground(shadeGrad);
     }
 
@@ -1723,11 +1725,6 @@ public class PlayerActivity extends Activity {
                         != motionFadeColor) {
             sheet.setBackgroundColor(motionFadeColor);
         }
-        // Grabber ikut sheet apa adanya (alpha sheet yang
-        // memudarkannya); alpha grabber TIDAK diubah per
-        // frame -- itu menginvalidate hardware layer dan
-        // meraster ulang seluruh hierarki tiap frame.
-        if (grabber != null) grabber.setAlpha(1f);
         final boolean wasMorphing = sheetMorphing;
         sheetMorphing = true;
         // TextureView cover bergerak tidak ikut hardware
@@ -1789,7 +1786,6 @@ public class PlayerActivity extends Activity {
                     }
                     applyInsets();
                     applyLowerNoneHeight();
-                    if (grabber != null) grabber.setAlpha(1f);
                     if (spinner != null && lastBuffering) {
                         spinner.setVisibility(View.VISIBLE);
                     }
@@ -2043,13 +2039,11 @@ public class PlayerActivity extends Activity {
         // seperti di belakang cover (mask alpha BitChord);
         // warna rata hanya fallback sebelum backdrop siap.
         if (motionBackdrop != null && !motionBackdrop.isRecycled()) {
-            boolean dark = "dark".equals(NativeData.theme(this));
             motionFade.setBackground(Ui.backdropMelt(motionBackdrop,
                     edge,
                     getResources().getDisplayMetrics().widthPixels,
                     getResources().getDisplayMetrics().heightPixels,
-                    dark ? new int[]{0x33000000, 0x66000000, 0x99000000}
-                         : new int[]{0x00000000, 0x14000000, 0x3D000000}));
+                    playerShadeColors()));
         } else {
             motionFade.setBackground(
                     Ui.meltFade(motionFadeColor, edge));
@@ -2390,40 +2384,41 @@ public class PlayerActivity extends Activity {
 
     /** Downscale + box blur, rendered once; never repainted per frame. */
     private Bitmap blurredBg(Bitmap src) {
-        // v1.5.7 (Denny): latar blur sesuai cover tapi lebih
-        // kuat/halus -- downscale lebih kecil (64->48) + 3x box
-        // blur radius 10 (dulu 2x radius 7), jadi tidak ada sisa
-        // bentuk/tepi cover dan upscale ke layar mulus. Sedikit
-        // lebih gelap+jenuh agar menyatu dengan tepi bawah cover
-        // dan teks putih tetap terbaca. Sekali per lagu.
-        int size = 48;
+        // Latar pemutar seperti foto/mock Denny: cover tajam
+        // di atas meleleh berkabut (fade alpha 42% bawah
+        // cover) ke blur lembut warna cover yang memenuhi
+        // layar dan makin gelap ke bawah
+        // (playerShadeColors). Akar latar lama terbaca polos
+        // rata: downscale 48px + 3x box blur radius 10
+        // menghapus semua bentuk/warna cover jadi satu warna
+        // rata, shade bawahnya pun tipis. Sekarang 72px + 2x
+        // radius 7 (sama Img.blurBg halaman detail): bentuk/
+        // warna cover masih terbaca sebagai kabut lembut,
+        // bukan rata, tanpa sisa tepi/teks cover. Sedikit
+        // lebih jenuh + lebih gelap agar menyatu dengan tepi
+        // bawah cover dan teks putih tetap terbaca. Bitmap
+        // tetap persegi: pemetaan CENTER_CROP + overscale
+        // 1,18 bg ImageView dan Ui.backdropMelt (overlay
+        // melt cover bergerak) mengasumsikannya, jadi melt
+        // video tetap sejajar tanpa sambungan. Sekali per lagu.
+        int size = 72;
         int side = Math.min(src.getWidth(), src.getHeight());
         Bitmap cropped = Bitmap.createBitmap(src,
                 (src.getWidth() - side) / 2, (src.getHeight() - side) / 2,
                 side, side);
         Bitmap small = Bitmap.createScaledBitmap(cropped, size, size, true);
-        if (cropped != src) cropped.recycle();
-        Bitmap blurred = boxBlur(small, 10);
-        blurred = boxBlur(blurred, 10);
-        blurred = boxBlur(blurred, 10);
-        // v1.8.1 ROOT bergaris sama seperti Img.blurBg:
-        // seam bake lama = warna kolom konstan vertikal di
-        // atas seam, terekspos penuh di latar lirik/antrean
-        // saat cover menyusut jadi thumbnail. Backdrop
-        // sekarang blur halus apa adanya; tepi cover
-        // menyatu lewat fade alpha 42% + overlay
-        // backdropMelt bitmap yang sama untuk video.
+        if (cropped != src && cropped != small) cropped.recycle();
+        Bitmap blurred = boxBlur(small, 7);
+        blurred = boxBlur(blurred, 7);
         Bitmap seamed = blurred;
         Bitmap out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(out);
         Paint p = new Paint();
         android.graphics.ColorMatrix cm = new android.graphics.ColorMatrix();
-        cm.setSaturation(1.12f);
-        // Dim lebih ringan (0,90 -> 0,96): geseran warna di
-        // seam kecil, shade bawah tetap menggelapkan kontrol.
+        cm.setSaturation(1.15f);
         android.graphics.ColorMatrix dim = new android.graphics.ColorMatrix(
-                new float[]{0.96f, 0, 0, 0, 0, 0, 0.96f, 0, 0, 0,
-                        0, 0, 0.96f, 0, 0, 0, 0, 0, 1f, 0});
+                new float[]{0.88f, 0, 0, 0, 0, 0, 0.88f, 0, 0, 0,
+                        0, 0, 0.88f, 0, 0, 0, 0, 0, 1f, 0});
         cm.postConcat(dim);
         p.setColorFilter(new android.graphics.ColorMatrixColorFilter(cm));
         c.drawBitmap(seamed, 0, 0, p);
@@ -2547,7 +2542,103 @@ public class PlayerActivity extends Activity {
         }
     }
 
+    // ---- font lirik (Pengaturan -> Font lirik) -----------------------------
+    //
+    // Pref "lyric_font" di prefs pengaturan yang sama
+    // (SettingsActivity.PREFS), isinya nama font tampilan
+    // ("Plus Jakarta Sans" default, "Poppins", "Inter",
+    // "Montserrat", "Nunito", "Quicksand", "Oswald", "Lora",
+    // "Playfair Display", "Caveat", "Pacifico",
+    // "JetBrains Mono"). HANYA halaman lirik yang memakai
+    // font ini (baris lirik + romanisasi + backing vocal di
+    // LyricLineView, teks lirik polos); preview lirik di
+    // pemutar (PreviewLyricView) TIDAK berubah.
+    //
+    // File font dimuat cara yang sama seperti Plus Jakarta
+    // Sans proyek (Ui.font): Typeface.createFromAsset dari
+    // assets/fonts/ dengan pola nama
+    // "<NamaTanpaSpasi>-<Berat>.ttf" (Regular/Bold/
+    // ExtraBold), mis. fonts/Poppins-ExtraBold.ttf.
+    // Berat yang dipakai halaman lirik: baris utama 800,
+    // backing 700, romanisasi/backing-romanisasi 400.
+    // Font yang tidak punya berat tertentu (mis. Pacifico
+    // hanya Regular, Caveat/Lora tanpa ExtraBold) cukup
+    // menyediakan file yang ada: pemuat mencoba berat
+    // diminta -> Bold -> Regular -> Plus Jakarta Sans
+    // (Ui.font), jadi tidak pernah gagal/kosong.
+    private static final Map<String, Typeface> LYRIC_FONT_CACHE =
+            new LinkedHashMap<>();
+
+    private String lyricFontName() {
+        try {
+            String name = getSharedPreferences(SettingsActivity.PREFS,
+                    MODE_PRIVATE).getString("lyric_font",
+                    "Plus Jakarta Sans");
+            if (name == null || name.trim().isEmpty()) {
+                return "Plus Jakarta Sans";
+            }
+            return name.trim();
+        } catch (Throwable t) {
+            return "Plus Jakarta Sans";
+        }
+    }
+
+    /** Typeface font lirik terpilih untuk berat 400/700/800. */
+    private Typeface lyricTypeface(int weight) {
+        String name = lyricFontName();
+        String base = name.replaceAll("[^A-Za-z0-9]", "");
+        if (base.isEmpty()
+                || base.equalsIgnoreCase("PlusJakartaSans")
+                || base.equalsIgnoreCase("PlusJakartaSansDefault")
+                || base.equalsIgnoreCase("Default")) {
+            return Ui.font(this, weight);
+        }
+        String key = base.toLowerCase(java.util.Locale.ROOT)
+                + "|" + weight;
+        synchronized (LYRIC_FONT_CACHE) {
+            Typeface hit = LYRIC_FONT_CACHE.get(key);
+            if (hit != null) return hit;
+        }
+        String[] tries = weight >= 800
+                ? new String[]{"ExtraBold", "Bold", "Regular"}
+                : weight >= 600
+                ? new String[]{"Bold", "ExtraBold", "Regular"}
+                : new String[]{"Regular", "Bold", "ExtraBold"};
+        Typeface out = null;
+        for (String w : tries) {
+            try {
+                out = Typeface.createFromAsset(getAssets(),
+                        "fonts/" + base + "-" + w + ".ttf");
+                if (out != null) break;
+            } catch (Throwable ignored) {
+                out = null;
+            }
+        }
+        if (out == null) out = Ui.font(this, weight);
+        synchronized (LYRIC_FONT_CACHE) {
+            LYRIC_FONT_CACHE.put(key, out);
+        }
+        return out;
+    }
+
+    /** Terapkan font lirik terpilih ke baris yang sudah ada
+     *  (sekembalinya dari Pengaturan); preview tidak disentuh. */
+    private void applyLyricFontIfChanged() {
+        String name = lyricFontName();
+        if (name.equals(appliedLyricFont)) return;
+        appliedLyricFont = name;
+        for (LyricLineView v : lineViews) v.applyLyricFont();
+        // Lirik polos (tanpa baris timed) tidak punya
+        // LyricLineView: render ulang supaya fontnya ikut.
+        if (lineViews.isEmpty() && lyrics != null
+                && !lyrics.hasLines() && lyrics.plain != null
+                && lyricsBox != null) {
+            renderLyrics();
+        }
+    }
+
     private void renderLyrics() {
+        appliedLyricFont = lyricFontName();
         lyricsBox.removeAllViews();
         lineViews.clear();
         dotsViews.clear();
@@ -2629,7 +2720,7 @@ public class PlayerActivity extends Activity {
             TextView tv = new TextView(this);
             tv.setText(lyrics.plain);
             tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 19);
-            tv.setTypeface(Ui.font(this, 700));
+            tv.setTypeface(lyricTypeface(700));
             tv.setTextColor(argb(0.85f));
             tv.setLineSpacing(0, 1.6f);
             tv.setPadding(0, dp(10), 0, dp(18));
@@ -5681,7 +5772,10 @@ public class PlayerActivity extends Activity {
             super(PlayerActivity.this);
             this.line = line;
             float sp = getResources().getDisplayMetrics().scaledDensity;
-            mainPaint.setTypeface(Ui.font(getContext(), 800));
+            // Font lirik terpilih (pref "lyric_font") HANYA di
+            // halaman lirik ini: baris utama + backing +
+            // romanisasi. Preview pemutar tidak berubah.
+            mainPaint.setTypeface(lyricTypeface(800));
             // v1.3.0 (Denny): smaller, words were clipped.
             // v1.5.7: ukuran lirik dari Pengaturan.
             String ls = getSharedPreferences(SettingsActivity.PREFS,
@@ -5689,11 +5783,11 @@ public class PlayerActivity extends Activity {
             float lscale = "small".equals(ls) ? 0.85f
                     : "large".equals(ls) ? 1.15f : 1f;
             mainPaint.setTextSize(26f * lscale * sp);
-            backingPaint.setTypeface(Ui.font(getContext(), 700));
+            backingPaint.setTypeface(lyricTypeface(700));
             backingPaint.setTextSize(15f * lscale * sp);
-            romPaint.setTypeface(Ui.font(getContext(), 400));
+            romPaint.setTypeface(lyricTypeface(400));
             romPaint.setTextSize(15.5f * lscale * sp);
-            backingRomPaint.setTypeface(Ui.font(getContext(), 400));
+            backingRomPaint.setTypeface(lyricTypeface(400));
             backingRomPaint.setTextSize(12.5f * lscale * sp);
             Rom rom = buildRom(line.text, line.words);
             romText = rom == null ? null : rom.text;
@@ -5706,6 +5800,23 @@ public class PlayerActivity extends Activity {
             setOnClickListener(v -> {
                 if (windowF > 0.5f) seekToMs(Math.max(0, line.startMs - lyricOffsetMs)); // v1.8.0
             });
+        }
+
+        /** Font lirik berubah di Pengaturan: ganti typeface
+         *  semua paint baris ini dan buang layout lama supaya
+         *  lebar/tinggi diukur ulang dengan font baru. */
+        void applyLyricFont() {
+            mainPaint.setTypeface(lyricTypeface(800));
+            backingPaint.setTypeface(lyricTypeface(700));
+            romPaint.setTypeface(lyricTypeface(400));
+            backingRomPaint.setTypeface(lyricTypeface(400));
+            mainLayout = null;
+            backingLayout = null;
+            romLayout = null;
+            backingRomLayout = null;
+            layoutWidth = -1;
+            requestLayout();
+            invalidate();
         }
 
         private class Rom {
