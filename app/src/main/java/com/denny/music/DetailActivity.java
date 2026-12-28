@@ -1662,12 +1662,25 @@ public class DetailActivity extends Activity implements Host {
             if (detailMini.getWidth() > 0) {
                 int[] loc = new int[2];
                 detailMini.getLocationOnScreen(loc);
+                // Menyusut: detailMini digeser translationY,
+                // getLocationOnScreen tidak menghitungnya.
+                int ty = Math.round(detailMini.getTranslationY());
                 intent.putExtra("miniLeft", loc[0]);
-                intent.putExtra("miniTop", loc[1]);
+                intent.putExtra("miniTop", loc[1] + ty);
                 intent.putExtra("miniRight",
                         loc[0] + detailMini.getWidth());
                 intent.putExtra("miniBottom",
-                        loc[1] + detailMini.getHeight());
+                        loc[1] + ty + detailMini.getHeight());
+                if (miniCover != null && miniCover.getWidth() > 0) {
+                    int[] cloc = new int[2];
+                    miniCover.getLocationOnScreen(cloc);
+                    intent.putExtra("miniCoverLeft", cloc[0]);
+                    intent.putExtra("miniCoverTop", cloc[1] + ty);
+                    intent.putExtra("miniCoverRight",
+                            cloc[0] + miniCover.getWidth());
+                    intent.putExtra("miniCoverBottom",
+                            cloc[1] + ty + miniCover.getHeight());
+                }
             }
             startActivity(intent);
             overridePendingTransition(0, 0);

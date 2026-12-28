@@ -2063,6 +2063,32 @@ public final class Api {
         return groups;
     }
 
+    /**
+     * Pencarian lagu saja (satu request), untuk melengkapi
+     * metadata album/durasi lirik. Api.search() menembak enam
+     * grup sekaligus; di jaringan lambat itu mencuri bandwidth
+     * semua provider lirik padahal yang dibutuhkan hanya lagu.
+     */
+    public static List<Item> searchSongsOnly(String query) {
+        List<Item> out = new ArrayList<>();
+        if (query == null || query.trim().isEmpty()) return out;
+        try {
+            JSONObject root = InnerTube.postYtm("search",
+                    payload("query", query.trim(),
+                            "params", "EgWKAQIIAWoMEA4QChADEAQQCRAF"));
+            Set<String> seen = new HashSet<>();
+            for (JSONObject r : findAll(root,
+                    "musicResponsiveListItemRenderer")) {
+                Item i = parseListItem(r);
+                if (nz(i.title).isEmpty() || nz(i.videoId).isEmpty()
+                        || isVideoSong(i)) continue;
+                i.kind = "song";
+                if (seen.add(i.videoId)) out.add(sanitize(i));
+            }
+        } catch (Throwable ignored) {}
+        return out;
+    }
+
     /** Grouped search: Lagu / Album & Single / Artis / Playlist. */
     public static List<Section> search(String q) {
         try {

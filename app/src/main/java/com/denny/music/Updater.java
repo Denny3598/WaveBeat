@@ -1,7 +1,6 @@
 package com.denny.music;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
@@ -16,6 +15,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
+import android.view.WindowManager;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
@@ -226,19 +226,29 @@ public final class Updater {
         card.setOrientation(LinearLayout.VERTICAL);
         int pad = Ui.dp(activity, 24);
         card.setPadding(pad, Ui.dp(activity, 22), pad, Ui.dp(activity, 20));
-        GradientDrawable cardBg = new GradientDrawable();
-        // v1.5.7 (Denny): agak transparan, jangan terlalu.
-        cardBg.setColor(dark ? 0xD91C1C1E : 0xE6FFFFFF);
+        // Latar frosted transparan sama semua popup lain
+        // (Denny, 2026-12-28): SongMenu.frostedBg persis
+        // popup Kualitas audio, radius kartu dialog tetap.
+        GradientDrawable cardBg = SongMenu.frostedBg(activity, dark);
         cardBg.setCornerRadius(Ui.dp(activity, 32));
-        cardBg.setStroke(Math.max(1, Ui.dp(activity, 1)), pal.line);
         card.setBackground(cardBg);
 
-        // Title: WaveBeat, with the brand gradient on the text.
-        TextView title = Ui.text(activity, "🎵 WaveBeat", 26, true, pal.text);
+        // Logo garis gradasi oranye -> pink -> ungu di atas
+        // judul, simbol musik dihilangkan (mock Denny
+        // 2026-12-28).
+        Ui.WaveBeatLogoView logo = new Ui.WaveBeatLogoView(activity);
+        logo.setBrandGradient(true);
+        LinearLayout.LayoutParams logoLp = new LinearLayout.LayoutParams(
+                Ui.dp(activity, 96), Ui.dp(activity, 64));
+        logoLp.gravity = Gravity.CENTER_HORIZONTAL;
+        card.addView(logo, logoLp);
+        TextView title = Ui.text(activity, "WaveBeat", 26, true, pal.text);
         title.setGravity(Gravity.CENTER);
-        card.addView(title, new LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        titleLp.topMargin = Ui.dp(activity, 6);
+        card.addView(title, titleLp);
         // Version right below the title.
         TextView version = Ui.text(activity,
                 "Versi " + latest + " sudah tersedia  •  versi kamu " + current,
@@ -360,10 +370,19 @@ public final class Updater {
                     activity.getResources().getDisplayMetrics();
             int w = Math.min((int) (dm.widthPixels * 0.82f),
                     Ui.dp(activity, 340));
-            int h = Math.min(w * 4 / 3,
-                    (int) (dm.heightPixels * 0.78f));
+            // Sedikit lebih tinggi dari 3:4 lama untuk ruang
+            // logo di atas judul, seperti mock.
+            int h = Math.min(w * 3 / 2,
+                    (int) (dm.heightPixels * 0.82f));
             win.setLayout(w, h);
-            win.setDimAmount(0.35f);
+            // Dim + blur belakang sama popup frosted lain.
+            win.setDimAmount(0.34f);
+            win.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            if (Build.VERSION.SDK_INT >= 31) {
+                win.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND);
+                win.getAttributes().setBlurBehindRadius(
+                        Ui.dp(activity, 28));
+            }
         }
         later.setOnClickListener(v -> { dismissedVersion = latest; dialog.dismiss(); });
         update.setOnClickListener(v -> {
@@ -486,6 +505,83 @@ public final class Updater {
         return g;
     }
 
+    /**
+     * Alert kecil berlatar frosted sama semua popup lain
+     * (Denny, 2026-12-28) -- menggantikan AlertDialog
+     * sistem yang latarnya beda sendiri. Tombol pill sama
+     * dialog pembaruan.
+     */
+    private static void showFrostedAlert(Activity activity, String title,
+                                         String message,
+                                         String positiveLabel,
+                                         Runnable positiveAction,
+                                         String negativeLabel) {
+        boolean dark = "dark".equals(NativeData.theme(activity));
+        Ui.P pal = Ui.palette(dark);
+        LinearLayout card = new LinearLayout(activity);
+        card.setOrientation(LinearLayout.VERTICAL);
+        int pad = Ui.dp(activity, 24);
+        card.setPadding(pad, Ui.dp(activity, 22), pad, Ui.dp(activity, 20));
+        GradientDrawable cardBg = SongMenu.frostedBg(activity, dark);
+        cardBg.setCornerRadius(Ui.dp(activity, 28));
+        card.setBackground(cardBg);
+        TextView t = Ui.text(activity, title, 19, true, pal.text);
+        card.addView(t);
+        TextView m = Ui.text(activity, message, 15, false, pal.muted);
+        m.setLineSpacing(0, 1.25f);
+        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        mlp.topMargin = Ui.dp(activity, 8);
+        card.addView(m, mlp);
+        LinearLayout row = new LinearLayout(activity);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        rlp.topMargin = Ui.dp(activity, 20);
+        card.addView(row, rlp);
+        Dialog dialog = new Dialog(activity);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        dialog.setContentView(card);
+        int btnH = Ui.dp(activity, 48);
+        if (negativeLabel != null) {
+            TextView neg = pillButton(activity, negativeLabel, pal.text,
+                    Ui.rounded(pal.surface2, Ui.dp(activity, 999)));
+            neg.setOnClickListener(v -> dialog.dismiss());
+            row.addView(neg, new LinearLayout.LayoutParams(0, btnH, 1f));
+        }
+        TextView pos = pillButton(activity, positiveLabel, Color.WHITE,
+                gradientPill(activity));
+        pos.setOnClickListener(v -> {
+            dialog.dismiss();
+            if (positiveAction != null) positiveAction.run();
+        });
+        LinearLayout.LayoutParams plp2 =
+                new LinearLayout.LayoutParams(0, btnH, 1f);
+        if (negativeLabel != null) plp2.leftMargin = Ui.dp(activity, 10);
+        row.addView(pos, plp2);
+        Window win = dialog.getWindow();
+        if (win != null) {
+            win.setBackgroundDrawable(
+                    new android.graphics.drawable.ColorDrawable(
+                            Color.TRANSPARENT));
+            android.util.DisplayMetrics dm =
+                    activity.getResources().getDisplayMetrics();
+            win.setLayout(Math.min((int) (dm.widthPixels * 0.82f),
+                    Ui.dp(activity, 340)),
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            win.setDimAmount(0.34f);
+            win.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            if (Build.VERSION.SDK_INT >= 31) {
+                win.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND);
+                win.getAttributes().setBlurBehindRadius(
+                        Ui.dp(activity, 28));
+            }
+        }
+        try { dialog.show(); } catch (Throwable ignored) {}
+    }
+
     private static void downloadAndInstall(Activity activity, String apkUrl,
                                            String apkName, Dialog dialog,
                                            ProgressBar bar,
@@ -530,12 +626,10 @@ public final class Updater {
             } catch (Throwable t) {
                 activity.runOnUiThread(() -> {
                     dialog.dismiss();
-                    new AlertDialog.Builder(activity)
-                            .setTitle("Update gagal diunduh")
-                            .setMessage("Coba lagi nanti ya, Denny. "
-                                    + "Periksa koneksi internet kamu.")
-                            .setPositiveButton("Oke", null)
-                            .show();
+                    showFrostedAlert(activity, "Update gagal diunduh",
+                            "Coba lagi nanti ya, Denny. "
+                                    + "Periksa koneksi internet kamu.",
+                            "Oke", null, null);
                 });
             }
         }, "wavebeat-download").start();
@@ -546,12 +640,11 @@ public final class Updater {
         // to install packages before the installer will open.
         if (Build.VERSION.SDK_INT >= 26
                 && !activity.getPackageManager().canRequestPackageInstalls()) {
-            new AlertDialog.Builder(activity)
-                    .setTitle("Izinkan pasang update")
-                    .setMessage("Sekali saja ya: izinkan WaveBeat memasang "
+            showFrostedAlert(activity, "Izinkan pasang update",
+                    "Sekali saja ya: izinkan WaveBeat memasang "
                             + "update, lalu kembali ke sini dan ketuk "
-                            + "\"Update sekarang\" lagi.")
-                    .setPositiveButton("Buka pengaturan", (d, w) -> {
+                            + "\"Update sekarang\" lagi.",
+                    "Buka pengaturan", () -> {
                         try {
                             Intent i = new Intent(
                                     Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
@@ -559,9 +652,7 @@ public final class Updater {
                             activity.startActivity(i);
                         } catch (Throwable ignored) {
                         }
-                    })
-                    .setNegativeButton("Nanti saja", null)
-                    .show();
+                    }, "Nanti saja");
             return;
         }
         try {
@@ -572,12 +663,10 @@ public final class Updater {
                     | Intent.FLAG_ACTIVITY_NEW_TASK);
             activity.startActivity(i);
         } catch (Throwable t) {
-            new AlertDialog.Builder(activity)
-                    .setTitle("Installer tidak bisa dibuka")
-                    .setMessage("File update sudah terunduh, tapi installer "
-                            + "tidak bisa dibuka. Coba lagi nanti ya.")
-                    .setPositiveButton("Oke", null)
-                    .show();
+            showFrostedAlert(activity, "Installer tidak bisa dibuka",
+                    "File update sudah terunduh, tapi installer "
+                            + "tidak bisa dibuka. Coba lagi nanti ya.",
+                    "Oke", null, null);
         }
     }
 

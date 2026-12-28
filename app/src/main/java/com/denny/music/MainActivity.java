@@ -1183,10 +1183,24 @@ public class MainActivity extends Activity implements Host {
             if (mini != null && mini.getWidth() > 0) {
                 int[] loc = new int[2];
                 mini.getLocationOnScreen(loc);
+                int ty = Math.round(mini.getTranslationY());
                 intent.putExtra("miniLeft", loc[0]);
-                intent.putExtra("miniTop", loc[1]);
+                intent.putExtra("miniTop", loc[1] + ty);
                 intent.putExtra("miniRight", loc[0] + mini.getWidth());
-                intent.putExtra("miniBottom", loc[1] + mini.getHeight());
+                intent.putExtra("miniBottom",
+                        loc[1] + ty + mini.getHeight());
+                // Thumbnail asli (menyusut maupun tidak)
+                // untuk animasi cover pemutar persis mock.
+                if (miniCover != null && miniCover.getWidth() > 0) {
+                    int[] cloc = new int[2];
+                    miniCover.getLocationOnScreen(cloc);
+                    intent.putExtra("miniCoverLeft", cloc[0]);
+                    intent.putExtra("miniCoverTop", cloc[1] + ty);
+                    intent.putExtra("miniCoverRight",
+                            cloc[0] + miniCover.getWidth());
+                    intent.putExtra("miniCoverBottom",
+                            cloc[1] + ty + miniCover.getHeight());
+                }
             }
             startActivity(intent);
             // Player morphs up from the mini itself (v1.3.0).

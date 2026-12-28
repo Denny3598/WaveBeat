@@ -977,10 +977,37 @@ public final class Ui {
                 0xFFFBFBF6, 0xFFFFFFFF, 0xFFD9F5FD, 0xFF84EBFE,
                 0xFF35D6FE, 0xFF20BFF9, 0xFF23B2F8};
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private boolean brandGradient;
 
         public WaveBeatLogoView(Context ctx) {
             super(ctx);
             paint.setStyle(Paint.Style.FILL);
+        }
+
+        /**
+         * Varian gradasi oranye -> pink -> ungu (Denny,
+         * 2026-12-28, dialog pembaruan): garis yang sama,
+         * warnanya gradasi merek supaya terbaca di latar
+         * terang maupun gelap. Default tetap warna ikon.
+         */
+        public void setBrandGradient(boolean on) {
+            brandGradient = on;
+            invalidate();
+        }
+
+        private int barColor(int i) {
+            if (!brandGradient) return COLORS[i];
+            float t = i / (float) (HEIGHTS.length - 1);
+            int from = t < 0.5f ? 0xFFFF9500 : 0xFFFA2D55;
+            int to = t < 0.5f ? 0xFFFA2D55 : 0xFFAF52DE;
+            float u = t < 0.5f ? t * 2f : (t - 0.5f) * 2f;
+            int r = Math.round(((from >> 16) & 0xFF)
+                    + (((to >> 16) & 0xFF) - ((from >> 16) & 0xFF)) * u);
+            int g = Math.round(((from >> 8) & 0xFF)
+                    + (((to >> 8) & 0xFF) - ((from >> 8) & 0xFF)) * u);
+            int b = Math.round((from & 0xFF)
+                    + ((to & 0xFF) - (from & 0xFF)) * u);
+            return 0xFF000000 | (r << 16) | (g << 8) | b;
         }
 
         @Override
@@ -999,7 +1026,7 @@ public final class Ui {
             for (int i = 0; i < HEIGHTS.length; i++) {
                 float bh = Math.max(barW, drawH * HEIGHTS[i]);
                 float x = left + i * pitch;
-                paint.setColor(COLORS[i]);
+                paint.setColor(barColor(i));
                 canvas.drawRoundRect(new RectF(x, cy - bh / 2f,
                         x + barW, cy + bh / 2f),
                         barW / 2f, barW / 2f, paint);

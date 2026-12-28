@@ -622,7 +622,10 @@ public final class SongMenu {
                 w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
                 w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT);
-                w.setDimAmount(center ? 0.34f : 0.38f);
+                // Dim sama di semua popup (Denny, 2026-12-28:
+                // latar semua popup disamakan seperti popup
+                // Kualitas audio) -- tengah maupun bawah.
+                w.setDimAmount(0.34f);
                 w.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
                 if (Build.VERSION.SDK_INT >= 31) {
                     // Latar blur di belakang popup frosted.

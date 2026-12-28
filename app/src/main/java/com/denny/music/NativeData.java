@@ -69,6 +69,10 @@ public final class NativeData {
      *  Bukan "music-*": di luar export/import WebView. */
     public static final String KEY_LYRIC_SOURCES = "__lyric_sources__";
     public static final String KEY_LYRIC_OFFSETS = "__lyric_offsets__";
+    /** browseId+params tab Lirik YTM per videoId: probe
+     *  berikutnya cukup browse ~3 KB, bukan next ~21 KB. */
+    public static final String KEY_YTM_LYRICS_BROWSE =
+            "__ytm_lyrics_browse__";
     /** v1.6.8 sort by per halaman playlist/album (JSON object). */
     public static final String KEY_PLAYLIST_SORTS = "__playlist_sorts__";
     /**
@@ -105,6 +109,24 @@ public final class NativeData {
                 ? ((JSONObject) v).optString(videoId, "") : "";
     }
 
+    /** Sumber lirik utama dari Pengaturan ("lyricSource" di
+     *  wavebeat_settings), atau "" untuk Otomatis. Dulu baris
+     *  Pengaturan ini tersimpan tapi tidak pernah dibaca
+     *  LyricsEngine, jadi pilihan Denny tidak berpengaruh. */
+    public static String mainLyricSource(Context ctx) {
+        if (ctx == null) return "";
+        try {
+            String v = ctx.getSharedPreferences(
+                    "wavebeat_settings", Context.MODE_PRIVATE)
+                    .getString("lyricSource", "");
+            if (v == null || v.isEmpty() || "Otomatis".equals(v)
+                    || "Automatic".equals(v)) return "";
+            return v;
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
     public static void setLyricSource(Context ctx, String videoId,
                                       String source) {
         if (ctx == null || videoId == null || videoId.isEmpty()) return;
@@ -134,6 +156,46 @@ public final class NativeData {
         try { if (ms == 0) o.remove(videoId); else o.put(videoId, ms); }
         catch (Exception ignored) {}
         prefs(ctx).edit().putString(KEY_LYRIC_OFFSETS, o.toString()).commit();
+    }
+
+    /** "browseId\tparams" tab Lirik YTM, atau "". */
+    public static String ytmLyricsBrowse(Context ctx, String videoId) {
+        if (ctx == null || videoId == null || videoId.isEmpty()) {
+            return "";
+        }
+        Object v = parse(prefs(ctx).getString(
+                KEY_YTM_LYRICS_BROWSE, null));
+        return v instanceof JSONObject
+                ? ((JSONObject) v).optString(videoId, "") : "";
+    }
+
+    public static void setYtmLyricsBrowse(Context ctx, String videoId,
+                                          String browseId,
+                                          String params) {
+        if (ctx == null || videoId == null || videoId.isEmpty()) {
+            return;
+        }
+        Object v = parse(prefs(ctx).getString(
+                KEY_YTM_LYRICS_BROWSE, null));
+        JSONObject o = v instanceof JSONObject ? (JSONObject) v
+                : new JSONObject();
+        try {
+            if (browseId == null || browseId.isEmpty()) {
+                o.remove(videoId);
+            } else {
+                // Batasi ukuran cache: buang entri lama
+                // sembarang bila sudah terlalu banyak.
+                while (o.length() >= 300) {
+                    java.util.Iterator<String> it = o.keys();
+                    if (!it.hasNext()) break;
+                    o.remove(it.next());
+                }
+                o.put(videoId, browseId + "\t"
+                        + (params == null ? "" : params));
+            }
+        } catch (Exception ignored) {}
+        prefs(ctx).edit().putString(KEY_YTM_LYRICS_BROWSE,
+                o.toString()).apply();
     }
 
     /** Pending handback action(s) for the WebView; null when none. */
