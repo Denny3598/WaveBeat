@@ -131,23 +131,27 @@ public final class TabsLibrarySearch {
         LinearLayout head = row(ctx);
         head.setPadding(dp(host, 20), host.insetTop() + dp(host, 10),
                 dp(host, 20), dp(host, 6));
-        // Denny: kembali/sortir/+ sebaris sebesar dan
-        // sekaca lingkaran acak album (56dp).
-        head.addView(Ui.shuffleGlassCircle(host,
+        // Denny: tombol atas kembali/sortir/+ header lebih
+        // kecil (visual 44dp) dan kacanya lebih frosted
+        // seperti foto referensi; acak/+ baris Putar tetap.
+        head.addView(Ui.topGlassCircle(host,
                 Ui.IconView.CHEVRON_LEFT, onBack));
         head.addView(new View(ctx), weightLp());
         if (onPlus != null) {
             // Denny: Playlist baru bukan kartu lagi; tombol +
             // di kiri tombol urutkan kanan atas Lihat semua.
-            View plus = Ui.shuffleGlassCircle(host,
+            View plus = Ui.topGlassCircle(host,
                     Ui.IconView.PLUS, onPlus);
             plus.setContentDescription("Playlist baru");
             head.addView(plus);
+            // Pasangan +/sortir header lebih dekat seperti
+            // mock revisi: spacer 5dp + inset visual
+            // 1,5dp tiap tombol = celah visual ~8dp.
             View spacer = new View(ctx);
-            head.addView(spacer, lp(dp(host, 10), 1));
+            head.addView(spacer, lp(dp(host, 5), 1));
         }
         if (onSort != null) {
-            head.addView(Ui.shuffleGlassCircle(host,
+            head.addView(Ui.topGlassCircle(host,
                     Ui.IconView.SORT, onSort));
             View spacer = new View(ctx);
             head.addView(spacer, lp(dp(host, 10), 1));
@@ -204,7 +208,7 @@ public final class TabsLibrarySearch {
         return t;
     }
 
-    /** Section head: big title left, optional action ("Lihat semua") right. */
+    /** Section head: big title left, optional action ("Lihat Semua") right. */
     private static View sectionHead(final Host host, String title,
                                     String action,
                                     final View.OnClickListener onAction) {
@@ -589,7 +593,7 @@ public final class TabsLibrarySearch {
                         ViewGroup.LayoutParams.WRAP_CONTENT);
                 wlp.topMargin = dp(host, 26);
                 wrap.setLayoutParams(wlp);
-                wrap.addView(sectionHead(host, sec.label, "Lihat semua",
+                wrap.addView(sectionHead(host, sec.label, "Lihat Semua",
                         v -> openSection(sec)));
                 LinearLayout body = col(ctx);
                 bodies.put(sec.key, body);
@@ -1157,7 +1161,7 @@ public final class TabsLibrarySearch {
             LinearLayout head = row(ctx);
             head.setPadding(dp(host, 20), host.insetTop() + dp(host, 10),
                     dp(host, 20), dp(host, 10));
-            head.addView(Ui.shuffleGlassCircle(host,
+            head.addView(Ui.topGlassCircle(host,
                     Ui.IconView.CHEVRON_LEFT, v -> overlay.hide()));
             TextView title = Ui.text(ctx, "Statistik dengar", 26,
                     true, p.text);
@@ -2141,7 +2145,7 @@ public final class TabsLibrarySearch {
             LinearLayout head = row(ctx);
             head.setPadding(dp(host, 20), dp(host, 14),
                     dp(host, 20), dp(host, 10));
-            head.addView(Ui.shuffleGlassCircle(host,
+            head.addView(Ui.topGlassCircle(host,
                     Ui.IconView.CHEVRON_LEFT,
                     v -> renderSections(lastSections, lastQuery)));
             TextView t = Ui.oneLine(Ui.text(ctx, title, 28, true, p.text));

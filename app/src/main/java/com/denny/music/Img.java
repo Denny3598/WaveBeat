@@ -195,8 +195,11 @@ public final class Img {
 
     /**
      * Cover diam halaman Album/EP/Single saja (Denny):
-     * cover tetap utuh sampai 78% tingginya, lalu cover
-     * itu sendiri meleleh smootherstep di 22% terbawah.
+     * cover tetap utuh sampai 92% tingginya (tulisan di
+     * bawah cover seperti DEADLINE di ~82-94% hero sudah
+     * lewat), lalu cover itu sendiri meleleh
+     * smootherstep di 8% terbawah. Cover bergerak
+     * memakai melt 92% yang sama lewat overlay hero.
      * Latar belakang tidak naik menutupi separuh cover
      * dan tulisan di cover tidak tenggelam; tanpa
      * penggelapan buatan dan tanpa garis keras. Fade
@@ -216,7 +219,7 @@ public final class Img {
             int n = 19;
             int[] cols = new int[n];
             float[] stops = new float[n];
-            float fadeStart = 0.78f;
+            float fadeStart = 0.92f;
             for (int i = 0; i < n; i++) {
                 float y = i / (float) (n - 1);
                 stops[i] = y;

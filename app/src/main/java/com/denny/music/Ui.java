@@ -125,12 +125,22 @@ public final class Ui {
      *  jadi warna meleleh ke latar blur tanpa batas. */
     public static android.graphics.drawable.Drawable meltFade(
             final int base, final float edgeFraction) {
+        return meltFade(base, edgeFraction, 0.58f);
+    }
+
+    /** startFraction: fraksi tinggi cover tempat melt mulai
+     *  (pemutar tetap 0,58; halaman Album/EP/Single 0,92
+     *  supaya cover bergerak jelas sampai tulisan bawahnya
+     *  lewat, lalu meleleh hanya di ujung bawah). */
+    public static android.graphics.drawable.Drawable meltFade(
+            final int base, final float edgeFraction,
+            final float startFraction) {
         final int n = 33;
         final int[] colors = new int[n];
         final float[] stops = new float[n];
         float edge = Math.max(0.3f, Math.min(0.9f, edgeFraction));
-        // v1.7.7: fade pendek, solid sampai 80% cover.
-        float start = edge * 0.58f; // v1.7.8 BitChord 42%
+        float start = edge * Math.max(0f,
+                Math.min(0.98f, startFraction));
         for (int i = 0; i < n; i++) {
             float y = i / (float) (n - 1);
             stops[i] = y;
@@ -201,11 +211,20 @@ public final class Ui {
             final android.graphics.Bitmap bg, final float edgeFraction,
             final int screenW, final int screenH,
             final int[] shadeColors) {
+        return backdropMelt(bg, edgeFraction, screenW, screenH,
+                shadeColors, 0.58f);
+    }
+
+    public static android.graphics.drawable.Drawable backdropMelt(
+            final android.graphics.Bitmap bg, final float edgeFraction,
+            final int screenW, final int screenH,
+            final int[] shadeColors, final float startFraction) {
         final int n = 33;
         final int[] mask = new int[n];
         final float[] stops = new float[n];
         float edge = Math.max(0.3f, Math.min(0.95f, edgeFraction));
-        float start = edge * 0.58f; // BitChord fade 42%
+        float start = edge * Math.max(0f,
+                Math.min(0.98f, startFraction));
         for (int i = 0; i < n; i++) {
             float y = i / (float) (n - 1);
             stops[i] = y;
@@ -1037,9 +1056,9 @@ public final class Ui {
     }
 
     /** Kaca tombol acak album persis: oval putih sangat
-     *  transparan + tepi putih tipis. Dipakai tombol
-     *  kembali/berbagi/sortir/+ sebaris atas permintaan
-     *  Denny; bottom/mini bar tidak memakai ini. */
+     *  transparan + tepi putih tipis. Hanya acak/+ baris
+     *  Putar dan kartu rilisan terbaru; tombol atas
+     *  memakai topGlass yang lebih frosted. */
     public static GradientDrawable shuffleGlass(Context ctx) {
         GradientDrawable bg = new GradientDrawable();
         bg.setShape(GradientDrawable.OVAL);
@@ -1048,22 +1067,40 @@ public final class Ui {
         return bg;
     }
 
-    /** Tombol kembali/berbagi/sortir/+ 56dp, sebesar dan
-     *  sekaca lingkaran acak album. Ikon tetap warna teks
-     *  tema supaya terbaca di tema terang/gelap. */
-    public static FrameLayout shuffleGlassCircle(Host host,
-                                                 int iconType,
-                                                 View.OnClickListener click) {
+    /** Kaca tombol ATAS saja (Denny, foto referensi):
+     *  frosted abu-abu terang jauh lebih pekat daripada
+     *  kaca acak yang bening, jadi lingkaran dan ikon
+     *  hitamnya jelas di atas cover hitam maupun terang.
+     *  Di atas hitam isinya terbaca abu ~125 dengan tepi
+     *  putih terang, persis mock yang disetujui Denny. */
+    public static GradientDrawable topGlass(Context ctx) {
+        GradientDrawable bg = new GradientDrawable();
+        bg.setShape(GradientDrawable.OVAL);
+        bg.setColor(0x8CE6E6E6);
+        bg.setStroke(Math.max(1, dp(ctx, 1)), 0xE6FFFFFF);
+        return bg;
+    }
+
+    /** Tombol atas kembali/berbagi/sortir/+ header: visual
+     *  45dp seperti mock disetujui (100px/907px, ~11% lebar,
+     *  sebelumnya 56dp kebesaran), area sentuh 48dp.
+     *  Ikon selalu hitam karena kacanya terang frosted,
+     *  termasuk tema gelap. Acak/+ baris Putar TIDAK
+     *  memakai ini: tetap 56dp kaca bening seperti acak. */
+    public static FrameLayout topGlassCircle(Host host,
+                                             int iconType,
+                                             View.OnClickListener click) {
         Context ctx = host.ctx();
-        P p = palette(host.dark());
         FrameLayout b = new FrameLayout(ctx);
-        b.setBackground(shuffleGlass(ctx));
+        View circle = new View(ctx);
+        circle.setBackground(topGlass(ctx));
+        b.addView(circle, centered(dp(ctx, 45), dp(ctx, 45)));
         IconView icon = new IconView(ctx, iconType);
-        icon.setIconColor(p.text);
+        icon.setIconColor(0xFF111111);
         icon.setStrokeUnits(1.8f);
-        b.addView(icon, centered(dp(ctx, 27), dp(ctx, 27)));
+        b.addView(icon, centered(dp(ctx, 22), dp(ctx, 22)));
         b.setLayoutParams(new LinearLayout.LayoutParams(
-                dp(ctx, 56), dp(ctx, 56)));
+                dp(ctx, 48), dp(ctx, 48)));
         if (click != null) b.setOnClickListener(click);
         return b;
     }
