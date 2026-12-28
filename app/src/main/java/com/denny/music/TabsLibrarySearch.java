@@ -131,25 +131,24 @@ public final class TabsLibrarySearch {
         LinearLayout head = row(ctx);
         head.setPadding(dp(host, 20), host.insetTop() + dp(host, 10),
                 dp(host, 20), dp(host, 6));
-        // Denny: kembali/sortir playlist sebesar foto
-        // contohnya (60dp); tombol + sebaris ikut sama
-        // besar supaya tidak jomplang.
-        head.addView(Ui.glassCircle(host, Ui.IconView.CHEVRON_LEFT,
-                onBack, 60));
+        // Denny: kembali/sortir/+ sebaris sebesar dan
+        // sekaca lingkaran acak album (56dp).
+        head.addView(Ui.shuffleGlassCircle(host,
+                Ui.IconView.CHEVRON_LEFT, onBack));
         head.addView(new View(ctx), weightLp());
         if (onPlus != null) {
             // Denny: Playlist baru bukan kartu lagi; tombol +
             // di kiri tombol urutkan kanan atas Lihat semua.
-            View plus = Ui.glassCircle(host, Ui.IconView.PLUS,
-                    onPlus, 60);
+            View plus = Ui.shuffleGlassCircle(host,
+                    Ui.IconView.PLUS, onPlus);
             plus.setContentDescription("Playlist baru");
             head.addView(plus);
             View spacer = new View(ctx);
             head.addView(spacer, lp(dp(host, 10), 1));
         }
         if (onSort != null) {
-            head.addView(Ui.glassCircle(host, Ui.IconView.SORT,
-                    onSort, 60));
+            head.addView(Ui.shuffleGlassCircle(host,
+                    Ui.IconView.SORT, onSort));
             View spacer = new View(ctx);
             head.addView(spacer, lp(dp(host, 10), 1));
         }
@@ -1158,7 +1157,7 @@ public final class TabsLibrarySearch {
             LinearLayout head = row(ctx);
             head.setPadding(dp(host, 20), host.insetTop() + dp(host, 10),
                     dp(host, 20), dp(host, 10));
-            head.addView(Ui.glassCircle(host,
+            head.addView(Ui.shuffleGlassCircle(host,
                     Ui.IconView.CHEVRON_LEFT, v -> overlay.hide()));
             TextView title = Ui.text(ctx, "Statistik dengar", 26,
                     true, p.text);
@@ -2027,8 +2026,8 @@ public final class TabsLibrarySearch {
         /**
          * Section hasil Cari (Denny): lagu/episode maks 5
          * baris; kartu/artis/playlist/podcast maks 2x2;
-         * simbol \u203a besar sejajar judul di kanan, klik
-         * membuka semua hasil pencarian section itu.
+         * tulisan "Lihat Semua" sejajar judul di kanan,
+         * klik membuka semua hasil pencarian section itu.
          */
         private View resultSection(Api.Section section, String q) {
             Context ctx = host.ctx();
@@ -2142,7 +2141,7 @@ public final class TabsLibrarySearch {
             LinearLayout head = row(ctx);
             head.setPadding(dp(host, 20), dp(host, 14),
                     dp(host, 20), dp(host, 10));
-            head.addView(Ui.glassCircle(host,
+            head.addView(Ui.shuffleGlassCircle(host,
                     Ui.IconView.CHEVRON_LEFT,
                     v -> renderSections(lastSections, lastQuery)));
             TextView t = Ui.oneLine(Ui.text(ctx, title, 28, true, p.text));

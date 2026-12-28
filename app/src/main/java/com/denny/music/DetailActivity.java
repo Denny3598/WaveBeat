@@ -410,25 +410,25 @@ public class DetailActivity extends Activity implements Host {
         root.addView(scroll, Ui.matchParent());
 
         // Denny: tombol kembali/berbagi artis+album dan
-        // kembali/sortir playlist sebesar foto contohnya
-        // (60dp).
-        backBtn = glassButton(Ui.IconView.CHEVRON_LEFT, 60,
+        // kembali/sortir playlist sebesar lingkaran acak
+        // album (56dp), kacanya juga sama seperti acak.
+        backBtn = glassButton(Ui.IconView.CHEVRON_LEFT, 56,
                 v -> {
                     if (explorePages == null
                             || !explorePages.handleBack()) finish();
                 });
         FrameLayout.LayoutParams backLp = new FrameLayout.LayoutParams(
-                Ui.dp(this, 60), Ui.dp(this, 60));
+                Ui.dp(this, 56), Ui.dp(this, 56));
         backLp.gravity = Gravity.TOP | Gravity.START;
         backLp.leftMargin = Ui.dp(this, 16);
         root.addView(backBtn, backLp);
 
         // v1.8.5 (Denny foto Jennie): tombol share pojok
         // kanan atas halaman artis, ala liquid glass.
-        shareBtn = glassButton(Ui.IconView.SHARE, 60,
+        shareBtn = glassButton(Ui.IconView.SHARE, 56,
                 v -> shareArtist());
         FrameLayout.LayoutParams shareLp = new FrameLayout.LayoutParams(
-                Ui.dp(this, 60), Ui.dp(this, 60));
+                Ui.dp(this, 56), Ui.dp(this, 56));
         shareLp.gravity = Gravity.TOP | Gravity.END;
         shareLp.rightMargin = Ui.dp(this, 16);
         shareBtn.setVisibility("artist".equals(item.kind)
@@ -436,9 +436,9 @@ public class DetailActivity extends Activity implements Host {
                 ? View.VISIBLE : View.GONE);
         root.addView(shareBtn, shareLp);
 
-        sortBtn = glassButton(Ui.IconView.SORT, 60, v -> showSortMenu());
+        sortBtn = glassButton(Ui.IconView.SORT, 56, v -> showSortMenu());
         FrameLayout.LayoutParams sortLp = new FrameLayout.LayoutParams(
-                Ui.dp(this, 60), Ui.dp(this, 60));
+                Ui.dp(this, 56), Ui.dp(this, 56));
         sortLp.gravity = Gravity.TOP | Gravity.END;
         sortLp.rightMargin = Ui.dp(this, 16);
         sortBtn.setVisibility(View.GONE);
@@ -516,15 +516,13 @@ public class DetailActivity extends Activity implements Host {
         }
     }
 
-    /** v1.8.5 (Denny): tombol kembali + share ala liquid
-     *  glass seperti mini/bottom bar; ikon hitam di tema
-     *  terang (putih di tema gelap) supaya terbaca di
-     *  atas foto artis terang. */
+    /** Tombol kembali/berbagi/sortir: kaca sama persis
+     *  seperti lingkaran acak album (Denny); ikon hitam
+     *  di tema terang, putih di tema gelap. */
     private FrameLayout glassButton(int iconType, int sizeDp,
                                     View.OnClickListener click) {
         FrameLayout b = new FrameLayout(this);
-        b.setBackground(Ui.liquidGlass(this,
-                Ui.palette(darkTheme), true));
+        b.setBackground(Ui.shuffleGlass(this));
         Ui.IconView icon = new Ui.IconView(this, iconType);
         icon.setIconColor(darkTheme ? Color.WHITE : 0xFF111111);
         icon.setStrokeUnits(2f);
@@ -976,7 +974,10 @@ public class DetailActivity extends Activity implements Host {
             hero.addView(heroFade, fadeLp);
         }
         if (isArtist) {
-            TextView name = Ui.text(this, title, 60, true, Color.WHITE);
+            // Tanpa signature nama besarnya hitam saja
+            // (Denny); bila signature ada, nama ini
+            // disembunyikan dan signature tampil apa adanya.
+            TextView name = Ui.text(this, title, 60, true, Color.BLACK);
             name.setGravity(Gravity.CENTER);
             // tanpa bayangan hitam sekeliling nama (Denny)
             name.setTag("artistName");
@@ -1072,7 +1073,12 @@ public class DetailActivity extends Activity implements Host {
         Img.load(Img.thumb(cover, 800), 800, bmp -> {
             if (bmp == null || destroyed) return;
             Ui.io(() -> {
-                Bitmap faded = Img.fadeBottom(bmp, 1f, shortFade);
+                // Halaman Album/EP/Single: cover diam
+                // meleleh hanya di 22% terbawah. Artis
+                // memakai fade lama; pemutar tidak disentuh.
+                Bitmap faded = shortFade
+                        ? Img.fadeBottomAlbumStill(bmp)
+                        : Img.fadeBottom(bmp, 1f, false);
                 float seamF = (float) getResources()
                         .getDisplayMetrics().widthPixels
                         / Math.max(1, getResources()
@@ -1479,9 +1485,9 @@ public class DetailActivity extends Activity implements Host {
         Ui.IconView plusIcon = new Ui.IconView(this, Ui.IconView.PLUS);
         plusIcon.setIconColor(p.text);
         plus.addView(plusIcon,
-                Ui.centered(Ui.dp(this, 20), Ui.dp(this, 20)));
+                Ui.centered(Ui.dp(this, 24), Ui.dp(this, 24)));
         card.addView(plus, new LinearLayout.LayoutParams(
-                Ui.dp(this, 44), Ui.dp(this, 44)));
+                Ui.dp(this, 56), Ui.dp(this, 56)));
         card.setOnClickListener(v -> openItem(rel));
         return card;
     }

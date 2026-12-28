@@ -56,10 +56,14 @@ import java.util.regex.Pattern;
  * track title and, in the player, its artist on that release.
  * A catalog-verified release with no editorialVideo stops the
  * search: a different version's cover is never substituted.
- * Negative caching is split by cause. The motion5 cache key keeps
+ * Negative caching is split by cause. The motion6 cache key keeps
  * the raw release title (including Single/EP/edition words) and
- * full artist; motion4 negative entries from the over-strict
- * identity that left covers still are not reused.
+ * full artist; motion5 negative entries are not reused because
+ * the player path rejected every EP/Single candidate when the
+ * stated type was unknown (BABYMONS7ER in the player), and a
+ * catalog rejection was misclassified as definitive no-motion
+ * for days. Only a catalog-verified exact release whose
+ * editorialVideo is empty is definitive now.
  */
 public final class AppleArt {
 
@@ -73,7 +77,7 @@ public final class AppleArt {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final long NEG_MS = 7L * 24 * 3600 * 1000; // artist logo
     private static final long NEG_DEFINITIVE_MS = 3L * 24 * 3600 * 1000;
-    private static final long NEG_NO_MATCH_MS = 24L * 3600 * 1000;
+    private static final long NEG_NO_MATCH_MS = 2L * 3600 * 1000;
     private static final long NEG_TRANSIENT_MS = 30L * 60 * 1000;
     private static final long MIN_MOTION_BYTES = 32768;
     private static final long MAX_MOTION_BYTES = 18L * 1024 * 1024;
@@ -89,6 +93,10 @@ public final class AppleArt {
     private static String token = "";
     private static long tokenUntil = 0;
     private static long tokenFailAt = 0;
+    /** JWTs the catalog already rejected with 401/403. A refresh
+     *  scrape must move to the next bundle JWT, not re-accept the
+     *  same rejected one and fail every album again. */
+    private static final Set<String> rejectedTokens = new HashSet<>();
 
     /** In-flight motion lookups by canonical key, callbacks joined. */
     private static final Map<String, List<Callback>> INFLIGHT =
@@ -443,11 +451,20 @@ public final class AppleArt {
         id.title = title == null ? "" : title.trim();
         id.meta = meta == null ? "" : meta.trim();
         id.type = markerType(id.album);
-        String m = " " + normRaw(id.meta) + " ";
         if (id.type == TYPE_UNKNOWN) {
-            if (m.startsWith(" single ")) id.type = TYPE_SINGLE;
-            else if (m.startsWith(" ep ")) id.type = TYPE_EP;
-            else if (m.startsWith(" album ")) id.type = TYPE_ALBUM;
+            // Meta tidak selalu mulai dengan tipe: bentuk
+            // "EP • 2024", "BABYMONSTER • EP • 2024", dan
+            // "2024 • EP • 7 lagu" semuanya harus terbaca.
+            // Hanya segmen utuh yang dihitung, bukan kata
+            // "album/ep/single" di tengah nama artis/judul.
+            for (String seg : id.meta.split(
+                    "\\u2022|\\u00b7|\\s+-\\s+|:")) {
+                String t = normRaw(seg);
+                if ("single".equals(t)) id.type = TYPE_SINGLE;
+                else if ("ep".equals(t)) id.type = TYPE_EP;
+                else if ("album".equals(t)) id.type = TYPE_ALBUM;
+                if (id.type != TYPE_UNKNOWN) break;
+            }
         }
         Matcher ym = Pattern.compile("\\b(19|20)\\d{2}\\b")
                 .matcher(id.meta);
@@ -486,9 +503,14 @@ public final class AppleArt {
      * when a known track title lets catalogMatches verify that
      * track, and in the player its artist, on this release.
      *
-     * When the type is not stated and the release title is not
-     * just the track title, only an Album candidate is accepted:
-     * a same-named Single/EP cover is a different release. An EP
+     * When the type is not stated (the player knows album,
+     * artist and song, but no Album/EP/Single meta), an
+     * Album, EP or Single candidate may survive only with a
+     * known track title for catalog verification; rejecting
+     * every EP/Single there left BABYMONS7ER still in the
+     * player although its exact EP has motion artwork.
+     * fetchMotion refuses to guess when the best tier holds
+     * more than one type. An EP
      * whose Apple name carries no "- EP" marker is classified
      * Album by default; that unmarked small collection is accepted
      * for a stated EP, while an explicitly marked EP/Single is
@@ -511,10 +533,9 @@ public final class AppleArt {
                     && markerType(appleName) == TYPE_UNKNOWN
                     && appleTrackCount > 1 && appleTrackCount <= 7;
             if (ct != id.type && !unmarkedEp) return -1;
-        } else if (!id.album.isEmpty()
-                && (id.title.isEmpty()
-                        || !canonTitle(id.album)
-                                .equals(canonTitle(id.title)))) {
+        } else if (!id.album.isEmpty() && id.title.isEmpty()) {
+            // Tanpa judul lagu tidak ada bukti katalog untuk
+            // membedakan EP/Single dari Album setitle sama.
             if (ct != TYPE_ALBUM) return -1;
         }
         if (id.year > 0 && appleYear > 0
@@ -611,12 +632,13 @@ public final class AppleArt {
      * concatenated to cache and play the file looped instead.
      * Callback receives the file path, or "" for still cover.
      *
-     * Cache identity (motion5): raw release title (Single/EP/edition
+     * Cache identity (motion6): raw release title (Single/EP/edition
      * words kept) + full artist + stated type/year/track-count.
      * Album, Single, EP and other editions with the same base title
-     * therefore never share a file. The key moved from motion4 so
-     * negative entries cached by the over-strict v1.14 identity do
-     * not keep exact releases still for days after this fix.
+     * therefore never share a file. The key moved from motion5 so
+     * failed entries cached by the player EP/Single rejection and
+     * the definitive misclassification do not keep exact releases
+     * still after this fix.
      */
     public static void motionFile(Context ctx, String album,
                                   String artist, String title,
@@ -639,7 +661,7 @@ public final class AppleArt {
             deliver(cb, "");
             return;
         }
-        final String key = "motion5:" + albumPart + "|" + artistPart
+        final String key = "motion6:" + albumPart + "|" + artistPart
                 + "|" + identity.type + "|" + identity.year
                 + "|" + identity.trackCount;
         synchronized (INFLIGHT) {
@@ -685,7 +707,20 @@ public final class AppleArt {
             return "";
         }
         MotionResult r = fetchMotion(identity);
-        if (r.status == ST_FOUND && downloadMotion(r.url, out)) {
+        boolean downloaded = false;
+        if (r.status == ST_FOUND) {
+            // Coba semua URL editorial rilisan persis ini
+            // (persegi dulu, lalu tall) sebelum menyerah:
+            // satu URL/varian gagal tidak boleh membuat
+            // cover yang sebenarnya ada tetap diam.
+            for (String url : r.urls) {
+                if (downloadMotion(url, out)) {
+                    downloaded = true;
+                    break;
+                }
+            }
+        }
+        if (downloaded) {
             p.edit().remove(key + ":negAt").remove(key + ":negMs")
                     .apply();
             pruneMotion(dir);
@@ -752,7 +787,10 @@ public final class AppleArt {
         } catch (Throwable ignored) {}
     }
 
-    /** Master m3u8 -> avc1 variant -> init+segment ranges -> file. */
+    /** Master m3u8 -> avc1 variants -> init+segment ranges -> file.
+     *  Varian avc1 dicoba berurutan dari yang paling dekat
+     *  720px: satu varian gagal diunduh tidak boleh membuat
+     *  cover bergerak yang ada tetap diam. */
     private static boolean downloadMotion(String masterUrl, File out) {
         try {
             if (masterUrl.contains(".mp4")
@@ -763,25 +801,34 @@ public final class AppleArt {
             if (mh.code != 200 || !mh.body.contains("#EXTM3U")) {
                 return false;
             }
-            String variant;
-            String playlist;
-            if (mh.body.contains("#EXT-X-STREAM-INF")) {
-                variant = pickVariant(mh.body, masterUrl);
-                if (variant.isEmpty()) return false;
+            if (!mh.body.contains("#EXT-X-STREAM-INF")) {
+                // The editorial URL already is the variant playlist.
+                return downloadVariant(masterUrl, mh.body, out);
+            }
+            for (String variant : pickVariants(mh.body, masterUrl)) {
                 Http ph = getHttpRetry(variant, null, 512 * 1024);
                 if (ph.code != 200 || !ph.body.contains("#EXTM3U")) {
-                    return false;
+                    continue;
                 }
-                playlist = ph.body;
-            } else {
-                // The editorial URL already is the variant playlist.
-                variant = masterUrl;
-                playlist = mh.body;
+                if (downloadVariant(variant, ph.body, out)) {
+                    return true;
+                }
             }
+            return false;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** Satu playlist varian -> file MP4 utuh, atau false. */
+    private static boolean downloadVariant(String variant,
+                                           String playlist,
+                                           File out) {
+        try {
             List<String[]> parts = new ArrayList<>();
             Map<String, Long> nextOffset = new HashMap<>();
             String pendingRange = "";
-            for (String raw : playlist.split("\\n")) {
+            for (String raw : playlist.split("\n")) {
                 String line = raw.trim();
                 if (line.startsWith("#EXT-X-MAP:")) {
                     String uri = attr(line, "URI");
@@ -904,11 +951,12 @@ public final class AppleArt {
         catch (Throwable t) { return uri; }
     }
 
-    /** avc1 only (HEVC not on every phone), width near 720. */
-    private static String pickVariant(String master, String base) {
-        String best = "";
-        int bestScore = Integer.MAX_VALUE;
-        String[] lines = master.split("\\n");
+    /** avc1 only (HEVC not on every phone), widths near 720
+     *  first; at most three variants are tried. */
+    private static List<String> pickVariants(String master,
+                                             String base) {
+        List<String[]> scored = new ArrayList<>();
+        String[] lines = master.split("\n");
         for (int i = 0; i < lines.length - 1; i++) {
             String line = lines[i].trim();
             if (!line.startsWith("#EXT-X-STREAM-INF:")) continue;
@@ -921,12 +969,17 @@ public final class AppleArt {
             int score = Math.abs(width - 720);
             if (width > 0 && width < 486) score += 400;
             if (width > 720) score += width - 720; // prefer <=720 file
-            if (score < bestScore) {
-                bestScore = score;
-                best = resolve(base, uri);
-            }
+            scored.add(new String[]{
+                    String.valueOf(score), resolve(base, uri)});
         }
-        return best;
+        Collections.sort(scored, (a, b) -> Integer.compare(
+                Integer.parseInt(a[0]), Integer.parseInt(b[0])));
+        List<String> out = new ArrayList<>();
+        for (String[] e : scored) {
+            if (!out.contains(e[1])) out.add(e[1]);
+            if (out.size() >= 3) break;
+        }
+        return out;
     }
 
     private static byte[] getRange(String url, String range) {
@@ -984,10 +1037,17 @@ public final class AppleArt {
 
     private static final class MotionResult {
         final int status;
-        final String url;
+        final List<String> urls;
         MotionResult(int status, String url) {
             this.status = status;
-            this.url = url;
+            this.urls = url == null || url.isEmpty()
+                    ? Collections.emptyList()
+                    : Collections.singletonList(url);
+        }
+        MotionResult(int status, List<String> urls) {
+            this.status = status;
+            this.urls = urls == null
+                    ? Collections.emptyList() : urls;
         }
     }
 
@@ -1046,7 +1106,7 @@ public final class AppleArt {
                                           SearchState st) {
         Http h = getHttpRetry("https://itunes.apple.com/search?term="
                 + enc(term) + "&entity=" + entity
-                + "&limit=25&country=" + country, null, 512 * 1024);
+                + "&limit=50&country=" + country, null, 512 * 1024);
         if (h.code != 200) {
             st.failCount++;
             return null;
@@ -1225,13 +1285,14 @@ public final class AppleArt {
         if (untried) {
             ordered = ordered.subList(0, MAX_EDITORIAL_TRIES);
         }
-        if (id.type == TYPE_UNKNOWN && titleKnown
-                && (album.isEmpty() || canonTitle(album)
-                        .equals(canonTitle(title)))) {
-            // Judul lagu = judul rilisan tanpa tipe tertulis bisa
-            // berarti Single, EP, atau lagu judul Album. Bila tier
-            // terbaik berisi lebih dari satu tipe, jangan menebak:
-            // cover diam lebih benar daripada cover tipe lain.
+        if (id.type == TYPE_UNKNOWN && titleKnown) {
+            // Tipe tidak tertulis (pemutar) bisa berarti
+            // Single, EP, atau Album setitle sama yang sama-
+            // sama memuat lagu itu. Bila tier terbaik berisi
+            // lebih dari satu tipe, jangan menebak: cover
+            // diam lebih benar daripada cover tipe lain.
+            // Satu tipe saja (mis. EP BABYMONS7ER) lolos dan
+            // tetap wajib bukti lagu+artis di katalog.
             Set<Integer> types = new HashSet<>();
             for (Candidate cand : tier) types.add(cand.type);
             if (types.size() > 1) {
@@ -1246,6 +1307,7 @@ public final class AppleArt {
         boolean tokenRefreshed = false;
         int catalogFails = 0;
         String verifiedKey = null;
+        boolean verifiedNoMotion = false;
         for (Candidate cand : ordered) {
             if (verifiedKey != null
                     && !verifiedKey.equals(identityKey(cand))) {
@@ -1265,9 +1327,11 @@ public final class AppleArt {
                         + "?extend=editorialVideo&include=tracks";
                 Http h = getHttpRetry(url, tok, 512 * 1024);
                 if ((h.code == 401 || h.code == 403) && !tokenRefreshed) {
-                    // Cached web token expired/revoked: scrape a fresh
-                    // one and retry this request once, instead of
-                    // negative-caching every album for a day.
+                    // Cached web token expired/revoked: remember
+                    // it as rejected, scrape the NEXT bundle JWT
+                    // and retry once, instead of re-accepting the
+                    // same token and failing every album again.
+                    rejectedTokens.add(tok);
                     tokenRefreshed = true;
                     tok = appleToken(true);
                     if (tok.isEmpty()) {
@@ -1296,9 +1360,9 @@ public final class AppleArt {
                             continue;
                         }
                         successData = true;
-                        String video = editorialUrl(attrs);
-                        if (!video.isEmpty()) {
-                            return new MotionResult(ST_FOUND, video);
+                        List<String> videos = editorialUrls(attrs);
+                        if (!videos.isEmpty()) {
+                            return new MotionResult(ST_FOUND, videos);
                         }
                     } catch (Throwable t) {
                         transientFail = true;
@@ -1315,16 +1379,26 @@ public final class AppleArt {
                     }
                 }
             }
-            if (successData) verifiedKey = identityKey(cand);
+            if (successData) {
+                verifiedKey = identityKey(cand);
+                // Katalog membuktikan rilisan persis ini dan
+                // editorialVideo-nya kosong di storefront
+                // yang menjawab: hanya ini yang definitif.
+                verifiedNoMotion = true;
+            }
             if (!successData && !notFound) transientFail = true;
         }
 
         if (transientFail) return new MotionResult(ST_TRANSIENT, "");
         if (untried) return new MotionResult(ST_SHORT, "");
-        // Every candidate was answered by the catalog (or is absent
-        // from us/id/gb) and none carries editorialVideo: this is
-        // the only outcome cached for days.
-        return new MotionResult(ST_DEFINITIVE, "");
+        if (verifiedNoMotion) {
+            return new MotionResult(ST_DEFINITIVE, "");
+        }
+        // Semua kandidat ditolak katalog / 404 di semua
+        // storefront: itu BUKAN bukti rilisan persis tidak
+        // punya motion (identitas/metadata bisa saja yang
+        // meleset), jadi jangan dikunci berhari-hari.
+        return new MotionResult(ST_NO_MATCH, "");
     }
 
     /**
@@ -1382,13 +1456,17 @@ public final class AppleArt {
     /**
      * Every editorialVideo key is considered, square artwork first
      * (known square keys, then any key naming square), tall and any
-     * other motion key only as fallback. The old fixed 4-key list
-     * missed releases whose square video sits under a newer key.
+     * other motion key only as fallback. All distinct URLs of the
+     * verified exact release are returned so one failed download
+     * can fall back to the next key of the same release, never to
+     * another version. The old fixed 4-key list missed releases
+     * whose square video sits under a newer key.
      */
-    private static String editorialUrl(JSONObject attrs) {
-        if (attrs == null) return "";
+    private static List<String> editorialUrls(JSONObject attrs) {
+        List<String> out = new ArrayList<>();
+        if (attrs == null) return out;
         JSONObject ev = attrs.optJSONObject("editorialVideo");
-        if (ev == null) return "";
+        if (ev == null) return out;
         List<String> keys = new ArrayList<>();
         Iterator<String> it = ev.keys();
         while (it.hasNext()) keys.add(it.next());
@@ -1398,9 +1476,12 @@ public final class AppleArt {
         });
         for (String k : keys) {
             String video = videoUrl(ev.opt(k));
-            if (video.startsWith("https://")) return video;
+            if (video.startsWith("https://")
+                    && !out.contains(video)) {
+                out.add(video);
+            }
         }
-        return "";
+        return out;
     }
 
     private static int editorialKeyRank(String key) {
@@ -1484,6 +1565,7 @@ public final class AppleArt {
 
     /** Store a scraped JWT only if it looks like a real bearer token. */
     private static boolean acceptToken(String candidate) {
+        if (rejectedTokens.contains(candidate)) return false;
         String[] parts = candidate.split("\\.");
         if (parts.length != 3 || parts[0].length() < 10
                 || parts[1].length() < 20 || parts[2].length() < 20) {

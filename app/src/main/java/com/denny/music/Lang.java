@@ -68,6 +68,7 @@ public final class Lang {
         put("Hasil", "Results", "Hasil", "Asil", "Hasil", "결과", "結果", "结果", "Resultados", "Resultados", "परिणाम", "النتائج");
         put("Pilih", "Select", "Pilih", "Pilih", "Pilih", "선택", "選択", "选择", "Elegir", "Selecionar", "चुनें", "اختيار");
         put("Lihat semua", "See all", "Lihat semua", "Deleng kabeh", "Tingali sadayana", "모두 보기", "すべて見る", "查看全部", "Ver todo", "Ver tudo", "सभी देखें", "عرض الكل");
+        put("Lihat Semua", "See all", "Lihat Semua", "Deleng kabeh", "Tingali sadayana", "모두 보기", "すべて見る", "查看全部", "Ver todo", "Ver tudo", "सभी देखें", "عرض الكل");
         put("Lihat Album", "View album", "Lihat album", "Deleng album", "Tingali album", "앨범 보기", "アルバムを見る", "查看专辑", "Ver álbum", "Ver álbum", "एल्बम देखें", "عرض الألبوم");
         put("Lihat Artis", "View artist", "Lihat artis", "Deleng artis", "Tingali artis", "아티스트 보기", "アーティストを見る", "查看艺人", "Ver artista", "Ver artista", "कलाकार देखें", "عرض الفنان");
         put("Rilisan terbaru", "Latest release", "Keluaran terkini", "Rilisan paling anyar", "Rilisan panganyarna", "최신 발매", "最新リリース", "最新发行", "Último lanzamiento", "Último lançamento", "नवीनतम रिलीज़", "أحدث إصدار");

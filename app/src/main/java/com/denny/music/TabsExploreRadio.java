@@ -528,8 +528,8 @@ public final class TabsExploreRadio {
             head.setGravity(Gravity.CENTER_VERTICAL);
             head.setPadding(Ui.dp(ctx, 20), host.insetTop() + Ui.dp(ctx, 12),
                     Ui.dp(ctx, 20), Ui.dp(ctx, 4));
-            head.addView(Ui.glassCircle(host, Ui.IconView.CHEVRON_LEFT,
-                    v -> closeMood()));
+            head.addView(Ui.shuffleGlassCircle(host,
+                    Ui.IconView.CHEVRON_LEFT, v -> closeMood()));
             Ui.P p = Ui.palette(host.dark());
             TextView title = Ui.oneLine(Ui.text(ctx,
                     currentMood == null ? "" : nz(currentMood.title),

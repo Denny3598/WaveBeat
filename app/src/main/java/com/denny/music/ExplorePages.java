@@ -92,8 +92,8 @@ public final class ExplorePages {
         head.setOrientation(LinearLayout.VERTICAL);
         head.setPadding(Ui.dp(ctx, 20), host.insetTop() + Ui.dp(ctx, 14),
                 Ui.dp(ctx, 20), Ui.dp(ctx, 4));
-        head.addView(Ui.glassCircle(host, Ui.IconView.CHEVRON_LEFT,
-                v -> pop()));
+        head.addView(Ui.shuffleGlassCircle(host,
+                Ui.IconView.CHEVRON_LEFT, v -> pop()));
         TextView t = Ui.text(ctx, title, 32, true, p.text);
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,

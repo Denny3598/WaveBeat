@@ -194,6 +194,53 @@ public final class Img {
     }
 
     /**
+     * Cover diam halaman Album/EP/Single saja (Denny):
+     * cover tetap utuh sampai 78% tingginya, lalu cover
+     * itu sendiri meleleh smootherstep di 22% terbawah.
+     * Latar belakang tidak naik menutupi separuh cover
+     * dan tulisan di cover tidak tenggelam; tanpa
+     * penggelapan buatan dan tanpa garis keras. Fade
+     * pemutar/artis/cover bergerak tidak memakai ini.
+     */
+    public static Bitmap fadeBottomAlbumStill(Bitmap src) {
+        if (src == null || src.isRecycled()) return src;
+        try {
+            int w = src.getWidth(), h = src.getHeight();
+            Bitmap out = Bitmap.createBitmap(w, h,
+                    Bitmap.Config.ARGB_8888);
+            Canvas c = new Canvas(out);
+            c.drawBitmap(src, 0, 0, null);
+            Paint p = new Paint();
+            p.setXfermode(new PorterDuffXfermode(
+                    PorterDuff.Mode.DST_IN));
+            int n = 19;
+            int[] cols = new int[n];
+            float[] stops = new float[n];
+            float fadeStart = 0.78f;
+            for (int i = 0; i < n; i++) {
+                float y = i / (float) (n - 1);
+                stops[i] = y;
+                float a;
+                if (y <= fadeStart) a = 1f;
+                else if (y >= 1f) a = 0f;
+                else {
+                    float t = (y - fadeStart) / (1f - fadeStart);
+                    a = 1f - t * t * t
+                            * (t * (t * 6f - 15f) + 10f);
+                }
+                cols[i] = Color.argb(
+                        Math.round(a * 255f), 0, 0, 0);
+            }
+            p.setShader(new LinearGradient(0, 0, 0, h,
+                    cols, stops, Shader.TileMode.CLAMP));
+            c.drawRect(0, 0, w, h, p);
+            return out;
+        } catch (Throwable t) {
+            return src;
+        }
+    }
+
+    /**
      * Bottom alpha fade baked into a copy, null-safe. v1.0.10: long
      * soft melt like Denny's Jamila reference — solid to ~52%, then a
      * gradual multi-stop fade to fully transparent at the bottom edge

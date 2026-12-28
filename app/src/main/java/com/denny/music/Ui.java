@@ -1036,6 +1036,38 @@ public final class Ui {
         }
     }
 
+    /** Kaca tombol acak album persis: oval putih sangat
+     *  transparan + tepi putih tipis. Dipakai tombol
+     *  kembali/berbagi/sortir/+ sebaris atas permintaan
+     *  Denny; bottom/mini bar tidak memakai ini. */
+    public static GradientDrawable shuffleGlass(Context ctx) {
+        GradientDrawable bg = new GradientDrawable();
+        bg.setShape(GradientDrawable.OVAL);
+        bg.setColor(0x1AFFFFFF);
+        bg.setStroke(Math.max(1, dp(ctx, 1)), 0x66FFFFFF);
+        return bg;
+    }
+
+    /** Tombol kembali/berbagi/sortir/+ 56dp, sebesar dan
+     *  sekaca lingkaran acak album. Ikon tetap warna teks
+     *  tema supaya terbaca di tema terang/gelap. */
+    public static FrameLayout shuffleGlassCircle(Host host,
+                                                 int iconType,
+                                                 View.OnClickListener click) {
+        Context ctx = host.ctx();
+        P p = palette(host.dark());
+        FrameLayout b = new FrameLayout(ctx);
+        b.setBackground(shuffleGlass(ctx));
+        IconView icon = new IconView(ctx, iconType);
+        icon.setIconColor(p.text);
+        icon.setStrokeUnits(1.8f);
+        b.addView(icon, centered(dp(ctx, 27), dp(ctx, 27)));
+        b.setLayoutParams(new LinearLayout.LayoutParams(
+                dp(ctx, 56), dp(ctx, 56)));
+        if (click != null) b.setOnClickListener(click);
+        return b;
+    }
+
     /** Glass circle button (back / sort / history style). */
     public static FrameLayout glassCircle(Host host, int iconType,
                                           View.OnClickListener click) {
@@ -1306,11 +1338,12 @@ public final class Ui {
     }
 
     /**
-     * chevronClick != null: simbol \u203a besar setara judul
-     * section, sejajar di kanan judul (Denny: Lihat semua
-     * diganti simbol saja), klik membuka halaman semua kartu.
-     * cardRows=2: kartu 2 baris geser samping (Album & single
-     * Rilis baru).
+     * chevronClick != null: tulisan "Lihat Semua" 16sp
+     * seperti aksi section di tab Perpus, di ujung kanan
+     * dan sejajar tengah judul section; klik membuka
+     * halaman semua kartu. Simbol \u203a lama terasa
+     * kebesaran di HP Denny. cardRows=2: kartu 2 baris
+     * geser samping (Album & single Rilis baru).
      */
     public static View sectionView(Host host, Api.Section section,
                                    boolean cards, Runnable chevronClick,
@@ -1320,44 +1353,30 @@ public final class Ui {
     }
 
     /**
-     * Simbol › section digambar sendiri, bukan glyph teks:
-     * huruf 46sp di kotak setinggi judul 34dp kepotong
-     * atas-bawah di semua tempat (Beranda, Rilis baru,
-     * Cari). Versi gambar pertama (28dp + tebal 5,5dp)
-     * terasa kebesaran di HP Denny, jadi dikecilkan
-     * sedikit: garis setinggi 20dp + tebal 4,5dp = 24,5dp
-     * utuh di kotak 34dp, tengahnya persis sejajar tengah
-     * judul section 22sp. Satu komponen untuk Beranda,
-     * Rilis baru, dan Cari.
+     * Aksi section "Lihat Semua": tulisan 16sp normal
+     * warna teks tema, persis ukuran/gaya aksi section
+     * di tab Perpus, di ujung kanan judul dan sejajar
+     * tengahnya. Satu komponen untuk Beranda, Rilis
+     * baru, dan Cari; perilaku klik tidak berubah.
+     * Nama metode lama dipertahankan supaya pemanggil
+     * dan perilaku kliknya tidak berubah.
      */
     public static View sectionChevron(Host host,
                                       Runnable click) {
-        final Context ctx = host.ctx();
-        View chevron = new View(ctx) {
-            @Override protected void onDraw(Canvas canvas) {
-                super.onDraw(canvas);
-                Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-                paint.setColor(ACCENT);
-                paint.setStyle(Paint.Style.STROKE);
-                paint.setStrokeWidth(dp(ctx, 4.5f));
-                paint.setStrokeCap(Paint.Cap.ROUND);
-                paint.setStrokeJoin(Paint.Join.ROUND);
-                float cx = getWidth() / 2f;
-                float cy = getHeight() / 2f;
-                Path path = new Path();
-                path.moveTo(cx - dp(ctx, 5), cy - dp(ctx, 10));
-                path.lineTo(cx + dp(ctx, 6), cy);
-                path.lineTo(cx - dp(ctx, 5), cy + dp(ctx, 10));
-                canvas.drawPath(path, paint);
-            }
-        };
-        chevron.setContentDescription("Lihat semua");
+        Context ctx = host.ctx();
+        P p = palette(host.dark());
+        TextView seeAll = text(ctx, "Lihat Semua", 16,
+                false, p.text);
+        seeAll.setGravity(Gravity.CENTER_VERTICAL);
+        seeAll.setIncludeFontPadding(false);
+        seeAll.setPadding(dp(ctx, 12), dp(ctx, 4), 0, dp(ctx, 4));
+        seeAll.setContentDescription("Lihat Semua");
         if (click != null) {
-            chevron.setOnClickListener(v -> click.run());
+            seeAll.setOnClickListener(v -> click.run());
         }
-        chevron.setLayoutParams(new LinearLayout.LayoutParams(
-                dp(ctx, 44), dp(ctx, 34)));
-        return chevron;
+        seeAll.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 34)));
+        return seeAll;
     }
 
     /**
