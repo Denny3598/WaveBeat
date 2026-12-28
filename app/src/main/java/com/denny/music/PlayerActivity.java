@@ -4168,6 +4168,10 @@ public class PlayerActivity extends Activity {
      * tulisan di bawah tiap item hanya di popup ini.
      */
     private void showLyricsSourcePicker() {
+        showLyricsSourcePicker(false);
+    }
+
+    private void showLyricsSourcePicker(boolean retryFailed) {
         final InnerTube.Song cur = PlayerService.currentSong();
         if (cur == null) return;
         boolean dark = "dark".equals(NativeData.theme(this));
@@ -4274,7 +4278,8 @@ public class PlayerActivity extends Activity {
         if (dialog == null) { scheduleHideControls(); return; }
         dialog.setOnDismissListener(d -> scheduleHideControls());
         final String vid = cur.videoId;
-        LyricsEngine.fetchAllSources(this, cur, available -> {
+        LyricsEngine.fetchAllSources(this, cur, retryFailed,
+                available -> {
             if (finishing || !vid.equals(songVid)) return;
             boolean anyError = false;
             for (String src : LyricsEngine.SOURCES) {
@@ -4299,10 +4304,11 @@ public class PlayerActivity extends Activity {
                             rows.getChildCount() - 1);
                     row.setOnClickListener(v -> {
                         dialog.dismiss();
-                        // Probe ulang: sumber yang sudah
-                        // ketemu dari cache, yang gagal
-                        // dicoba lagi (tidak di-cache).
-                        showLyricsSourcePicker();
+                        // Ketuk "coba lagi" = probe ulang
+                        // eksplisit hanya sumber yang gagal;
+                        // membuka picker biasa tidak menanya
+                        // ulang (hasil probe di-cache).
+                        showLyricsSourcePicker(true);
                     });
                 }
                 if (ok) {
@@ -6738,12 +6744,11 @@ public class PlayerActivity extends Activity {
                     paint.setColor(Color.WHITE);
                     canvas.drawPath(part, paint);
                     paint.setShader(null);
-                    float[] pos = new float[2];
-                    pm.getPosTan(pm.getLength() * progress, pos, null);
-                    paint.setStyle(Paint.Style.FILL);
-                    paint.setColor(Color.WHITE);
-                    canvas.drawCircle(pos[0], pos[1],
-                            (4.2f + 3.3f * thumbFrac) * d, paint);
+                    // Titik putih di ujung progress dihilangkan
+                    // (Denny, 2026-12-28: mengganggu). Posisi
+                    // tetap terbaca dari warna arc yang terisi,
+                    // dan seekbar tetap bisa disentuh/digeser di
+                    // sepanjang arc (onTouchEvent tidak berubah).
                 }
                 // v1.6.8 equalizer: garis kecil nempel di bawah
                 // arc mengikuti lengkungan (video Denny).

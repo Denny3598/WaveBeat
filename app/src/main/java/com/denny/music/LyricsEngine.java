@@ -125,6 +125,15 @@ public final class LyricsEngine {
     // gagal dimuat yang bisa dicoba lagi.
     private static final Map<String, Boolean> SOURCE_ERROR =
             new ConcurrentHashMap<>();
+    // Hasil probe picker di-cache (Denny, 2026-12-28:
+    // picker tidak boleh menanya ulang semua sumber tiap
+    // dibuka, apalagi di jaringan lambat). Kosong beneran
+    // diingat 30 menit, gagal jaringan 2 menit; ketuk
+    // "coba lagi" di picker memaksa probe ulang yang gagal.
+    private static final Map<String, Long> SOURCE_PROBE_AT =
+            new ConcurrentHashMap<>();
+    private static final long PROBE_EMPTY_TTL_MS = 30 * 60 * 1000L;
+    private static final long PROBE_ERROR_TTL_MS = 2 * 60 * 1000L;
     private static final ThreadLocal<Boolean> HTTP_ERROR =
             new ThreadLocal<>();
 
@@ -249,6 +258,8 @@ public final class LyricsEngine {
         if (usable(result)) {
             CACHE.put(videoId, result);
             SOURCE_CACHE.put(videoId + "|" + source, result);
+            SOURCE_ERROR.remove(videoId + "|" + source);
+            SOURCE_PROBE_AT.remove(videoId + "|" + source);
         }
     }
 
@@ -294,6 +305,13 @@ public final class LyricsEngine {
         // bawah sudah punya lirik synced, yang bawah dipakai
         // dulu (tidak dikunci di CACHE -- buka berikut sumber
         // atas dicoba lagi, hasil bawah tetap di SOURCE_CACHE).
+        // 2026-12-28 (jaringan Denny teramati 2,91 KB/s):
+        // bila pada 12 dtk BELUM ada hasil apa pun, tenggat
+        // diperpanjang sampai 30 dtk sebelum menyerah --
+        // file lirik puluhan KB di jaringan selambat itu
+        // memang belum selesai, bukan tidak ada. Bila sudah
+        // ada hasil bawah/plain, perilaku 12 dtk tidak
+        // berubah supaya lirik tidak makin telat tampil.
         long startMs = System.currentTimeMillis();
         Result plainFallback = null;
         while (true) {
@@ -314,15 +332,29 @@ public final class LyricsEngine {
                         return lower;
                     }
                     if (elapsed >= 12000) {
-                        FETCH_INCOMPLETE.set(true);
-                        if (lower != null) return lower;
+                        if (lower != null) {
+                            FETCH_INCOMPLETE.set(true);
+                            return lower;
+                        }
                         // Plain di bawah sumber yang timeout
                         // tetap lebih baik daripada kosong.
                         for (int j = i + 1; j < SOURCES.length; j++) {
                             Result y = all.get(SOURCES[j]);
-                            if (usable(y)) return y;
+                            if (usable(y)) {
+                                FETCH_INCOMPLETE.set(true);
+                                return y;
+                            }
                         }
-                        return plainFallback;
+                        if (plainFallback != null) {
+                            FETCH_INCOMPLETE.set(true);
+                            return plainFallback;
+                        }
+                        // Belum ada hasil apa pun: jaringan
+                        // lambat diberi waktu sampai 30 dtk.
+                        if (elapsed >= 30000) {
+                            FETCH_INCOMPLETE.set(true);
+                            return null;
+                        }
                     }
                     pending = true;
                     break;
@@ -359,45 +391,95 @@ public final class LyricsEngine {
     /** Probe every provider in parallel (v1.4.5 source picker). */
     public static void fetchAllSources(Context ctx, InnerTube.Song song,
                                        SourcesCallback cb) {
+        fetchAllSources(ctx, song, false, cb);
+    }
+
+    /**
+     * Probe picker dengan cache hasil (2026-12-28): sumber
+     * yang baru saja terbukti kosong/gagal tidak ditanya
+     * ulang saat picker dibuka lagi; hanya ketuk "coba
+     * lagi" (retryFailed) yang memaksa probe ulang sumber
+     * yang gagal. Tenggat 15 dtk seperti sebelumnya bila
+     * sudah ada sumber tersedia; bila belum ada satu pun
+     * (jaringan lambat), diperpanjang sampai 35 dtk.
+     */
+    public static void fetchAllSources(Context ctx, InnerTube.Song song,
+                                       boolean retryFailed,
+                                       SourcesCallback cb) {
         final Context app = ctx == null ? null : ctx.getApplicationContext();
         IO.execute(() -> {
             java.util.Map<String, Result> out =
                     new java.util.LinkedHashMap<>();
             java.util.List<java.util.concurrent.Future<?>> fs =
                     new ArrayList<>();
+            String vid = song == null || song.videoId == null
+                    ? "" : song.videoId;
             for (String src : SOURCES) {
+                String key = vid + "|" + src;
+                Result cached = SOURCE_CACHE.get(key);
+                if (cached != null) {
+                    synchronized (out) { out.put(src, cached); }
+                    fs.add(null);
+                    continue;
+                }
+                boolean failedBefore =
+                        Boolean.TRUE.equals(SOURCE_ERROR.get(key));
+                Long probedAt = SOURCE_PROBE_AT.get(key);
+                long ttl = failedBefore
+                        ? PROBE_ERROR_TTL_MS : PROBE_EMPTY_TTL_MS;
+                boolean fresh = probedAt != null
+                        && System.currentTimeMillis() - probedAt < ttl;
+                if (fresh && !(retryFailed && failedBefore)) {
+                    // Hasil probe terakhir masih berlaku:
+                    // tidak menanya server lagi.
+                    fs.add(null);
+                    continue;
+                }
                 fs.add(IO.submit(() -> {
                     Result r = fetchSourceSync(app, song, src);
                     if (usable(r)) synchronized (out) { out.put(src, r); }
                 }));
             }
-            // v1.10.0: tenggat total 15 dtk (semua jalan
-            // bersamaan), bukan 20 dtk per sumber.
-            long deadline = System.currentTimeMillis() + 15000;
+            long startMs = System.currentTimeMillis();
+            while (true) {
+                boolean pending = false;
+                for (java.util.concurrent.Future<?> f : fs) {
+                    if (f != null && !f.isDone()) pending = true;
+                }
+                if (!pending) break;
+                long elapsed = System.currentTimeMillis() - startMs;
+                boolean anyAvailable;
+                synchronized (out) { anyAvailable = !out.isEmpty(); }
+                if (elapsed >= 15000 && anyAvailable) break;
+                if (elapsed >= 35000) break;
+                try { Thread.sleep(100); }
+                catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
             for (int i = 0; i < fs.size(); i++) {
                 java.util.concurrent.Future<?> f = fs.get(i);
-                long wait = deadline - System.currentTimeMillis();
-                if (wait > 0) {
-                    try {
-                        f.get(wait,
-                                java.util.concurrent.TimeUnit.MILLISECONDS);
-                    } catch (Exception ignored) {}
-                }
                 // Belum menjawab sampai tenggat = gagal
                 // dimuat (bisa dicoba lagi), bukan tidak
                 // tersedia. Hasil telat yang akhirnya datang
                 // tetap masuk SOURCE_CACHE dan membersihkan
                 // tanda ini di fetchSourceSync.
-                if (!f.isDone() && song != null) {
-                    SOURCE_ERROR.put((song.videoId == null
-                            ? "" : song.videoId) + "|" + SOURCES[i],
-                            true);
+                if (f != null && !f.isDone()) {
+                    String key = vid + "|" + SOURCES[i];
+                    SOURCE_ERROR.put(key, true);
+                    SOURCE_PROBE_AT.put(key,
+                            System.currentTimeMillis());
                 }
             }
             java.util.Map<String, Result> ordered =
                     new java.util.LinkedHashMap<>();
-            for (String src : SOURCES)
-                if (out.containsKey(src)) ordered.put(src, out.get(src));
+            synchronized (out) {
+                for (String src : SOURCES)
+                    if (out.containsKey(src)) {
+                        ordered.put(src, out.get(src));
+                    }
+            }
             MAIN.post(() -> cb.onSources(ordered));
         });
     }
@@ -406,7 +488,11 @@ public final class LyricsEngine {
                                          String source) {
         String key = (song == null ? "" : song.videoId) + "|" + source;
         Result c = SOURCE_CACHE.get(key);
-        if (c != null) { SOURCE_ERROR.remove(key); return c; }
+        if (c != null) {
+            SOURCE_ERROR.remove(key);
+            SOURCE_PROBE_AT.remove(key);
+            return c;
+        }
         Result r = null;
         boolean failed = false;
         HTTP_ERROR.set(false);
@@ -423,10 +509,13 @@ public final class LyricsEngine {
         if (usable(r)) {
             SOURCE_CACHE.put(key, r);
             SOURCE_ERROR.remove(key);
+            SOURCE_PROBE_AT.remove(key);
         } else if (failed || Boolean.TRUE.equals(HTTP_ERROR.get())) {
             SOURCE_ERROR.put(key, true);
+            SOURCE_PROBE_AT.put(key, System.currentTimeMillis());
         } else {
             SOURCE_ERROR.remove(key);
+            SOURCE_PROBE_AT.put(key, System.currentTimeMillis());
         }
         return r;
     }
@@ -1123,8 +1212,30 @@ public final class LyricsEngine {
         return null;
     }
 
-    /** YouTube Music plain lyrics: next -> Lirik tab -> browse shelf. */
+    /**
+     * YouTube Music plain lyrics. Permintaan membawa sesi
+     * login; bila sesi itu ditolak/kosong, dicoba ulang
+     * sekali TANPA login (2026-12-28: tanpa login terbukti
+     * tab Lirik ketemu, jadi sesi yang bermasalah tidak
+     * boleh membuat sumber ini tampil tidak tersedia).
+     */
     private static Result providerYtm(Context ctx, InnerTube.Song song)
+            throws Exception {
+        Result r = providerYtmOnce(ctx, song);
+        if (usable(r) || ctx == null) return r;
+        boolean hadAuth = false;
+        try {
+            String auth = Auth.authHeadersJson(ctx);
+            hadAuth = auth != null && auth.length() > 2;
+        } catch (Exception ignored) {}
+        if (!hadAuth) return r;
+        Result signedOut = providerYtmOnce(null, song);
+        return usable(signedOut) ? signedOut : r;
+    }
+
+    /** next -> Lirik tab -> browse shelf. */
+    private static Result providerYtmOnce(Context ctx,
+                                          InnerTube.Song song)
             throws Exception {
         if (song.videoId == null || song.videoId.isEmpty()) return null;
         JSONObject root = innertube(ctx, "next", new JSONObject()
@@ -1238,7 +1349,15 @@ public final class LyricsEngine {
                 "https://music.youtube.com/youtubei/v1/" + endpoint
                         + "?prettyPrint=false",
                 h, body.toString());
-        if (r.status != 200) return null;
+        if (r.status != 200) {
+            // Sesi ditolak (401/403) = gagal dimuat, bukan
+            // lirik tidak ada; retry tanpa login di atas
+            // yang menentukan hasil akhirnya.
+            if (r.status == 401 || r.status == 403) {
+                HTTP_ERROR.set(true);
+            }
+            return null;
+        }
         return new JSONObject(r.body);
     }
 
@@ -1809,8 +1928,12 @@ public final class LyricsEngine {
         try {
             c = (HttpURLConnection) new URL(url).openConnection();
             c.setRequestMethod(method);
-            c.setConnectTimeout(8000);
-            c.setReadTimeout(12000);
+            // Jaringan lambat (teramati 2,91 KB/s): file
+            // lirik puluhan KB butuh waktu; tenggat total
+            // di fetchSync/picker yang membatasi tampilan,
+            // hasil telat tetap masuk SOURCE_CACHE.
+            c.setConnectTimeout(10000);
+            c.setReadTimeout(20000);
             c.setInstanceFollowRedirects(true);
             if (headers != null) {
                 for (Map.Entry<String, String> e : headers.entrySet()) {

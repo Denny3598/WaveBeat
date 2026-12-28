@@ -942,6 +942,56 @@ public final class Ui {
         }
     }
 
+    /**
+     * Logo WaveBeat (Denny, 2026-12-28): garis-garis yang
+     * ada di ikon aplikasi -- 11 garis kuning -> putih ->
+     * cyan dengan tinggi persis pola ikon Default (diukur
+     * dari gambar ikon 512px). Ini logo aplikasi
+     * selanjutnya; pakai view ini setiap Denny minta
+     * menambahkan logo, bukan ikon BARS generik.
+     */
+    public static class WaveBeatLogoView extends View {
+        // Tinggi tiap garis relatif garis tengah (223px).
+        private static final float[] HEIGHTS = {
+                46f / 223f, 80f / 223f, 129f / 223f, 185f / 223f,
+                119f / 223f, 1f, 122f / 223f, 186f / 223f,
+                126f / 223f, 80f / 223f, 46f / 223f};
+        // Warna tiap garis dari ikon Default.
+        private static final int[] COLORS = {
+                0xFFFFE424, 0xFFFFE729, 0xFFFEE92B, 0xFFFEFED3,
+                0xFFFBFBF6, 0xFFFFFFFF, 0xFFD9F5FD, 0xFF84EBFE,
+                0xFF35D6FE, 0xFF20BFF9, 0xFF23B2F8};
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        public WaveBeatLogoView(Context ctx) {
+            super(ctx);
+            paint.setStyle(Paint.Style.FILL);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            float w = getWidth(), h = getHeight();
+            if (w <= 0 || h <= 0) return;
+            // Kotak garis di ikon: 338x223px.
+            float drawW = Math.min(w, h * (338f / 223f));
+            float drawH = drawW * (223f / 338f);
+            float left = (w - drawW) / 2f;
+            float cy = h / 2f;
+            // Lebar garis 19px, jarak antar pusat 31,5px.
+            float barW = drawW * (19f / 338f);
+            float pitch = drawW * (31.5f / 338f);
+            for (int i = 0; i < HEIGHTS.length; i++) {
+                float bh = Math.max(barW, drawH * HEIGHTS[i]);
+                float x = left + i * pitch;
+                paint.setColor(COLORS[i]);
+                canvas.drawRoundRect(new RectF(x, cy - bh / 2f,
+                        x + barW, cy + bh / 2f),
+                        barW / 2f, barW / 2f, paint);
+            }
+        }
+    }
+
     /** Glass circle button (back / sort / history style). */
     public static FrameLayout glassCircle(Host host, int iconType,
                                           View.OnClickListener click) {

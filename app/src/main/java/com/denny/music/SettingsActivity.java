@@ -51,6 +51,7 @@ public class SettingsActivity extends Activity {
     private static final int PAGE_MAIN = 0;
     private static final int PAGE_EQUALIZER = 1;
     private static final int PAGE_DOWNLOADS = 2;
+    private static final int PAGE_APP_ICONS = 3;
     private int page = PAGE_MAIN;
 
     @Override
@@ -192,6 +193,12 @@ public class SettingsActivity extends Activity {
                 t("Warna aksen", "Accent colour"),
                 t("Sesuaikan warna aplikasi", "Match the app colour"),
                 "", this::pickAccent));
+        g1.addView(divider());
+        g1.addView(valueRow(Ui.IconView.BARS, 0xFFF97316, 0xFF8B5CF6,
+                t("Ikon aplikasi", "App icon"),
+                t("Ganti background ikon di layar utama",
+                        "Change the home-screen icon background"),
+                AppIcons.currentLabel(this), this::showAppIconsPage));
         g1.addView(divider());
         g1.addView(valueRow(Ui.IconView.GLOBE, 0xFF0EA5E9, 0xFF2563EB,
                 t("Bahasa aplikasi", "App language"),
@@ -358,15 +365,9 @@ public class SettingsActivity extends Activity {
                 "", this::showDiagnostics));
         col.addView(g6);
 
-        TextView foot = Ui.text(this,
-                "\uD83C\uDF0A WaveBeat\n"
-                        + t("Dibuat dengan \u2764 untuk pendengar musik",
-                                "Made with \u2764 for music listeners"),
-                13, false, p.muted);
-        foot.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams footLp = topLp(26);
-        foot.setLayoutParams(footLp);
-        col.addView(foot);
+        // Tulisan paling bawah Pengaturan ("WaveBeat /
+        // Dibuat dengan hati...") dihapus (Denny,
+        // 2026-12-28): di About sudah ada.
 
         setContentView(root);
     }
@@ -1037,6 +1038,165 @@ public class SettingsActivity extends Activity {
             chip.setTextColor(p.text);
         }
         chip.setBackground(bg);
+    }
+
+    /**
+     * Halaman Ikon aplikasi (Denny, 2026-12-28) persis mock
+     * yang disetujui: header kembali + judul/subjudul kiri,
+     * kartu Style / Background berwarna / Simple polos /
+     * Musim, ikon 3 kolom, pilihan aktif berborder pink dan
+     * label tebal. Ketuk ikon mengganti ikon launcher
+     * (activity-alias, lihat AppIcons).
+     */
+    private void showAppIconsPage() {
+        page = PAGE_APP_ICONS;
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(dark ? p.bg : 0xFFF5F5F7);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(Ui.dp(this, 18), insetTop() + Ui.dp(this, 10),
+                Ui.dp(this, 18), Ui.dp(this, 44));
+        scroll.addView(col, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(scroll, Ui.matchParent());
+
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        FrameLayout back = circleBtn(Ui.IconView.CHEVRON_LEFT);
+        back.setOnClickListener(v -> build());
+        head.addView(back, new LinearLayout.LayoutParams(
+                Ui.dp(this, 42), Ui.dp(this, 42)));
+        LinearLayout headMeta = new LinearLayout(this);
+        headMeta.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams headMetaLp =
+                new LinearLayout.LayoutParams(0,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        headMetaLp.leftMargin = Ui.dp(this, 14);
+        headMeta.addView(Ui.oneLine(Ui.text(this,
+                t("Ikon aplikasi", "App icon"), 24, true, p.text)));
+        headMeta.addView(Ui.oneLine(Ui.text(this,
+                t("Pengaturan", "Settings"), 14, false, p.muted)));
+        head.addView(headMeta, headMetaLp);
+        col.addView(head);
+
+        String current = AppIcons.currentKey(this);
+        boolean first = true;
+        for (AppIcons.Section section : AppIcons.SECTIONS) {
+            LinearLayout card = group();
+            LinearLayout inner = new LinearLayout(this);
+            inner.setOrientation(LinearLayout.VERTICAL);
+            inner.setPadding(Ui.dp(this, 18), Ui.dp(this, 18),
+                    Ui.dp(this, 18), Ui.dp(this, 18));
+            card.addView(inner);
+            inner.addView(Ui.text(this, section.title,
+                    21, true, p.text));
+            TextView sub = Ui.text(this,
+                    t(section.subtitleId, section.subtitleEn),
+                    13.5f, false, p.muted);
+            LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            subLp.topMargin = Ui.dp(this, 2);
+            inner.addView(sub, subLp);
+
+            for (int i = 0; i < section.options.length; i += 3) {
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                LinearLayout.LayoutParams rowLp =
+                        new LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.WRAP_CONTENT);
+                rowLp.topMargin = Ui.dp(this, i == 0 ? 14 : 16);
+                for (int j = 0; j < 3; j++) {
+                    int idx = i + j;
+                    View cell = idx < section.options.length
+                            ? appIconCell(section.options[idx],
+                                    section.options[idx].key
+                                            .equals(current))
+                            : new View(this);
+                    LinearLayout.LayoutParams cellLp =
+                            new LinearLayout.LayoutParams(0,
+                                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                                    1f);
+                    if (j > 0) cellLp.leftMargin = Ui.dp(this, 14);
+                    row.addView(cell, cellLp);
+                }
+                inner.addView(row, rowLp);
+            }
+            col.addView(card, topLp(first ? 18 : 16));
+            first = false;
+        }
+        setContentView(root);
+    }
+
+    /** Satu sel ikon: gambar membulat + label di bawahnya. */
+    private View appIconCell(AppIcons.Option option, boolean selected) {
+        LinearLayout cell = new LinearLayout(this);
+        cell.setOrientation(LinearLayout.VERTICAL);
+        cell.setGravity(Gravity.CENTER_HORIZONTAL);
+        cell.setContentDescription(option.label);
+
+        // Persegi mengikuti lebar kolom di layar berapa pun.
+        FrameLayout frame = new FrameLayout(this) {
+            @Override
+            protected void onMeasure(int widthSpec, int heightSpec) {
+                int w = android.view.View.MeasureSpec
+                        .getSize(widthSpec);
+                super.onMeasure(widthSpec,
+                        android.view.View.MeasureSpec.makeMeasureSpec(
+                                w, android.view.View.MeasureSpec
+                                        .EXACTLY));
+            }
+        };
+        frame.setPadding(Ui.dp(this, 3), Ui.dp(this, 3),
+                Ui.dp(this, 3), Ui.dp(this, 3));
+        if (selected) {
+            GradientDrawable border = new GradientDrawable();
+            border.setColor(Color.TRANSPARENT);
+            border.setCornerRadius(Ui.dp(this, 26));
+            border.setStroke(Ui.dp(this, 3), 0xFFEC4899);
+            frame.setBackground(border);
+        }
+        android.widget.ImageView img =
+                new android.widget.ImageView(this);
+        img.setImageResource(option.iconRes);
+        img.setScaleType(android.widget.ImageView.ScaleType.FIT_XY);
+        frame.addView(img, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        // Ukuran ikon seperti mock (~88dp), di tengah sel.
+        cell.addView(frame, new LinearLayout.LayoutParams(
+                Ui.dp(this, 88), Ui.dp(this, 88)));
+
+        TextView label = Ui.oneLine(Ui.text(this, option.label,
+                13, selected, selected ? p.text : p.muted));
+        label.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams labelLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        labelLp.topMargin = Ui.dp(this, 6);
+        cell.addView(label, labelLp);
+
+        cell.setOnClickListener(v -> {
+            if (option.key.equals(AppIcons.currentKey(this))) return;
+            if (AppIcons.apply(this, option)) {
+                toast(t("Ikon aplikasi diganti: ",
+                        "App icon changed: ") + option.label + ". "
+                        + t("Ikon di layar utama bisa butuh "
+                                        + "beberapa saat untuk berubah",
+                                "The home-screen icon may take "
+                                        + "a moment to change"));
+                showAppIconsPage();
+            } else {
+                toast(t("Ikon aplikasi gagal diganti",
+                        "Could not change the app icon"));
+            }
+        });
+        return cell;
     }
 
     // ---- sub-halaman subset B: Equalizer + Unduhan offline ------------------
@@ -1814,18 +1974,12 @@ public class SettingsActivity extends Activity {
                 Ui.dp(this, 34), Ui.dp(this, 34)));
         col.addView(top);
 
-        // Ikon aplikasi gradasi + nama + tagline.
-        FrameLayout logo = new FrameLayout(this);
-        GradientDrawable logoBg = new GradientDrawable(
-                GradientDrawable.Orientation.TL_BR,
-                new int[]{0xFFF97316, 0xFFEC4899, 0xFF8B5CF6});
-        logoBg.setCornerRadius(Ui.dp(this, 24));
-        logo.setBackground(logoBg);
-        Ui.IconView bars = new Ui.IconView(this, Ui.IconView.BARS);
-        bars.setIconColor(0xFFFFFFFF);
-        logo.addView(bars, Ui.centered(Ui.dp(this, 52), Ui.dp(this, 52)));
+        // Logo garis-garis dari ikon aplikasi (Denny,
+        // 2026-12-28: logo aplikasi selanjutnya) + nama +
+        // tagline. Bukan lagi tile gradasi + ikon generik.
+        Ui.WaveBeatLogoView logo = new Ui.WaveBeatLogoView(this);
         LinearLayout.LayoutParams logoLp = new LinearLayout.LayoutParams(
-                Ui.dp(this, 84), Ui.dp(this, 84));
+                Ui.dp(this, 132), Ui.dp(this, 84));
         logoLp.gravity = Gravity.CENTER_HORIZONTAL;
         logoLp.topMargin = Ui.dp(this, 10);
         col.addView(logo, logoLp);
