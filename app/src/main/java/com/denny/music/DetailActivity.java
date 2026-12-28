@@ -410,24 +410,25 @@ public class DetailActivity extends Activity implements Host {
         root.addView(scroll, Ui.matchParent());
 
         // Denny: tombol kembali/berbagi artis+album dan
-        // kembali/sortir playlist diperbesar lagi (52dp).
-        backBtn = glassButton(Ui.IconView.CHEVRON_LEFT, 52,
+        // kembali/sortir playlist sebesar foto contohnya
+        // (60dp).
+        backBtn = glassButton(Ui.IconView.CHEVRON_LEFT, 60,
                 v -> {
                     if (explorePages == null
                             || !explorePages.handleBack()) finish();
                 });
         FrameLayout.LayoutParams backLp = new FrameLayout.LayoutParams(
-                Ui.dp(this, 52), Ui.dp(this, 52));
+                Ui.dp(this, 60), Ui.dp(this, 60));
         backLp.gravity = Gravity.TOP | Gravity.START;
         backLp.leftMargin = Ui.dp(this, 16);
         root.addView(backBtn, backLp);
 
         // v1.8.5 (Denny foto Jennie): tombol share pojok
         // kanan atas halaman artis, ala liquid glass.
-        shareBtn = glassButton(Ui.IconView.SHARE, 52,
+        shareBtn = glassButton(Ui.IconView.SHARE, 60,
                 v -> shareArtist());
         FrameLayout.LayoutParams shareLp = new FrameLayout.LayoutParams(
-                Ui.dp(this, 52), Ui.dp(this, 52));
+                Ui.dp(this, 60), Ui.dp(this, 60));
         shareLp.gravity = Gravity.TOP | Gravity.END;
         shareLp.rightMargin = Ui.dp(this, 16);
         shareBtn.setVisibility("artist".equals(item.kind)
@@ -435,9 +436,9 @@ public class DetailActivity extends Activity implements Host {
                 ? View.VISIBLE : View.GONE);
         root.addView(shareBtn, shareLp);
 
-        sortBtn = glassButton(Ui.IconView.SORT, 52, v -> showSortMenu());
+        sortBtn = glassButton(Ui.IconView.SORT, 60, v -> showSortMenu());
         FrameLayout.LayoutParams sortLp = new FrameLayout.LayoutParams(
-                Ui.dp(this, 52), Ui.dp(this, 52));
+                Ui.dp(this, 60), Ui.dp(this, 60));
         sortLp.gravity = Gravity.TOP | Gravity.END;
         sortLp.rightMargin = Ui.dp(this, 16);
         sortBtn.setVisibility(View.GONE);
@@ -663,8 +664,14 @@ public class DetailActivity extends Activity implements Host {
             loadHeroBitmaps(cover, isAlbum);
             if (isArtist) loadArtistLogo(title);
             if (isAlbum && d != null) {
+                // Identitas rilisan ikut dikirim (tipe/tahun/jumlah
+                // lagu dari meta + lagu pertama) supaya cover
+                // bergerak tidak tertukar Album/EP/Single lain.
                 loadHeroMotion(title, firstNonEmpty(d.artist,
-                        item.artist));
+                        item.artist),
+                        originalSongs.isEmpty() ? ""
+                                : nz(originalSongs.get(0).title),
+                        firstNonEmpty(d.meta, subtitle));
             }
         } else {
             View spacer = new View(this);
@@ -726,7 +733,7 @@ public class DetailActivity extends Activity implements Host {
                             shareBtn.getLayoutParams();
             slp.rightMargin = Ui.dp(this,
                     isAlbum && sortBtn.getVisibility() == View.VISIBLE
-                            ? 78 : 16);
+                            ? 88 : 16);
             shareBtn.setLayoutParams(slp);
         }
 
@@ -969,17 +976,19 @@ public class DetailActivity extends Activity implements Host {
             hero.addView(heroFade, fadeLp);
         }
         if (isArtist) {
-            TextView name = Ui.text(this, title, 72, true, Color.WHITE);
+            TextView name = Ui.text(this, title, 60, true, Color.WHITE);
             name.setGravity(Gravity.CENTER);
             // tanpa bayangan hitam sekeliling nama (Denny)
             name.setTag("artistName");
-            // Sebesar mock Jennie; nama panjang mengecil
-            // otomatis supaya tidak kepotong tepi.
+            // Dikecilkan sedikit dari mock Jennie; nama
+            // panjang mengecil otomatis sampai 18sp supaya
+            // tidak kepotong tepi.
             name.setSingleLine(true);
+            name.setEllipsize(null);
             name.setAutoSizeTextTypeUniformWithConfiguration(
-                    28, 72, 2,
+                    18, 60, 1,
                     android.util.TypedValue.COMPLEX_UNIT_SP);
-            name.setPadding(Ui.dp(this, 20), 0, Ui.dp(this, 20), 0);
+            name.setPadding(Ui.dp(this, 28), 0, Ui.dp(this, 28), 0);
             FrameLayout.LayoutParams nameLp = new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -992,10 +1001,11 @@ public class DetailActivity extends Activity implements Host {
             logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
             logo.setTag("artistLogo");
             logo.setVisibility(View.GONE);
-            // Signature sebesar mock Jennie: 94% lebar layar
-            // x 150dp (sebelumnya 72% x 84dp).
+            // Signature dikecilkan sedikit dari mock Jennie:
+            // 86% lebar layar x 128dp (sebelumnya 94% x
+            // 150dp), tetap besar tapi tidak kepotong tepi.
             FrameLayout.LayoutParams logoLp = new FrameLayout.LayoutParams(
-                    Math.round(width * 0.94f), Ui.dp(this, 150));
+                    Math.round(width * 0.86f), Ui.dp(this, 128));
             logoLp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
             logoLp.bottomMargin = Math.round(height * 0.03f);
             hero.addView(logo, logoLp);
@@ -1112,11 +1122,14 @@ public class DetailActivity extends Activity implements Host {
         heroFade.setBackground(Ui.meltFade(base, heroFadeEdge));
     }
 
-    private void loadHeroMotion(String album, String artist) {
+    private void loadHeroMotion(String album, String artist,
+                                String firstTrack, String meta) {
         stopHeroMotion();
-        final String key = album + "|" + artist;
+        final String key = album + "|" + artist + "|" + firstTrack
+                + "|" + meta;
         heroMotionFor = key;
-        AppleArt.motionFile(this, album, artist, "", path -> {
+        AppleArt.motionFile(this, album, artist, firstTrack, meta,
+                path -> {
             if (destroyed || path.isEmpty()
                     || !key.equals(heroMotionFor)
                     || heroMotion == null) return;

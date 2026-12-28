@@ -41,18 +41,17 @@ import java.util.regex.Pattern;
  * the BitChord route. Display layer only; playback untouched.
  * Every failure falls back to the still cover / text name.
  *
- * Motion hardening (belum uji HP, bukan klaim final): identity stays
- * strict (artist must match, title/track must match), but matching is
- * no longer single-shot. Many collection candidates are collected from
- * several iTunes queries/countries, scored, and each is tried for
- * editorialVideo (every key, square first). Negative caching is split
- * by cause: only a successful catalog answer without editorialVideo
- * for every tried candidate is "definitively no motion" (days);
- * search no-match is a day; network/token/download failures retry in
- * minutes instead of being buried for 24h. Player and album page
- * share one canonical key: album|first-artist (title only when the
- * album is unknown), so a motion file found on one surface is reused
- * on the other.
+ * Motion hardening (belum uji HP, bukan klaim final): identity is
+ * strict (artist, release title, release type/edition and, when
+ * known, year/track count/track must match). Many collection
+ * candidates are collected from several iTunes queries/countries,
+ * but only the best identity tier is tried for editorialVideo; a
+ * Single/EP/deluxe/other-edition motion cover is never substituted
+ * for the exact Album/Single/EP when that exact release has none.
+ * Negative caching is split by cause. The motion4 cache key keeps
+ * the raw release title (including Single/EP/edition words) and
+ * full artist, so motion3 files that could mix those releases are
+ * never reused.
  */
 public final class AppleArt {
 
@@ -312,6 +311,151 @@ public final class AppleArt {
         return -1;
     }
 
+    // ---- release identity --------------------------------------------------
+    //
+    // Denny: cover bergerak pernah tidak sesuai judul Album/EP/Single.
+    // Akarnya ada tiga: canonTitle membuang kata Single/EP/deluxe/dll,
+    // kunci motion3 memakai hasil canon itu (Album, Single, EP dan
+    // edisi lain bertitle sama berbagi satu file), dan kandidat
+    // cadangan bertipe/edisi lain tetap dicoba bila rilisan persisnya
+    // tidak punya editorialVideo. Identitas di bawah ini memisahkan
+    // ketiganya; tidak cocok = cover diam, bukan cover rilisan lain.
+
+    private static final int TYPE_UNKNOWN = 0;
+    private static final int TYPE_ALBUM = 1;
+    private static final int TYPE_SINGLE = 2;
+    private static final int TYPE_EP = 3;
+
+    private static final class ReleaseIdentity {
+        String album = "", artist = "", title = "", meta = "";
+        int type = TYPE_UNKNOWN;
+        int year = 0;
+        int trackCount = 0;
+        Set<String> edition = new HashSet<>();
+    }
+
+    private static int markerType(String name) {
+        if (name == null) return TYPE_UNKNOWN;
+        String n = " " + normRaw(name) + " ";
+        if (Pattern.compile("\\b(single)\\b").matcher(n).find()
+                && Pattern.compile("(?i)(-|\\(|\\[)\\s*single\\b")
+                        .matcher(name).find()) return TYPE_SINGLE;
+        if (Pattern.compile("(?i)(-|\\(|\\[)\\s*ep\\b")
+                .matcher(name).find()) return TYPE_EP;
+        return TYPE_UNKNOWN;
+    }
+
+    private static Set<String> editionMarkers(String name) {
+        Set<String> out = new HashSet<>();
+        String n = " " + normRaw(name) + " ";
+        String[][] groups = {
+                {"deluxe", "deluxe"}, {"expanded", "expanded"},
+                {"anniversary", "anniversary"},
+                {"remaster", "remaster"}, {"remastered", "remaster"},
+                {"bonus", "bonus"}, {"special", "special"},
+                {"platinum", "platinum"}, {"complete", "complete"},
+                {"standard", "standard"},
+                {"international", "international"},
+                {"live", "live"}, {"remix", "remix"},
+                {"acoustic", "acoustic"},
+                {"instrumental", "instrumental"},
+                {"karaoke", "karaoke"}, {"demo", "demo"},
+                {"explicit", "explicit"}, {"clean", "clean"},
+        };
+        for (String[] g : groups) {
+            if (n.contains(" " + g[0] + " ")) out.add(g[1]);
+        }
+        // "(Taylor's Version)" dsb: kata version hanya penanda edisi
+        // bila menempel di kurung/dash, bukan judul lagu biasa.
+        if (Pattern.compile("(?i)(\\(|\\[|-)\\s*[^)\\]]*\\bversion\\b")
+                .matcher(name == null ? "" : name).find()) {
+            out.add("version");
+        }
+        return out;
+    }
+
+    private static ReleaseIdentity releaseIdentity(String album,
+                                                   String artist,
+                                                   String title,
+                                                   String meta) {
+        ReleaseIdentity id = new ReleaseIdentity();
+        id.album = album == null ? "" : album.trim();
+        id.artist = artist == null ? "" : artist.trim();
+        id.title = title == null ? "" : title.trim();
+        id.meta = meta == null ? "" : meta.trim();
+        id.type = markerType(id.album);
+        String m = " " + normRaw(id.meta) + " ";
+        if (id.type == TYPE_UNKNOWN) {
+            if (m.startsWith(" single ")) id.type = TYPE_SINGLE;
+            else if (m.startsWith(" ep ")) id.type = TYPE_EP;
+            else if (m.startsWith(" album ")) id.type = TYPE_ALBUM;
+        }
+        Matcher ym = Pattern.compile("\\b(19|20)\\d{2}\\b")
+                .matcher(id.meta);
+        if (ym.find()) id.year = Integer.parseInt(ym.group());
+        Matcher cm = Pattern.compile(
+                "(?i)\\b(\\d{1,3})\\s+(lagu|tracks?|songs?)\\b")
+                .matcher(id.meta);
+        if (cm.find()) id.trackCount = Integer.parseInt(cm.group(1));
+        id.edition = editionMarkers(id.album);
+        return id;
+    }
+
+    private static int candidateType(String collectionName,
+                                     int trackCount, boolean isSingle) {
+        int marked = markerType(collectionName);
+        if (marked != TYPE_UNKNOWN) return marked;
+        if (isSingle || trackCount == 1) return TYPE_SINGLE;
+        return TYPE_ALBUM;
+    }
+
+    /**
+     * Strict release identity score, or -1 to reject. Title must be
+     * exact or canon-equal (no prefix/suffix containment), artist
+     * must be at least the same lead artist, type and edition words
+     * must agree, and known year/track-count must agree. When the
+     * type is not stated and the release title is not just the track
+     * title, only an Album candidate is accepted: a same-named
+     * Single/EP cover is a different release.
+     */
+    private static int releaseScore(String appleName, String appleArtist,
+                                    int appleTrackCount, boolean appleSingle,
+                                    int appleYear, ReleaseIdentity id) {
+        String ours = !id.album.isEmpty() ? id.album : id.title;
+        int ts = titleScore(appleName, ours);
+        if (ts < 90) return -1;
+        int as = artistScore(appleArtist, id.artist);
+        if (as < 70) return -1;
+        if (!editionMarkers(appleName).equals(id.edition)) return -1;
+        int ct = candidateType(appleName, appleTrackCount, appleSingle);
+        if (id.type != TYPE_UNKNOWN) {
+            if (ct != id.type) return -1;
+        } else if (!id.album.isEmpty()
+                && (id.title.isEmpty()
+                        || !canonTitle(id.album)
+                                .equals(canonTitle(id.title)))) {
+            if (ct != TYPE_ALBUM) return -1;
+        }
+        if (id.year > 0 && appleYear > 0 && appleYear != id.year) {
+            return -1;
+        }
+        if (id.trackCount > 0 && appleTrackCount > 0
+                && appleTrackCount != id.trackCount) return -1;
+        int score = ts * 10 + as;
+        if (id.type != TYPE_UNKNOWN) score += 5;
+        if (id.year > 0 && appleYear == id.year) score += 3;
+        if (id.trackCount > 0 && appleTrackCount == id.trackCount) {
+            score += 3;
+        }
+        return score;
+    }
+
+    private static int releaseYear(String releaseDate) {
+        if (releaseDate == null || releaseDate.length() < 4) return 0;
+        try { return Integer.parseInt(releaseDate.substring(0, 4)); }
+        catch (Throwable t) { return 0; }
+    }
+
     // ---- HTTP --------------------------------------------------------------
 
     private static final class Http {
@@ -383,25 +527,35 @@ public final class AppleArt {
      * concatenated to cache and play the file looped instead.
      * Callback receives the file path, or "" for still cover.
      *
-     * Canonical identity: album|lead-artist, with the track title
-     * standing in only when no album is known. Player (album+title)
-     * and album page (album only) therefore share cache file and
-     * negative cache instead of missing each other's result.
+     * Cache identity (motion4): raw release title (Single/EP/edition
+     * words kept) + full artist + stated type/year/track-count.
+     * Album, Single, EP and other editions with the same base title
+     * therefore never share a file; old motion3 entries are ignored.
      */
     public static void motionFile(Context ctx, String album,
                                   String artist, String title,
                                   Callback cb) {
+        motionFile(ctx, album, artist, title, "", cb);
+    }
+
+    public static void motionFile(Context ctx, String album,
+                                  String artist, String title,
+                                  String meta, Callback cb) {
+        final ReleaseIdentity identity =
+                releaseIdentity(album, artist, title, meta);
         final String albumPart = album != null && !album.trim().isEmpty()
-                ? canonTitle(album)
-                : (title == null ? "" : canonTitle(title));
+                ? normRaw(album)
+                : (title == null ? "" : normRaw(title));
         final String artistPart =
-                canonArtist(firstArtistRaw(artist == null ? "" : artist));
+                canonArtist(artist == null ? "" : artist);
         if (albumPart.isEmpty() || artistPart.isEmpty()) {
             // Without a verifiable artist identity, never guess a cover.
             deliver(cb, "");
             return;
         }
-        final String key = "motion3:" + albumPart + "|" + artistPart;
+        final String key = "motion4:" + albumPart + "|" + artistPart
+                + "|" + identity.type + "|" + identity.year
+                + "|" + identity.trackCount;
         synchronized (INFLIGHT) {
             List<Callback> waiting = INFLIGHT.get(key);
             if (waiting != null) {
@@ -416,7 +570,7 @@ public final class AppleArt {
         IO.execute(() -> {
             String path = "";
             try {
-                path = motionFileSync(app, key, album, artist, title);
+                path = motionFileSync(app, key, identity);
             } catch (Throwable ignored) {}
             List<Callback> waiting;
             synchronized (INFLIGHT) {
@@ -429,8 +583,7 @@ public final class AppleArt {
     }
 
     private static String motionFileSync(Context app, String key,
-                                         String album, String artist,
-                                         String title) {
+                                         ReleaseIdentity identity) {
         File dir = new File(app.getCacheDir(), "apple_motion");
         if (!dir.exists()) dir.mkdirs();
         File out = new File(dir, sha256Hex(key) + ".mp4");
@@ -445,7 +598,7 @@ public final class AppleArt {
         if (negAt > 0 && System.currentTimeMillis() - negAt < negMs) {
             return "";
         }
-        MotionResult r = fetchMotion(album, artist, title);
+        MotionResult r = fetchMotion(identity);
         if (r.status == ST_FOUND && downloadMotion(r.url, out)) {
             p.edit().remove(key + ":negAt").remove(key + ":negMs")
                     .apply();
@@ -752,51 +905,52 @@ public final class AppleArt {
         }
     }
 
+    private static final class Candidate {
+        long id;
+        int score;
+        String name = "", artist = "";
+        int trackCount = 0;
+        int year = 0;
+        int type = TYPE_UNKNOWN;
+    }
+
     private static final class SearchState {
-        /** collectionId -> best identity score, first-seen order kept. */
-        final LinkedHashMap<Long, Integer> cands = new LinkedHashMap<>();
+        /** collectionId -> best candidate, first-seen order kept. */
+        final LinkedHashMap<Long, Candidate> cands = new LinkedHashMap<>();
         int failCount = 0;
 
-        void add(long id, int score) {
-            if (id <= 0) return;
-            Integer old = cands.get(id);
-            if (old == null || score > old) cands.put(id, score);
+        void add(Candidate cand) {
+            if (cand == null || cand.id <= 0 || cand.score < 0) return;
+            Candidate old = cands.get(cand.id);
+            if (old == null || cand.score > old.score) {
+                cands.put(cand.id, cand);
+            }
         }
     }
 
-    private static boolean singleMarker(String collectionName) {
-        return collectionName != null && Pattern.compile(
-                "(?i)(-|\\(|\\[)\\s*(single|ep)\\b")
-                .matcher(collectionName).find();
+    /** Small preference only inside one identity tier. */
+    private static int explicitBonus(String explicitness) {
+        if ("explicit".equals(explicitness)) return 2;
+        if ("cleaned".equals(explicitness)) return -1;
+        return 0;
     }
 
-    /**
-     * Edition preference among identity-equal candidates: explicit
-     * over cleaned, standard over deluxe/remaster/anniversary (those
-     * stay as fallbacks), and single/EP editions only preferred when
-     * the known album itself is a single/EP or the track title.
-     */
-    private static int editionBonus(String collectionName,
-                                    String explicitness, String album,
-                                    String title) {
-        int bonus = 0;
-        String c = collectionName == null ? ""
-                : collectionName.toLowerCase(Locale.ROOT);
-        String a = album == null ? ""
-                : album.toLowerCase(Locale.ROOT);
-        if ("explicit".equals(explicitness)) bonus += 2;
-        else if ("cleaned".equals(explicitness)) bonus -= 1;
-        if (c.contains("deluxe") && !a.contains("deluxe")) bonus -= 3;
-        if (c.contains("remaster") && !a.contains("remaster")) bonus -= 2;
-        if (c.contains("anniversary") && !a.contains("anniversary")) {
-            bonus -= 2;
-        }
-        boolean wantSingle = album == null || album.trim().isEmpty()
-                || singleMarker(album)
-                || (title != null && !title.trim().isEmpty()
-                        && canonTitle(album).equals(canonTitle(title)));
-        if (singleMarker(collectionName)) bonus += wantSingle ? 4 : -4;
-        return bonus;
+    private static Candidate candidateFrom(JSONObject r,
+                                           ReleaseIdentity id,
+                                           int extraScore) {
+        Candidate cand = new Candidate();
+        cand.id = r.optLong("collectionId");
+        cand.name = r.optString("collectionName");
+        cand.artist = r.optString("artistName");
+        cand.trackCount = r.optInt("trackCount");
+        cand.year = releaseYear(r.optString("releaseDate"));
+        cand.type = candidateType(cand.name, cand.trackCount, false);
+        int score = releaseScore(cand.name, cand.artist,
+                cand.trackCount, false, cand.year, id);
+        if (score < 0) return null;
+        cand.score = score + extraScore + explicitBonus(
+                r.optString("collectionExplicitness"));
+        return cand;
     }
 
     private static JSONArray itunesSearch(String term, String entity,
@@ -820,55 +974,32 @@ public final class AppleArt {
     }
 
     private static void searchAlbums(String term, String country,
-                                     String album, String artist,
-                                     String title, SearchState st) {
+                                     ReleaseIdentity id, SearchState st) {
         JSONArray rs = itunesSearch(term, "album", country, st);
         if (rs == null) return;
         for (int i = 0; i < rs.length(); i++) {
             JSONObject r = rs.optJSONObject(i);
             if (r == null) continue;
-            int ts = titleScore(r.optString("collectionName"), album);
-            int as = artistScore(r.optString("artistName"), artist);
-            if (ts < 60 || as < 0) continue;
-            if (as <= 50 && ts < 90) continue; // weak artist, exact title
-            st.add(r.optLong("collectionId"), ts * 2 + as + editionBonus(
-                    r.optString("collectionName"),
-                    r.optString("collectionExplicitness"), album, title));
+            st.add(candidateFrom(r, id, 0));
         }
     }
 
     private static void searchSongs(String term, String country,
-                                    String album, String artist,
-                                    String title, SearchState st) {
+                                    ReleaseIdentity id, SearchState st) {
         JSONArray rs = itunesSearch(term, "song", country, st);
         if (rs == null) return;
-        boolean albumKnown = album != null && !album.trim().isEmpty();
         for (int i = 0; i < rs.length(); i++) {
             JSONObject r = rs.optJSONObject(i);
             if (r == null) continue;
-            int track = titleScore(r.optString("trackName"), title);
-            int as = artistScore(r.optString("artistName"), artist);
-            if (track < 60 || as < 0) continue;
-            if (as <= 50 && track < 90) continue;
-            String coll = r.optString("collectionName");
-            int collPart;
-            if (albumKnown) {
-                // Song route must land on the known album (or its
-                // single/EP edition), never a compilation cover.
-                int cs = titleScore(coll, album);
-                if (cs < 60) continue;
-                collPart = cs;
-            } else {
-                // Unknown album: the single/EP named after the track
-                // is the identity to prefer; the containing album is
-                // only a later fallback.
-                collPart = canonTitle(coll).equals(canonTitle(title))
-                        ? 40 : 0;
-            }
-            st.add(r.optLong("collectionId"), track * 2 + as + collPart
-                    + editionBonus(coll,
-                            r.optString("collectionExplicitness"),
-                            album, title));
+            // Track itself must be the same song, not a prefix/suffix
+            // namesake, and its collection must pass the same strict
+            // release identity as the album route. With no album
+            // known, releaseScore compares the collection with the
+            // track title, so a containing album/compilation cover
+            // can no longer substitute for the Single/EP.
+            int track = titleScore(r.optString("trackName"), id.title);
+            if (track < 90) continue;
+            st.add(candidateFrom(r, id, track == 100 ? 2 : 0));
         }
     }
 
@@ -881,21 +1012,19 @@ public final class AppleArt {
     }
 
     /**
-     * Collect scored collection candidates, then try each for
-     * editorialVideo. Query plan (bounded, fallbacks only while no
-     * candidate has matched and searches are not failing wholesale):
-     * album queries x ID/US, then GB + album-alone + raw album, then
-     * the song route; with no album, song queries x ID/US, then GB +
-     * title-alone. limit=25 (was 10, ID only): the matching edition
-     * was often ranked below the cut or absent from the ID store.
+     * Collect strict-identity collection candidates, then try only
+     * the best identity tier for editorialVideo. Query plan is
+     * bounded; broader queries only run while no strict candidate
+     * has matched. A lower tier is never used as a substitute cover.
      */
-    private static MotionResult fetchMotion(String album, String artist,
-                                            String title) {
+    private static MotionResult fetchMotion(ReleaseIdentity id) {
         SearchState st = new SearchState();
-        boolean albumKnown = album != null && !album.trim().isEmpty();
-        boolean titleKnown = title != null && !title.trim().isEmpty();
-        String artistFull = artistQueryTerm(artist);
-        String artistFirst = firstArtistRaw(artist);
+        String album = id.album;
+        String title = id.title;
+        boolean albumKnown = !album.isEmpty();
+        boolean titleKnown = !title.isEmpty();
+        String artistFull = artistQueryTerm(id.artist);
+        String artistFirst = firstArtistRaw(id.artist);
 
         if (albumKnown) {
             String cleanAlbum = cleanTerm(album);
@@ -903,27 +1032,26 @@ public final class AppleArt {
                     cleanAlbum + " " + artistFull,
                     cleanAlbum + " " + artistFirst);
             for (String term : terms) {
-                searchAlbums(term, "ID", album, artist, title, st);
-                searchAlbums(term, "US", album, artist, title, st);
+                searchAlbums(term, "ID", id, st);
+                searchAlbums(term, "US", id, st);
             }
             if (st.cands.isEmpty() && st.failCount < 3) {
-                searchAlbums(terms.get(0), "GB", album, artist, title, st);
+                searchAlbums(terms.get(0), "GB", id, st);
                 if (st.cands.isEmpty()) {
                     for (String country : new String[]{"ID", "US", "GB"}) {
-                        searchAlbums(cleanAlbum, country, album, artist,
-                                title, st);
+                        searchAlbums(cleanAlbum, country, id, st);
                     }
                 }
                 if (st.cands.isEmpty() && !cleanAlbum.equals(album.trim())) {
                     String raw = album.trim() + " " + artistFirst;
-                    searchAlbums(raw, "ID", album, artist, title, st);
-                    searchAlbums(raw, "US", album, artist, title, st);
+                    searchAlbums(raw, "ID", id, st);
+                    searchAlbums(raw, "US", id, st);
                 }
             }
             if (st.cands.isEmpty() && titleKnown && st.failCount < 3) {
                 String term = cleanTerm(title) + " " + artistFull;
                 for (String country : new String[]{"ID", "US", "GB"}) {
-                    searchSongs(term, country, album, artist, title, st);
+                    searchSongs(term, country, id, st);
                 }
             }
         } else if (titleKnown) {
@@ -932,14 +1060,14 @@ public final class AppleArt {
                     cleanTitle + " " + artistFull,
                     cleanTitle + " " + artistFirst);
             for (String term : terms) {
-                searchSongs(term, "ID", album, artist, title, st);
-                searchSongs(term, "US", album, artist, title, st);
+                searchSongs(term, "ID", id, st);
+                searchSongs(term, "US", id, st);
             }
             if (st.cands.isEmpty() && st.failCount < 3) {
-                searchSongs(terms.get(0), "GB", album, artist, title, st);
+                searchSongs(terms.get(0), "GB", id, st);
                 if (st.cands.isEmpty()) {
-                    searchSongs(cleanTitle, "ID", album, artist, title, st);
-                    searchSongs(cleanTitle, "US", album, artist, title, st);
+                    searchSongs(cleanTitle, "ID", id, st);
+                    searchSongs(cleanTitle, "US", id, st);
                 }
             }
         }
@@ -949,14 +1077,35 @@ public final class AppleArt {
                     st.failCount > 0 ? ST_TRANSIENT : ST_NO_MATCH, "");
         }
 
-        List<Map.Entry<Long, Integer>> ordered =
-                new ArrayList<>(st.cands.entrySet());
+        List<Candidate> ordered = new ArrayList<>(st.cands.values());
         // Stable sort: equal scores keep first-seen (query) order.
         Collections.sort(ordered,
-                (x, y) -> Integer.compare(y.getValue(), x.getValue()));
-        boolean untried = ordered.size() > MAX_EDITORIAL_TRIES;
-        if (untried) {
-            ordered = ordered.subList(0, MAX_EDITORIAL_TRIES);
+                (x, y) -> Integer.compare(y.score, x.score));
+        // Only the best identity tier may supply the cover. The
+        // small window covers explicit/clean twins of that same
+        // release; exact-vs-canon and exact-vs-lead-artist gaps are
+        // far larger, so a lower tier cannot substitute its cover
+        // when the exact release has no motion artwork.
+        int bestScore = ordered.get(0).score;
+        List<Candidate> tier = new ArrayList<>();
+        for (Candidate cand : ordered) {
+            if (cand.score >= bestScore - 4) tier.add(cand);
+        }
+        boolean untried = tier.size() > MAX_EDITORIAL_TRIES;
+        ordered = untried
+                ? tier.subList(0, MAX_EDITORIAL_TRIES) : tier;
+        if (id.type == TYPE_UNKNOWN && titleKnown
+                && (album.isEmpty() || canonTitle(album)
+                        .equals(canonTitle(title)))) {
+            // Judul lagu = judul rilisan tanpa tipe tertulis bisa
+            // berarti Single, EP, atau lagu judul Album. Bila tier
+            // terbaik berisi lebih dari satu tipe, jangan menebak:
+            // cover diam lebih benar daripada cover tipe lain.
+            Set<Integer> types = new HashSet<>();
+            for (Candidate cand : tier) types.add(cand.type);
+            if (types.size() > 1) {
+                return new MotionResult(ST_NO_MATCH, "");
+            }
         }
 
         String tok = appleToken(false);
@@ -965,7 +1114,7 @@ public final class AppleArt {
         boolean transientFail = st.failCount > 0;
         boolean tokenRefreshed = false;
         int catalogFails = 0;
-        for (Map.Entry<Long, Integer> cand : ordered) {
+        for (Candidate cand : ordered) {
             boolean successData = false;
             boolean notFound = false;
             // US first (fullest editorial catalog), then ID; GB only
@@ -974,8 +1123,8 @@ public final class AppleArt {
             for (int s = 0; s < stores.length; s++) {
                 if (s == 2 && successData) break;
                 String url = "https://amp-api.music.apple.com/v1/catalog/"
-                        + stores[s] + "/albums/" + cand.getKey()
-                        + "?extend=editorialVideo";
+                        + stores[s] + "/albums/" + cand.id
+                        + "?extend=editorialVideo&include=tracks";
                 Http h = getHttpRetry(url, tok, 512 * 1024);
                 if ((h.code == 401 || h.code == 403) && !tokenRefreshed) {
                     // Cached web token expired/revoked: scrape a fresh
@@ -999,9 +1148,16 @@ public final class AppleArt {
                             notFound = true;
                             continue;
                         }
+                        JSONObject albumObj = data.optJSONObject(0);
+                        JSONObject attrs = albumObj == null ? null
+                                : albumObj.optJSONObject("attributes");
+                        if (!catalogMatches(albumObj, attrs, id)) {
+                            // Search metadata and catalog identity
+                            // disagree: never take this cover.
+                            notFound = true;
+                            continue;
+                        }
                         successData = true;
-                        JSONObject attrs = data.optJSONObject(0)
-                                .optJSONObject("attributes");
                         String video = editorialUrl(attrs);
                         if (!video.isEmpty()) {
                             return new MotionResult(ST_FOUND, video);
@@ -1030,6 +1186,41 @@ public final class AppleArt {
         // from us/id/gb) and none carries editorialVideo: this is
         // the only outcome cached for days.
         return new MotionResult(ST_DEFINITIVE, "");
+    }
+
+    /**
+     * Re-validate the catalog object itself before trusting its
+     * editorialVideo: iTunes search metadata alone is not proof the
+     * collectionId still denotes the same release in this storefront.
+     * Name/artist/type/edition/year/track-count must pass the same
+     * strict identity, and when a track title is known and the
+     * catalog returns tracks, that track must be on the release.
+     */
+    private static boolean catalogMatches(JSONObject albumObj,
+                                          JSONObject attrs,
+                                          ReleaseIdentity id) {
+        if (albumObj == null || attrs == null) return false;
+        int score = releaseScore(attrs.optString("name"),
+                attrs.optString("artistName"),
+                attrs.optInt("trackCount"),
+                attrs.optBoolean("isSingle"),
+                releaseYear(attrs.optString("releaseDate")), id);
+        if (score < 0) return false;
+        if (id.title.isEmpty()) return true;
+        JSONObject rel = albumObj.optJSONObject("relationships");
+        JSONObject tracks = rel == null ? null
+                : rel.optJSONObject("tracks");
+        JSONArray data = tracks == null ? null
+                : tracks.optJSONArray("data");
+        if (data == null || data.length() == 0) return true;
+        for (int i = 0; i < data.length(); i++) {
+            JSONObject track = data.optJSONObject(i);
+            JSONObject ta = track == null ? null
+                    : track.optJSONObject("attributes");
+            if (ta != null && titleScore(ta.optString("name"),
+                    id.title) >= 90) return true;
+        }
+        return false;
     }
 
     /**

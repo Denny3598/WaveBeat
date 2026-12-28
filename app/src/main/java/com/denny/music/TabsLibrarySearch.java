@@ -131,19 +131,25 @@ public final class TabsLibrarySearch {
         LinearLayout head = row(ctx);
         head.setPadding(dp(host, 20), host.insetTop() + dp(host, 10),
                 dp(host, 20), dp(host, 6));
-        head.addView(Ui.glassCircle(host, Ui.IconView.CHEVRON_LEFT, onBack));
+        // Denny: kembali/sortir playlist sebesar foto
+        // contohnya (60dp); tombol + sebaris ikut sama
+        // besar supaya tidak jomplang.
+        head.addView(Ui.glassCircle(host, Ui.IconView.CHEVRON_LEFT,
+                onBack, 60));
         head.addView(new View(ctx), weightLp());
         if (onPlus != null) {
             // Denny: Playlist baru bukan kartu lagi; tombol +
             // di kiri tombol urutkan kanan atas Lihat semua.
-            View plus = Ui.glassCircle(host, Ui.IconView.PLUS, onPlus);
+            View plus = Ui.glassCircle(host, Ui.IconView.PLUS,
+                    onPlus, 60);
             plus.setContentDescription("Playlist baru");
             head.addView(plus);
             View spacer = new View(ctx);
             head.addView(spacer, lp(dp(host, 10), 1));
         }
         if (onSort != null) {
-            head.addView(Ui.glassCircle(host, Ui.IconView.SORT, onSort));
+            head.addView(Ui.glassCircle(host, Ui.IconView.SORT,
+                    onSort, 60));
             View spacer = new View(ctx);
             head.addView(spacer, lp(dp(host, 10), 1));
         }

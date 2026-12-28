@@ -1039,6 +1039,12 @@ public final class Ui {
     /** Glass circle button (back / sort / history style). */
     public static FrameLayout glassCircle(Host host, int iconType,
                                           View.OnClickListener click) {
+        return glassCircle(host, iconType, click, 48);
+    }
+
+    public static FrameLayout glassCircle(Host host, int iconType,
+                                          View.OnClickListener click,
+                                          int sizeDp) {
         Context ctx = host.ctx();
         P p = palette(host.dark());
         FrameLayout b = new FrameLayout(ctx);
@@ -1050,11 +1056,12 @@ public final class Ui {
         IconView icon = new IconView(ctx, iconType);
         icon.setIconColor(p.text);
         icon.setStrokeUnits(1.8f);
-        // Denny: tombol kembali/sortir diperbesar lagi
-        // (38 -> 48dp, ikon ikut membesar) di semua tempat
-        // yang memakai lingkaran kaca ini.
-        b.addView(icon, centered(dp(ctx, 24), dp(ctx, 24)));
-        b.setLayoutParams(new LinearLayout.LayoutParams(dp(ctx, 48), dp(ctx, 48)));
+        // Denny: tombol kembali/sortir playlist sebesar
+        // foto contohnya (60dp, ikon ikut membesar).
+        int iconDp = Math.round(sizeDp * 0.5f);
+        b.addView(icon, centered(dp(ctx, iconDp), dp(ctx, iconDp)));
+        b.setLayoutParams(new LinearLayout.LayoutParams(
+                dp(ctx, sizeDp), dp(ctx, sizeDp)));
         if (click != null) b.setOnClickListener(click);
         return b;
     }
@@ -1313,27 +1320,40 @@ public final class Ui {
     }
 
     /**
-     * Simbol › section: diperbesar lagi (34 -> 46sp) dan
-     * dikunci dalam kotak setinggi judul supaya titik
-     * tengah optiknya sejajar tengah judul section 22sp
-     * di semua tempat (Beranda, Rilis baru, Cari, dll).
-     * Glyph › duduk di baseline, jadi digeser naik sedikit
-     * dari tengah kotak teksnya.
+     * Simbol › section digambar sendiri, bukan glyph teks:
+     * huruf 46sp di kotak setinggi judul 34dp kepotong
+     * atas-bawah di semua tempat (Beranda, Rilis baru,
+     * Cari). Garis panah setinggi 28dp + tebal 5,5dp
+     * muat utuh di kotak 34dp, tengahnya persis sejajar
+     * tengah judul section 22sp, dan tetap besar.
      */
-    public static TextView sectionChevron(Host host,
-                                          Runnable click) {
-        Context ctx = host.ctx();
-        TextView chevron = text(ctx, "›", 46, true, ACCENT);
-        chevron.setGravity(Gravity.CENTER);
-        chevron.setIncludeFontPadding(false);
-        chevron.setPadding(dp(ctx, 16), 0, dp(ctx, 2), 0);
-        chevron.setTranslationY(-dp(ctx, 2));
+    public static View sectionChevron(Host host,
+                                      Runnable click) {
+        final Context ctx = host.ctx();
+        View chevron = new View(ctx) {
+            @Override protected void onDraw(Canvas canvas) {
+                super.onDraw(canvas);
+                Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+                paint.setColor(ACCENT);
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(dp(ctx, 5.5f));
+                paint.setStrokeCap(Paint.Cap.ROUND);
+                paint.setStrokeJoin(Paint.Join.ROUND);
+                float cx = getWidth() / 2f;
+                float cy = getHeight() / 2f;
+                Path path = new Path();
+                path.moveTo(cx - dp(ctx, 6), cy - dp(ctx, 14));
+                path.lineTo(cx + dp(ctx, 7), cy);
+                path.lineTo(cx - dp(ctx, 6), cy + dp(ctx, 14));
+                canvas.drawPath(path, paint);
+            }
+        };
         chevron.setContentDescription("Lihat semua");
         if (click != null) {
             chevron.setOnClickListener(v -> click.run());
         }
         chevron.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 34)));
+                dp(ctx, 44), dp(ctx, 34)));
         return chevron;
     }
 
