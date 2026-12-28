@@ -1439,6 +1439,14 @@ public final class TabsLibrarySearch {
             Ui.P p = Ui.palette(host.dark());
             Map<String, Double> secs = new HashMap<>();
             Map<String, Integer> counts = new HashMap<>();
+            // Cover artis (Denny 2026-12-28): statistik tidak
+            // menyimpan foto artis, jadi lingkaran artis diisi
+            // cover lagu artis itu yang paling lama didengar
+            // (thumbnail sudah tersimpan di event, tampil juga
+            // untuk riwayat lama tanpa jaringan tambahan).
+            Map<String, Double> songSecs = new HashMap<>();
+            Map<String, String> coverByArtist = new HashMap<>();
+            Map<String, Double> coverSecs = new HashMap<>();
             for (StatEvent e : events) {
                 String artist = nz(e.artist).trim();
                 if (artist.isEmpty()) continue;
@@ -1447,6 +1455,20 @@ public final class TabsLibrarySearch {
                         + Math.max(0, e.playedSec));
                 Integer c = counts.get(artist);
                 counts.put(artist, (c == null ? 0 : c) + 1);
+                if (!nz(e.thumbnail).isEmpty()) {
+                    String songKey = artist + "|"
+                            + (e.videoId.isEmpty()
+                                    ? e.title : e.videoId);
+                    Double ss = songSecs.get(songKey);
+                    double total = (ss == null ? 0 : ss)
+                            + Math.max(0, e.playedSec);
+                    songSecs.put(songKey, total);
+                    Double best = coverSecs.get(artist);
+                    if (best == null || total > best) {
+                        coverSecs.put(artist, total);
+                        coverByArtist.put(artist, e.thumbnail);
+                    }
+                }
             }
             List<String> artists = new ArrayList<>(secs.keySet());
             Collections.sort(artists, (a, b) -> {
@@ -1467,16 +1489,30 @@ public final class TabsLibrarySearch {
                 num.setGravity(Gravity.CENTER);
                 r.addView(num, lp(dp(host, 28),
                         ViewGroup.LayoutParams.WRAP_CONTENT));
+                // Cover membulat (lingkaran) di atas huruf
+                // awal: cover tampil bila ada, huruf awal
+                // tetap jadi cadangan bila thumbnail kosong
+                // atau gagal dimuat.
+                FrameLayout coverWrap = new FrameLayout(ctx);
                 TextView initial = Ui.text(ctx,
                         artist.substring(0, 1).toUpperCase(Locale.ROOT),
                         20, true, Color.WHITE);
                 initial.setGravity(Gravity.CENTER);
-                GradientDrawable circle = statGradient(dp(host, 999));
-                initial.setBackground(circle);
-                LinearLayout.LayoutParams initLp = lp(dp(host, 52),
+                initial.setBackground(statGradient(dp(host, 999)));
+                coverWrap.addView(initial, new FrameLayout.LayoutParams(
+                        dp(host, 52), dp(host, 52)));
+                String thumb = coverByArtist.get(artist);
+                if (thumb != null && !thumb.isEmpty()) {
+                    Ui.RoundImage cover = new Ui.RoundImage(ctx, 999);
+                    coverWrap.addView(cover,
+                            new FrameLayout.LayoutParams(
+                                    dp(host, 52), dp(host, 52)));
+                    Img.load(cover, thumb, 160);
+                }
+                LinearLayout.LayoutParams coverLp = lp(dp(host, 52),
                         dp(host, 52));
-                initLp.leftMargin = dp(host, 8);
-                r.addView(initial, initLp);
+                coverLp.leftMargin = dp(host, 8);
+                r.addView(coverWrap, coverLp);
                 TextView name = Ui.oneLine(Ui.text(ctx, artist, 17,
                         true, p.text));
                 LinearLayout.LayoutParams nameLp = weightLp();

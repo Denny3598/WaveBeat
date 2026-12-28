@@ -1254,7 +1254,7 @@ public class SettingsActivity extends Activity {
      * Popup Font lirik persis mock: latar transparan frosted
      * sama popup Kualitas audio (SongMenu.newPanel +
      * frostedPanel), nama font dalam font itu sendiri +
-     * contoh "This is gonna be a crazy night" di bawahnya,
+     * contoh "Bernyanyi bersama di bawah bintang" di bawahnya,
      * terpilih tebal + centang hijau.
      */
     private void pickLyricFont() {
@@ -1285,7 +1285,7 @@ public class SettingsActivity extends Activity {
                     : nameTf);
             meta.addView(nameTv);
             TextView sample = Ui.oneLine(Ui.text(this,
-                    "This is gonna be a crazy night",
+                    "Bernyanyi bersama di bawah bintang",
                     14.5f, false, p.muted));
             sample.setTypeface(lyricTypeface(name, false));
             // Font script naik/turunnya tinggi: jangan sampai

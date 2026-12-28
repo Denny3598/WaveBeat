@@ -127,12 +127,15 @@ public final class LyricsEngine {
             new ConcurrentHashMap<>();
     // Hasil probe picker di-cache (Denny, 2026-12-28:
     // picker tidak boleh menanya ulang semua sumber tiap
-    // dibuka, apalagi di jaringan lambat). Kosong beneran
-    // diingat 30 menit, gagal jaringan 2 menit; ketuk
+    // dibuka, apalagi di jaringan lambat). Kosong diingat
+    // 5 menit saja (dulu 30 menit: Better Lyrics lagu
+    // Problem tertulis tidak tersedia lama padahal
+    // liriknya ada, hanya cara bertanyanya yang meleset
+    // kunci cache), gagal jaringan 2 menit; ketuk
     // "coba lagi" di picker memaksa probe ulang yang gagal.
     private static final Map<String, Long> SOURCE_PROBE_AT =
             new ConcurrentHashMap<>();
-    private static final long PROBE_EMPTY_TTL_MS = 30 * 60 * 1000L;
+    private static final long PROBE_EMPTY_TTL_MS = 5 * 60 * 1000L;
     private static final long PROBE_ERROR_TTL_MS = 2 * 60 * 1000L;
     private static final ThreadLocal<Boolean> HTTP_ERROR =
             new ThreadLocal<>();
@@ -1113,31 +1116,68 @@ public final class LyricsEngine {
         String artist = cleanArtist(song.artist);
         String album = song.album == null ? "" : cleanTitle(song.album);
         String first = firstArtist(artist);
-        // {artis, album, pakaiDurasi}
-        List<String[]> variants = new ArrayList<>();
-        variants.add(new String[]{artist, album, "1"});
         // Album YTM sering berembel "(Original Motion
         // Picture Soundtrack)" dsb; kunci cache bisa
         // terdaftar tanpa embel itu.
         String bareAlbum = stripBracketed(album).trim();
+        // Denny 2026-12-28 (Problem / Ariana Grande feat.
+        // Iggy Azalea tampil tidak tersedia padahal ada):
+        // terbukti live kunci cache memakai artis PERTAMA
+        // saja -- artis lengkap 401, "Ariana Grande" +
+        // album/tanpa album 200; Dark Horse sama (Katy
+        // Perry 200, + Juicy J 401). Jadi artis pertama
+        // ditanya LEBIH DULU, bukan sesudah artis lengkap.
+        // Durasi juga divariasikan di sekitar durasi lagu:
+        // server menerima jendela sempit di sekitar durasi
+        // tersimpan (Problem: 192-196 diterima, 190-191
+        // 401), jadi durasi app yang meleset beberapa detik
+        // dari audio resmi masih ketemu lewat varian
+        // -1/+1/-2/+2. Urutan: durasi persis untuk semua
+        // kombinasi artis/album dulu, baru durasi sekitar
+        // untuk kombinasi paling mungkin, tanpa durasi
+        // terakhir. Validasi metadata hasil tetap ketat.
+        // {artis, album, durasi ("" = tanpa durasi)}
+        List<String[]> variants = new ArrayList<>();
+        String[] artists = first.equals(artist)
+                ? new String[]{artist}
+                : new String[]{first, artist};
+        List<String> albums = new ArrayList<>();
+        albums.add(album);
         if (!bareAlbum.isEmpty() && !bareAlbum.equals(album)) {
-            variants.add(new String[]{artist, bareAlbum, "1"});
+            albums.add(bareAlbum);
         }
-        variants.add(new String[]{artist, "", "1"});
-        if (!first.equals(artist)) {
-            variants.add(new String[]{first, album, "1"});
-            variants.add(new String[]{first, "", "1"});
+        albums.add("");
+        if (song.durationSec > 0) {
+            String exact = String.valueOf(song.durationSec);
+            for (String a : artists) {
+                for (String al : albums) {
+                    variants.add(new String[]{a, al, exact});
+                }
+            }
+            int[] offsets = {-1, 1, -2, 2};
+            for (int off : offsets) {
+                int d = song.durationSec + off;
+                if (d <= 0) continue;
+                String ds = String.valueOf(d);
+                variants.add(new String[]{first, album, ds});
+                variants.add(new String[]{first, "", ds});
+                if (!first.equals(artist)) {
+                    variants.add(new String[]{artist, album, ds});
+                }
+            }
         }
-        variants.add(new String[]{artist, album, "0"});
-        variants.add(new String[]{artist, "", "0"});
+        for (String a : artists) {
+            variants.add(new String[]{a, album, ""});
+            variants.add(new String[]{a, "", ""});
+        }
         java.util.Set<String> seen = new java.util.HashSet<>();
         for (String[] v : variants) {
             StringBuilder qs = new StringBuilder()
                     .append("s=").append(enc(title))
                     .append("&a=").append(enc(v[0]));
             if (!v[1].isEmpty()) qs.append("&al=").append(enc(v[1]));
-            if ("1".equals(v[2]) && song.durationSec > 0) {
-                qs.append("&d=").append(song.durationSec);
+            if (!v[2].isEmpty()) {
+                qs.append("&d=").append(v[2]);
             }
             if (!seen.add(qs.toString())) continue;
             HttpResult r = http("GET",

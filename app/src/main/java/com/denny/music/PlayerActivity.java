@@ -544,7 +544,25 @@ public class PlayerActivity extends Activity {
         });
 
         buildPanel();
-        stage.addView(panel, matchParent());
+        // Denny 2026-12-28: halaman lirik setengah layar ke
+        // bawah tidak bisa digeser (pas pemutar hilang),
+        // antrean baris bawah juga. Akarnya panel anak
+        // stage: panel memang digambar memanjang melewati
+        // stage (clip mati), tapi sentuhan di area lower
+        // tidak pernah ditawarkan ke stage karena titiknya
+        // di luar batas stage, jadi tidak sampai ke
+        // lyricsScroll/queueScroll. Sekarang panel lapisan
+        // sheet TEPAT DI BAWAH content: batasnya setinggi
+        // panelHeightShown/Hidden dari atas layar, urutan
+        // gambar sama seperti dulu (latar blur -> panel ->
+        // content/lower/kontrol di atasnya, chip "Lirik
+        // oleh" dan seekbar tidak tertelan), dan sentuhan
+        // di strip bawah yang tidak dikonsumsi kontrol
+        // jatuh ke panel sehingga lirik/antrean bisa
+        // digeser dari sana. Geometri pemutar, panel, dan
+        // kontrol tidak berubah sama sekali.
+        sheet.addView(panel, sheet.indexOfChild(content),
+                matchParent());
 
         buildLower();
         content.addView(lower, new LinearLayout.LayoutParams(
