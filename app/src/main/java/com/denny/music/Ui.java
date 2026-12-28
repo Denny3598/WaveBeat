@@ -1323,9 +1323,12 @@ public final class Ui {
      * Simbol › section digambar sendiri, bukan glyph teks:
      * huruf 46sp di kotak setinggi judul 34dp kepotong
      * atas-bawah di semua tempat (Beranda, Rilis baru,
-     * Cari). Garis panah setinggi 28dp + tebal 5,5dp
-     * muat utuh di kotak 34dp, tengahnya persis sejajar
-     * tengah judul section 22sp, dan tetap besar.
+     * Cari). Versi gambar pertama (28dp + tebal 5,5dp)
+     * terasa kebesaran di HP Denny, jadi dikecilkan
+     * sedikit: garis setinggi 20dp + tebal 4,5dp = 24,5dp
+     * utuh di kotak 34dp, tengahnya persis sejajar tengah
+     * judul section 22sp. Satu komponen untuk Beranda,
+     * Rilis baru, dan Cari.
      */
     public static View sectionChevron(Host host,
                                       Runnable click) {
@@ -1336,15 +1339,15 @@ public final class Ui {
                 Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
                 paint.setColor(ACCENT);
                 paint.setStyle(Paint.Style.STROKE);
-                paint.setStrokeWidth(dp(ctx, 5.5f));
+                paint.setStrokeWidth(dp(ctx, 4.5f));
                 paint.setStrokeCap(Paint.Cap.ROUND);
                 paint.setStrokeJoin(Paint.Join.ROUND);
                 float cx = getWidth() / 2f;
                 float cy = getHeight() / 2f;
                 Path path = new Path();
-                path.moveTo(cx - dp(ctx, 6), cy - dp(ctx, 14));
-                path.lineTo(cx + dp(ctx, 7), cy);
-                path.lineTo(cx - dp(ctx, 6), cy + dp(ctx, 14));
+                path.moveTo(cx - dp(ctx, 5), cy - dp(ctx, 10));
+                path.lineTo(cx + dp(ctx, 6), cy);
+                path.lineTo(cx - dp(ctx, 5), cy + dp(ctx, 10));
                 canvas.drawPath(path, paint);
             }
         };

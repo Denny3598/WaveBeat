@@ -980,15 +980,31 @@ public class DetailActivity extends Activity implements Host {
             name.setGravity(Gravity.CENTER);
             // tanpa bayangan hitam sekeliling nama (Denny)
             name.setTag("artistName");
-            // Dikecilkan sedikit dari mock Jennie; nama
-            // panjang mengecil otomatis sampai 18sp supaya
-            // tidak kepotong tepi.
+            // Dikecilkan sedikit dari mock Jennie. Autosize
+            // bawaan Android tidak cukup mengecilkan nama
+            // panjang di HP Denny (BABYMONSTER kepotong jadi
+            // BABYMONS), jadi lebar teks diukur sendiri dengan
+            // Paint yang sama persis dengan yang menggambar:
+            // nama pendek tetap 60sp, nama panjang mengecil
+            // sampai seluruhnya muat di antara padding tepi.
             name.setSingleLine(true);
             name.setEllipsize(null);
-            name.setAutoSizeTextTypeUniformWithConfiguration(
-                    18, 60, 1,
-                    android.util.TypedValue.COMPLEX_UNIT_SP);
             name.setPadding(Ui.dp(this, 28), 0, Ui.dp(this, 28), 0);
+            float scaledDensity = getResources()
+                    .getDisplayMetrics().scaledDensity;
+            float maxPx = 60f * scaledDensity;
+            float availablePx = width - Ui.dp(this, 56);
+            Paint namePaint = name.getPaint();
+            namePaint.setTextSize(maxPx);
+            float textPx = namePaint.measureText(
+                    name.getText().toString());
+            float fittedPx = maxPx;
+            if (textPx > availablePx && textPx > 0) {
+                // Faktor keamanan 1% untuk pembulatan glyph.
+                fittedPx = maxPx * (availablePx / textPx) * 0.99f;
+            }
+            name.setTextSize(android.util.TypedValue
+                    .COMPLEX_UNIT_PX, fittedPx);
             FrameLayout.LayoutParams nameLp = new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT);
