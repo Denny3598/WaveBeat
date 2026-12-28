@@ -429,7 +429,7 @@ public class DetailActivity extends Activity implements Host {
         buildBottomBar(p);
         setContentView(root);
         applyInsets();
-        Ui.pullRefresh(this, scroll, this::load);
+        Ui.pullRefresh(this, scroll, () -> load(true));
     }
 
     private void applyInsets() {
@@ -501,7 +501,15 @@ public class DetailActivity extends Activity implements Host {
 
     // ---- loading -----------------------------------------------------------
 
-    private void load() {
+    private void load() { load(false); }
+
+    private void load(boolean force) {
+        if (force) {
+            // Pull-to-refresh / coba lagi: buang cache halaman
+            // ini supaya benar-benar dimuat ulang dari server.
+            Api.invalidatePageCache("detail|");
+            Api.invalidatePageCache("browseSongs|");
+        }
         if (AudioFx.isOfflineMode(this)) {
             showOfflineBlocked();
             return;
@@ -688,7 +696,7 @@ public class DetailActivity extends Activity implements Host {
                     d == null
                             ? "Gagal memuat. Periksa koneksi lalu coba lagi."
                             : "Tidak ada isi di halaman ini.",
-                    this::load));
+                    () -> load(true)));
             return;
         }
 

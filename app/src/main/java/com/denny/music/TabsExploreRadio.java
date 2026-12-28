@@ -285,6 +285,8 @@ public final class TabsExploreRadio {
             if (force) {
                 COVER_CACHE.clear();
                 SHELF_CACHE.clear();
+                Api.invalidateMoods();
+                Api.invalidatePageCache("browse|");
             }
             load();
         }
@@ -465,7 +467,10 @@ public final class TabsExploreRadio {
                         }
                     }
                 }
-                if (!url.isEmpty()) COVER_CACHE.put(moodKey(mood), url);
+                if (!url.isEmpty()) {
+                    COVER_CACHE.put(moodKey(mood), url);
+                    Api.rememberMoodCover(mood, url);
+                }
                 final String found = url;
                 Ui.main(() -> {
                     if (found.isEmpty()) coverDone();
@@ -668,6 +673,7 @@ public final class TabsExploreRadio {
         public void refresh(boolean force) {
             if (loading) return;
             if (loaded && !force) return;
+            if (force) Api.invalidatePageCache("radio");
             load();
         }
 
@@ -709,6 +715,17 @@ public final class TabsExploreRadio {
                     shelvesDone[0] = true;
                     renderShelves();
                     finishLoad(myGen, tilesDone, shelvesDone);
+                    // Artwork mix menyusul: rak tampil dulu.
+                    Ui.io(() -> {
+                        boolean changed = Api.fillRadioArtwork(clean);
+                        if (changed) {
+                            Ui.main(() -> {
+                                if (myGen == gen && shelves == clean) {
+                                    renderShelves();
+                                }
+                            });
+                        }
+                    });
                 });
             });
         }

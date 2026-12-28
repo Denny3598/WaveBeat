@@ -330,6 +330,7 @@ public final class ExplorePages {
     }
 
     private void openMoodsRetry() {
+        Api.invalidatePageCache("moodSections");
         pop();
         openMoods();
     }

@@ -383,7 +383,9 @@ public final class Ui {
         anim.start();
     }
 
-    private static final ExecutorService IO = Executors.newFixedThreadPool(4, r -> {
+    // 8 thread: muatan tab/halaman bersamaan (Beranda + prefetch
+    // + Perpus 5 rak) tidak lagi antre di 4 thread.
+    private static final ExecutorService IO = Executors.newFixedThreadPool(8, r -> {
         Thread t = new Thread(r, "ui-io");
         t.setDaemon(true);
         return t;

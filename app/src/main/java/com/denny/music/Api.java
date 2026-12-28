@@ -15,12 +15,18 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletionService;
+import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiConsumer;
+import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 /**
@@ -214,14 +220,19 @@ public final class Api {
 
     // ---- parallel helper (JS Promise.allSettled + promiseTimeout) -----------
 
+    private static final AtomicInteger THREAD_N = new AtomicInteger();
     private static final ThreadFactory DAEMON = new ThreadFactory() {
-        private int n = 0;
         @Override public Thread newThread(Runnable r) {
-            Thread t = new Thread(r, "api-" + (++n));
+            Thread t = new Thread(r,
+                    "api-" + THREAD_N.incrementAndGet());
             t.setDaemon(true);
             return t;
         }
     };
+
+    /** Pool bersama: dulu tiap parallel() membuat pool+thread baru. */
+    private static final ExecutorService PARALLEL_POOL =
+            Executors.newCachedThreadPool(DAEMON);
 
     /**
      * Run tasks in parallel; result list aligns with tasks, null where a
@@ -230,11 +241,11 @@ public final class Api {
     private static <T> List<T> parallel(List<Callable<T>> tasks, long[] timeoutsMs) {
         List<T> out = new ArrayList<>(Collections.<T>nCopies(tasks.size(), null));
         if (tasks.isEmpty()) return out;
-        ExecutorService pool = Executors.newFixedThreadPool(
-                Math.min(tasks.size(), 8), DAEMON);
         try {
             List<Future<T>> futures = new ArrayList<>();
-            for (Callable<T> t : tasks) futures.add(pool.submit(t));
+            for (Callable<T> t : tasks) {
+                futures.add(PARALLEL_POOL.submit(t));
+            }
             long start = System.currentTimeMillis();
             for (int i = 0; i < futures.size(); i++) {
                 long budget = timeoutsMs[Math.min(i, timeoutsMs.length - 1)];
@@ -247,14 +258,215 @@ public final class Api {
                 }
             }
         } catch (Throwable ignored) {
-        } finally {
-            pool.shutdownNow();
         }
         return out;
     }
 
     private static <T> List<T> parallel(List<Callable<T>> tasks, long timeoutMs) {
         return parallel(tasks, new long[]{timeoutMs});
+    }
+
+    // ---- cache halaman + dedupe in-flight -------------------------------
+    // Denny (2026-12-28): loading tiap tab/halaman dipercepat.
+    // Dulu tiap halaman selalu menembak jaringan dari nol dan
+    // permintaan sama yang bersamaan (prefetch + ketuk tab)
+    // berjalan dobel. Sekarang hasil halaman di-cache sebentar
+    // di memori per akun, permintaan sama berbagi satu muatan,
+    // dan salinan dalam (deep copy) dikembalikan supaya mutasi
+    // UI (kind/thumbnail/judul) tidak merusak cache. Hasil
+    // kosong/gagal tidak di-cache. Pull-to-refresh membuang
+    // cache lewat invalidatePageCache() di jalur refresh-nya.
+
+    private static class PageEntry {
+        final Object value;
+        final long expiresAt;
+        PageEntry(Object value, long ttlMs) {
+            this.value = value;
+            this.expiresAt = System.currentTimeMillis() + ttlMs;
+        }
+    }
+
+    private static final Map<String, PageEntry> PAGE_CACHE =
+            new ConcurrentHashMap<>();
+    private static final Map<String, Object> PAGE_LOCKS =
+            new ConcurrentHashMap<>();
+
+    private static String accountKey() {
+        try {
+            Context ctx = InnerTube.appContext;
+            if (ctx != null && Auth.isLoggedIn(ctx)) {
+                String cookie = Auth.cookie(ctx);
+                return "akun:" + accountName() + ":"
+                        + (cookie == null ? 0 : cookie.hashCode());
+            }
+        } catch (Throwable ignored) {}
+        return loggedIn() ? "akun:" + accountName() : "anon";
+    }
+
+    private static String pageKey(String key) {
+        return accountKey() + "|" + key;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T> T pageCacheGet(String fullKey,
+                                      Function<T, T> copy) {
+        PageEntry e = PAGE_CACHE.get(fullKey);
+        if (e == null) return null;
+        if (System.currentTimeMillis() > e.expiresAt) {
+            PAGE_CACHE.remove(fullKey, e);
+            return null;
+        }
+        return copy.apply((T) e.value);
+    }
+
+    private static <T> void pageCachePut(String fullKey, T value,
+                                         long ttlMs,
+                                         Function<T, T> copy) {
+        if (PAGE_CACHE.size() > 128) {
+            long now = System.currentTimeMillis();
+            for (Map.Entry<String, PageEntry> e
+                    : PAGE_CACHE.entrySet()) {
+                if (now > e.getValue().expiresAt) {
+                    PAGE_CACHE.remove(e.getKey(), e.getValue());
+                }
+            }
+            if (PAGE_CACHE.size() > 192) PAGE_CACHE.clear();
+        }
+        PAGE_CACHE.put(fullKey,
+                new PageEntry(copy.apply(value), ttlMs));
+    }
+
+    private static <T> T cachedPage(String key, long ttlMs,
+                                    Callable<T> load,
+                                    Function<T, T> copy,
+                                    Predicate<T> cacheable) {
+        String fullKey = pageKey(key);
+        T hit = pageCacheGet(fullKey, copy);
+        if (hit != null) return hit;
+        Object lock = PAGE_LOCKS.get(fullKey);
+        if (lock == null) {
+            Object fresh = new Object();
+            Object prev = PAGE_LOCKS.putIfAbsent(fullKey, fresh);
+            lock = prev == null ? fresh : prev;
+        }
+        synchronized (lock) {
+            hit = pageCacheGet(fullKey, copy);
+            if (hit != null) return hit;
+            T value = null;
+            try { value = load.call(); } catch (Throwable ignored) {}
+            if (value != null && cacheable.test(value)) {
+                pageCachePut(fullKey, value, ttlMs, copy);
+            }
+            return value;
+        }
+    }
+
+    /** Buang cache halaman berawalan prefix (pull-to-refresh). */
+    public static void invalidatePageCache(String prefix) {
+        if (prefix == null) return;
+        for (String k : PAGE_CACHE.keySet()) {
+            int bar = k.indexOf('|');
+            if (bar >= 0 && k.substring(bar + 1).startsWith(prefix)) {
+                PAGE_CACHE.remove(k);
+            }
+        }
+    }
+
+    private static Item copyItem(Item i) {
+        if (i == null) return null;
+        Item c = new Item();
+        c.kind = nz(i.kind);
+        c.videoId = nz(i.videoId);
+        c.title = nz(i.title);
+        c.artist = nz(i.artist);
+        c.artistId = nz(i.artistId);
+        c.album = nz(i.album);
+        c.albumId = nz(i.albumId);
+        c.thumbnail = nz(i.thumbnail);
+        c.browseId = nz(i.browseId);
+        c.playlistId = nz(i.playlistId);
+        c.subtitle = nz(i.subtitle);
+        c.query = nz(i.query);
+        c.durationSec = i.durationSec;
+        c.musicVideoType = nz(i.musicVideoType);
+        c.rank = nz(i.rank);
+        c.trend = nz(i.trend);
+        return c;
+    }
+
+    private static List<Item> copyItems(List<Item> in) {
+        List<Item> out = new ArrayList<>();
+        if (in != null) {
+            for (Item i : in) if (i != null) out.add(copyItem(i));
+        }
+        return out;
+    }
+
+    private static Section copySection(Section s) {
+        if (s == null) return null;
+        Section c = new Section(nz(s.title), nz(s.subtitle),
+                copyItems(s.items));
+        c.moreBrowseId = nz(s.moreBrowseId);
+        c.moreParams = nz(s.moreParams);
+        c.videoShelf = s.videoShelf;
+        return c;
+    }
+
+    private static List<Section> copySections(List<Section> in) {
+        List<Section> out = new ArrayList<>();
+        if (in != null) {
+            for (Section s : in) {
+                if (s != null) out.add(copySection(s));
+            }
+        }
+        return out;
+    }
+
+    private static Mood copyMood(Mood m) {
+        if (m == null) return null;
+        Mood c = new Mood();
+        c.title = nz(m.title);
+        c.params = nz(m.params);
+        c.browseId = nz(m.browseId);
+        c.thumbnail = nz(m.thumbnail);
+        c.color = m.color;
+        return c;
+    }
+
+    private static List<MoodSection> copyMoodSections(
+            List<MoodSection> in) {
+        List<MoodSection> out = new ArrayList<>();
+        if (in != null) {
+            for (MoodSection s : in) {
+                if (s == null) continue;
+                MoodSection c = new MoodSection();
+                c.title = nz(s.title);
+                if (s.buttons != null) {
+                    for (Mood m : s.buttons) {
+                        if (m != null) c.buttons.add(copyMood(m));
+                    }
+                }
+                out.add(c);
+            }
+        }
+        return out;
+    }
+
+    private static Detail copyDetail(Detail d) {
+        if (d == null) return null;
+        Detail c = new Detail();
+        c.kind = nz(d.kind);
+        c.title = nz(d.title);
+        c.subtitle = nz(d.subtitle);
+        c.thumbnail = nz(d.thumbnail);
+        c.description = nz(d.description);
+        c.browseId = nz(d.browseId);
+        c.playlistId = nz(d.playlistId);
+        c.artist = nz(d.artist);
+        c.meta = nz(d.meta);
+        c.songs = copyItems(d.songs);
+        c.shelves = copySections(d.shelves);
+        return c;
     }
 
     // ---- InnerTube parsing (port of index.html) ------------------------------
@@ -1057,50 +1269,118 @@ public final class Api {
      * new-releases/rotating moods so it always passes 10 sections.
      * All sources fetched in parallel; one failure never sinks it.
      */
-    public static List<Section> homeSections() {
-        try {
-            List<Callable<List<Section>>> tasks = new ArrayList<>();
-            tasks.add(new Callable<List<Section>>() {
-                @Override public List<Section> call() { return fetchHomeFeed(); }
-            });
-            tasks.add(new Callable<List<Section>>() {
-                @Override public List<Section> call() {
-                    return fetchBrowseShelves("FEmusic_explore");
-                }
-            });
-            tasks.add(new Callable<List<Section>>() {
-                @Override public List<Section> call() {
-                    return fetchBrowseShelves("FEmusic_charts");
-                }
-            });
-            tasks.add(new Callable<List<Section>>() {
-                @Override public List<Section> call() {
-                    return fetchBrowseShelves("FEmusic_new_releases");
-                }
-            });
-            tasks.add(new Callable<List<Section>>() {
-                @Override public List<Section> call() { return fetchMoodShelves(); }
-            });
-            List<List<Section>> groups = parallel(tasks,
-                    new long[]{20000, 12000, 12000, 12000, 14000});
-            List<String> sources = new ArrayList<>();
-            Collections.addAll(sources, "home", "explore", "charts", "new", "mood");
-            List<Section> shelves = assembleHomeShelves(sources, groups, 18);
-            // Dengarkan lagi: account-name subtitle + "Lagu • Artis"
-            // captions, as approved in renderHome.
-            for (Section s : shelves) {
-                if (!LISTEN_AGAIN_RE.matcher(s.title).find()) continue;
-                if (nz(s.subtitle).isEmpty()) s.subtitle = accountName();
-                for (Item i : s.items) {
-                    if ("song".equals(i.kind) && !nz(i.artist).isEmpty()
-                            && !LAGU_PREFIX_RE.matcher(nz(i.subtitle)).find()) {
-                        i.subtitle = "Lagu • " + i.artist;
-                    }
+    private static List<Callable<List<Section>>> homeTasks() {
+        List<Callable<List<Section>>> tasks = new ArrayList<>();
+        tasks.add(new Callable<List<Section>>() {
+            @Override public List<Section> call() { return fetchHomeFeed(); }
+        });
+        tasks.add(new Callable<List<Section>>() {
+            @Override public List<Section> call() {
+                return fetchBrowseShelves("FEmusic_explore");
+            }
+        });
+        tasks.add(new Callable<List<Section>>() {
+            @Override public List<Section> call() {
+                return fetchBrowseShelves("FEmusic_charts");
+            }
+        });
+        tasks.add(new Callable<List<Section>>() {
+            @Override public List<Section> call() {
+                return fetchBrowseShelves("FEmusic_new_releases");
+            }
+        });
+        tasks.add(new Callable<List<Section>>() {
+            @Override public List<Section> call() { return fetchMoodShelves(); }
+        });
+        return tasks;
+    }
+
+    private static List<Section> assembleHome(
+            List<List<Section>> groups) {
+        List<String> sources = new ArrayList<>();
+        Collections.addAll(sources,
+                "home", "explore", "charts", "new", "mood");
+        List<Section> shelves = assembleHomeShelves(sources, groups, 18);
+        // Dengarkan lagi: account-name subtitle + "Lagu \u2022 Artis"
+        // captions, as approved in renderHome.
+        for (Section s : shelves) {
+            if (!LISTEN_AGAIN_RE.matcher(s.title).find()) continue;
+            if (nz(s.subtitle).isEmpty()) s.subtitle = accountName();
+            for (Item i : s.items) {
+                if ("song".equals(i.kind) && !nz(i.artist).isEmpty()
+                        && !LAGU_PREFIX_RE.matcher(nz(i.subtitle)).find()) {
+                    i.subtitle = "Lagu \u2022 " + i.artist;
                 }
             }
-            return shelves;
+        }
+        return shelves;
+    }
+
+    public static List<Section> homeSections() {
+        try {
+            return assembleHome(parallel(homeTasks(),
+                    new long[]{20000, 12000, 12000, 12000, 14000}));
         } catch (Throwable t) {
             return new ArrayList<>();
+        }
+    }
+
+    /**
+     * Beranda progresif (muat pertama tanpa cache): tampilkan
+     * begitu feed akun + suplemen yang sudah tiba cukup,
+     * jangan tunggu sumber paling lambat (dulu spinner sampai
+     * 12-20 dtk walau sebagian besar sudah datang). Callback
+     * (sections, selesai) dipanggil dari thread pemanggil;
+     * hasil akhir sama persis homeSections().
+     */
+    public static void homeSectionsProgressive(
+            BiConsumer<List<Section>, Boolean> cb) {
+        List<Callable<List<Section>>> tasks = homeTasks();
+        long[] budgets = {20000, 12000, 12000, 12000, 14000};
+        List<Future<List<Section>>> futures = new ArrayList<>();
+        for (Callable<List<Section>> t : tasks) {
+            futures.add(PARALLEL_POOL.submit(t));
+        }
+        long start = System.currentTimeMillis();
+        List<List<Section>> groups =
+                new ArrayList<>(Collections.<List<Section>>nCopies(5, null));
+        try {
+            // Tunggu feed akun dulu (isi utama Beranda).
+            try {
+                groups.set(0, futures.get(0).get(budgets[0],
+                        TimeUnit.MILLISECONDS));
+            } catch (Throwable t) {
+                futures.get(0).cancel(true);
+            }
+            for (int i = 1; i < futures.size(); i++) {
+                if (futures.get(i).isDone()) {
+                    try { groups.set(i, futures.get(i).get()); }
+                    catch (Throwable ignored) {}
+                }
+            }
+            List<Section> early = assembleHome(groups);
+            if (!early.isEmpty() && cb != null) {
+                try { cb.accept(early, false); }
+                catch (Throwable ignored) {}
+            }
+            for (int i = 1; i < futures.size(); i++) {
+                if (groups.get(i) != null) continue;
+                long remain = start + budgets[i]
+                        - System.currentTimeMillis();
+                try {
+                    groups.set(i, futures.get(i).get(
+                            Math.max(remain, 1),
+                            TimeUnit.MILLISECONDS));
+                } catch (Throwable t) {
+                    futures.get(i).cancel(true);
+                }
+            }
+        } catch (Throwable ignored) {}
+        List<Section> done;
+        try { done = assembleHome(groups); }
+        catch (Throwable t) { done = new ArrayList<>(); }
+        if (cb != null) {
+            try { cb.accept(done, true); } catch (Throwable ignored) {}
         }
     }
 
@@ -1429,51 +1709,22 @@ public final class Api {
         try {
             List<Mood> raw = moodsRaw();
             loadMoodCovers();
-            List<Callable<String>> tasks = new ArrayList<>();
-            List<Mood> needCover = new ArrayList<>();
-            for (Mood m : raw) {
-                String key = m.browseId + "|" + m.params;
-                String cover = moodCoverCache.get(key);
-                if (cover != null && !cover.isEmpty()) {
-                    m.thumbnail = cover;
-                } else if (nz(m.thumbnail).isEmpty()) {
-                    needCover.add(m);
-                    final Mood mood = m;
-                    tasks.add(new Callable<String>() {
-                        @Override public String call() {
-                            JSONObject root = browseRoot(mood.browseId, mood.params);
-                            for (Section sh : parseShelves(root)) {
-                                for (Item i : sh.items) {
-                                    if (!nz(i.thumbnail).isEmpty()) return i.thumbnail;
-                                }
-                            }
-                            return "";
-                        }
-                    });
-                }
-            }
-            if (!tasks.isEmpty()) {
-                List<String> covers = parallel(tasks, 20000);
-                boolean changed = false;
-                for (int i = 0; i < needCover.size(); i++) {
-                    String cover = covers.get(i);
-                    if (cover != null && !cover.isEmpty()) {
-                        Mood m = needCover.get(i);
-                        m.thumbnail = cover;
-                        moodCoverCache.put(m.browseId + "|" + m.params, cover);
-                        changed = true;
-                    }
-                }
-                if (changed) saveMoodCovers();
-            }
+            // Denny (2026-12-28): tile Jelajahi jangan menunggu
+            // cover. Dulu fungsi ini menembak halaman tiap mood
+            // yang cover-nya belum ada (belasan browse, tenggat
+            // 20 dtk) sebelum tile pertama tampil, padahal UI
+            // sudah memuat cover lazy per tile (maks 3 bersamaan,
+            // sekalian mengisi cache rak mood). Sekarang hanya
+            // cover yang sudah tersimpan yang ditempel; sisanya
+            // menyusul di tile-nya masing-masing.
             List<Mood> out = new ArrayList<>();
             for (Mood m : raw) {
-                Mood copy = new Mood();
-                copy.title = nz(m.title);
-                copy.params = nz(m.params);
-                copy.browseId = nz(m.browseId);
-                copy.thumbnail = nz(m.thumbnail);
-                copy.color = m.color;
+                Mood copy = copyMood(m);
+                String cover = moodCoverCache.get(
+                        m.browseId + "|" + m.params);
+                if (cover != null && !cover.isEmpty()) {
+                    copy.thumbnail = cover;
+                }
                 out.add(copy);
             }
             return out;
@@ -1482,8 +1733,36 @@ public final class Api {
         }
     }
 
+    /** Simpan cover mood yang ditemukan UI (lazy per tile). */
+    public static void rememberMoodCover(Mood mood, String url) {
+        if (mood == null || url == null || url.isEmpty()) return;
+        loadMoodCovers();
+        String key = mood.browseId + "|" + mood.params;
+        if (!url.equals(moodCoverCache.get(key))) {
+            moodCoverCache.put(key, url);
+            saveMoodCovers();
+        }
+    }
+
+    /** Pull-to-refresh Jelajahi: daftar mood dimuat ulang. */
+    public static void invalidateMoods() {
+        moodCache = null;
+    }
+
     /** Shelves of any browse page (mood category, explore, ...). */
-    public static List<Section> browseShelves(String browseId, String params) {
+    public static List<Section> browseShelves(String browseId,
+                                              String params) {
+        List<Section> out = cachedPage(
+                "browse|" + nz(browseId) + "|" + nz(params),
+                5 * 60 * 1000L,
+                () -> browseShelvesUncached(browseId, params),
+                Api::copySections,
+                v -> v != null && !v.isEmpty());
+        return out == null ? new ArrayList<>() : out;
+    }
+
+    private static List<Section> browseShelvesUncached(
+            String browseId, String params) {
         try {
             return audioOnlyShelves(parseShelves(browseRoot(browseId, params)));
         } catch (Throwable t) {
@@ -1498,6 +1777,15 @@ public final class Api {
      * dari fetchMoods Jelajahi yang membuang pintasan.
      */
     public static List<MoodSection> moodSections() {
+        List<MoodSection> out = cachedPage("moodSections",
+                5 * 60 * 1000L,
+                Api::moodSectionsUncached,
+                Api::copyMoodSections,
+                v -> v != null && !v.isEmpty());
+        return out == null ? new ArrayList<>() : out;
+    }
+
+    private static List<MoodSection> moodSectionsUncached() {
         List<MoodSection> out = new ArrayList<>();
         try {
             JSONObject root = browseRoot("FEmusic_moods_and_genres", null);
@@ -1539,6 +1827,17 @@ public final class Api {
      */
     public static List<Section> categoryShelves(String browseId,
                                                 String params) {
+        List<Section> out = cachedPage(
+                "category|" + nz(browseId) + "|" + nz(params),
+                5 * 60 * 1000L,
+                () -> categoryShelvesUncached(browseId, params),
+                Api::copySections,
+                v -> v != null && !v.isEmpty());
+        return out == null ? new ArrayList<>() : out;
+    }
+
+    private static List<Section> categoryShelvesUncached(
+            String browseId, String params) {
         try {
             List<Section> out = new ArrayList<>();
             for (Section s : parseShelvesOrdered(
@@ -1562,6 +1861,14 @@ public final class Api {
     /** Tangga lagu Indonesia: Tangga lagu video + Artis
      *  teratas (peringkat+tren), tanpa Lihat semua. */
     public static List<Section> chartsSections() {
+        List<Section> out = cachedPage("charts", 5 * 60 * 1000L,
+                Api::chartsSectionsUncached,
+                Api::copySections,
+                v -> v != null && !v.isEmpty());
+        return out == null ? new ArrayList<>() : out;
+    }
+
+    private static List<Section> chartsSectionsUncached() {
         try {
             List<Section> out = new ArrayList<>();
             for (Section s : parseShelvesOrdered(
@@ -1586,6 +1893,15 @@ public final class Api {
      * Hero dikembalikan sebagai section judul kosong.
      */
     public static List<Section> newReleasesSections() {
+        List<Section> out = cachedPage("newReleases",
+                5 * 60 * 1000L,
+                Api::newReleasesSectionsUncached,
+                Api::copySections,
+                v -> v != null && !v.isEmpty());
+        return out == null ? new ArrayList<>() : out;
+    }
+
+    private static List<Section> newReleasesSectionsUncached() {
         try {
             List<Section> out = new ArrayList<>();
             for (Section s : parseShelvesOrdered(
@@ -1609,6 +1925,17 @@ public final class Api {
     /** Halaman Selengkapnya (grid semua kartu). */
     public static List<Item> browseGridItems(String browseId,
                                              String params) {
+        List<Item> out = cachedPage(
+                "grid|" + nz(browseId) + "|" + nz(params),
+                5 * 60 * 1000L,
+                () -> browseGridItemsUncached(browseId, params),
+                Api::copyItems,
+                v -> v != null && !v.isEmpty());
+        return out == null ? new ArrayList<>() : out;
+    }
+
+    private static List<Item> browseGridItemsUncached(
+            String browseId, String params) {
         try {
             List<Item> out = new ArrayList<>();
             Set<String> seen = new HashSet<>();
@@ -1666,6 +1993,14 @@ public final class Api {
      * Tanpa audioOnly/cleanHome yang dulu membuang podcast.
      */
     public static List<Section> podcastSections() {
+        List<Section> out = cachedPage("podcast", 5 * 60 * 1000L,
+                Api::podcastSectionsUncached,
+                Api::copySections,
+                v -> v != null && !v.isEmpty());
+        return out == null ? new ArrayList<>() : out;
+    }
+
+    private static List<Section> podcastSectionsUncached() {
         try {
             List<Section> out = new ArrayList<>();
             for (Section sh : parseShelves(
@@ -1722,6 +2057,15 @@ public final class Api {
      * ("artis" also accepted, the JS id). Empty when signed out.
      */
     public static List<Item> libraryItems(String key) {
+        List<Item> out = cachedPage("library|" + nz(key),
+                3 * 60 * 1000L,
+                () -> libraryItemsUncached(key),
+                Api::copyItems,
+                v -> v != null && !v.isEmpty());
+        return out == null ? new ArrayList<>() : out;
+    }
+
+    private static List<Item> libraryItemsUncached(String key) {
         try {
             LibSection sec = libSection(key);
             if (sec == null || !loggedIn()) return new ArrayList<>();
@@ -1886,9 +2230,33 @@ public final class Api {
 
     /** Mix shelves: account mixes first, then mood mix shelves. */
     public static List<Section> radioShelves() {
+        List<Section> out = cachedPage("radio", 5 * 60 * 1000L,
+                Api::radioShelvesUncached,
+                Api::copySections,
+                v -> v != null && !v.isEmpty());
+        return out == null ? new ArrayList<>() : out;
+    }
+
+    private static List<Section> radioShelvesUncached() {
         try {
             List<Section> shelves = new ArrayList<>();
-            List<Section> homeShelves = parseShelves(browseRoot("FEmusic_home", null));
+            // Tiga sumber awal bersamaan (dulu berurutan:
+            // home -> playlist akun -> daftar mood, masing-masing
+            // menunggu jaringan sendiri-sendiri).
+            Future<List<Section>> homeFut = PARALLEL_POOL.submit(
+                    () -> parseShelves(browseRoot("FEmusic_home", null)));
+            Future<List<Item>> libFut = loggedIn()
+                    ? PARALLEL_POOL.submit(() -> libraryItems("playlist"))
+                    : null;
+            Future<List<Mood>> moodFut = PARALLEL_POOL.submit(
+                    Api::moodsRaw);
+            long radioStart = System.currentTimeMillis();
+            List<Section> homeShelves = new ArrayList<>();
+            try {
+                List<Section> got = homeFut.get(15000,
+                        TimeUnit.MILLISECONDS);
+                if (got != null) homeShelves = got;
+            } catch (Throwable t) { homeFut.cancel(true); }
             for (Section sh : homeShelves) {
                 if (MIX_RE.matcher(nz(sh.title)).find() && !sh.items.isEmpty()) {
                     for (Item i : sh.items) {
@@ -1898,9 +2266,17 @@ public final class Api {
                             audioOnlyItems(sh.items)));
                 }
             }
-            if (loggedIn()) {
+            if (libFut != null) {
                 List<Item> mixes = new ArrayList<>();
-                for (Item i : libraryItems("playlist")) {
+                List<Item> libItems = new ArrayList<>();
+                try {
+                    long remain = radioStart + 15000
+                            - System.currentTimeMillis();
+                    List<Item> got = libFut.get(Math.max(remain, 1),
+                            TimeUnit.MILLISECONDS);
+                    if (got != null) libItems = got;
+                } catch (Throwable t) { libFut.cancel(true); }
+                for (Item i : libItems) {
                     if (MIX_RE.matcher(nz(i.title)).find()) {
                         if ("playlist".equals(i.kind)) i.kind = "mix";
                         mixes.add(i);
@@ -1914,7 +2290,15 @@ public final class Api {
                     shelves.add(0, new Section("Mix Anda", "", mixes));
                 }
             }
-            final List<Mood> moods = moodsRaw();
+            List<Mood> moodList = new ArrayList<>();
+            try {
+                long remain = radioStart + 15000
+                        - System.currentTimeMillis();
+                List<Mood> got = moodFut.get(Math.max(remain, 1),
+                        TimeUnit.MILLISECONDS);
+                if (got != null) moodList = got;
+            } catch (Throwable t) { moodFut.cancel(true); }
+            final List<Mood> moods = moodList;
             List<Callable<Section>> tasks = new ArrayList<>();
             for (String[] def : RADIO_MIX_SHELVES) {
                 final String name = def[0];
@@ -1951,48 +2335,162 @@ public final class Api {
             for (Section sh : parallel(tasks, 15000)) {
                 if (sh != null) shelves.add(sh);
             }
-            fillMixArtwork(shelves);
+            // Artwork mix menyusul (fillRadioArtwork dari UI):
+            // rak tampil dulu, jangan tunggu belasan browse
+            // header hanya untuk cover yang kosong.
             return shelves;
         } catch (Throwable t) {
             return new ArrayList<>();
         }
     }
 
+    /** Artwork mix menyusul setelah rak Radio tampil.
+     *  True bila ada thumbnail yang berubah (UI render ulang). */
+    public static boolean fillRadioArtwork(List<Section> shelves) {
+        try {
+            if (shelves == null || !fillMixArtwork(shelves)) {
+                return false;
+            }
+            // Salin thumbnail ke cache halaman Radio supaya
+            // kunjungan berikutnya langsung lengkap.
+            Map<String, String> byId = new HashMap<>();
+            for (Section sh : shelves) {
+                for (Item i : sh.items) {
+                    if (!nz(i.browseId).isEmpty()
+                            && !nz(i.thumbnail).isEmpty()) {
+                        byId.put(i.browseId, i.thumbnail);
+                    }
+                }
+            }
+            for (Map.Entry<String, PageEntry> e
+                    : PAGE_CACHE.entrySet()) {
+                if (!e.getKey().endsWith("|radio")) continue;
+                Object v = e.getValue().value;
+                if (!(v instanceof List)) continue;
+                for (Object o : (List<?>) v) {
+                    if (!(o instanceof Section)) continue;
+                    for (Item i : ((Section) o).items) {
+                        String url = byId.get(i.browseId);
+                        if (url != null && nz(i.thumbnail).isEmpty()) {
+                            i.thumbnail = url;
+                        }
+                    }
+                }
+            }
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
     /** Official mix artwork: header thumbnail of the mix page. */
-    private static void fillMixArtwork(List<Section> shelves) {
-        List<Item> need = new ArrayList<>();
+    private static boolean fillMixArtwork(List<Section> shelves) {
+        boolean changed = false;
+        Map<String, List<Item>> needById =
+                new java.util.LinkedHashMap<>();
         for (Section sh : shelves) {
             for (Item i : sh.items) {
-                if (nz(i.thumbnail).isEmpty() && !nz(i.browseId).isEmpty()) {
+                if (nz(i.thumbnail).isEmpty()
+                        && !nz(i.browseId).isEmpty()) {
                     String cached = mixArtworkCache.get(i.browseId);
                     if (cached != null) {
-                        if (!cached.isEmpty()) i.thumbnail = cached;
+                        if (!cached.isEmpty()) {
+                            i.thumbnail = cached;
+                            changed = true;
+                        }
                     } else {
-                        need.add(i);
+                        List<Item> list = needById.get(i.browseId);
+                        if (list == null) {
+                            list = new ArrayList<>();
+                            needById.put(i.browseId, list);
+                        }
+                        list.add(i);
                     }
                 }
             }
         }
-        if (need.isEmpty()) return;
+        if (needById.isEmpty()) return changed;
+        List<String> ids = new ArrayList<>(needById.keySet());
         List<Callable<String>> tasks = new ArrayList<>();
-        for (final Item item : need) {
+        for (final String browseId : ids) {
             tasks.add(new Callable<String>() {
                 @Override public String call() {
-                    JSONObject root = browseRoot(item.browseId, null);
+                    JSONObject root = browseRoot(browseId, null);
                     Header head = headerInfo(root);
                     return head == null ? "" : head.thumbnail;
                 }
             });
         }
         List<String> urls = parallel(tasks, 15000);
-        for (int i = 0; i < need.size(); i++) {
+        for (int i = 0; i < ids.size(); i++) {
             String url = urls.get(i) == null ? "" : urls.get(i);
-            mixArtworkCache.put(need.get(i).browseId, url);
-            if (!url.isEmpty()) need.get(i).thumbnail = url;
+            mixArtworkCache.put(ids.get(i), url);
+            if (!url.isEmpty()) {
+                for (Item item : needById.get(ids.get(i))) {
+                    item.thumbnail = url;
+                }
+                changed = true;
+            }
         }
+        return changed;
     }
 
     // ---- Cari (searchMusic + grouped sections) --------------------------------
+
+    /** [songs, albums, artists, playlists, podcasts, episodes]. */
+    private static final String[] SEARCH_PARAMS = {
+            "EgWKAQIIAWoMEA4QChADEAQQCRAF",   // songs
+            "EgWKAQIYAWoMEA4QChADEAQQCRAF",   // albums
+            "EgWKAQIgAWoMEA4QChADEAQQCRAF",   // artists
+            "EgWKAQIoAWoMEA4QChADEAQQCRAF",   // playlists
+            "EgWKAQJQAWoMEA4QChADEAQQCRAF",   // v1.8.2 podcasts
+            "EgWKAQJIAWoMEA4QChADEAQQCRAF"};  // v1.8.2 episodes
+
+    /** Satu grup pencarian saja (satu request). */
+    private static List<Item> searchGroup(int kind, String q) {
+        JSONObject root = InnerTube.postYtm("search",
+                payload("query", q, "params", SEARCH_PARAMS[kind]));
+        List<Item> out = new ArrayList<>();
+        for (JSONObject r : findAll(root,
+                "musicResponsiveListItemRenderer")) {
+            Item i = parseListItem(r);
+            if (nz(i.title).isEmpty()) continue;
+            if (kind == 0 && !nz(i.videoId).isEmpty()
+                    && !isVideoSong(i)) {
+                i.kind = "song";
+                out.add(i);
+            } else if (kind == 1 && !nz(i.browseId).isEmpty()) {
+                if ("song".equals(i.kind)) i.kind = "album";
+                out.add(i);
+            } else if (kind == 2 && !nz(i.browseId).isEmpty()) {
+                i.kind = "artist";
+                out.add(i);
+            } else if (kind == 3 && !nz(i.browseId).isEmpty()) {
+                i.kind = "playlist";
+                if (nz(i.playlistId).isEmpty()
+                        && i.browseId.startsWith("VL")) {
+                    i.playlistId = i.browseId.substring(2);
+                }
+                out.add(i);
+            } else if (kind == 4 && !nz(i.browseId).isEmpty()) {
+                i.kind = "podcast";
+                out.add(i);
+            } else if (kind == 5 && !nz(i.videoId).isEmpty()
+                    && !isVideoSong(i)) {
+                i.kind = "song"; // episode
+                out.add(i);
+            }
+        }
+        Set<String> seen = new HashSet<>();
+        List<Item> deduped = new ArrayList<>();
+        for (Item i : out) {
+            String key = !nz(i.videoId).isEmpty()
+                    ? i.videoId : i.browseId;
+            if (key.isEmpty() || !seen.add(key)) continue;
+            deduped.add(sanitize(i));
+        }
+        return deduped;
+    }
 
     /** [songs, albums, artists, playlists, podcasts, episodes]. */
     private static List<List<Item>> searchGroups(String query) {
@@ -2000,65 +2498,14 @@ public final class Api {
         for (int i = 0; i < 6; i++) groups.add(new ArrayList<Item>());
         if (query == null || query.trim().isEmpty()) return groups;
         final String q = query.trim();
-        final String[] params = {
-                "EgWKAQIIAWoMEA4QChADEAQQCRAF",   // songs
-                "EgWKAQIYAWoMEA4QChADEAQQCRAF",   // albums
-                "EgWKAQIgAWoMEA4QChADEAQQCRAF",   // artists
-                "EgWKAQIoAWoMEA4QChADEAQQCRAF",   // playlists
-                "EgWKAQJQAWoMEA4QChADEAQQCRAF",   // v1.8.2 podcasts
-                "EgWKAQJIAWoMEA4QChADEAQQCRAF"};  // v1.8.2 episodes
         List<Callable<List<Item>>> tasks = new ArrayList<>();
-        for (int k = 0; k < params.length; k++) {
+        for (int k = 0; k < SEARCH_PARAMS.length; k++) {
             final int kind = k;
-            tasks.add(new Callable<List<Item>>() {
-                @Override public List<Item> call() {
-                    JSONObject root = InnerTube.postYtm("search",
-                            payload("query", q, "params", params[kind]));
-                    List<Item> out = new ArrayList<>();
-                    for (JSONObject r : findAll(root,
-                            "musicResponsiveListItemRenderer")) {
-                        Item i = parseListItem(r);
-                        if (nz(i.title).isEmpty()) continue;
-                        if (kind == 0 && !nz(i.videoId).isEmpty()
-                                && !isVideoSong(i)) {
-                            i.kind = "song";
-                            out.add(i);
-                        } else if (kind == 1 && !nz(i.browseId).isEmpty()) {
-                            if ("song".equals(i.kind)) i.kind = "album";
-                            out.add(i);
-                        } else if (kind == 2 && !nz(i.browseId).isEmpty()) {
-                            i.kind = "artist";
-                            out.add(i);
-                        } else if (kind == 3 && !nz(i.browseId).isEmpty()) {
-                            i.kind = "playlist";
-                            if (nz(i.playlistId).isEmpty()
-                                    && i.browseId.startsWith("VL")) {
-                                i.playlistId = i.browseId.substring(2);
-                            }
-                            out.add(i);
-                        } else if (kind == 4 && !nz(i.browseId).isEmpty()) {
-                            i.kind = "podcast";
-                            out.add(i);
-                        } else if (kind == 5 && !nz(i.videoId).isEmpty()
-                                && !isVideoSong(i)) {
-                            i.kind = "song"; // episode
-                            out.add(i);
-                        }
-                    }
-                    return out;
-                }
-            });
+            tasks.add(() -> searchGroup(kind, q));
         }
         List<List<Item>> results = parallel(tasks, 15000);
         for (int k = 0; k < 6; k++) {
-            List<Item> list = results.get(k);
-            if (list == null) continue;
-            Set<String> seen = new HashSet<>();
-            for (Item i : list) {
-                String key = !nz(i.videoId).isEmpty() ? i.videoId : i.browseId;
-                if (key.isEmpty() || !seen.add(key)) continue;
-                groups.get(k).add(sanitize(i));
-            }
+            if (results.get(k) != null) groups.set(k, results.get(k));
         }
         return groups;
     }
@@ -2073,43 +2520,124 @@ public final class Api {
         List<Item> out = new ArrayList<>();
         if (query == null || query.trim().isEmpty()) return out;
         try {
-            JSONObject root = InnerTube.postYtm("search",
-                    payload("query", query.trim(),
-                            "params", "EgWKAQIIAWoMEA4QChADEAQQCRAF"));
-            Set<String> seen = new HashSet<>();
-            for (JSONObject r : findAll(root,
-                    "musicResponsiveListItemRenderer")) {
-                Item i = parseListItem(r);
-                if (nz(i.title).isEmpty() || nz(i.videoId).isEmpty()
-                        || isVideoSong(i)) continue;
-                i.kind = "song";
-                if (seen.add(i.videoId)) out.add(sanitize(i));
-            }
+            return searchGroup(0, query.trim());
         } catch (Throwable ignored) {}
         return out;
     }
 
     /** Grouped search: Lagu / Album & Single / Artis / Playlist. */
     public static List<Section> search(String q) {
+        String key = nz(q).trim().toLowerCase();
+        List<Section> out = cachedPage("search|" + key,
+                2 * 60 * 1000L,
+                () -> searchUncached(q),
+                Api::copySections,
+                v -> v != null && !v.isEmpty());
+        return out == null ? new ArrayList<>() : out;
+    }
+
+    private static List<Section> buildSearchSections(
+            List<List<Item>> g) {
+        List<Section> out = new ArrayList<>();
+        addSearchSection(out, "Lagu", g.get(0), 15);
+        addSearchSection(out, "Album & Single", g.get(1), 12);
+        addSearchSection(out, "Artis", g.get(2), 8);
+        addSearchSection(out, "Playlist", g.get(3), 12);
+        addSearchSection(out, "Podcast", g.get(4), 12);
+        addSearchSection(out, "Episode", g.get(5), 12);
+        return out;
+    }
+
+    private static List<Section> searchUncached(String q) {
         try {
-            List<List<Item>> g = searchGroups(q);
-            List<Section> out = new ArrayList<>();
-            addSearchSection(out, "Lagu", g.get(0), 15);
-            addSearchSection(out, "Album & Single", g.get(1), 12);
-            addSearchSection(out, "Artis", g.get(2), 8);
-            addSearchSection(out, "Playlist", g.get(3), 12);
-            addSearchSection(out, "Podcast", g.get(4), 12);
-            addSearchSection(out, "Episode", g.get(5), 12);
-            return out;
+            return buildSearchSections(searchGroups(q));
         } catch (Throwable t) {
             return new ArrayList<>();
+        }
+    }
+
+    private static class SearchPart {
+        final int kind;
+        final List<Item> items;
+        SearchPart(int kind, List<Item> items) {
+            this.kind = kind;
+            this.items = items;
+        }
+    }
+
+    /**
+     * Pencarian progresif: grup yang tiba duluan langsung
+     * ditampilkan (urutan section tetap), tidak menunggu grup
+     * paling lambat dari enam request. Callback (sections,
+     * selesai) dari thread pemanggil; hasil akhir sama search().
+     */
+    public static void searchProgressive(
+            String q, BiConsumer<List<Section>, Boolean> cb) {
+        String query = nz(q).trim();
+        if (query.isEmpty()) {
+            if (cb != null) cb.accept(new ArrayList<>(), true);
+            return;
+        }
+        String fullKey = pageKey("search|" + query.toLowerCase());
+        List<Section> hit = pageCacheGet(fullKey, Api::copySections);
+        if (hit != null) {
+            if (cb != null) cb.accept(hit, true);
+            return;
+        }
+        List<List<Item>> groups = new ArrayList<>();
+        for (int i = 0; i < 6; i++) groups.add(new ArrayList<Item>());
+        CompletionService<SearchPart> done =
+                new ExecutorCompletionService<>(PARALLEL_POOL);
+        List<Future<SearchPart>> futures = new ArrayList<>();
+        for (int k = 0; k < SEARCH_PARAMS.length; k++) {
+            final int kind = k;
+            futures.add(done.submit(
+                    () -> new SearchPart(kind, searchGroup(kind, query))));
+        }
+        long deadline = System.currentTimeMillis() + 15000;
+        int remaining = futures.size();
+        while (remaining > 0) {
+            long wait = deadline - System.currentTimeMillis();
+            if (wait <= 0) break;
+            try {
+                Future<SearchPart> f = done.poll(wait,
+                        TimeUnit.MILLISECONDS);
+                if (f == null) break;
+                remaining--;
+                SearchPart part = f.get();
+                if (part != null && part.items != null) {
+                    groups.set(part.kind, part.items);
+                }
+                if (remaining > 0 && cb != null) {
+                    List<Section> partial = buildSearchSections(groups);
+                    if (!partial.isEmpty()) {
+                        try { cb.accept(partial, false); }
+                        catch (Throwable ignored) {}
+                    }
+                }
+            } catch (Throwable t) {
+                remaining--;
+            }
+        }
+        for (Future<SearchPart> f : futures) {
+            if (!f.isDone()) f.cancel(true);
+        }
+        List<Section> out = buildSearchSections(groups);
+        if (!out.isEmpty()) {
+            pageCachePut(fullKey, out, 2 * 60 * 1000L,
+                    Api::copySections);
+        }
+        if (cb != null) {
+            try { cb.accept(out, true); } catch (Throwable ignored) {}
         }
     }
 
     private static void addSearchSection(List<Section> out, String title,
                                          List<Item> items, int cap) {
         if (items == null || items.isEmpty()) return;
-        if (items.size() > cap) items = new ArrayList<>(items.subList(0, cap));
+        if (items.size() > cap) {
+            items = new ArrayList<>(items.subList(0, cap));
+        }
         out.add(new Section(title, "", items));
     }
 
@@ -2367,6 +2895,16 @@ public final class Api {
      * Null when the item has no browseId or the page cannot load.
      */
     public static Detail detail(Item item) {
+        if (item == null || nz(item.browseId).isEmpty()) return null;
+        return cachedPage(
+                "detail|" + nz(item.kind) + "|" + nz(item.browseId),
+                5 * 60 * 1000L,
+                () -> detailUncached(item),
+                Api::copyDetail,
+                v -> v != null);
+    }
+
+    private static Detail detailUncached(Item item) {
         try {
             if (item == null || nz(item.browseId).isEmpty()) return null;
             JSONObject root = browseRoot(item.browseId, null);
@@ -2499,6 +3037,22 @@ public final class Api {
      * songs (caller opens the detail page instead, as JS did).
      */
     public static List<Item> browseSongs(Item item) {
+        if (item == null) return new ArrayList<>();
+        String browseId = nz(item.browseId);
+        if (browseId.isEmpty() && !nz(item.playlistId).isEmpty()) {
+            browseId = "VL" + item.playlistId;
+        }
+        if (browseId.isEmpty()) return browseSongsUncached(item);
+        List<Item> out = cachedPage(
+                "browseSongs|" + nz(item.kind) + "|" + browseId,
+                5 * 60 * 1000L,
+                () -> browseSongsUncached(item),
+                Api::copyItems,
+                v -> v != null && !v.isEmpty());
+        return out == null ? new ArrayList<>() : out;
+    }
+
+    private static List<Item> browseSongsUncached(Item item) {
         try {
             if (item == null) return new ArrayList<>();
             if ("song".equals(item.kind) && !nz(item.videoId).isEmpty()) {
@@ -2545,6 +3099,63 @@ public final class Api {
         }
     }
 
+    // ---- prefetch tab/halaman (background, sesudah Beranda) -------------
+    // Denny (2026-12-28): tab/halaman jangan loading lama saat
+    // pertama diketuk. MainActivity menjadwalkan ini bertahap
+    // sesudah Beranda tampil; hasilnya masuk cache halaman di
+    // atas, jadi ketukan pertama langsung tampil. Permintaan
+    // yang sama dari UI berbagi muatan yang sama (dedupe).
+    // Mode offline: tidak ada prefetch jaringan.
+
+    private static boolean prefetchAllowed() {
+        try {
+            Context ctx = InnerTube.appContext;
+            return ctx == null || !AudioFx.isOfflineMode(ctx);
+        } catch (Throwable t) {
+            return true;
+        }
+    }
+
+    /** Tab Jelajahi: daftar mood (cover menyusul per tile). */
+    public static void prefetchExplore() {
+        if (!prefetchAllowed()) return;
+        try { moods(); } catch (Throwable ignored) {}
+    }
+
+    /** Tab Radio: rak mix + artwork-nya sekalian. */
+    public static void prefetchRadio() {
+        if (!prefetchAllowed()) return;
+        try {
+            List<Section> shelves = radioShelves();
+            fillRadioArtwork(shelves);
+        } catch (Throwable ignored) {}
+    }
+
+    /** Tab Perpus: semua rak akun + discovery podcast. */
+    public static void prefetchLibrary() {
+        if (!prefetchAllowed()) return;
+        List<Callable<Object>> tasks = new ArrayList<>();
+        if (loggedIn()) {
+            for (String key : new String[]{"playlist", "album",
+                    "artist", "podcast", "subscribe"}) {
+                final String k = key;
+                tasks.add(() -> { libraryItems(k); return null; });
+            }
+        }
+        tasks.add(() -> { podcastSections(); return null; });
+        parallel(tasks, 20000);
+    }
+
+    /** Halaman Eksplorasi Beranda: Jenis musik/Tangga/Rilis. */
+    public static void prefetchExplorePages() {
+        if (!prefetchAllowed()) return;
+        List<Callable<Object>> tasks = new ArrayList<>();
+        tasks.add(() -> { moodSections(); return null; });
+        tasks.add(() -> { chartsSections(); return null; });
+        tasks.add(() -> { newReleasesSections(); return null; });
+        parallel(tasks, 20000);
+    }
+
     // ---- Tambah ke playlist (addToPlaylistMenu) -------------------------------
 
     /** The account's own playlists for the add-to-playlist sheet. */
@@ -2576,8 +3187,10 @@ public final class Api {
             JSONObject root = InnerTube.postYtm("playlist/create",
                     payload("title", title.trim(),
                             "privacyStatus", "PRIVATE"));
-            return root != null && (root.has("playlistId")
+            boolean ok = root != null && (root.has("playlistId")
                     || root.toString().contains("playlistId"));
+            if (ok) invalidatePageCache("library|");
+            return ok;
         } catch (Throwable t) {
             return false;
         }
@@ -2597,6 +3210,11 @@ public final class Api {
                     "addedVideoId", song.videoId));
             JSONObject root = InnerTube.postYtm("playlist/edit",
                     payload("playlistId", pid, "actions", actions));
+            if (root != null) {
+                invalidatePageCache("detail|");
+                invalidatePageCache("browseSongs|");
+                invalidatePageCache("library|");
+            }
             return root != null;
         } catch (Throwable t) {
             return false;
@@ -2617,7 +3235,7 @@ public final class Api {
             }
             String q = !nz(s.artist).isEmpty() ? s.artist : nz(s.title);
             if (q.isEmpty()) return null;
-            List<Item> artists = searchGroups(q).get(2);
+            List<Item> artists = searchGroup(2, q);
             for (Item a : artists) {
                 if (a.title.equalsIgnoreCase(nz(s.artist))) return a;
             }
@@ -2643,7 +3261,7 @@ public final class Api {
             String base = !nz(s.album).isEmpty() ? s.album : nz(s.title);
             String q = (base + " " + nz(s.artist)).trim();
             if (q.isEmpty()) return null;
-            List<Item> albums = searchGroups(q).get(1);
+            List<Item> albums = searchGroup(1, q);
             if (!nz(s.album).isEmpty()) {
                 for (Item a : albums) {
                     if (a.title.equalsIgnoreCase(s.album)) return a;

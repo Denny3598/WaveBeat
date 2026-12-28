@@ -300,6 +300,7 @@ public class MainActivity extends Activity implements Host {
         // cold-start tetap jalan seperti sebelumnya.
         if (savedInstanceState == null)
             Updater.checkColdStart(MainActivity.this);
+        schedulePrefetch();
         runOneShotExport();
         if (Auth.isLoggedIn(this)) fetchAccount();
         String crash = MusicApp.consumeLastCrashSummary(this);
@@ -310,6 +311,42 @@ public class MainActivity extends Activity implements Host {
             requestPermissions(
                     new String[]{Manifest.permission.POST_NOTIFICATIONS}, 7);
         }
+    }
+
+    private boolean prefetchScheduled = false;
+
+    /**
+     * Panaskan data tab/halaman lain bertahap sesudah Beranda
+     * tampil (Denny: loading tiap tab/halaman dipercepat),
+     * supaya ketukan pertama ke Jelajahi/Radio/Perpus/
+     * Eksplorasi langsung tampil dari cache, bukan spinner.
+     * Bertahap supaya tidak merebut bandwidth muatan Beranda;
+     * permintaan yang sama dari UI berbagi muatan (dedupe Api).
+     */
+    private void schedulePrefetch() {
+        if (prefetchScheduled) return;
+        prefetchScheduled = true;
+        // Cari: halaman dibangun duluan (lokal, tanpa jaringan)
+        // supaya ketukan pertama langsung keluar.
+        main.postDelayed(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            if (pages[TAB_SEARCH] == null) {
+                pages[TAB_SEARCH] = createPage(TAB_SEARCH);
+                try { pages[TAB_SEARCH].view(); }
+                catch (Throwable ignored) {}
+            }
+        }, 1200);
+        main.postDelayed(() -> prefetch(Api::prefetchExplore), 2000);
+        main.postDelayed(() -> prefetch(Api::prefetchRadio), 4000);
+        main.postDelayed(() -> prefetch(Api::prefetchLibrary), 7000);
+        main.postDelayed(
+                () -> prefetch(Api::prefetchExplorePages), 10000);
+    }
+
+    private void prefetch(Runnable work) {
+        if (isFinishing() || isDestroyed()) return;
+        if (AudioFx.isOfflineMode(this)) return;
+        Ui.io(work);
     }
 
     private void setupWindow() {
@@ -1670,29 +1707,55 @@ public class MainActivity extends Activity implements Host {
                     col.addView(Ui.loading(MainActivity.this,
                             "Memuat Beranda\u2026"));
                 }
-                Ui.io(() -> {
-                    List<Api.Section> sections = Api.homeSections();
-                    if (sections != null && !sections.isEmpty()) {
-                        Api.saveHomeCache(MainActivity.this, sections);
-                    }
-                    Ui.main(() -> {
-                        loading[0] = false;
-                        if (sections == null || sections.isEmpty()) {
-                            if (!loaded[0]) {
-                                col.removeAllViews();
-                                col.addView(Ui.header(MainActivity.this,
-                                        "Beranda", null));
-                                col.addView(Ui.empty(MainActivity.this,
-                                        "Beranda belum bisa dimuat. "
-                                                + "Periksa koneksi lalu coba lagi.",
-                                        this));
-                            }
-                            return;
+                if (loaded[0]) {
+                    // Sudah ada isi di layar: segarkan diam-diam
+                    // sekali jalan seperti dulu.
+                    Ui.io(() -> {
+                        List<Api.Section> sections = Api.homeSections();
+                        if (sections != null && !sections.isEmpty()) {
+                            Api.saveHomeCache(MainActivity.this, sections);
                         }
-                        loaded[0] = true;
-                        render.accept(sections);
+                        Ui.main(() -> {
+                            loading[0] = false;
+                            if (sections != null
+                                    && !sections.isEmpty()) {
+                                render.accept(sections);
+                            }
+                        });
                     });
-                });
+                } else {
+                    // Muat pertama tanpa cache: tampil progresif
+                    // begitu feed akun tiba, jangan tunggu sumber
+                    // suplemen paling lambat.
+                    Ui.io(() -> Api.homeSectionsProgressive(
+                            (sections, done) -> {
+                        if (done && sections != null
+                                && !sections.isEmpty()) {
+                            Api.saveHomeCache(MainActivity.this,
+                                    sections);
+                        }
+                        Ui.main(() -> {
+                            if (done) loading[0] = false;
+                            if (sections == null
+                                    || sections.isEmpty()) {
+                                if (done && !loaded[0]) {
+                                    col.removeAllViews();
+                                    col.addView(Ui.header(
+                                            MainActivity.this,
+                                            "Beranda", null));
+                                    col.addView(Ui.empty(
+                                            MainActivity.this,
+                                            "Beranda belum bisa dimuat. "
+                                                    + "Periksa koneksi lalu coba lagi.",
+                                            this));
+                                }
+                                return;
+                            }
+                            loaded[0] = true;
+                            render.accept(sections);
+                        });
+                    }));
+                }
             }
         };
         Ui.pullRefresh(this, scroll, load);

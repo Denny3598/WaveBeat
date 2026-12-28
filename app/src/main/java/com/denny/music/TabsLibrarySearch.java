@@ -790,6 +790,8 @@ public final class TabsLibrarySearch {
                 generation++;
                 loading.clear();
                 cache.clear();
+                Api.invalidatePageCache("library|");
+                Api.invalidatePageCache("podcast");
                 podcastShelves = null; // v1.8.2
                 podcastLoading = false;
                 renderAll();
@@ -1769,7 +1771,7 @@ public final class TabsLibrarySearch {
                     pendingSearch = () -> {
                         if (q.equals(query.trim())) doSearch(q);
                     };
-                    input.postDelayed(pendingSearch, 450);
+                    input.postDelayed(pendingSearch, 300);
                 }
             });
             input.setOnEditorActionListener((v, actionId, event) -> {
@@ -1814,8 +1816,10 @@ public final class TabsLibrarySearch {
             // Refresh initial content / current results; never clear
             // the typed text or the recent-search history.
             String q = query.trim();
-            if (q.length() >= 2) doSearch(q);
-            else renderRecent();
+            if (q.length() >= 2) {
+                if (force) Api.invalidatePageCache("search|");
+                doSearch(q);
+            } else renderRecent();
         }
 
         @Override public void onShow() {
@@ -1973,22 +1977,18 @@ public final class TabsLibrarySearch {
             final int mySeq = ++seq;
             results.removeAllViews();
             results.addView(Ui.loading(host, "Mencari…"));
-            Ui.io(() -> {
-                List<Api.Section> sections;
-                try {
-                    sections = Api.search(q);
-                } catch (Throwable t) {
-                    sections = null;
-                }
-                final List<Api.Section> result = sections;
-                Ui.main(() -> {
-                    if (mySeq != seq) return; // superseded / cleared
-                    if (!q.equals(query.trim())) return;
-                    lastSections = result;
-                    lastQuery = q;
-                    renderSections(result, q);
-                });
-            });
+            // Progresif: grup yang tiba duluan langsung tampil,
+            // tidak menunggu enam grup selesai semua.
+            Ui.io(() -> Api.searchProgressive(q, (sections, done) ->
+                    Ui.main(() -> {
+                        if (mySeq != seq) return;
+                        if (!q.equals(query.trim())) return;
+                        if (!done && (sections == null
+                                || sections.isEmpty())) return;
+                        lastSections = sections;
+                        lastQuery = q;
+                        renderSections(sections, q);
+                    })));
         }
 
         private void renderSections(List<Api.Section> sections, String q) {

@@ -17,10 +17,13 @@ import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.util.ArrayList;
 import java.util.Iterator;
+import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 
 /**
@@ -32,7 +35,7 @@ public final class Img {
 
     public interface Callback { void onBitmap(Bitmap bmp); }
 
-    private static final ExecutorService IO = Executors.newFixedThreadPool(4, r -> {
+    private static final ExecutorService IO = Executors.newFixedThreadPool(6, r -> {
         Thread t = new Thread(r, "img-io");
         t.setDaemon(true);
         return t;
@@ -43,6 +46,11 @@ public final class Img {
     private static final Map<String, Bitmap> CACHE =
             new LinkedHashMap<>(64, 0.75f, true);
     private static long cacheBytes = 0;
+    /** Unduhan sama yang sedang jalan: callback menunggu
+     *  hasil yang sama, bukan mengunduh dobel (cover yang
+     *  sama muncul di banyak rak sekaligus). */
+    private static final Map<String, List<Callback>> IN_FLIGHT =
+            new ConcurrentHashMap<>();
 
     private Img() {}
 
@@ -60,6 +68,15 @@ public final class Img {
         if (u.isEmpty()) {
             view.setImageBitmap(null);
             return;
+        }
+        // Cache hit langsung dipasang sinkron: tidak ada kedip
+        // kosong satu frame saat halaman digambar ulang.
+        synchronized (CACHE) {
+            Bitmap hit = CACHE.get(u);
+            if (hit != null && !hit.isRecycled()) {
+                view.setImageBitmap(hit);
+                return;
+            }
         }
         load(u, targetPx, bmp -> {
             if (bmp != null && u.equals(view.getTag())) view.setImageBitmap(bmp);
@@ -79,6 +96,16 @@ public final class Img {
                 return;
             }
         }
+        synchronized (IN_FLIGHT) {
+            List<Callback> waiters = IN_FLIGHT.get(url);
+            if (waiters != null) {
+                waiters.add(cb);
+                return;
+            }
+            List<Callback> first = new ArrayList<>();
+            first.add(cb);
+            IN_FLIGHT.put(url, first);
+        }
         IO.execute(() -> {
             Bitmap bmp = null;
             try {
@@ -86,7 +113,15 @@ public final class Img {
             } catch (Throwable ignored) {}
             if (bmp != null) putCache(url, bmp);
             final Bitmap out = bmp;
-            MAIN.post(() -> safe(cb, out));
+            List<Callback> waiters;
+            synchronized (IN_FLIGHT) {
+                waiters = IN_FLIGHT.remove(url);
+            }
+            if (waiters != null) {
+                for (Callback w : waiters) {
+                    MAIN.post(() -> safe(w, out));
+                }
+            }
         });
     }
 
@@ -115,6 +150,7 @@ public final class Img {
 
     private static Bitmap download(String url, int targetPx) {
         HttpURLConnection c = null;
+        boolean ok = false;
         try {
             c = (HttpURLConnection) new URL(url).openConnection();
             c.setConnectTimeout(6000);
@@ -141,11 +177,19 @@ public final class Img {
             while (maxDim / (sample * 2) >= Math.max(48, targetPx)) sample *= 2;
             BitmapFactory.Options opts = new BitmapFactory.Options();
             opts.inSampleSize = sample;
-            return BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+            Bitmap bmp = BitmapFactory.decodeByteArray(
+                    bytes, 0, bytes.length, opts);
+            // Stream sudah dibaca habis + ditutup: koneksi
+            // dibiarkan hidup untuk dipakai ulang (keep-alive),
+            // disconnect hanya saat gagal/terlalu besar.
+            ok = bmp != null;
+            return bmp;
         } catch (Throwable t) {
             return null;
         } finally {
-            if (c != null) try { c.disconnect(); } catch (Throwable ignored) {}
+            if (!ok && c != null) {
+                try { c.disconnect(); } catch (Throwable ignored) {}
+            }
         }
     }
 
