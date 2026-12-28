@@ -3,7 +3,15 @@ package com.denny.music;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.media.MediaPlayer;
+import android.media.PlaybackParams;
+import android.media.audiofx.BassBoost;
+import android.media.audiofx.EnvironmentalReverb;
 import android.media.audiofx.Equalizer;
+import android.media.audiofx.LoudnessEnhancer;
+import android.media.audiofx.Virtualizer;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 
 /**
  * Subset B (lokal, tanpa rilis): crossfade + equalizer +
@@ -245,6 +253,7 @@ public final class AudioFx {
             lastStatus = "sesi audio tidak tersedia";
             return false;
         }
+        fxPlayer = mp;
         return attachSession(ctx, sessionId);
     }
 
@@ -261,9 +270,12 @@ public final class AudioFx {
                 equalizerSession = sessionId;
             } catch (Throwable t) {
                 equalizer = null;
-                equalizerSession = -1;
+                equalizerSession = sessionId;
                 lastStatus = "equalizer tidak tersedia di "
                         + "perangkat ini";
+                // Section lain (tempo/efek) tetap dicoba.
+                try { applyAllLocked(ctx, sessionId); }
+                catch (Throwable ignored) {}
                 return false;
             }
         }
@@ -278,25 +290,45 @@ public final class AudioFx {
     }
 
     private static void applyLocked(Context ctx) {
-        if (equalizer == null) return;
-        int[] bands = eqBands(ctx);
-        short[] range = equalizer.getBandLevelRange();
-        int lo = range != null && range.length > 0
-                ? range[0] : BAND_MIN_MB;
-        int hi = range != null && range.length > 1
-                ? range[1] : BAND_MAX_MB;
-        int n = Math.min(BAND_COUNT,
-                (int) equalizer.getNumberOfBands());
-        for (int i = 0; i < n; i++) {
-            int level = Math.max(lo, Math.min(hi, bands[i]));
-            equalizer.setBandLevel((short) i, (short) level);
+        if (equalizer != null) {
+            // 9 band UI dipetakan (interpolasi log-frekuensi)
+            // ke band perangkat, berapa pun jumlahnya.
+            int[] bands9 = eq9Bands(ctx);
+            short[] range = equalizer.getBandLevelRange();
+            int lo = range != null && range.length > 0
+                    ? range[0] : BAND_MIN_MB;
+            int hi = range != null && range.length > 1
+                    ? range[1] : BAND_MAX_MB;
+            int n = (int) equalizer.getNumberOfBands();
+            for (int i = 0; i < n; i++) {
+                int hz = equalizer.getCenterFreq((short) i) / 1000;
+                int level;
+                if (hz <= BAND9_HZ[0]) {
+                    level = bands9[0];
+                } else if (hz >= BAND9_HZ[BAND9_COUNT - 1]) {
+                    level = bands9[BAND9_COUNT - 1];
+                } else {
+                    int j = 0;
+                    while (j < BAND9_COUNT - 2
+                            && BAND9_HZ[j + 1] < hz) j++;
+                    double f = (Math.log(hz) - Math.log(BAND9_HZ[j]))
+                            / (Math.log(BAND9_HZ[j + 1])
+                                    - Math.log(BAND9_HZ[j]));
+                    level = (int) Math.round(bands9[j]
+                            + (bands9[j + 1] - bands9[j]) * f);
+                }
+                level = Math.max(lo, Math.min(hi, level));
+                equalizer.setBandLevel((short) i, (short) level);
+            }
+            equalizer.setEnabled(eqEnabled(ctx));
         }
-        equalizer.setEnabled(eqEnabled(ctx));
+        applyAllLocked(ctx, equalizerSession);
     }
 
     /** Lepas efek (pemutar dilepas/diganti). Aman dipanggil kapan saja. */
     public static synchronized void release() {
         releaseLocked();
+        fxPlayer = null;
     }
 
     private static void releaseLocked() {
@@ -306,6 +338,13 @@ public final class AudioFx {
             equalizer = null;
         }
         equalizerSession = -1;
+        releaseFxLockedKeepPlayer();
+    }
+
+    private static void releaseFxLockedKeepPlayer() {
+        MediaPlayer keep = fxPlayer;
+        releaseFxLocked();
+        fxPlayer = keep;
     }
 
     /**
@@ -333,6 +372,347 @@ public final class AudioFx {
         String s = String.format(java.util.Locale.US, "%.1f", khz);
         if (s.endsWith(".0")) s = s.substring(0, s.length() - 2);
         return s.replace('.', ',');
+    }
+
+
+    // ---- equalizer 9-band + section bawah (Denny, 2026-12-28) ---------------
+    // Halaman Equalizer seperti foto/mock Denny: EQ 9-band,
+    // Efek suara, Tempo & nada, Peningkat stereo, Reverb,
+    // Audio 8D. Master = eqEnabled: mati -> semua buram dan
+    // efeknya mati, HANYA Tempo & nada yang tetap aktif.
+    // Efek ditempel ke sesi MediaPlayer yang sama seperti EQ
+    // lama; jalur stream/route terkunci tidak diubah.
+
+    public static final int BAND9_COUNT = 9;
+    public static final String[] BAND9_LABELS = {
+            "63", "125", "250", "500", "1K", "2K", "4K", "8K", "16K"};
+    public static final int[] BAND9_HZ = {
+            63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000};
+    public static final String[] PRESET9_KEYS = {
+            "balanced", "bassboost", "smooth", "dynamic",
+            "trebleboost", "custom"};
+    public static final String[] PRESET9_NAMES = {
+            "Seimbang", "Bass boost", "Halus", "Dinamis",
+            "Treble boost", "Kustom"};
+    public static final int[][] PRESET9_BANDS = {
+            {0, 0, 0, 0, 0, 0, 0, 0, 0},
+            {700, 600, 400, 200, 0, 0, 0, 0, 0},
+            {200, 150, 100, 0, -100, -100, 0, 100, 150},
+            {500, 350, 150, -100, -200, -100, 150, 350, 500},
+            {0, 0, 0, 0, 0, 200, 400, 600, 700},
+            {0, 0, 0, 0, 0, 0, 0, 0, 0},
+    };
+
+    public static boolean fxBool(Context ctx, String key, boolean def) {
+        try { return prefs(ctx).getBoolean(key, def); }
+        catch (Throwable t) { return def; }
+    }
+
+    public static int fxInt(Context ctx, String key, int def) {
+        try { return prefs(ctx).getInt(key, def); }
+        catch (Throwable t) { return def; }
+    }
+
+    /** 9 level band UI; migrasi dari 5 band lama bila belum ada. */
+    public static int[] eq9Bands(Context ctx) {
+        int[] out = new int[BAND9_COUNT];
+        try {
+            String raw = prefs(ctx).getString("eq9Bands", "");
+            if (raw != null && !raw.isEmpty()) {
+                String[] parts = raw.split(",");
+                for (int i = 0; i < BAND9_COUNT
+                        && i < parts.length; i++) {
+                    out[i] = clampBand(
+                            Integer.parseInt(parts[i].trim()));
+                }
+                return out;
+            }
+        } catch (Throwable ignored) {}
+        int[] old = eqBands(ctx);
+        for (int i = 0; i < BAND9_COUNT; i++) {
+            float pos = i * (BAND_COUNT - 1f) / (BAND9_COUNT - 1f);
+            int lo = (int) Math.floor(pos);
+            int hi = Math.min(BAND_COUNT - 1, lo + 1);
+            out[i] = Math.round(old[lo]
+                    + (old[hi] - old[lo]) * (pos - lo));
+        }
+        return out;
+    }
+
+    public static String eq9Preset(Context ctx) {
+        String key = null;
+        try { key = prefs(ctx).getString("eq9Preset", null); }
+        catch (Throwable ignored) {}
+        if (key != null) {
+            for (String k : PRESET9_KEYS) if (k.equals(key)) return k;
+        }
+        String old = eqPreset(ctx);
+        if ("flat".equals(old)) return "balanced";
+        if ("bass".equals(old)) return "bassboost";
+        if ("treble".equals(old)) return "trebleboost";
+        return "custom";
+    }
+
+    public static String eq9PresetLabel(Context ctx) {
+        String key = eq9Preset(ctx);
+        for (int i = 0; i < PRESET9_KEYS.length; i++) {
+            if (PRESET9_KEYS[i].equals(key)) return PRESET9_NAMES[i];
+        }
+        return "Kustom";
+    }
+
+    public static void saveEq9(Context ctx, boolean enabled,
+                               String preset, int[] bands) {
+        try {
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < BAND9_COUNT; i++) {
+                if (i > 0) sb.append(',');
+                sb.append(bands != null && i < bands.length
+                        ? clampBand(bands[i]) : 0);
+            }
+            prefs(ctx).edit()
+                    .putBoolean(KEY_EQ_ENABLED, enabled)
+                    .putString("eq9Preset",
+                            preset == null ? "custom" : preset)
+                    .putString("eq9Bands", sb.toString())
+                    .apply();
+        } catch (Throwable ignored) {}
+    }
+
+    // Efek hidup tambahan pada sesi yang sama.
+    private static BassBoost bassBoost;
+    private static Virtualizer virtualizer;
+    private static LoudnessEnhancer loudness;
+    private static EnvironmentalReverb reverb;
+    private static MediaPlayer fxPlayer;
+    private static final Handler fxHandler =
+            new Handler(Looper.getMainLooper());
+    private static boolean panRunning = false;
+    private static double panPhase = 0;
+    private static long panLastMs = 0;
+
+    private static <T extends android.media.audiofx.AudioEffect>
+            T makeEffect(java.util.concurrent.Callable<T> c) {
+        try { return c.call(); } catch (Throwable t) { return null; }
+    }
+
+    /** Terapkan semua section ke sesi hidup. Dipanggil dari
+     *  attachSession (jalur refresh yang sudah ada). */
+    private static void applyAllLocked(Context ctx, int sessionId) {
+        boolean master = eqEnabled(ctx);
+        boolean soundFx = master && fxBool(ctx, "fxSoundOn", true);
+        boolean stereo = master && fxBool(ctx, "fxStereoOn", true);
+        boolean reverbOn = master && fxBool(ctx, "fxReverbOn", true);
+
+        // BassBoost asli Android.
+        if (bassBoost == null) {
+            bassBoost = makeEffect(() -> new BassBoost(0, sessionId));
+        }
+        if (bassBoost != null) {
+            try {
+                int pct = Math.max(0, Math.min(100,
+                        fxInt(ctx, "fxBassBoost", 100)));
+                bassBoost.setStrength((short) (pct * 10));
+                bassBoost.setEnabled(soundFx && pct > 0);
+            } catch (Throwable ignored) {}
+        }
+        // Virtualizer: crossfeed (Efek suara) / lebar stereo
+        // (Peningkat stereo) / lebar reverb, ambil terkuat.
+        if (virtualizer == null) {
+            virtualizer = makeEffect(
+                    () -> new Virtualizer(0, sessionId));
+        }
+        if (virtualizer != null) {
+            try {
+                int strength = 0;
+                if (soundFx) {
+                    strength = Math.max(strength, Math.max(0,
+                            Math.min(100, fxInt(ctx,
+                                    "fxCrossfeed", 100))) * 10);
+                }
+                if (stereo) {
+                    int width = Math.max(-100, Math.min(100,
+                            fxInt(ctx, "fxStereoWidth", 50)));
+                    strength = Math.max(strength,
+                            (width + 100) * 5);
+                }
+                if (reverbOn) {
+                    strength = Math.max(strength, Math.max(0,
+                            Math.min(100, fxInt(ctx,
+                                    "fxReverbWidth", 100))) * 5);
+                }
+                virtualizer.setStrength((short) Math.min(1000,
+                        strength));
+                virtualizer.setEnabled(strength > 0);
+            } catch (Throwable ignored) {}
+        }
+        // LoudnessEnhancer: volume boost + kompresi +
+        // normalisasi (pendekatan gain; ReplayGain/mono tidak
+        // ada API sesi Android, pengaturannya tersimpan saja).
+        if (loudness == null) {
+            loudness = makeEffect(
+                    () -> new LoudnessEnhancer(sessionId));
+        }
+        if (loudness != null) {
+            try {
+                int gainMb = 0;
+                if (soundFx) {
+                    gainMb += Math.max(0, Math.min(100,
+                            fxInt(ctx, "fxVolumeBoost", 0))) * 12;
+                    gainMb += Math.max(0, Math.min(100,
+                            fxInt(ctx, "fxCompression", 0))) * 5;
+                    if (fxBool(ctx, "fxNormalize", true)) {
+                        gainMb += 300;
+                    }
+                }
+                loudness.setTargetGain(Math.min(2000, gainMb));
+                loudness.setEnabled(gainMb > 0);
+            } catch (Throwable ignored) {}
+        }
+        // EnvironmentalReverb asli Android.
+        if (reverb == null) {
+            reverb = makeEffect(
+                    () -> new EnvironmentalReverb(0, sessionId));
+        }
+        if (reverb != null) {
+            try {
+                int amount = Math.max(0, Math.min(100,
+                        fxInt(ctx, "fxReverbAmount", 0)));
+                int room = Math.max(0, Math.min(100,
+                        fxInt(ctx, "fxReverbRoom", 50)));
+                int damping = Math.max(0, Math.min(100,
+                        fxInt(ctx, "fxReverbDamping", 50)));
+                reverb.setRoomLevel((short) (-2000 + room * 15));
+                reverb.setRoomHFLevel((short) (-1000
+                        - damping * 20));
+                reverb.setDecayTime(300 + room * 40);
+                reverb.setDecayHFRatio((short) (1000
+                        - damping * 8));
+                reverb.setDensity((short) (amount * 10));
+                reverb.setDiffusion((short) (amount * 10));
+                reverb.setReverbLevel((short) (amount == 0
+                        ? -9000 : -3000 + amount * 25));
+                reverb.setEnabled(reverbOn && amount > 0);
+            } catch (Throwable ignored) {}
+        }
+        applyTempoPitchLocked(ctx);
+        updatePanLocked(ctx);
+    }
+
+    /** Tempo & nada: tetap aktif walau master equalizer mati
+     *  (Denny). PlaybackParams MediaPlayer yang sama. */
+    private static void applyTempoPitchLocked(Context ctx) {
+        if (fxPlayer == null) return;
+        try {
+            boolean on = fxBool(ctx, "fxTempoOn", true);
+            float speed = on ? Math.max(50, Math.min(150,
+                    fxInt(ctx, "fxTempo", 100))) / 100f : 1f;
+            int semis = on ? Math.max(-6, Math.min(6,
+                    fxInt(ctx, "fxPitch", 0))) : 0;
+            float pitch = (float) Math.pow(2.0, semis / 12.0);
+            PlaybackParams params = new PlaybackParams();
+            params.setSpeed(speed);
+            params.setPitch(pitch);
+            params.setAudioFallbackMode(
+                    PlaybackParams.AUDIO_FALLBACK_MODE_FAIL);
+            fxPlayer.setPlaybackParams(params);
+        } catch (Throwable ignored) {}
+    }
+
+    /** Audio 8D: pan kiri-kanan bergerak sesuai pilihan
+     *  Orbit/Bounce/Figure-8/Drift, kecepatan & kedalaman
+     *  dari pengaturan. Volume dasar pemutar 1 (volume bar
+     *  pemutar adalah volume sistem). */
+    private static void updatePanLocked(final Context ctx) {
+        boolean on = eqEnabled(ctx)
+                && fxBool(ctx, "fx8dOn", true)
+                && fxPlayer != null;
+        if (!on) {
+            panRunning = false;
+            fxHandler.removeCallbacksAndMessages(null);
+            if (fxPlayer != null) {
+                try { fxPlayer.setVolume(1f, 1f); }
+                catch (Throwable ignored) {}
+            }
+            return;
+        }
+        if (panRunning) return;
+        panRunning = true;
+        panLastMs = System.currentTimeMillis();
+        fxHandler.post(new Runnable() {
+            @Override public void run() {
+                if (!panRunning || fxPlayer == null) return;
+                try {
+                    if (!eqEnabled(ctx)
+                            || !fxBool(ctx, "fx8dOn", true)) {
+                        panRunning = false;
+                        fxPlayer.setVolume(1f, 1f);
+                        return;
+                    }
+                    long now = System.currentTimeMillis();
+                    int lapSec = Math.max(4, Math.min(30,
+                            fxInt(ctx, "fx8dSpeed", 13)));
+                    panPhase += (now - panLastMs) / 1000.0
+                            / lapSec * Math.PI * 2;
+                    panLastMs = now;
+                    int mode = Math.max(0, Math.min(3,
+                            fxInt(ctx, "fx8dMode", 2)));
+                    double pan;
+                    switch (mode) {
+                        case 0: // Orbit
+                            pan = Math.sin(panPhase);
+                            break;
+                        case 1: // Bounce kiri-kanan
+                            pan = Math.sin(panPhase) >= 0
+                                    ? Math.min(1, Math.sin(panPhase)
+                                            * 1.6)
+                                    : Math.max(-1, Math.sin(panPhase)
+                                            * 1.6);
+                            break;
+                        case 3: // Drift mengembara
+                            pan = 0.65 * Math.sin(panPhase * 0.7)
+                                    + 0.35 * Math.sin(
+                                            panPhase * 1.9 + 1.3);
+                            break;
+                        default: // Figure-8
+                            pan = Math.sin(panPhase);
+                            break;
+                    }
+                    double depth = Math.max(0, Math.min(100,
+                            fxInt(ctx, "fx8dDepth", 85))) / 100.0;
+                    float left = (float) (1 - depth
+                            * Math.max(0, pan));
+                    float right = (float) (1 - depth
+                            * Math.max(0, -pan));
+                    if (fxPlayer.isPlaying()) {
+                        fxPlayer.setVolume(left, right);
+                    }
+                } catch (Throwable ignored) {}
+                fxHandler.postDelayed(this, 50);
+            }
+        });
+    }
+
+    private static void releaseFxLocked() {
+        panRunning = false;
+        fxHandler.removeCallbacksAndMessages(null);
+        if (fxPlayer != null) {
+            try { fxPlayer.setVolume(1f, 1f); }
+            catch (Throwable ignored) {}
+        }
+        fxPlayer = null;
+        android.media.audiofx.AudioEffect[] effects = {
+                bassBoost, virtualizer, loudness, reverb};
+        for (android.media.audiofx.AudioEffect e : effects) {
+            if (e != null) {
+                try { e.setEnabled(false); } catch (Throwable ignored) {}
+                try { e.release(); } catch (Throwable ignored) {}
+            }
+        }
+        bassBoost = null;
+        virtualizer = null;
+        loudness = null;
+        reverb = null;
     }
 
     // ---- matematika murni (slider vertikal, bisa diuji) ----------------------

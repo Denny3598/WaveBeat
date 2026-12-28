@@ -129,18 +129,51 @@ public final class ExplorePages {
 
     // ---- semua kartu section ------------------------------------------
 
-    /** Halaman semua kartu dari simbol › section Beranda. */
+    /** Halaman semua kartu dari simbol › section Beranda.
+     *  Denny: jangan terbatas -- bila server punya halaman
+     *  Selengkapnya, ambil grid aslinya (digabung dengan
+     *  kartu section, tanpa duplikat); bila tidak, tampilkan
+     *  semua kartu section apa adanya (tidak dipotong lagi). */
     public void openSectionAll(Api.Section section) {
         if (section == null) return;
+        if (!nz(section.moreBrowseId).isEmpty()) {
+            openMoreAll(section);
+            return;
+        }
         LinearLayout col = pushPage(nz(section.title),
                 nz(section.subtitle));
         LinearLayout body = bodyOf(col);
         renderAllCards(body, section.items, section.videoShelf);
     }
 
+    /** Gabung kartu section + grid Selengkapnya server. */
+    private List<Api.Item> mergedAll(Api.Section section,
+                                     List<Api.Item> fetched) {
+        List<Api.Item> out = new ArrayList<>();
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        List<List<Api.Item>> both = new ArrayList<>();
+        both.add(fetched);
+        both.add(section.items);
+        for (List<Api.Item> list : both) {
+            if (list == null) continue;
+            for (Api.Item i : list) {
+                if (i == null || nz(i.title).isEmpty()) continue;
+                if (!section.videoShelf && Api.isVideoSong(i)) {
+                    continue;
+                }
+                String id = !nz(i.videoId).isEmpty() ? i.videoId
+                        : !nz(i.browseId).isEmpty() ? i.browseId
+                        : i.title;
+                if (seen.add(id)) out.add(i);
+            }
+        }
+        return out;
+    }
+
     /** Semua kartu Selengkapnya Rilis baru (grid YT Music). */
     private void openMoreAll(Api.Section section) {
-        LinearLayout col = pushPage(nz(section.title), "");
+        LinearLayout col = pushPage(nz(section.title),
+                nz(section.subtitle));
         LinearLayout body = bodyOf(col);
         if (nz(section.moreBrowseId).isEmpty()) {
             renderAllCards(body, section.items, section.videoShelf);
@@ -154,12 +187,8 @@ public final class ExplorePages {
             Ui.main(() -> {
                 if (myGen != gen) return;
                 body.removeAllViews();
-                if (items.isEmpty()) {
-                    renderAllCards(body, section.items,
-                            section.videoShelf);
-                } else {
-                    renderAllCards(body, items, section.videoShelf);
-                }
+                renderAllCards(body, mergedAll(section, items),
+                        section.videoShelf);
             });
         });
     }

@@ -1296,10 +1296,13 @@ public final class Ui {
             titleRow.addView(oneLine(text(ctx, section.title, 22,
                     true, p.text)), new LinearLayout.LayoutParams(0,
                     ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            // Simbol sama besar judul (22sp), sejajar tengah.
-            TextView chevron = text(ctx, "\u203a", 22, true, ACCENT);
+            // Denny: tanda panah kurang besar -- dibesarkan
+            // (34sp) dan sejajar tengah dengan judul section
+            // 22sp di semua tempat (Beranda, Rilis baru, dll).
+            TextView chevron = text(ctx, "\u203a", 34, true, ACCENT);
             chevron.setGravity(Gravity.CENTER);
-            chevron.setPadding(dp(ctx, 14), 0, 0, 0);
+            chevron.setIncludeFontPadding(false);
+            chevron.setPadding(dp(ctx, 14), 0, dp(ctx, 2), 0);
             chevron.setContentDescription("Lihat semua");
             chevron.setOnClickListener(v -> chevronClick.run());
             titleRow.addView(chevron);

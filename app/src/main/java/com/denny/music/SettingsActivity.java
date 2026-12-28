@@ -241,7 +241,7 @@ public class SettingsActivity extends Activity {
                 t("Atur bass, vokal, dan treble",
                         "Adjust bass, vocals, and treble"),
                 AudioFx.eqEnabled(this)
-                        ? AudioFx.eqPresetLabel(this)
+                        ? AudioFx.eq9PresetLabel(this)
                         : t("Mati", "Off"),
                 this::showEqualizerPage));
         col.addView(g2);
@@ -1525,241 +1525,1111 @@ public class SettingsActivity extends Activity {
         return col;
     }
 
+    // Halaman Equalizer seperti foto/mock Denny (2026-12-28):
+    // master Mati/Aktif, EQ 9-band, lalu section bawah Efek
+    // suara, Tempo & nada, Peningkat stereo, Reverb, Audio 8D.
+    // Dinyalakan -> section terbuka dengan animasi. Master
+    // mati -> semua buram, hanya Tempo & nada tetap aktif.
     private void showEqualizerPage() {
         page = PAGE_EQUALIZER;
-        final boolean attached = PlayerService.refreshAudioFx();
-        final int[] bands = AudioFx.eqBands(this);
+        PlayerService.refreshAudioFx();
+        final int[] bands = AudioFx.eq9Bands(this);
         final boolean[] enabled = {AudioFx.eqEnabled(this)};
-        final String[] preset = {AudioFx.eqPreset(this)};
+        final String[] preset = {AudioFx.eq9Preset(this)};
 
-        LinearLayout col = subPage(t("Equalizer", "Equalizer"));
-
-        LinearLayout card = group();
-        LinearLayout inner = new LinearLayout(this);
-        inner.setOrientation(LinearLayout.VERTICAL);
-        inner.setPadding(Ui.dp(this, 18), Ui.dp(this, 18),
-                Ui.dp(this, 18), Ui.dp(this, 18));
-        card.addView(inner);
-        LinearLayout.LayoutParams cardLp = topLp(18);
-        col.addView(card, cardLp);
-
-        // Kepala kartu: ikon flat monokrom + status + switch
-        // berwarna (satu-satunya warna di halaman ini).
-        LinearLayout headRow = new LinearLayout(this);
-        headRow.setOrientation(LinearLayout.HORIZONTAL);
-        headRow.setGravity(Gravity.CENTER_VERTICAL);
-        FrameLayout iconCircle = new FrameLayout(this);
-        GradientDrawable circleBg = new GradientDrawable();
-        circleBg.setShape(GradientDrawable.OVAL);
-        circleBg.setColor(dark ? 0xFFF5F5F7 : 0xFF111111);
-        iconCircle.setBackground(circleBg);
-        Ui.IconView barsIcon = new Ui.IconView(this, Ui.IconView.BARS);
-        barsIcon.setIconColor(dark ? 0xFF111111 : 0xFFFFFFFF);
-        iconCircle.addView(barsIcon,
-                Ui.centered(Ui.dp(this, 26), Ui.dp(this, 26)));
-        headRow.addView(iconCircle, new LinearLayout.LayoutParams(
-                Ui.dp(this, 52), Ui.dp(this, 52)));
-        LinearLayout meta = new LinearLayout(this);
-        meta.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout.LayoutParams metaLp = new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        metaLp.leftMargin = Ui.dp(this, 14);
-        meta.addView(Ui.oneLine(Ui.text(this,
-                t("Equalizer", "Equalizer"), 19, true, p.text)));
-        final TextView status = Ui.oneLine(Ui.text(this, "",
-                14, false, p.muted));
-        LinearLayout.LayoutParams statusLp = new LinearLayout.LayoutParams(
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(dark ? p.bg : 0xFFF5F5F7);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(Ui.dp(this, 18), insetTop() + Ui.dp(this, 10),
+                Ui.dp(this, 18), Ui.dp(this, 44));
+        scroll.addView(col, new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        statusLp.topMargin = Ui.dp(this, 3);
-        meta.addView(status, statusLp);
-        headRow.addView(meta, metaLp);
-        inner.addView(headRow);
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(scroll, Ui.matchParent());
+        FrameLayout back = circleBtn(Ui.IconView.CHEVRON_LEFT);
+        back.setOnClickListener(v -> build());
+        col.addView(back, new LinearLayout.LayoutParams(
+                Ui.dp(this, 42), Ui.dp(this, 42)));
+        TextView pageTitle = Ui.text(this, "Equalizer", 32, true,
+                p.text);
+        LinearLayout.LayoutParams ptLp = topLp(10);
+        col.addView(pageTitle, ptLp);
+        setContentView(root);
 
-        // Slider vertikal 5 band.
+        final java.util.List<View> dimCards =
+                new java.util.ArrayList<>();
+        final Runnable[] applyDim = new Runnable[1];
+
+        // ---- master Mati/Aktif ----
+        LinearLayout masterCard = group();
+        LinearLayout masterRow = new LinearLayout(this);
+        masterRow.setOrientation(LinearLayout.HORIZONTAL);
+        masterRow.setGravity(Gravity.CENTER_VERTICAL);
+        masterRow.setPadding(Ui.dp(this, 20), Ui.dp(this, 14),
+                Ui.dp(this, 16), Ui.dp(this, 14));
+        final TextView masterLabel = Ui.text(this,
+                enabled[0] ? t("Aktif", "On") : t("Mati", "Off"),
+                17, true, p.muted);
+        masterRow.addView(masterLabel, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        masterCard.addView(masterRow);
+        col.addView(masterCard, topLp(14));
+
+        // ---- kartu EQ 9-band ----
+        LinearLayout eqCard = group();
+        LinearLayout eqInner = new LinearLayout(this);
+        eqInner.setOrientation(LinearLayout.VERTICAL);
+        eqInner.setPadding(Ui.dp(this, 18), Ui.dp(this, 16),
+                Ui.dp(this, 18), Ui.dp(this, 18));
+        eqCard.addView(eqInner);
+        col.addView(eqCard, topLp(14));
+        dimCards.add(eqCard);
+
+        LinearLayout eqHead = new LinearLayout(this);
+        eqHead.setOrientation(LinearLayout.HORIZONTAL);
+        eqHead.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout eqMeta = new LinearLayout(this);
+        eqMeta.setOrientation(LinearLayout.VERTICAL);
+        eqMeta.addView(Ui.oneLine(Ui.text(this, "EQ 9-band",
+                19, true, p.text)));
+        final TextView presetLabel = Ui.oneLine(Ui.text(this, "",
+                14, false, p.muted));
+        eqMeta.addView(presetLabel);
+        eqHead.addView(eqMeta, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        eqInner.addView(eqHead);
+
+        // Slider 9 band di kotak abu membulat seperti mock.
+        LinearLayout sliderBox = new LinearLayout(this);
+        sliderBox.setOrientation(LinearLayout.HORIZONTAL);
+        sliderBox.setPadding(Ui.dp(this, 10), Ui.dp(this, 14),
+                Ui.dp(this, 10), Ui.dp(this, 10));
+        GradientDrawable boxBg = new GradientDrawable();
+        boxBg.setColor(dark ? p.surface2 : 0xFFF5F5F7);
+        boxBg.setCornerRadius(Ui.dp(this, 18));
+        sliderBox.setBackground(boxBg);
         final EqSliderView[] sliders =
-                new EqSliderView[AudioFx.BAND_COUNT];
-        final TextView[] dbLabels = new TextView[AudioFx.BAND_COUNT];
-        String[] freqs = AudioFx.freqLabels();
-        LinearLayout sliderRow = new LinearLayout(this);
-        sliderRow.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams sliderRowLp = topLp(22);
-        inner.addView(sliderRow, sliderRowLp);
-
-        // Chip preset (dibuat sebelum slider supaya callback
-        // slider bisa membersihkan pilihan preset).
-        android.widget.HorizontalScrollView chipScroll =
-                new android.widget.HorizontalScrollView(this);
-        chipScroll.setHorizontalScrollBarEnabled(false);
-        LinearLayout chipRow = new LinearLayout(this);
-        chipRow.setOrientation(LinearLayout.HORIZONTAL);
-        chipRow.setPadding(Ui.dp(this, 2), Ui.dp(this, 2),
-                Ui.dp(this, 2), Ui.dp(this, 2));
-        chipScroll.addView(chipRow);
-        final TextView[] chipViews =
-                new TextView[AudioFx.PRESET_KEYS.length];
-
-        final Runnable refreshStatus = () -> {
-            String presetName = AudioFx.PRESET_CUSTOM.equals(preset[0])
-                    ? t("Kustom", "Custom")
-                    : AudioFx.eqPresetLabel(this);
-            status.setText((enabled[0]
-                    ? t("Aktif", "On") : t("Mati", "Off"))
-                    + " \u2022 " + presetName);
-            for (int i = 0; i < chipViews.length; i++) {
-                if (chipViews[i] != null) {
-                    styleMonoChip(chipViews[i],
-                            AudioFx.PRESET_KEYS[i].equals(preset[0]));
+                new EqSliderView[AudioFx.BAND9_COUNT];
+        final TextView[][] chipHolder = new TextView[1][];
+        final Runnable saveEq = () -> {
+            AudioFx.saveEq9(this, enabled[0], preset[0], bands);
+            PlayerService.refreshAudioFx();
+            presetLabel.setText(AudioFx.eq9PresetLabel(this));
+            if (chipHolder[0] != null) {
+                for (int i = 0; i < chipHolder[0].length; i++) {
+                    styleEqChip(chipHolder[0][i],
+                            AudioFx.PRESET9_KEYS[i].equals(preset[0]));
                 }
             }
         };
-        final Runnable saveAndApply = () -> {
-            AudioFx.saveEq(this, enabled[0], preset[0], bands);
-            PlayerService.refreshAudioFx();
-            refreshStatus.run();
-        };
-        final Runnable refreshEnabledLook = () -> {
-            float alpha = enabled[0] ? 1f : 0.35f;
-            sliderRow.setAlpha(alpha);
-            chipScroll.setAlpha(alpha);
-            for (EqSliderView s : sliders) {
-                if (s != null) s.setEnabled(enabled[0]);
-            }
-            for (TextView chip : chipViews) {
-                if (chip != null) chip.setClickable(enabled[0]);
-            }
-        };
-
-        for (int i = 0; i < AudioFx.BAND_COUNT; i++) {
+        for (int i = 0; i < AudioFx.BAND9_COUNT; i++) {
             final int band = i;
             LinearLayout column = new LinearLayout(this);
             column.setOrientation(LinearLayout.VERTICAL);
             column.setGravity(Gravity.CENTER_HORIZONTAL);
-            TextView db = Ui.text(this,
-                    AudioFx.dbLabel(bands[band]), 12.5f, true, p.text);
-            db.setGravity(Gravity.CENTER);
-            dbLabels[band] = db;
-            column.addView(db);
             EqSliderView slider = new EqSliderView(bands[band],
                     level -> {
                         bands[band] = level;
-                        preset[0] = AudioFx.PRESET_CUSTOM;
-                        dbLabels[band].setText(AudioFx.dbLabel(level));
-                        saveAndApply.run();
+                        preset[0] = "custom";
+                        saveEq.run();
                     });
-            slider.setContentDescription(freqs[band]);
+            slider.setContentDescription(
+                    AudioFx.BAND9_LABELS[band]);
             sliders[band] = slider;
-            LinearLayout.LayoutParams sliderLp =
-                    new LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            Ui.dp(this, 210));
-            sliderLp.topMargin = Ui.dp(this, 8);
-            sliderLp.bottomMargin = Ui.dp(this, 8);
-            column.addView(slider, sliderLp);
-            TextView freq = Ui.text(this, freqs[band],
-                    12, false, p.muted);
+            column.addView(slider, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    Ui.dp(this, 170)));
+            TextView freq = Ui.text(this,
+                    AudioFx.BAND9_LABELS[band], 11.5f, false,
+                    p.muted);
             freq.setGravity(Gravity.CENTER);
             column.addView(freq);
-            sliderRow.addView(column, new LinearLayout.LayoutParams(0,
-                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            sliderBox.addView(column, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         }
+        eqInner.addView(sliderBox, topLp(14));
 
-        for (int i = 0; i < AudioFx.PRESET_KEYS.length; i++) {
-            final int which = i;
-            TextView chip = Ui.text(this, AudioFx.PRESET_NAMES[i],
-                    14.5f, true, p.text);
-            chip.setGravity(Gravity.CENTER);
-            chip.setPadding(Ui.dp(this, 16), Ui.dp(this, 10),
-                    Ui.dp(this, 16), Ui.dp(this, 10));
-            chip.setOnClickListener(v -> {
-                System.arraycopy(AudioFx.PRESET_BANDS[which], 0,
-                        bands, 0, AudioFx.BAND_COUNT);
-                preset[0] = AudioFx.PRESET_KEYS[which];
-                for (int b = 0; b < AudioFx.BAND_COUNT; b++) {
-                    sliders[b].setLevel(bands[b]);
-                    dbLabels[b].setText(AudioFx.dbLabel(bands[b]));
-                }
-                saveAndApply.run();
-            });
-            chipViews[i] = chip;
-            LinearLayout.LayoutParams chipLp =
-                    new LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.WRAP_CONTENT,
-                            ViewGroup.LayoutParams.WRAP_CONTENT);
-            if (i > 0) chipLp.leftMargin = Ui.dp(this, 8);
-            chipRow.addView(chip, chipLp);
-        }
-        LinearLayout.LayoutParams chipScrollLp = topLp(20);
-        inner.addView(chipScroll, chipScrollLp);
-
-        // Atur ulang: kembali Flat, keadaan toggle tetap.
-        TextView reset = Ui.text(this, t("Atur ulang", "Reset"),
-                15, true, p.text);
-        reset.setGravity(Gravity.CENTER);
-        reset.setPadding(0, Ui.dp(this, 12), 0, Ui.dp(this, 12));
-        GradientDrawable resetBg = new GradientDrawable();
-        resetBg.setCornerRadius(Ui.dp(this, 999));
-        resetBg.setStroke(Math.max(1, Ui.dp(this, 1)),
-                dark ? 0xFF3A3A3C : 0xFFD1D1D6);
-        reset.setBackground(resetBg);
-        reset.setOnClickListener(v -> {
-            java.util.Arrays.fill(bands, 0);
-            preset[0] = "flat";
-            for (int b = 0; b < AudioFx.BAND_COUNT; b++) {
-                sliders[b].setLevel(0);
-                dbLabels[b].setText(AudioFx.dbLabel(0));
+        // Chip preset 3 kolom x 2 baris seperti mock.
+        final TextView[] chips =
+                new TextView[AudioFx.PRESET9_KEYS.length];
+        chipHolder[0] = chips;
+        for (int r = 0; r < 2; r++) {
+            LinearLayout chipRow = new LinearLayout(this);
+            chipRow.setOrientation(LinearLayout.HORIZONTAL);
+            for (int c = 0; c < 3; c++) {
+                final int which = r * 3 + c;
+                TextView chip = Ui.text(this,
+                        AudioFx.PRESET9_NAMES[which], 14.5f, true,
+                        p.text);
+                chip.setGravity(Gravity.CENTER);
+                chip.setPadding(Ui.dp(this, 6), Ui.dp(this, 13),
+                        Ui.dp(this, 6), Ui.dp(this, 13));
+                chip.setOnClickListener(v -> {
+                    if (!"custom".equals(
+                            AudioFx.PRESET9_KEYS[which])) {
+                        System.arraycopy(
+                                AudioFx.PRESET9_BANDS[which], 0,
+                                bands, 0, AudioFx.BAND9_COUNT);
+                        for (int b = 0; b < AudioFx.BAND9_COUNT;
+                                b++) {
+                            sliders[b].setLevel(bands[b]);
+                        }
+                    }
+                    preset[0] = AudioFx.PRESET9_KEYS[which];
+                    saveEq.run();
+                });
+                chips[which] = chip;
+                LinearLayout.LayoutParams clp =
+                        new LinearLayout.LayoutParams(0,
+                                ViewGroup.LayoutParams.WRAP_CONTENT,
+                                1f);
+                if (c > 0) clp.leftMargin = Ui.dp(this, 10);
+                chipRow.addView(chip, clp);
             }
-            saveAndApply.run();
-        });
-        LinearLayout.LayoutParams resetLp = topLp(16);
-        inner.addView(reset, resetLp);
+            eqInner.addView(chipRow, topLp(r == 0 ? 14 : 10));
+        }
 
-        // Switch ditambah terakhir ke kepala kartu supaya
-        // callback-nya bisa memakai refreshEnabledLook.
-        headRow.addView(coloredSwitch(enabled[0], on -> {
-            enabled[0] = on;
-            saveAndApply.run();
-            refreshEnabledLook.run();
+        // Tombol + / unduh / unggah di kepala kartu EQ:
+        // + simpan kustom, unduh salin pengaturan, unggah
+        // tempel pengaturan dari papan klip.
+        eqHead.addView(eqCircleBtn("+", v -> {
+            preset[0] = "custom";
+            saveEq.run();
+            Toast.makeText(this, t("Preset kustom disimpan",
+                    "Custom preset saved"), Toast.LENGTH_SHORT)
+                    .show();
+        }));
+        eqHead.addView(eqCircleBtn("\u2193", v -> {
+            try {
+                android.content.ClipboardManager cm =
+                        (android.content.ClipboardManager)
+                                getSystemService(CLIPBOARD_SERVICE);
+                cm.setPrimaryClip(android.content.ClipData
+                        .newPlainText("WaveBeat EQ",
+                                eqExportJson(bands, preset[0])));
+                Toast.makeText(this, t("Pengaturan equalizer "
+                                + "disalin",
+                        "Equalizer settings copied"),
+                        Toast.LENGTH_SHORT).show();
+            } catch (Throwable ignored) {}
+        }));
+        eqHead.addView(eqCircleBtn("\u2191", v -> {
+            try {
+                android.content.ClipboardManager cm =
+                        (android.content.ClipboardManager)
+                                getSystemService(CLIPBOARD_SERVICE);
+                CharSequence text = cm.getPrimaryClip() == null
+                        || cm.getPrimaryClip().getItemCount() == 0
+                        ? null : cm.getPrimaryClip().getItemAt(0)
+                                .getText();
+                JSONObject o = new JSONObject(
+                        text == null ? "" : text.toString());
+                JSONArray arr = o.optJSONArray("bands");
+                if (arr != null) {
+                    for (int i = 0; i < AudioFx.BAND9_COUNT
+                            && i < arr.length(); i++) {
+                        bands[i] = AudioFx.clampBand(arr.optInt(i));
+                        sliders[i].setLevel(bands[i]);
+                    }
+                }
+                preset[0] = "custom";
+                saveEq.run();
+                Toast.makeText(this, t("Pengaturan equalizer "
+                                + "ditempel",
+                        "Equalizer settings pasted"),
+                        Toast.LENGTH_SHORT).show();
+            } catch (Throwable t2) {
+                Toast.makeText(this, t("Tidak ada pengaturan "
+                                + "equalizer di papan klip",
+                        "No equalizer settings on the clipboard"),
+                        Toast.LENGTH_SHORT).show();
+            }
         }));
 
-        refreshStatus.run();
-        refreshEnabledLook.run();
+        // ---- section bawah ----
+        // Efek suara
+        LinearLayout soundBody = new LinearLayout(this);
+        soundBody.setOrientation(LinearLayout.VERTICAL);
+        soundBody.addView(fxSliderRow(0xFFF43F5E, "\u2248",
+                "Bass boost",
+                t("Menambah hentakan di nada rendah.",
+                        "Adds punch to the low end."),
+                "fxBassBoost", 100, 0, 100,
+                v -> v + "%"));
+        soundBody.addView(fxSubLabel("SPASIAL"));
+        soundBody.addView(fxSliderRow(0xFF0D9488, "\u25CE",
+                "Crossfeed",
+                t("Memadukan kedua telinga sedikit, seperti "
+                                + "speaker. Untuk headphone.",
+                        "Blends the ears a little, like speakers. "
+                                + "For headphones."),
+                "fxCrossfeed", 100, 0, 100, v -> v + "%"));
+        soundBody.addView(fxSliderRow(0xFF0D9488, "\u25CE",
+                "Head shadow",
+                t("Yang menyilang: makin rendah makin halus.",
+                        "What crosses over: lower is subtler."),
+                "fxHeadShadow", 700, 100, 2000, v -> v + " Hz"));
+        soundBody.addView(fxSubLabel(
+                t("KEKERASAN SUARA", "LOUDNESS")));
+        soundBody.addView(fxSliderRow(0xFFF97316, "\u266A",
+                "Volume boost",
+                t("Keluaran lebih keras; level tinggi bisa "
+                                + "distorsi.",
+                        "Louder output; high levels may distort."),
+                "fxVolumeBoost", 0, 0, 100,
+                v -> v == 0 ? t("Mati", "Off") : v + "%"));
+        soundBody.addView(fxSliderRow(0xFFF97316, "\u2195",
+                t("Kompresi", "Compression"),
+                t("Mengangkat bagian pelan mendekati yang keras.",
+                        "Lifts quiet parts toward the loud ones."),
+                "fxCompression", 0, 0, 100,
+                v -> v == 0 ? t("Mati", "Off") : v + "%"));
+        soundBody.addView(fxSwitchRow(0xFF3B82F6, "\u2758",
+                t("Normalisasi audio", "Normalize audio"),
+                t("Menjaga lagu di kekerasan yang mirip.",
+                        "Keeps songs at a similar loudness."),
+                "fxNormalize", true));
+        soundBody.addView(fxSwitchRow(0xFF3B82F6, "\u2696",
+                "ReplayGain",
+                t("Memakai tag kekerasan di file-mu, bila lagu "
+                                + "memilikinya.",
+                        "Uses the loudness tag in your files, "
+                                + "when a song has one."),
+                "fxReplayGain", false));
+        soundBody.addView(fxSubLabel(t("KELUARAN", "OUTPUT")));
+        soundBody.addView(fxSwitchRow(0xFF8B5CF6, "\u25CE",
+                t("Audio mono", "Mono audio"),
+                t("Kedua telinga mendengar campuran utuh: untuk "
+                                + "satu earbud.",
+                        "Both ears hear the whole mix: for one "
+                                + "earbud."),
+                "fxMono", false));
+        LinearLayout soundCard = fxSectionCard(
+                t("Efek suara", "Sound effects"),
+                t("Melampaui bar-bar EQ", "Go beyond the bars"),
+                "fxSoundOn", true, soundBody);
+        col.addView(soundCard, topLp(14));
+        dimCards.add(soundCard);
 
-        TextView note = Ui.text(this, attached
-                ? t("Equalizer diterapkan langsung ke lagu "
-                                + "yang sedang diputar.",
-                        "The equalizer applies live to the "
-                                + "song now playing.")
-                : PlayerService.audioSessionId() < 0
-                        ? t("Putar lagu dulu supaya equalizer "
-                                        + "langsung terdengar. "
-                                        + "Pengaturan tetap disimpan "
-                                        + "dan dipakai saat lagu diputar.",
-                                "Play a song first to hear the "
-                                        + "equalizer live. Settings "
-                                        + "are saved and apply when "
-                                        + "a song plays.")
-                        : t("Equalizer tidak tersedia di perangkat "
-                                        + "ini. Pengaturan tetap "
-                                        + "disimpan dan dicoba lagi "
-                                        + "saat lagu berikutnya diputar.",
-                                "The equalizer is unavailable on "
-                                        + "this device. Settings are "
-                                        + "saved and retried on the "
-                                        + "next song."),
-                13.5f, false, p.muted);
-        note.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams noteLp = topLp(16);
-        noteLp.leftMargin = Ui.dp(this, 12);
-        noteLp.rightMargin = Ui.dp(this, 12);
-        col.addView(note, noteLp);
+        // Tempo & nada (tetap aktif saat master mati)
+        LinearLayout tempoBody = new LinearLayout(this);
+        tempoBody.setOrientation(LinearLayout.VERTICAL);
+        final String[] tempoPresets = {"Kustom", "Slowed", "Slower",
+                "Vaporwave", "Sped up", "Nightcore"};
+        final int[][] tempoValues = {{100, 0}, {85, -2}, {75, -4},
+                {80, -3}, {125, 2}, {135, 4}};
+        final TextView[] tempoChips = new TextView[6];
+        final FxSliderView[] tempoSliders = new FxSliderView[2];
+        final TextView[] tempoValueLabels = new TextView[2];
+        final Runnable refreshTempoChips = () -> {
+            int cur = prefs.getInt("fxTempoPreset", 0);
+            for (int i = 0; i < tempoChips.length; i++) {
+                if (tempoChips[i] != null) {
+                    styleEqChip(tempoChips[i], i == cur);
+                }
+            }
+        };
+        for (int r = 0; r < 2; r++) {
+            LinearLayout chipRow = new LinearLayout(this);
+            chipRow.setOrientation(LinearLayout.HORIZONTAL);
+            for (int c = 0; c < 3; c++) {
+                final int which = r * 3 + c;
+                TextView chip = Ui.text(this, tempoPresets[which],
+                        14.5f, true, p.text);
+                chip.setGravity(Gravity.CENTER);
+                chip.setPadding(Ui.dp(this, 6), Ui.dp(this, 13),
+                        Ui.dp(this, 6), Ui.dp(this, 13));
+                chip.setOnClickListener(v -> {
+                    prefs.edit()
+                            .putInt("fxTempoPreset", which)
+                            .putInt("fxTempo", tempoValues[which][0])
+                            .putInt("fxPitch", tempoValues[which][1])
+                            .apply();
+                    if (tempoSliders[0] != null) {
+                        tempoSliders[0].setFraction(
+                                (tempoValues[which][0] - 50) / 100f);
+                        tempoValueLabels[0].setText(
+                                tempoLabel(tempoValues[which][0]));
+                    }
+                    if (tempoSliders[1] != null) {
+                        tempoSliders[1].setFraction(
+                                (tempoValues[which][1] + 6) / 12f);
+                        tempoValueLabels[1].setText(String.valueOf(
+                                tempoValues[which][1]));
+                    }
+                    refreshTempoChips.run();
+                    PlayerService.refreshAudioFx();
+                });
+                tempoChips[which] = chip;
+                LinearLayout.LayoutParams clp =
+                        new LinearLayout.LayoutParams(0,
+                                ViewGroup.LayoutParams.WRAP_CONTENT,
+                                1f);
+                if (c > 0) clp.leftMargin = Ui.dp(this, 10);
+                chipRow.addView(chip, clp);
+            }
+            tempoBody.addView(chipRow, topLp(r == 0 ? 4 : 10));
+        }
+        tempoBody.addView(fxSliderRowRaw(0xFFF97316, "\u25D4",
+                "Tempo",
+                t("Lebih cepat/lambat, nada tetap sama.",
+                        "Faster or slower, the key stays the same."),
+                "fxTempo", 100, 50, 150,
+                v -> tempoLabel(v), tempoSliders, tempoValueLabels,
+                0, () -> {
+                    prefs.edit().putInt("fxTempoPreset", 0).apply();
+                    refreshTempoChips.run();
+                }));
+        tempoBody.addView(fxSliderRowRaw(0xFF8B5CF6, "\u2248",
+                t("Nada", "Pitch"),
+                t("Lebih tinggi/rendah, kecepatan tetap sama.",
+                        "Higher or lower, the speed stays the same."),
+                "fxPitch", 0, -6, 6,
+                v -> String.valueOf(v), tempoSliders,
+                tempoValueLabels, 1, () -> {
+                    prefs.edit().putInt("fxTempoPreset", 0).apply();
+                    refreshTempoChips.run();
+                }));
+        refreshTempoChips.run();
+        LinearLayout tempoCard = fxSectionCard(
+                t("Tempo & nada", "Tempo and pitch"),
+                t("Putar lagu lebih cepat/lambat, dan geser "
+                                + "nadanya",
+                        "Play songs faster or slower, and shift "
+                                + "their key"),
+                "fxTempoOn", true, tempoBody);
+        col.addView(tempoCard, topLp(14));
+
+        // Peningkat stereo
+        LinearLayout stereoBody = new LinearLayout(this);
+        stereoBody.setOrientation(LinearLayout.VERTICAL);
+        stereoBody.addView(fxSliderRow(0xFF8B5CF6, "\u2194",
+                t("Lebar", "Width"),
+                t("Membuat sisi kiri dan kanan terasa lebih jauh "
+                                + "terpisah.",
+                        "Makes the left and right sides stand "
+                                + "further apart."),
+                "fxStereoWidth", 50, -100, 100,
+                v -> (v > 0 ? "+" : "") + v + "%"));
+        stereoBody.addView(fxSliderRow(0xFF0D9488, "\u21C4",
+                "Offset",
+                t("Menunda satu sisi beberapa milidetik, suara "
+                                + "terasa menyebar. Terlalu banyak "
+                                + "bisa terdengar kosong.",
+                        "Delays one side a few milliseconds, so "
+                                + "the sound seems to spread out."),
+                "fxStereoOffset", 30, 0, 100,
+                v -> (v / 10) + "," + (v % 10) + " ms"));
+        stereoBody.addView(fxSwitchRow(0xFFF59E0B, "\u21C4",
+                t("Tunda sisi kiri", "Delay the left side"),
+                t("Mati: sisi kanan yang ditunda.",
+                        "Off: the right side is delayed."),
+                "fxDelayLeft", false));
+        stereoBody.addView(fxSwitchRow(0xFFF43F5E, "\u2248",
+                t("Bass tetap di tengah",
+                        "Keep the bass centred"),
+                t("Nada rendah tetap rapat dan kuat.",
+                        "The low end stays tight and strong."),
+                "fxBassCentre", true));
+        LinearLayout stereoCard = fxSectionCard(
+                t("Peningkat stereo", "Stereo enhancer"),
+                t("Suara lebih lebar & lega. Terbaik dengan "
+                                + "headphone.",
+                        "Wider, roomier sound. Best with "
+                                + "headphones."),
+                "fxStereoOn", true, stereoBody);
+        col.addView(stereoCard, topLp(14));
+        dimCards.add(stereoCard);
+
+        // Reverb
+        LinearLayout reverbBody = new LinearLayout(this);
+        reverbBody.setOrientation(LinearLayout.VERTICAL);
+        reverbBody.addView(fxSliderRow(0xFF3B82F6, "\u25CE",
+                t("Jumlah", "Amount"),
+                t("Seberapa banyak reverb yang terdengar.",
+                        "How much reverb you hear."),
+                "fxReverbAmount", 0, 0, 100,
+                v -> v == 0 ? t("Mati", "Off") : v + "%"));
+        reverbBody.addView(fxSliderRow(0xFF0D9488, "\u2194",
+                t("Ukuran ruangan", "Room size"),
+                t("Kecil dan rapat, atau besar dan panjang.",
+                        "Small and tight, or big and long."),
+                "fxReverbRoom", 50, 0, 100, v -> v + "%"));
+        reverbBody.addView(fxSliderRow(0xFF22C55E, "\u2248",
+                "Damping",
+                t("Makin tinggi = makin gelap; makin rendah = "
+                                + "makin cerah.",
+                        "Higher = darker; lower = brighter."),
+                "fxReverbDamping", 50, 0, 100, v -> v + "%"));
+        reverbBody.addView(fxSliderRow(0xFFF59E0B, "\u21C4",
+                t("Lebar stereo", "Stereo width"),
+                t("Dari tengah sampai menyebar lebar.",
+                        "From centered to spread wide."),
+                "fxReverbWidth", 100, 0, 100, v -> v + "%"));
+        LinearLayout reverbCard = fxSectionCard("Reverb",
+                t("Mau terasa seperti di konser?",
+                        "Wanna feel like you're in a concert?"),
+                "fxReverbOn", true, reverbBody);
+        col.addView(reverbCard, topLp(14));
+        dimCards.add(reverbCard);
+
+        // Audio 8D
+        LinearLayout d8Body = new LinearLayout(this);
+        d8Body.setOrientation(LinearLayout.VERTICAL);
+        final Fx8dView[] diagramHolder = new Fx8dView[1];
+        final Fx8dView diagram = new Fx8dView(true);
+        diagramHolder[0] = diagram;
+        diagram.setMode(prefs.getInt("fx8dMode", 2));
+        diagram.setSpeedSec(prefs.getInt("fx8dSpeed", 13));
+        diagram.setDepth(prefs.getInt("fx8dDepth", 85));
+        d8Body.addView(diagram, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                Ui.dp(this, 190)));
+        final String[][] modes = {
+                {"Orbit", "Satu lingkaran penuh mengelilingimu",
+                        "A full circle around you"},
+                {"Bounce", "Kiri dan kanan, bolak-balik",
+                        "Left and right, side to side"},
+                {"Figure-8", "Berayun di depan dan belakang juga",
+                        "Swings in front and behind too"},
+                {"Drift", "Jalur lambat yang mengembara",
+                        "A slow, wandering path"}};
+        final View[] radioDots = new View[4];
+        for (int i = 0; i < modes.length; i++) {
+            final int mode = i;
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(Ui.dp(this, 4), Ui.dp(this, 13),
+                    Ui.dp(this, 4), Ui.dp(this, 13));
+            FrameLayout radio = new FrameLayout(this);
+            radioDots[i] = radio;
+            row.addView(radio, new LinearLayout.LayoutParams(
+                    Ui.dp(this, 26), Ui.dp(this, 26)));
+            LinearLayout meta = new LinearLayout(this);
+            meta.setOrientation(LinearLayout.VERTICAL);
+            LinearLayout.LayoutParams metaLp =
+                    new LinearLayout.LayoutParams(0,
+                            ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            metaLp.leftMargin = Ui.dp(this, 14);
+            meta.addView(Ui.oneLine(Ui.text(this, modes[i][0],
+                    17, true, p.text)));
+            meta.addView(Ui.text(this,
+                    t(modes[i][1], modes[i][2]), 13.5f, false,
+                    p.muted));
+            row.addView(meta, metaLp);
+            Fx8dView mini = new Fx8dView(false);
+            mini.setMode(mode);
+            row.addView(mini, new LinearLayout.LayoutParams(
+                    Ui.dp(this, 74), Ui.dp(this, 44)));
+            row.setOnClickListener(v -> {
+                prefs.edit().putInt("fx8dMode", mode).apply();
+                diagram.setMode(mode);
+                style8dRadios(radioDots, mode);
+                PlayerService.refreshAudioFx();
+            });
+            d8Body.addView(row);
+            if (i < modes.length - 1) d8Body.addView(fxDivider());
+        }
+        style8dRadios(radioDots, prefs.getInt("fx8dMode", 2));
+        d8Body.addView(fxSliderRowCb(0xFF8B5CF6, "\u25D4",
+                t("Kecepatan", "Speed"),
+                t("Seberapa cepat mengelilingi.",
+                        "How fast it goes around."),
+                "fx8dSpeed", 13, 4, 30,
+                v -> v + " " + t("dtk/putaran", "s a lap"),
+                v -> diagram.setSpeedSec(v)));
+        d8Body.addView(fxSliderRowCb(0xFF0D9488, "\u2194",
+                t("Kedalaman", "Depth"),
+                t("Seberapa jauh ke sisi. Terbaik dengan "
+                                + "crossfeed dan peningkat stereo "
+                                + "mati.",
+                        "How far it goes to the sides."),
+                "fx8dDepth", 85, 0, 100, v -> v + "%",
+                v -> diagram.setDepth(v)));
+        LinearLayout d8Card = fxSectionCard(
+                t("Audio 8D", "8D audio"),
+                t("Suara mengelilingi kepalamu. Pakai headphone.",
+                        "The sound circles around your head. "
+                                + "Use headphones."),
+                "fx8dOn", true, d8Body);
+        col.addView(d8Card, topLp(14));
+        dimCards.add(d8Card);
+
+        // Master switch + buram saat mati (Tempo & nada tetap
+        // aktif berwarna penuh).
+        applyDim[0] = () -> {
+            masterLabel.setText(enabled[0]
+                    ? t("Aktif", "On") : t("Mati", "Off"));
+            masterLabel.setTextColor(enabled[0] ? p.text : p.muted);
+            for (View card : dimCards) {
+                card.setAlpha(enabled[0] ? 1f : 0.45f);
+                setEnabledRecursive(card, enabled[0]);
+            }
+            if (diagramHolder[0] != null) {
+                diagramHolder[0].setRunning(enabled[0]);
+            }
+        };
+        masterRow.addView(coloredSwitch(enabled[0], on -> {
+            enabled[0] = on;
+            saveEq.run();
+            applyDim[0].run();
+        }));
+        presetLabel.setText(AudioFx.eq9PresetLabel(this));
+        for (int i = 0; i < chips.length; i++) {
+            styleEqChip(chips[i],
+                    AudioFx.PRESET9_KEYS[i].equals(preset[0]));
+        }
+        applyDim[0].run();
+    }
+
+    private String tempoLabel(int pct) {
+        return (pct / 100) + "," + String.format(
+                java.util.Locale.US, "%02d", pct % 100) + "\u00D7";
+    }
+
+    private String eqExportJson(int[] bands, String preset) {
+        try {
+            JSONObject o = new JSONObject();
+            o.put("app", "WaveBeat");
+            o.put("preset", preset);
+            JSONArray arr = new JSONArray();
+            for (int b : bands) arr.put(b);
+            o.put("bands", arr);
+            return o.toString();
+        } catch (Throwable t) {
+            return "{}";
+        }
+    }
+
+    private FrameLayout eqCircleBtn(String glyph,
+                                    View.OnClickListener click) {
+        FrameLayout b = new FrameLayout(this);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setShape(GradientDrawable.OVAL);
+        bg.setColor(dark ? p.surface2 : 0xFFF5F5F7);
+        b.setBackground(bg);
+        TextView tv = Ui.text(this, glyph, 17, true, p.text);
+        tv.setGravity(Gravity.CENTER);
+        b.addView(tv, Ui.centered(Ui.dp(this, 42), Ui.dp(this, 42)));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                Ui.dp(this, 42), Ui.dp(this, 42));
+        lp.leftMargin = Ui.dp(this, 8);
+        b.setLayoutParams(lp);
+        b.setOnClickListener(click);
+        return b;
+    }
+
+    /** Chip preset EQ/tempo: terpilih aksen pink seperti mock. */
+    private void styleEqChip(TextView chip, boolean selected) {
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(Ui.dp(this, 14));
+        if (selected) {
+            bg.setColor(Ui.ACCENT);
+            chip.setTextColor(0xFFFFFFFF);
+        } else {
+            bg.setColor(dark ? p.surface2 : 0xFFF5F5F7);
+            chip.setTextColor(p.text);
+        }
+        chip.setBackground(bg);
+    }
+
+    private void setEnabledRecursive(View v, boolean on) {
+        v.setEnabled(on);
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                setEnabledRecursive(g.getChildAt(i), on);
+            }
+        }
+    }
+
+    private View fxDivider() {
+        View v = new View(this);
+        v.setBackgroundColor(p.line);
+        v.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                Math.max(1, Ui.dp(this, 1))));
+        return v;
+    }
+
+    private TextView fxSubLabel(String s) {
+        TextView tv = Ui.text(this, s, 12.5f, true, p.muted);
+        LinearLayout.LayoutParams lp = topLp(18);
+        lp.bottomMargin = Ui.dp(this, 2);
+        tv.setLayoutParams(lp);
+        return tv;
+    }
+
+    /** Kartu section: kepala judul+sub+switch, badan terbuka
+     *  dengan animasi saat dinyalakan, tertutup saat mati. */
+    private LinearLayout fxSectionCard(String title, String sub,
+                                       String key, boolean def,
+                                       LinearLayout body) {
+        LinearLayout card = group();
+        LinearLayout inner = new LinearLayout(this);
+        inner.setOrientation(LinearLayout.VERTICAL);
+        inner.setPadding(Ui.dp(this, 18), Ui.dp(this, 16),
+                Ui.dp(this, 18), Ui.dp(this, 16));
+        card.addView(inner);
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout meta = new LinearLayout(this);
+        meta.setOrientation(LinearLayout.VERTICAL);
+        meta.addView(Ui.oneLine(Ui.text(this, title, 19, true,
+                p.text)));
+        if (sub != null && !sub.isEmpty()) {
+            meta.addView(Ui.text(this, sub, 13.5f, false, p.muted));
+        }
+        head.addView(meta, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        boolean on = prefs.getBoolean(key, def);
+        body.setVisibility(on ? View.VISIBLE : View.GONE);
+        head.addView(coloredSwitch(on, checked -> {
+            prefs.edit().putBoolean(key, checked).apply();
+            animateFxBody(body, checked);
+            PlayerService.refreshAudioFx();
+        }));
+        inner.addView(head);
+        inner.addView(body);
+        return card;
+    }
+
+    private void animateFxBody(final LinearLayout body,
+                               boolean open) {
+        if (open) {
+            body.setVisibility(View.VISIBLE);
+            body.measure(
+                    View.MeasureSpec.makeMeasureSpec(
+                            Math.max(1, body.getWidth() > 0
+                                    ? body.getWidth()
+                                    : getResources()
+                                            .getDisplayMetrics()
+                                            .widthPixels),
+                            View.MeasureSpec.AT_MOST),
+                    View.MeasureSpec.makeMeasureSpec(0,
+                            View.MeasureSpec.UNSPECIFIED));
+            final int target = body.getMeasuredHeight();
+            body.getLayoutParams().height = 0;
+            body.setAlpha(0f);
+            body.requestLayout();
+            android.animation.ValueAnimator anim =
+                    android.animation.ValueAnimator.ofInt(0, target);
+            anim.setDuration(320);
+            anim.setInterpolator(
+                    new android.view.animation.DecelerateInterpolator());
+            anim.addUpdateListener(a -> {
+                body.getLayoutParams().height =
+                        (Integer) a.getAnimatedValue();
+                body.setAlpha(Math.min(1f,
+                        a.getAnimatedFraction() * 1.4f));
+                body.requestLayout();
+            });
+            anim.addListener(
+                    new android.animation.AnimatorListenerAdapter() {
+                        @Override
+                        public void onAnimationEnd(
+                                android.animation.Animator a) {
+                            body.getLayoutParams().height =
+                                    ViewGroup.LayoutParams
+                                            .WRAP_CONTENT;
+                            body.setAlpha(1f);
+                            body.requestLayout();
+                        }
+                    });
+            anim.start();
+        } else {
+            final int start = body.getHeight();
+            android.animation.ValueAnimator anim =
+                    android.animation.ValueAnimator.ofInt(start, 0);
+            anim.setDuration(260);
+            anim.setInterpolator(
+                    new android.view.animation.DecelerateInterpolator());
+            anim.addUpdateListener(a -> {
+                body.getLayoutParams().height =
+                        (Integer) a.getAnimatedValue();
+                body.setAlpha(1f - a.getAnimatedFraction());
+                body.requestLayout();
+            });
+            anim.addListener(
+                    new android.animation.AnimatorListenerAdapter() {
+                        @Override
+                        public void onAnimationEnd(
+                                android.animation.Animator a) {
+                            body.setVisibility(View.GONE);
+                            body.getLayoutParams().height =
+                                    ViewGroup.LayoutParams
+                                            .WRAP_CONTENT;
+                            body.setAlpha(1f);
+                            body.requestLayout();
+                        }
+                    });
+            anim.start();
+        }
+    }
+
+    private interface FxLabel { String of(int v); }
+    private interface FxValue { void of(int v); }
+
+    private LinearLayout fxRowBase(int color, String glyph,
+                                   String title, String sub,
+                                   TextView[] valueOut) {
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        FrameLayout circle = new FrameLayout(this);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setShape(GradientDrawable.OVAL);
+        bg.setColor(color);
+        circle.setBackground(bg);
+        TextView g = Ui.text(this, glyph, 17, true, 0xFFFFFFFF);
+        g.setGravity(Gravity.CENTER);
+        circle.addView(g, Ui.centered(Ui.dp(this, 40),
+                Ui.dp(this, 40)));
+        row.addView(circle, new LinearLayout.LayoutParams(
+                Ui.dp(this, 40), Ui.dp(this, 40)));
+        LinearLayout meta = new LinearLayout(this);
+        meta.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams metaLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        metaLp.leftMargin = Ui.dp(this, 14);
+        meta.addView(Ui.oneLine(Ui.text(this, title, 16.5f, true,
+                p.text)));
+        if (sub != null && !sub.isEmpty()) {
+            meta.addView(Ui.text(this, sub, 13, false, p.muted));
+        }
+        row.addView(meta, metaLp);
+        if (valueOut != null) {
+            TextView val = Ui.text(this, "", 13.5f, true,
+                    Ui.ACCENT);
+            val.setGravity(Gravity.CENTER);
+            val.setPadding(Ui.dp(this, 10), Ui.dp(this, 4),
+                    Ui.dp(this, 10), Ui.dp(this, 4));
+            GradientDrawable vbg = new GradientDrawable();
+            vbg.setCornerRadius(Ui.dp(this, 999));
+            vbg.setColor(dark ? 0x33FA2D55 : 0x1AFA2D55);
+            val.setBackground(vbg);
+            valueOut[0] = val;
+            row.addView(val);
+        }
+        wrap.addView(row);
+        wrap.setLayoutParams(topLp(16));
+        return wrap;
+    }
+
+    private View fxSliderRow(int color, String glyph, String title,
+                             String sub, String key, int def,
+                             int min, int max, FxLabel label) {
+        return fxSliderRowCb(color, glyph, title, sub, key, def,
+                min, max, label, null);
+    }
+
+    private View fxSliderRowCb(int color, String glyph,
+                               String title, String sub, String key,
+                               int def, int min, int max,
+                               FxLabel label, FxValue extra) {
+        TextView[] val = new TextView[1];
+        LinearLayout wrap = fxRowBase(color, glyph, title, sub, val);
+        int cur = Math.max(min, Math.min(max,
+                prefs.getInt(key, def)));
+        val[0].setText(label.of(cur));
+        FxSliderView slider = new FxSliderView(
+                (cur - min) / (float) (max - min), fraction -> {
+                    int v = Math.round(min + fraction * (max - min));
+                    prefs.edit().putInt(key, v).apply();
+                    val[0].setText(label.of(v));
+                    if (extra != null) extra.of(v);
+                    PlayerService.refreshAudioFx();
+                });
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 30));
+        slp.leftMargin = Ui.dp(this, 54);
+        slp.topMargin = Ui.dp(this, 2);
+        wrap.addView(slider, slp);
+        return wrap;
+    }
+
+    private View fxSliderRowRaw(int color, String glyph,
+                                String title, String sub, String key,
+                                int def, int min, int max,
+                                FxLabel label,
+                                FxSliderView[] slidersOut,
+                                TextView[] labelsOut, int idx,
+                                Runnable extra) {
+        TextView[] val = new TextView[1];
+        LinearLayout wrap = fxRowBase(color, glyph, title, sub, val);
+        int cur = Math.max(min, Math.min(max,
+                prefs.getInt(key, def)));
+        val[0].setText(label.of(cur));
+        labelsOut[idx] = val[0];
+        FxSliderView slider = new FxSliderView(
+                (cur - min) / (float) (max - min), fraction -> {
+                    int v = Math.round(min + fraction * (max - min));
+                    prefs.edit().putInt(key, v).apply();
+                    val[0].setText(label.of(v));
+                    if (extra != null) extra.run();
+                    PlayerService.refreshAudioFx();
+                });
+        slidersOut[idx] = slider;
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 30));
+        slp.leftMargin = Ui.dp(this, 54);
+        slp.topMargin = Ui.dp(this, 2);
+        wrap.addView(slider, slp);
+        return wrap;
+    }
+
+    private View fxSwitchRow(int color, String glyph, String title,
+                             String sub, String key, boolean def) {
+        LinearLayout wrap = fxRowBase(color, glyph, title, sub, null);
+        LinearLayout row = (LinearLayout) wrap.getChildAt(0);
+        row.addView(coloredSwitch(prefs.getBoolean(key, def),
+                on -> {
+                    prefs.edit().putBoolean(key, on).apply();
+                    PlayerService.refreshAudioFx();
+                }));
+        return wrap;
+    }
+
+    private void style8dRadios(View[] dots, int selected) {
+        for (int i = 0; i < dots.length; i++) {
+            FrameLayout f = (FrameLayout) dots[i];
+            f.removeAllViews();
+            GradientDrawable bg = new GradientDrawable();
+            bg.setShape(GradientDrawable.OVAL);
+            if (i == selected) {
+                bg.setColor(Ui.ACCENT);
+                f.setBackground(bg);
+                View dot = new View(this);
+                GradientDrawable dbg = new GradientDrawable();
+                dbg.setShape(GradientDrawable.OVAL);
+                dbg.setColor(0xFFFFFFFF);
+                dot.setBackground(dbg);
+                f.addView(dot, Ui.centered(Ui.dp(this, 10),
+                        Ui.dp(this, 10)));
+            } else {
+                bg.setColor(Color.TRANSPARENT);
+                bg.setStroke(Math.max(1, Ui.dp(this, 2)),
+                        dark ? 0xFF3A3A3C : 0xFFD1D1D6);
+                f.setBackground(bg);
+            }
+        }
+    }
+
+    /** Slider mendatar aksen pink seperti mock. */
+    private class FxSliderView extends View {
+        private float fraction;
+        private final java.util.function.Consumer<Float> onChange;
+        private final android.graphics.Paint paint =
+                new android.graphics.Paint(
+                        android.graphics.Paint.ANTI_ALIAS_FLAG);
+
+        FxSliderView(float initial,
+                     java.util.function.Consumer<Float> onChange) {
+            super(SettingsActivity.this);
+            this.fraction = Math.max(0f, Math.min(1f, initial));
+            this.onChange = onChange;
+        }
+
+        void setFraction(float f) {
+            fraction = Math.max(0f, Math.min(1f, f));
+            invalidate();
+        }
+
+        @Override
+        protected void onDraw(android.graphics.Canvas canvas) {
+            super.onDraw(canvas);
+            float cy = getHeight() / 2f;
+            float left = Ui.dp(getContext(), 8);
+            float right = getWidth() - Ui.dp(getContext(), 8);
+            float x = left + fraction * (right - left);
+            paint.setStyle(android.graphics.Paint.Style.FILL);
+            paint.setColor(dark ? 0xFF3A3A3C : 0xFFE3E3E8);
+            canvas.drawRoundRect(new android.graphics.RectF(
+                    left, cy - Ui.dp(getContext(), 2.5f), right,
+                    cy + Ui.dp(getContext(), 2.5f)),
+                    Ui.dp(getContext(), 3), Ui.dp(getContext(), 3),
+                    paint);
+            paint.setColor(Ui.ACCENT);
+            canvas.drawRoundRect(new android.graphics.RectF(
+                    left, cy - Ui.dp(getContext(), 2.5f), x,
+                    cy + Ui.dp(getContext(), 2.5f)),
+                    Ui.dp(getContext(), 3), Ui.dp(getContext(), 3),
+                    paint);
+            canvas.drawCircle(x, cy, Ui.dp(getContext(), 8), paint);
+        }
+
+        @Override
+        public boolean onTouchEvent(android.view.MotionEvent event) {
+            if (!isEnabled()) return false;
+            switch (event.getActionMasked()) {
+                case android.view.MotionEvent.ACTION_DOWN:
+                case android.view.MotionEvent.ACTION_MOVE: {
+                    if (getParent() != null) {
+                        getParent().requestDisallowInterceptTouchEvent(
+                                true);
+                    }
+                    float left = Ui.dp(getContext(), 8);
+                    float right = getWidth() - Ui.dp(getContext(), 8);
+                    float f = right <= left ? 0f
+                            : (event.getX() - left) / (right - left);
+                    f = Math.max(0f, Math.min(1f, f));
+                    if (f != fraction) {
+                        fraction = f;
+                        invalidate();
+                        onChange.accept(f);
+                    }
+                    return true;
+                }
+                case android.view.MotionEvent.ACTION_UP:
+                case android.view.MotionEvent.ACTION_CANCEL:
+                    if (getParent() != null) {
+                        getParent().requestDisallowInterceptTouchEvent(
+                                false);
+                    }
+                    performClick();
+                    return true;
+                default:
+                    return super.onTouchEvent(event);
+            }
+        }
+
+        @Override
+        public boolean performClick() {
+            return super.performClick();
+        }
     }
 
     /**
-     * Slider vertikal satu band equalizer, monokrom: rel abu,
-     * isi dari titik 0 dB ke ibu jari hitam/putih. Sentuh/
-     * seret untuk mengubah; level dibulatkan 0,5 dB oleh
-     * AudioFx.levelFromFraction.
+     * Diagram Audio 8D: titik ungu bergerak di jalurnya
+     * sesuai pilihan (Orbit elips, Bounce garis kiri-kanan,
+     * Figure-8, Drift jalur mengembara), seperti foto Denny.
+     */
+    private class Fx8dView extends View {
+        private final boolean animated;
+        private boolean running = true;
+        private int mode = 2;
+        private int speedSec = 13;
+        private int depth = 85;
+        private double phase = 0;
+        private long lastMs = 0;
+        private final android.graphics.Paint paint =
+                new android.graphics.Paint(
+                        android.graphics.Paint.ANTI_ALIAS_FLAG);
+
+        Fx8dView(boolean animated) {
+            super(SettingsActivity.this);
+            this.animated = animated;
+        }
+
+        void setMode(int m) { mode = m; invalidate(); }
+        void setRunning(boolean r) {
+            running = r;
+            lastMs = 0;
+            invalidate();
+        }
+        void setSpeedSec(int s) { speedSec = Math.max(4, s); }
+        void setDepth(int d) { depth = d; invalidate(); }
+
+        private float[] pointAt(double t, float cx, float cy,
+                                float rx, float ry) {
+            double x, y;
+            switch (mode) {
+                case 0: // Orbit
+                    x = Math.sin(t);
+                    y = -Math.cos(t) * 0.62;
+                    break;
+                case 1: // Bounce
+                    x = Math.sin(t);
+                    y = 0;
+                    break;
+                case 3: // Drift
+                    x = 0.7 * Math.sin(t * 0.7)
+                            + 0.3 * Math.sin(t * 1.9 + 1.3);
+                    y = 0.55 * Math.sin(t * 1.1 + 0.6)
+                            + 0.25 * Math.cos(t * 2.3);
+                    break;
+                default: // Figure-8 (lemniskat)
+                    double s = Math.sin(t), c = Math.cos(t);
+                    double den = 1 + s * s;
+                    x = c / den * 1.35;
+                    y = s * c / den * 1.5;
+                    break;
+            }
+            double amp = 0.35 + 0.65 * (depth / 100.0);
+            return new float[]{(float) (cx + x * rx * amp),
+                    (float) (cy + y * ry)};
+        }
+
+        @Override
+        protected void onDraw(android.graphics.Canvas canvas) {
+            super.onDraw(canvas);
+            float cx = getWidth() / 2f;
+            float cy = getHeight() / 2f;
+            float rx = getWidth() * 0.40f;
+            float ry = getHeight() * 0.40f;
+            // Jalur.
+            android.graphics.Path path = new android.graphics.Path();
+            for (int i = 0; i <= 90; i++) {
+                float[] pt = pointAt(i / 90.0 * Math.PI * 2,
+                        cx, cy, rx, ry);
+                if (i == 0) path.moveTo(pt[0], pt[1]);
+                else path.lineTo(pt[0], pt[1]);
+            }
+            if (mode != 1) path.close();
+            paint.setStyle(android.graphics.Paint.Style.STROKE);
+            paint.setStrokeWidth(Math.max(1f,
+                    Ui.dp(getContext(), 1.2f)));
+            paint.setColor(dark ? 0xFF3A3A3C : 0xFFD8D8DE);
+            canvas.drawPath(path, paint);
+            // Kepala di tengah.
+            paint.setStyle(android.graphics.Paint.Style.FILL);
+            paint.setColor(dark ? 0xFF3A3A3C : 0xFFE3E3E8);
+            float headR = Math.min(getWidth(), getHeight())
+                    * (animated ? 0.13f : 0.20f);
+            canvas.drawCircle(cx, cy, headR, paint);
+            canvas.drawCircle(cx - headR, cy, headR * 0.32f, paint);
+            canvas.drawCircle(cx + headR, cy, headR * 0.32f, paint);
+            android.graphics.Path nose = new android.graphics.Path();
+            nose.moveTo(cx - headR * 0.35f, cy - headR * 0.85f);
+            nose.lineTo(cx + headR * 0.35f, cy - headR * 0.85f);
+            nose.lineTo(cx, cy - headR * 1.35f);
+            nose.close();
+            canvas.drawPath(nose, paint);
+            // Titik ungu bergerak.
+            if (animated && running) {
+                long now = System.currentTimeMillis();
+                if (lastMs > 0 && isShown()) {
+                    phase += (now - lastMs) / 1000.0 / speedSec
+                            * Math.PI * 2;
+                }
+                lastMs = now;
+            }
+            double t = animated ? phase
+                    : (mode == 0 ? 0 : mode == 1 ? Math.PI / 2
+                            : mode == 3 ? 2.2 : Math.PI / 2);
+            float[] dot = pointAt(t, cx, cy, rx, ry);
+            paint.setColor(0x338B5CF6);
+            canvas.drawCircle(dot[0], dot[1],
+                    Ui.dp(getContext(), animated ? 15 : 8), paint);
+            paint.setColor(0xFF8B5CF6);
+            canvas.drawCircle(dot[0], dot[1],
+                    Ui.dp(getContext(), animated ? 8 : 5), paint);
+            if (animated && running && isShown()) {
+                postInvalidateDelayed(33);
+            }
+        }
+    }
+
+    /**
+     * Slider vertikal satu band equalizer: rel abu, titik abu
+     * seperti mock. Sentuh/seret untuk mengubah.
      */
     private class EqSliderView extends View {
         private int level;
@@ -1784,37 +2654,29 @@ public class SettingsActivity extends Activity {
         protected void onDraw(android.graphics.Canvas canvas) {
             super.onDraw(canvas);
             float cx = getWidth() / 2f;
-            float top = Ui.dp(getContext(), 14);
-            float bottom = getHeight() - Ui.dp(getContext(), 14);
-            float trackW = Ui.dp(getContext(), 6);
+            float top = Ui.dp(getContext(), 12);
+            float bottom = getHeight() - Ui.dp(getContext(), 12);
             float fraction = AudioFx.fractionFromLevel(level);
             float thumbY = bottom - fraction * (bottom - top);
-            float centerY = (top + bottom) / 2f;
-            int mono = dark ? 0xFFF5F5F7 : 0xFF111111;
-            int track = dark ? 0xFF3A3A3C : 0xFFE3E3E8;
-            // Rel.
             paint.setStyle(android.graphics.Paint.Style.FILL);
-            paint.setColor(track);
+            paint.setColor(dark ? 0xFF3A3A3C : 0xFFE3E3E8);
             canvas.drawRoundRect(new android.graphics.RectF(
-                    cx - trackW / 2f, top, cx + trackW / 2f, bottom),
-                    trackW / 2f, trackW / 2f, paint);
-            // Isi dari 0 dB (tengah) ke posisi ibu jari.
-            paint.setColor(mono);
-            canvas.drawRoundRect(new android.graphics.RectF(
-                    cx - trackW / 2f, Math.min(centerY, thumbY),
-                    cx + trackW / 2f, Math.max(centerY, thumbY)),
-                    trackW / 2f, trackW / 2f, paint);
-            // Tanda 0 dB.
-            paint.setColor(dark ? 0xFF636366 : 0xFFAEAEB2);
-            canvas.drawCircle(cx, centerY,
-                    Ui.dp(getContext(), 2), paint);
-            // Ibu jari: lingkaran monokrom + titik latar.
-            paint.setColor(mono);
-            canvas.drawCircle(cx, thumbY,
-                    Ui.dp(getContext(), 12), paint);
-            paint.setColor(dark ? 0xFF111111 : 0xFFFFFFFF);
-            canvas.drawCircle(cx, thumbY,
-                    Ui.dp(getContext(), 4.5f), paint);
+                    cx - Ui.dp(getContext(), 2), top,
+                    cx + Ui.dp(getContext(), 2), bottom),
+                    Ui.dp(getContext(), 2), Ui.dp(getContext(), 2),
+                    paint);
+            // Tanda 0 dB putus-putus di tengah.
+            paint.setColor(dark ? 0xFF636366 : 0xFFC7C7CC);
+            float midY = (top + bottom) / 2f;
+            for (float x = cx - Ui.dp(getContext(), 14);
+                    x < cx + Ui.dp(getContext(), 14);
+                    x += Ui.dp(getContext(), 6)) {
+                canvas.drawCircle(x, midY, Ui.dp(getContext(), 1),
+                        paint);
+            }
+            paint.setColor(dark ? 0xFFAEAEB2 : 0xFF8E8E93);
+            canvas.drawCircle(cx, thumbY, Ui.dp(getContext(), 10),
+                    paint);
         }
 
         @Override
@@ -1827,9 +2689,9 @@ public class SettingsActivity extends Activity {
                         getParent().requestDisallowInterceptTouchEvent(
                                 true);
                     }
-                    float top = Ui.dp(getContext(), 14);
+                    float top = Ui.dp(getContext(), 12);
                     float bottom = getHeight()
-                            - Ui.dp(getContext(), 14);
+                            - Ui.dp(getContext(), 12);
                     float fraction = bottom <= top ? 0.5f
                             : 1f - (event.getY() - top)
                                     / (bottom - top);

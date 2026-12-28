@@ -866,13 +866,17 @@ public final class Api {
             items.add(i);
         }
         if (items.size() < minItems) return null;
-        int songs = 0;
-        for (Item i : items) {
-            if ("song".equals(i.kind) && !nz(i.videoId).isEmpty()) songs++;
-        }
-        int cap = songs >= (items.size() + 1) / 2 ? 20 : 12;
-        if (items.size() > cap) items = new ArrayList<>(items.subList(0, cap));
-        return new Section(s.title, nz(s.subtitle), items);
+        // Denny: Lihat semua jangan terbatas -- simpan SEMUA
+        // kartu dari server di section; carousel Beranda yang
+        // membatasi render-nya (Ui.sectionView), bukan datanya.
+        // Kunci Selengkapnya (moreBrowseId/params) dan tanda
+        // rak video ikut dipertahankan supaya halaman semua
+        // kartu bisa mengambil grid asli dari server.
+        Section out = new Section(s.title, nz(s.subtitle), items);
+        out.moreBrowseId = nz(s.moreBrowseId);
+        out.moreParams = nz(s.moreParams);
+        out.videoShelf = s.videoShelf;
+        return out;
     }
 
     private static int supplementScore(Section s) {
@@ -1117,7 +1121,7 @@ public final class Api {
 
     private static final int HOME_CACHE_VERSION = 1;
     private static final int HOME_CACHE_MAX_SECTIONS = 24;
-    private static final int HOME_CACHE_MAX_ITEMS = 24;
+    private static final int HOME_CACHE_MAX_ITEMS = 64;
     private static final int HOME_CACHE_MAX_CHARS = 512 * 1024;
     private static final int HOME_CACHE_MAX_FIELD = 2048;
 
@@ -1165,8 +1169,14 @@ public final class Api {
                     if (!item.title.isEmpty()) list.add(item);
                 }
                 if (!list.isEmpty()) {
-                    out.add(new Section(title,
-                            cacheField(str(so, "subtitle")), list));
+                    Section sec = new Section(title,
+                            cacheField(str(so, "subtitle")), list);
+                    sec.moreBrowseId = cacheField(
+                            str(so, "moreBrowseId"));
+                    sec.moreParams = cacheField(
+                            str(so, "moreParams"));
+                    sec.videoShelf = so.optBoolean("videoShelf");
+                    out.add(sec);
                 }
             }
             return out;
@@ -1207,6 +1217,9 @@ public final class Api {
                 JSONObject so = new JSONObject();
                 so.put("title", cacheField(s.title));
                 putCacheField(so, "subtitle", s.subtitle);
+                putCacheField(so, "moreBrowseId", s.moreBrowseId);
+                putCacheField(so, "moreParams", s.moreParams);
+                if (s.videoShelf) so.put("videoShelf", true);
                 so.put("items", items);
                 arr.put(so);
             }
