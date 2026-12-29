@@ -635,9 +635,9 @@ public class SettingsActivity extends Activity {
         g7.addView(valueRow(Ui.IconView.COPY, 0xFF22C55E, 0xFF0EA5E9,
                 t("Salin laporan diagnostik",
                         "Copy diagnostics report"),
-                t("Satu teks untuk dikirim ke pengembang",
-                        "One text to send to the developer"),
-                "", this::copyDiagnosticsReport));
+                t("Pilih bagian yang mau disalin",
+                        "Choose which part to copy"),
+                "", this::showCopyDiagnosticsChoice));
         col.addView(g7);
 
         // Tulisan paling bawah Pengaturan ("WaveBeat /
@@ -5768,9 +5768,9 @@ public class SettingsActivity extends Activity {
      * Sanitasi diagnostik sebelum ditampilkan/disalin:
      * token/cookie/bearer/poToken, email, query URL, dan
      * string acak panjang (fragmen token) diganti
-     * <redacted>; stack trace dipangkas ke pengecualian +
-     * 15 frame pertama supaya tidak membocorkan isi pesan
-     * error yang panjang.
+     * <redacted>. Di luar redaksi rahasia itu, tidak ada
+     * pemotongan baris, stack trace, atau panjang laporan
+     * (Denny, 2026-12-29).
      */
     private String sanitizeDiagnostics(String raw) {
         if (raw == null) return "";
@@ -5818,25 +5818,7 @@ public class SettingsActivity extends Activity {
         // Fragmen token: rangkaian base64/hex panjang.
         out = out.replaceAll("[A-Za-z0-9_+/=-]{32,}",
                 "<redacted>");
-        String[] lines = out.split("\n", -1);
-        StringBuilder sb = new StringBuilder();
-        int frames = 0;
-        for (String line : lines) {
-            String trimmed = line.trim();
-            if (trimmed.startsWith("at ")
-                    || trimmed.startsWith("Caused by:")) {
-                frames++;
-                if (frames > 15) continue;
-            }
-            if (sb.length() > 0) sb.append("\n");
-            sb.append(line.length() > 300
-                    ? line.substring(0, 300) + "…" : line);
-        }
-        if (frames > 15) {
-            sb.append("\n").append(t("… (stack trace dipangkas)",
-                    "… (stack trace trimmed)"));
-        }
-        return sb.toString();
+        return out;
     }
 
     // ---- Diagnostik lirik + salin laporan ----
@@ -5894,30 +5876,95 @@ public class SettingsActivity extends Activity {
         frostedPanel(panel);
     }
 
-    private void copyDiagnosticsReport() {
+    /**
+     * Salin laporan diagnostik (Denny, 2026-12-29): klik
+     * barisnya tidak langsung menyalin semua. Popup pilihan
+     * rounded/frosted yang sama dengan picker Pengaturan
+     * lain (SongMenu.newPanel + frostedPanel lewat pick)
+     * menawarkan tiap diagnostik sendiri-sendiri, plus
+     * Semua untuk laporan lengkap seperti sebelumnya.
+     * checked -1: tidak ada pilihan yang ditandai, karena
+     * ini aksi salin, bukan pengaturan tersimpan.
+     */
+    private void showCopyDiagnosticsChoice() {
+        String[] labels = {
+                t("Diagnostik pemutaran lagu",
+                        "Song playback diagnostics"),
+                t("Diagnostik lirik", "Lyrics diagnostics"),
+                t("Diagnostik aplikasi", "App diagnostics"),
+                t("Diagnostik album", "Album diagnostics"),
+                t("Semua", "All")};
+        pick(t("Salin laporan diagnostik",
+                        "Copy diagnostics report"),
+                labels, -1, this::copyDiagnosticsReport);
+    }
+
+    /** Satu bagian laporan: 0 pemutaran lagu, 1 lirik,
+     *  2 aplikasi, 3 album. */
+    private String diagnosticsSection(int which) {
+        switch (which) {
+            case 0:
+                return t("Diagnostik pemutaran lagu",
+                        "Song playback diagnostics") + ":\n"
+                        + dataSourcesText() + "\n\n"
+                        + InnerTube.diagSummary();
+            case 1:
+                return t("Diagnostik lirik",
+                        "Lyrics diagnostics") + ":\n"
+                        + lyricDiagText();
+            case 2:
+                return t("Diagnostik aplikasi",
+                        "App diagnostics") + ":\n"
+                        + MusicApp.appDiagnostics(this);
+            default:
+                return t("Diagnostik album",
+                        "Album diagnostics") + ":\n"
+                        + albumDiagText();
+        }
+    }
+
+    /**
+     * Menyalin bagian terpilih (0-3) dengan header
+     * versi/tanggal/perangkat, atau laporan lengkap
+     * (4 = Semua) persis format dan urutan sebelumnya:
+     * pemutaran lagu, aplikasi, lirik, album.
+     */
+    private void copyDiagnosticsReport(int which) {
         String madeAt = new java.text.SimpleDateFormat(
                 "d MMM yyyy HH:mm z",
                 new java.util.Locale(langCode))
                 .format(new java.util.Date());
-        String report = "WaveBeat v" + versionName()
+        String header = "WaveBeat v" + versionName()
                 + "\n" + t("Dibuat", "Created") + ": " + madeAt
                 + "\n" + t("Perangkat", "Device") + ": "
                 + Build.MANUFACTURER + " " + Build.MODEL
-                + " (Android " + Build.VERSION.RELEASE + ")"
-                + "\n\n" + t("Diagnostik pemutaran lagu",
-                        "Song playback diagnostics") + ":\n"
-                + dataSourcesText() + "\n\n"
-                + InnerTube.diagSummary()
-                + "\n\n" + t("Diagnostik aplikasi",
-                        "App diagnostics") + ":\n"
-                + MusicApp.appDiagnostics(this)
-                + "\n\n" + t("Diagnostik lirik",
-                        "Lyrics diagnostics") + ":\n"
-                + lyricDiagText()
-                + "\n\n" + t("Diagnostik album",
-                        "Album diagnostics") + ":\n"
-                + albumDiagText();
+                + " (Android " + Build.VERSION.RELEASE + ")";
+        String report = header + "\n\n" + (which == 4
+                ? diagnosticsSection(0) + "\n\n"
+                        + diagnosticsSection(2) + "\n\n"
+                        + diagnosticsSection(1) + "\n\n"
+                        + diagnosticsSection(3)
+                : diagnosticsSection(which));
         report = sanitizeDiagnostics(report);
+        // Satu-satunya batas yang tersisa adalah batas aman
+        // Binder clipboard: buffer transaksi Android sekitar
+        // 1 MB dipakai bersama, dan teks ClipData dikirim
+        // sebagai UTF-16 (2 byte per karakter). 400.000
+        // karakter (~800 KB) menyisakan ruang untuk overhead
+        // dan transaksi lain. Laporan biasa jauh di bawah
+        // ini dan disalin utuh; bila batas tercapai, beri
+        // tahu jelas dan jangan memotong diam-diam.
+        final int maxClipboardChars = 400000;
+        if (report.length() > maxClipboardChars) {
+            toast(t("Laporan terlalu panjang untuk papan klip "
+                            + "HP ini. Salin per bagian saja",
+                    "Report is too long for this phone's "
+                            + "clipboard. Copy one section "
+                            + "at a time")
+                    + " (" + report.length() + "/"
+                    + maxClipboardChars + ")");
+            return;
+        }
         try {
             android.content.ClipboardManager cm =
                     (android.content.ClipboardManager)
@@ -5927,8 +5974,22 @@ public class SettingsActivity extends Activity {
                     .newPlainText("WaveBeat", report));
             toast(t("Laporan diagnostik disalin",
                     "Diagnostics report copied"));
-        } catch (Throwable ignored) {
-            toast(t("Salin gagal", "Copy failed"));
+        } catch (Throwable e) {
+            boolean tooLarge = false;
+            for (Throwable x = e; x != null; x = x.getCause()) {
+                if (x instanceof android.os
+                        .TransactionTooLargeException) {
+                    tooLarge = true;
+                    break;
+                }
+            }
+            toast(tooLarge
+                    ? t("Laporan terlalu panjang untuk papan klip "
+                                    + "HP ini. Salin per bagian saja",
+                            "Report is too long for this phone's "
+                                    + "clipboard. Copy one section "
+                                    + "at a time")
+                    : t("Salin gagal", "Copy failed"));
         }
     }
 

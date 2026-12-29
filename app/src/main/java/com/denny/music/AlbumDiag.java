@@ -23,8 +23,6 @@ public final class AlbumDiag {
     private AlbumDiag() {}
 
     private static final String KEY = "__album_diag__";
-    private static final int MAX_CANDIDATES = 24;
-    private static final int MAX_TEXT = 60000;
 
     public static class Track {
         public String title = "", artist = "", album = "";
@@ -66,8 +64,10 @@ public final class AlbumDiag {
                 "$1=<redacted>");
         out = out.replaceAll("[^@\\s]+@[^@\\s]+\\.[^@\\s]{2,}",
                 "<redacted>");
-        return out.length() > 220
-                ? out.substring(0, 220) + "…" : out;
+        // Denny, 2026-12-29: baris diagnostik tidak dipotong.
+        // Kandidat yang judul/albumnya panjang harus tetap
+        // terbaca utuh di popup maupun salinan laporan.
+        return out;
     }
 
     private static String trackKey(String videoId, String title) {
@@ -162,9 +162,10 @@ public final class AlbumDiag {
             String title, String line) {
         Track t = find(videoId, title);
         if (t == null) return;
-        if (t.lines.size() < MAX_CANDIDATES + 12) {
-            t.lines.add(clean(line));
-        }
+        // Semua baris kandidat/percobaan dicatat; batas jumlah
+        // baris lama membuat kandidat jalur anonim hilang
+        // diam-diam sesudah jalur akun memenuhi kuotanya.
+        t.lines.add(clean(line));
     }
 
     public static synchronized void swapOutcome(String videoId,
@@ -263,10 +264,10 @@ public final class AlbumDiag {
                 b.append("\n   ").append(line);
             }
             b.append("\n   hasil: ").append(t.outcome);
-            if (b.length() > MAX_TEXT) {
-                b.append("\n… (diagnostik dipangkas)");
-                break;
-            }
+            // Tidak ada batas panjang teks di sini: album besar
+            // tetap dirender sampai lagu terakhir. Batas aman
+            // clipboard Binder ditangani saat menyalin, dengan
+            // pemberitahuan jelas, bukan pemangkasan diam-diam.
         }
         if (s.tracks.isEmpty()) {
             b.append("\n\nBelum ada daftar lagu server "

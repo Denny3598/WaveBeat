@@ -2614,13 +2614,53 @@ public class InnerTube {
                     continue;
                 }
                 String st2 = norm(s.title), sa = norm(s.artist);
+                // Bukti soundtrack: kandidat audio resmi sering
+                // berjudul "<lagu> (From \"<film>\")" dan albumnya
+                // single berjudul sama, sedangkan album asal
+                // "<film> (Original Motion Picture Soundtrack)".
+                // Dulu akhiran From membuat judul hanya subset
+                // (55) dan album single tak dapat bonus, jadi
+                // kandidat benar Pritam berhenti di 115 < 140
+                // (diagnostik HP Denny v1.22.1, durasi asal OMV
+                // memang tidak ada). From yang nama filmnya
+                // persis album asal tanpa suffix soundtrack kini
+                // bukti album kuat dan judul intinya dinilai
+                // exact; From film lain tidak dihitung.
+                String nalFilm = stripSoundtrackSuffix(nal);
+                String sal0 = norm(s.album);
+                boolean fromAlbum = false;
+                String titleCore = st2;
+                for (String src : new String[]{st2, sal0}) {
+                    int fi = src.lastIndexOf(" from ");
+                    if (fi > 0 && !nalFilm.isEmpty()) {
+                        String tail = stripSoundtrackSuffix(
+                                src.substring(fi + 6).trim());
+                        if (tail.equals(nalFilm)) {
+                            fromAlbum = true;
+                            if (src == st2) {
+                                titleCore = src.substring(0, fi)
+                                        .trim();
+                            }
+                        }
+                    }
+                }
+                String ntCore = nt;
+                int nfi = nt.lastIndexOf(" from ");
+                if (nfi > 0 && !nalFilm.isEmpty()
+                        && stripSoundtrackSuffix(
+                                nt.substring(nfi + 6).trim())
+                                .equals(nalFilm)) {
+                    ntCore = nt.substring(0, nfi).trim();
+                }
                 int score = 0;
                 if (st2.isEmpty() || nt.isEmpty()) {
                     reject.accept("judul kosong");
                     continue;
                 }
-                if (st2.equals(nt)) score += 100;
-                else if (tokenSubset(st2, nt) || tokenSubset(nt, st2)) score += 55;
+                boolean titleExact = titleCore.equals(ntCore);
+                if (titleExact) score += 100;
+                else if (tokenSubset(titleCore, ntCore)
+                        || tokenSubset(ntCore, titleCore)) score += 55;
                 else {
                     reject.accept("judul tidak cocok");
                     continue;
@@ -2635,9 +2675,10 @@ public class InnerTube {
                 for (String vw : new String[]{"reprise",
                         "instrumental", "unplugged", "live",
                         "remix", "karaoke", "acoustic", "sped",
-                        "slowed", "nightcore", "cover", "demo"}) {
-                    if (tokenSubset(vw, st2)
-                            && !tokenSubset(vw, nt)) {
+                        "slowed", "nightcore", "cover", "demo",
+                        "mix", "trending"}) {
+                    if (tokenSubset(vw, titleCore)
+                            && !tokenSubset(vw, ntCore)) {
                         wrongVariant = true;
                         variantWord = vw;
                         break;
@@ -2653,25 +2694,24 @@ public class InnerTube {
                         && (saClean.equals(na)
                         || tokenSubset(saClean, na)
                         || tokenSubset(na, saClean));
-                String sal0 = norm(s.album);
                 boolean albumExact = !nal.isEmpty()
                         && sal0.equals(nal);
-                boolean fromAlbum = false;
-                for (String src : new String[]{st2, sal0}) {
-                    int fi = src.indexOf(" from ");
-                    if (fi >= 0 && !nal.isEmpty()) {
-                        String tail = src.substring(fi + 6).trim();
-                        if (!tail.isEmpty()
-                                && tokenSubset(tail, nal)) {
-                            fromAlbum = true;
-                        }
-                    }
-                }
                 int durDiff = (durationSec > 0
                         && s.durationSec > 0)
                         ? Math.abs(s.durationSec - durationSec)
                         : Integer.MAX_VALUE;
-                boolean fromProof = fromAlbum && durDiff <= 8;
+                // From persis + judul inti exact adalah bukti
+                // album kuat. Untuk artis cocok, durasi asal
+                // OMV yang tidak ada (0) tidak menghukum:
+                // exact 100 + artis 60 + From 40 lolos tanpa
+                // bonus durasi. Untuk artis beda (penyanyi vs
+                // komposer) bukti From saja belum cukup bila
+                // durasi tak diketahui — film bernama sama
+                // versi lain (Aladdin 1992 vs 2019) bisa ikut
+                // lolos — jadi tetap perlu durasi dekat yang
+                // diketahui.
+                boolean fromProof = fromAlbum && titleExact
+                        && durDiff <= 8;
                 if (!na.isEmpty() && !saClean.isEmpty()
                         && !artistOk && !fromProof) {
                     reject.accept("artis beda tanpa bukti "
@@ -2698,10 +2738,13 @@ public class InnerTube {
                     score += 60;
                 }
                 if (!nal.isEmpty() && !s.album.isEmpty()) {
-                    String sal = norm(s.album);
-                    if (sal.equals(nal)) score += 40;
-                    else if (tokenSubset(sal, nal)
-                            || tokenSubset(nal, sal)) score += 20;
+                    // From "<film>" persis = bonus album penuh,
+                    // sama seperti album kandidat persis asal;
+                    // tidak dihitung ganda.
+                    if (albumExact
+                            || (fromAlbum && titleExact)) score += 40;
+                    else if (tokenSubset(sal0, nal)
+                            || tokenSubset(nal, sal0)) score += 20;
                 }
                 int diff = Integer.MAX_VALUE;
                 if (durationSec > 0 && s.durationSec > 0) {
@@ -2775,6 +2818,36 @@ public class InnerTube {
             if (!t.isEmpty() && !bt.contains(t)) return false;
         }
         return true;
+    }
+
+    /** Nama film/album inti: buang suffix soundtrack/edisi
+     *  di ujung nama ternormalisasi, berulang bila bertumpuk
+     *  ("... Soundtrack Deluxe Edition"). */
+    private static String stripSoundtrackSuffix(String n) {
+        if (n == null) return "";
+        String out = n.trim();
+        String[] suffixes = {
+                "original motion picture soundtrack",
+                "motion picture soundtrack",
+                "original soundtrack", "soundtrack",
+                "original motion picture score",
+                "motion picture score", "original score",
+                "deluxe edition", "expanded edition",
+                "special edition", "remastered"};
+        boolean changed = true;
+        while (changed && !out.isEmpty()) {
+            changed = false;
+            for (String suf : suffixes) {
+                if (out.equals(suf)) { out = ""; changed = true; }
+                else if (out.endsWith(" " + suf)) {
+                    out = out.substring(0,
+                            out.length() - suf.length() - 1)
+                            .trim();
+                    changed = true;
+                }
+            }
+        }
+        return out;
     }
 
     /**

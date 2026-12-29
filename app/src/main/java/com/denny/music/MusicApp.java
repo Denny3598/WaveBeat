@@ -40,8 +40,9 @@ public class MusicApp extends Application {
             try {
                 StringWriter sw = new StringWriter();
                 error.printStackTrace(new PrintWriter(sw));
+                // Stack trace disimpan utuh (sesudah sanitasi);
+                // batas 6000 karakter lama memotongnya diam-diam.
                 String trace = sanitize(sw.toString());
-                if (trace.length() > 6000) trace = trace.substring(0, 6000);
                 getSharedPreferences(PREFS, MODE_PRIVATE).edit()
                         .putString(KEY, System.currentTimeMillis() + "\n"
                                 + thread.getName() + "\n" + trace)

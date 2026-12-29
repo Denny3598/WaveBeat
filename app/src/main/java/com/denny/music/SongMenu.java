@@ -4,12 +4,14 @@ import android.app.Dialog;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
+import android.graphics.Outline;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewOutlineProvider;
 import android.view.Window;
 import android.view.WindowManager;
 import android.view.animation.DecelerateInterpolator;
@@ -977,6 +979,19 @@ public final class SongMenu {
             });
             int screenH = ctx.getResources().getDisplayMetrics().heightPixels;
             MaxScroll scroll = new MaxScroll(ctx, (int) (screenH * 0.82f));
+            // Panel radius 26, tapi popup panjang (diagnostik)
+            // dipotong batas ScrollView yang kotak sehingga
+            // sudut tampil kotak (Denny, 2026-12-29). Klip
+            // viewport scroll ke radius yang sama; isi dan
+            // scroll tidak berubah.
+            scroll.setOutlineProvider(new ViewOutlineProvider() {
+                @Override
+                public void getOutline(View view, Outline outline) {
+                    outline.setRoundRect(0, 0, view.getWidth(),
+                            view.getHeight(), Ui.dp(ctx, 26));
+                }
+            });
+            scroll.setClipToOutline(true);
             scroll.addView(panel, new ScrollView.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT));
