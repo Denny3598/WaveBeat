@@ -91,11 +91,17 @@ public final class AppleArt {
             for (String k : p.getAll().keySet()) {
                 if (k.endsWith(":negAt") || k.endsWith(":negMs")
                         || (k.startsWith("logo:")
+                                && p.getString(k, "").isEmpty())
+                        || (k.startsWith("logo3:")
                                 && p.getString(k, "").isEmpty())) {
                     ed.remove(k);
                 }
             }
             ed.apply();
+            synchronized (LOGO_MEMORY) {
+                LOGO_MEMORY.values().removeIf(
+                        e -> e.url.isEmpty());
+            }
         } catch (Throwable ignored) {}
     }
 
@@ -2169,116 +2175,410 @@ public final class AppleArt {
     }
 
     // ---- artist logo ------------------------------------------------------
+    // Signature halaman artis. Akar telat masuk (Denny):
+    // kunci cache lama memuat hash SELURUH daftar judul,
+    // jadi daftar lagu awal vs akhir beda = cache miss +
+    // unduh ulang; inflight tidak digabung; tidak ada
+    // cache memori; negara dicoba serial US dulu; artis
+    // persis terverifikasi tanpa logo tetap dicoba ke
+    // negara lain; gagal sementara dikunci 24 jam.
+    // Sekarang: kunci nama artis + bukti judul terverifikasi
+    // (tumpang tindih satu judul cukup), cache memori +
+    // prefs, callback inflight digabung, prefetch paralel
+    // sejak header artis tiba, bitmap dimuat sebelum
+    // callback, negara konten dulu, berhenti pada artis
+    // terverifikasi tanpa logo, negatif sementara pendek.
+    // Nama artis persis + bukti judul tetap wajib: artis
+    // senama tidak pernah tertukar signature-nya.
 
-    private static final Set<String> LOGO_INFLIGHT =
-            Collections.synchronizedSet(new HashSet<String>());
-    public static void artistLogo(Context ctx, String name,
-                                  List<String> knownTitles, Callback cb) {
-        StringBuilder titlesKey = new StringBuilder();
-        if (knownTitles != null) {
-            List<String> sorted = new ArrayList<>();
-            for (String t : knownTitles) {
-                String n = norm(t);
-                if (!n.isEmpty()) sorted.add(n);
-            }
-            Collections.sort(sorted);
-            for (String t : sorted) titlesKey.append(t).append('|');
-        }
-        final String key = "logo2:" + norm(name) + "|"
-                + Integer.toHexString(titlesKey.toString().hashCode());
-        LOGO_INFLIGHT.add(key);
-        IO.execute(() -> {
-            String url = "";
-            try {
-                SharedPreferences p = prefs(ctx);
-                String cached = p.getString(key, null);
-                long age = System.currentTimeMillis()
-                        - p.getLong(key + ":at", 0);
-                if (cached != null && !cached.isEmpty()
-                        && age < 30L * 24 * 3600 * 1000) {
-                    url = cached;
-                } else if (cached != null && cached.isEmpty()
-                        && age < 24L * 3600 * 1000) {
-                    LOGO_INFLIGHT.remove(key);
-                    deliver(cb, "");
-                    return;
-                }
-                if (url.isEmpty()) {
-                    url = fetchLogo(name, knownTitles);
-                    p.edit().putString(key, url)
-                            .putLong(key + ":at", System.currentTimeMillis())
-                            .apply();
-                }
-            } catch (Throwable ignored) {}
-            LOGO_INFLIGHT.remove(key);
-            deliver(cb, url);
-        });
+    private static final class LogoEntry {
+        String url = "";
+        long artistId;
+        long at;
+        long negMs;
+        boolean definitive;
+        final Set<String> titles = new HashSet<>();
     }
 
-    private static String fetchLogo(String name, List<String> knownTitles) {
-        LinkedHashSet<String> countries = new LinkedHashSet<>(
-                Arrays.asList("US", "ID", "JP", "KR", "GB"));
+    private static final Map<String, LogoEntry> LOGO_MEMORY =
+            new LinkedHashMap<String, LogoEntry>(
+                    32, 0.75f, true) {
+                @Override protected boolean removeEldestEntry(
+                        Map.Entry<String, LogoEntry> eldest) {
+                    return size() > 64;
+                }
+            };
+    private static final Map<String, List<Callback>> LOGO_INFLIGHT =
+            new HashMap<>();
+    private static final long LOGO_POS_MS =
+            30L * 24 * 3600 * 1000;
+
+    private static Set<String> normTitles(List<String> titles) {
+        Set<String> out = new HashSet<>();
+        if (titles != null) {
+            for (String t : titles) {
+                String n = norm(t == null ? "" : t);
+                if (!n.isEmpty()) out.add(n);
+            }
+        }
+        return out;
+    }
+
+    private static boolean logoFresh(LogoEntry e) {
+        if (e == null) return false;
+        long age = System.currentTimeMillis() - e.at;
+        if (!e.url.isEmpty()) return age < LOGO_POS_MS;
+        return e.negMs > 0 && age < e.negMs;
+    }
+
+    /** Entri boleh dipakai tanpa jaringan untuk judul ini:
+     *  tanpa judul pembuktian, atau bukti tersimpan
+     *  tumpang tindih. Belum terverifikasi + ada judul =
+     *  harus dibuktikan dulu (satu lookup), bukan ditebak. */
+    private static boolean logoUsable(LogoEntry e,
+                                      Set<String> wanted) {
+        if (!logoFresh(e)) return false;
+        if (wanted.isEmpty()) return true;
+        for (String t : wanted) {
+            if (e.titles.contains(t)) return true;
+        }
+        return false;
+    }
+
+    private static LogoEntry loadLogoEntry(Context ctx,
+                                           String nameKey) {
+        synchronized (LOGO_MEMORY) {
+            LogoEntry hit = LOGO_MEMORY.get(nameKey);
+            if (hit != null) return hit;
+        }
         try {
-            String gl = ContentLocale.gl();
-            if (gl != null && gl.length() == 2) countries.add(gl);
+            SharedPreferences p = prefs(ctx);
+            String key = "logo3:" + nameKey;
+            if (!p.contains(key)) return null;
+            LogoEntry e = new LogoEntry();
+            e.url = p.getString(key, "");
+            if (e.url == null) e.url = "";
+            e.at = p.getLong(key + ":at", 0);
+            e.negMs = p.getLong(key + ":negMs", 0);
+            e.artistId = p.getLong(key + ":artistId", 0);
+            e.definitive = p.getBoolean(key + ":def", false);
+            String titles = p.getString(key + ":titles", "");
+            if (titles != null) {
+                for (String t : titles.split("\n")) {
+                    if (!t.isEmpty()) e.titles.add(t);
+                }
+            }
+            synchronized (LOGO_MEMORY) {
+                LOGO_MEMORY.put(nameKey, e);
+            }
+            return e;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static void saveLogoEntry(Context ctx, String nameKey,
+                                      LogoEntry e) {
+        synchronized (LOGO_MEMORY) {
+            LOGO_MEMORY.put(nameKey, e);
+        }
+        try {
+            String key = "logo3:" + nameKey;
+            StringBuilder titles = new StringBuilder();
+            int n = 0;
+            for (String t : e.titles) {
+                if (n++ >= 60) break;
+                if (titles.length() > 0) titles.append('\n');
+                titles.append(t);
+            }
+            prefs(ctx).edit()
+                    .putString(key, e.url)
+                    .putLong(key + ":at", e.at)
+                    .putLong(key + ":negMs", e.negMs)
+                    .putLong(key + ":artistId", e.artistId)
+                    .putBoolean(key + ":def", e.definitive)
+                    .putString(key + ":titles",
+                            titles.toString())
+                    .apply();
         } catch (Throwable ignored) {}
-        for (String country : countries) {
-        String body = get("https://itunes.apple.com/search?term="
-                + enc(name) + "&entity=musicArtist&limit=25&country="
-                + country, null, 256 * 1024);
+    }
+
+    /** URL signature dari cache saja (sinkron, tanpa
+     *  jaringan) supaya render pertama langsung signature
+     *  bila bitmapnya juga sudah di memori Img. Kosong =
+     *  belum terbukti untuk judul ini; jalur async yang
+     *  membuktikan, nama biasa tampil dulu. */
+    public static String cachedArtistLogoUrl(
+            Context ctx, String name, List<String> knownTitles) {
         try {
-            JSONArray rs = new JSONObject(body).optJSONArray("results");
-            if (rs == null) continue;
-            for (int i = 0; i < rs.length(); i++) {
-                JSONObject r = rs.optJSONObject(i);
-                if (r == null) continue;
-                if (!norm(r.optString("artistName")).equals(norm(name))) {
-                    continue;
-                }
-                long artistId = r.optLong("artistId");
-                String link = r.optString("artistLinkUrl");
-                if (link.isEmpty() || !isAppleHost(link)) continue;
-                if (knownTitles != null && !knownTitles.isEmpty()
-                        && !sharesTitles(artistId, knownTitles)) {
-                    continue;
-                }
-                String html = get(link, null, 4 * 1024 * 1024);
-                Matcher m = Pattern.compile(
-                        "\"artistLogo\":\\{\"dictionary\":\\{[^}]*\"url\":\"([^\"]+)\"")
-                        .matcher(html);
-                if (m.find()) {
-                    String logo = m.group(1).replace("\\/", "/")
-                            .replace("{w}x{h}{c}.{f}", "1000x256bb.png");
-                    if (isAppleHost(logo)) return logo;
-                }
-                continue;
+            LogoEntry e = loadLogoEntry(ctx, norm(name));
+            if (e != null && !e.url.isEmpty()
+                    && logoUsable(e, normTitles(knownTitles))) {
+                return e.url;
             }
         } catch (Throwable ignored) {}
-        }
         return "";
     }
 
-    private static boolean sharesTitles(long artistId,
-                                        List<String> knownTitles) {
-        String body = get("https://itunes.apple.com/lookup?id=" + artistId
-                + "&entity=song&limit=50", null, 512 * 1024);
+    /** Prefetch tanpa menahan pemanggil: dipanggil Api
+     *  begitu header artis + judul lagu tiba, paralel
+     *  dengan continuation/swap/Top songs. */
+    public static void prefetchArtistLogo(
+            Context ctx, String name, List<String> knownTitles) {
+        if (ctx == null || name == null || name.isEmpty()) return;
+        artistLogo(ctx, name, knownTitles, url -> {});
+    }
+
+    public static void artistLogo(Context ctx, String name,
+                                  List<String> knownTitles,
+                                  Callback cb) {
+        if (cb == null) return;
+        final Context app = ctx.getApplicationContext();
+        final String nameKey = norm(name == null ? "" : name);
+        final Set<String> wanted = normTitles(knownTitles);
+        if (nameKey.isEmpty()) {
+            deliver(cb, "");
+            return;
+        }
+        // Cache memori/prefs yang sudah terbukti: bitmap
+        // dimuat dulu, callback sesudahnya siap tampil.
+        LogoEntry cached = loadLogoEntry(app, nameKey);
+        if (cached != null && logoUsable(cached, wanted)) {
+            deliverLogoReady(cached.url, cb);
+            return;
+        }
+        synchronized (LOGO_INFLIGHT) {
+            List<Callback> waiting = LOGO_INFLIGHT.get(nameKey);
+            if (waiting != null) {
+                waiting.add(cb);
+                return;
+            }
+            List<Callback> first = new ArrayList<>();
+            first.add(cb);
+            LOGO_INFLIGHT.put(nameKey, first);
+        }
+        IO.execute(() -> {
+            String url = "";
+            try {
+                url = resolveLogo(app, name, nameKey, wanted);
+            } catch (Throwable ignored) {}
+            List<Callback> waiting;
+            synchronized (LOGO_INFLIGHT) {
+                waiting = LOGO_INFLIGHT.remove(nameKey);
+            }
+            if (waiting == null) return;
+            if (url.isEmpty()) {
+                for (Callback w : waiting) deliver(w, "");
+            } else {
+                final String urlF = url;
+                // Bitmap siap sebelum callback: halaman
+                // memasang signature sekali, tanpa jeda
+                // unduh gambar sesudah URL tiba.
+                Img.load(urlF, 1000, bmp -> {
+                    for (Callback w : waiting) {
+                        deliver(w, urlF);
+                    }
+                });
+            }
+        });
+    }
+
+    private static void deliverLogoReady(String url, Callback cb) {
+        if (url == null || url.isEmpty()) {
+            deliver(cb, "");
+            return;
+        }
+        if (Img.peek(url) != null) {
+            deliver(cb, url);
+            return;
+        }
+        Img.load(url, 1000, bmp -> deliver(cb, url));
+    }
+
+    private static String resolveLogo(Context ctx, String name,
+                                      String nameKey,
+                                      Set<String> wanted) {
+        LogoEntry e = loadLogoEntry(ctx, nameKey);
+        if (e != null && logoFresh(e)) {
+            if (logoUsable(e, wanted)) return e.url;
+            // Ada bukti judul baru yang belum tumpang
+            // tindih: buktikan artis tersimpan memang
+            // artis ini dengan satu lookup judul.
+            if (e.artistId > 0 && !wanted.isEmpty()) {
+                Shares sh = sharesTitles(e.artistId, wanted);
+                if (sh.ok && sh.matched) {
+                    e.titles.addAll(sh.appleTitles);
+                    saveLogoEntry(ctx, nameKey, e);
+                    return e.url;
+                }
+                if (!sh.ok) {
+                    // Jaringan gagal membuktikan: jangan
+                    // buang cache baik, tapi jangan tampilkan
+                    // yang belum terbukti untuk judul ini.
+                    return "";
+                }
+                // Terbukti artis senama lain: cari ulang.
+            } else if (e.artistId <= 0 && !wanted.isEmpty()
+                    && e.titles.isEmpty()) {
+                // Entri lama tanpa bukti: cari ulang dengan
+                // judul pembuktian.
+            } else {
+                return e.url;
+            }
+        }
+        LogoEntry fetched = fetchLogo(name, wanted);
+        fetched.at = System.currentTimeMillis();
+        // Kegagalan sementara tidak menimpa signature baik
+        // yang masih segar untuk bukti judul lain.
+        if (fetched.url.isEmpty() && !fetched.definitive
+                && e != null && !e.url.isEmpty()
+                && logoFresh(e)) {
+            return "";
+        }
+        saveLogoEntry(ctx, nameKey, fetched);
+        return fetched.url;
+    }
+
+    private static final class Shares {
+        boolean ok;
+        boolean matched;
+        final Set<String> appleTitles = new HashSet<>();
+    }
+
+    private static Shares sharesTitles(long artistId,
+                                       Set<String> wanted) {
+        Shares out = new Shares();
+        String body = get("https://itunes.apple.com/lookup?id="
+                + artistId + "&entity=song&limit=50",
+                null, 512 * 1024);
+        if (body == null || body.isEmpty()) return out;
         try {
-            JSONArray rs = new JSONObject(body).optJSONArray("results");
-            if (rs == null) return false;
-            Set<String> apple = new HashSet<>();
+            JSONArray rs = new JSONObject(body)
+                    .optJSONArray("results");
+            if (rs == null) return out;
+            out.ok = true;
             for (int i = 0; i < rs.length(); i++) {
                 JSONObject r = rs.optJSONObject(i);
                 if (r == null) continue;
                 String tn = norm(r.optString("trackName"));
                 String cn = norm(r.optString("collectionName"));
-                if (!tn.isEmpty()) apple.add(tn);
-                if (!cn.isEmpty()) apple.add(cn);
+                if (!tn.isEmpty()) out.appleTitles.add(tn);
+                if (!cn.isEmpty()) out.appleTitles.add(cn);
             }
-            for (String t : knownTitles) {
-                String n = norm(t);
-                if (!n.isEmpty() && apple.contains(n)) return true;
+            for (String t : wanted) {
+                if (out.appleTitles.contains(t)) {
+                    out.matched = true;
+                    break;
+                }
             }
         } catch (Throwable ignored) {}
-        return false;
+        return out;
     }
+
+    private static LogoEntry fetchLogo(String name,
+                                       Set<String> wanted) {
+        LogoEntry out = new LogoEntry();
+        out.negMs = NEG_NO_MATCH_MS;
+        // Negara konten pengguna dulu (signature artis
+        // lokal paling mungkin ada di katalognya), lalu
+        // katalog besar; dulu US selalu pertama dan gl
+        // paling belakang.
+        LinkedHashSet<String> countries = new LinkedHashSet<>();
+        try {
+            String gl = ContentLocale.gl();
+            if (gl != null && gl.length() == 2) {
+                countries.add(gl.toUpperCase(Locale.ROOT));
+            }
+        } catch (Throwable ignored) {}
+        countries.addAll(Arrays.asList(
+                "US", "ID", "JP", "KR", "GB"));
+        boolean transientFail = false;
+        for (String country : countries) {
+            String body = get(
+                    "https://itunes.apple.com/search?term="
+                            + enc(name)
+                            + "&entity=musicArtist&limit=25"
+                            + "&country=" + country,
+                    null, 256 * 1024);
+            if (body == null || body.isEmpty()) {
+                transientFail = true;
+                continue;
+            }
+            JSONArray rs;
+            try {
+                rs = new JSONObject(body).optJSONArray("results");
+            } catch (Throwable t) {
+                transientFail = true;
+                continue;
+            }
+            if (rs == null) {
+                transientFail = true;
+                continue;
+            }
+            for (int i = 0; i < rs.length(); i++) {
+                JSONObject r = rs.optJSONObject(i);
+                if (r == null) continue;
+                if (!norm(r.optString("artistName"))
+                        .equals(norm(name))) {
+                    continue;
+                }
+                long artistId = r.optLong("artistId");
+                String link = r.optString("artistLinkUrl");
+                if (link.isEmpty() || !isAppleHost(link)) {
+                    continue;
+                }
+                Set<String> proof = new HashSet<>();
+                boolean verified = wanted.isEmpty();
+                if (!wanted.isEmpty()) {
+                    Shares sh = sharesTitles(artistId, wanted);
+                    if (!sh.ok) {
+                        transientFail = true;
+                        continue;
+                    }
+                    if (!sh.matched) continue;
+                    verified = true;
+                    proof.addAll(sh.appleTitles);
+                }
+                String html = get(link, null, 4 * 1024 * 1024);
+                if (html == null || html.isEmpty()) {
+                    transientFail = true;
+                    continue;
+                }
+                Matcher m = Pattern.compile(
+                        "\"artistLogo\":\\{\"dictionary\":\\{[^}]*\"url\":\"([^\"]+)\"")
+                        .matcher(html);
+                if (m.find()) {
+                    String logo = m.group(1)
+                            .replace("\\/", "/")
+                            .replace("{w}x{h}{c}.{f}",
+                                    "1000x256bb.png");
+                    if (isAppleHost(logo)) {
+                        out.url = logo;
+                        out.artistId = artistId;
+                        out.negMs = 0;
+                        out.titles.addAll(proof);
+                        return out;
+                    }
+                }
+                if (verified && !wanted.isEmpty()) {
+                    // Artis persis + judul terbukti, halaman
+                    // katalognya memang tanpa signature:
+                    // berhenti, jangan coba negara lain
+                    // berulang-ulang. Nama biasa tetap tampil.
+                    out.artistId = artistId;
+                    out.titles.addAll(proof);
+                    out.definitive = true;
+                    out.negMs = NEG_DEFINITIVE_MS;
+                    return out;
+                }
+            }
+        }
+        // Gagal jaringan/token: kunci sebentar saja,
+        // signature tidak hilang 24 jam karena sekali
+        // koneksi putus. Pencarian tuntas tanpa hasil
+        // memakai NEG_NO_MATCH_MS di atas.
+        if (transientFail) out.negMs = NEG_TRANSIENT_MS;
+        return out;
+    }
+
 }

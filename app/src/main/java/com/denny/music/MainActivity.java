@@ -266,6 +266,15 @@ public class MainActivity extends Activity implements Host {
                                     : item.displayArtist,
                             item.artistId == null ? ""
                                     : item.artistId));
+            // Identitas halaman utuh (params mix/playlist
+            // tidak hilang di Intent = halaman kosong).
+            i.putExtra("params", item.params);
+            i.putExtra("pageType", item.pageType);
+            i.putExtra("setVideoId", item.setVideoId);
+            i.putExtra("musicVideoType", item.musicVideoType);
+            i.putExtra("durationSec", item.durationSec);
+            i.putExtra("owned", item.owned);
+            i.putExtra("ownedKnown", item.ownedKnown);
             startActivity(i);
             overridePendingTransition(0, 0);
         } catch (Throwable t) {

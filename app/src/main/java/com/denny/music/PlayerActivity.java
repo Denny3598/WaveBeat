@@ -6486,6 +6486,14 @@ public class PlayerActivity extends Activity {
                     InnerTube.cleanDisplayArtistText(
                             nz(item.displayArtist),
                             nz(item.artistId)));
+            i.putExtra("params", nz(item.params));
+            i.putExtra("pageType", nz(item.pageType));
+            i.putExtra("setVideoId", nz(item.setVideoId));
+            i.putExtra("musicVideoType",
+                    nz(item.musicVideoType));
+            i.putExtra("durationSec", item.durationSec);
+            i.putExtra("owned", item.owned);
+            i.putExtra("ownedKnown", item.ownedKnown);
             if (originTab >= 0) i.putExtra("tab", originTab);
             startActivity(i);
             finishing = true;

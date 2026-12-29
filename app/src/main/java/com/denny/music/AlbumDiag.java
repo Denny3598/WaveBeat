@@ -29,6 +29,8 @@ public final class AlbumDiag {
     private AlbumDiag() {}
 
     private static final String KEY = "__album_diag__";
+    private static final String PL_KEY = "__playlist_diag__";
+    private static final String MIX_KEY = "__mix_card_diag__";
 
     public static class Track {
         public String title = "", artist = "", album = "";
@@ -45,6 +47,9 @@ public final class AlbumDiag {
         long startedAt = System.currentTimeMillis();
         long finishedAt = 0;
         String title = "", artist = "", browseId = "", kind = "";
+        String playlistId = "", params = "";
+        int pending = 0;
+        final List<String> stages = new ArrayList<>();
         String artistPlayCountRaw = "";
         boolean loggedIn = false;
         String hl = "", gl = "";
@@ -56,7 +61,10 @@ public final class AlbumDiag {
     }
 
     private static Session session;
+    private static Session plSession;
     private static String lastText = "";
+    private static String lastPlaylistText = "";
+    private static String lastMixCardText = "";
     // Tangkap baris pencarian satu lagu (per thread penukaran)
     // supaya cache negatif bisa memutar ulang kandidat/alasan
     // pencarian terakhir, bukan hanya "hit negatif".
@@ -74,7 +82,9 @@ public final class AlbumDiag {
     }
 
     public static synchronized long sessionStartedAt() {
-        return session == null ? 0 : session.startedAt;
+        long a = session == null ? 0 : session.startedAt;
+        long b = plSession == null ? 0 : plSession.startedAt;
+        return Math.max(a, b);
     }
 
     private static String nz(String s) { return s == null ? "" : s; }
@@ -151,9 +161,14 @@ public final class AlbumDiag {
 
     public static synchronized void addTrack(Api.Item i,
             boolean video) {
-        if (session == null || i == null) return;
+        addTrackTo(session, i, video);
+    }
+
+    private static void addTrackTo(Session target, Api.Item i,
+            boolean video) {
+        if (target == null || i == null) return;
         String key = trackKey(i.videoId, i.title);
-        if (session.tracks.containsKey(key)) return;
+        if (target.tracks.containsKey(key)) return;
         Track t = new Track();
         t.title = clean(i.title);
         t.artistPlayCountRaw =
@@ -177,7 +192,7 @@ public final class AlbumDiag {
                 ? "tampil belum tertukar: dari cache halaman"
                 : video ? "video, menunggu penukaran audio"
                 : "audio, tampil apa adanya";
-        session.tracks.put(key, t);
+        target.tracks.put(key, t);
     }
 
     public static synchronized void addServerTracks(
@@ -190,14 +205,214 @@ public final class AlbumDiag {
         }
     }
 
+
+    // ---- Diagnostik playlist/mix (Denny, 2026-12-29) ----
+    // Sesi terpisah dari album: playlist/mix terakhir
+    // dibuka (atau diputar langsung), identitas kartu
+    // utuh (judul/kind/browseId/playlistId/params),
+    // tahap gugur parse/continuation/video/dedupe/
+    // gabung/detail, server vs tampil vs hilang/pending,
+    // dan kandidat/skor/alasan lagu bermasalah dari
+    // penukaran yang sama seperti album. Tanpa
+    // email/token/cookie: hanya status masuk/tidak.
+
+    /** Mulai sesi playlist; token = startedAt untuk
+     *  memastikan finish latar belakang tidak menimpa
+     *  sesi playlist yang lebih baru. */
+    public static synchronized long startPlaylist(String kind,
+            String title, String artist, String browseId,
+            String playlistId, String params,
+            boolean loggedIn) {
+        plSession = new Session();
+        plSession.kind = clean(kind);
+        plSession.title = clean(title);
+        plSession.artist = clean(
+                InnerTube.cleanArtistText(artist, ""));
+        plSession.browseId = clean(browseId);
+        plSession.playlistId = clean(playlistId);
+        plSession.params = clean(params);
+        plSession.loggedIn = loggedIn;
+        plSession.hl = ContentLocale.hl();
+        plSession.gl = ContentLocale.gl();
+        return plSession.startedAt;
+    }
+
+    public static synchronized void setPlaylistHeader(
+            long token, String title, String artist,
+            String browseId, String playlistId,
+            String params) {
+        if (plSession == null
+                || (token != 0
+                    && plSession.startedAt != token)) return;
+        if (!nz(title).trim().isEmpty()) {
+            plSession.title = clean(title);
+        }
+        if (!nz(artist).trim().isEmpty()
+                && !InnerTube.isPlayCountText(artist)) {
+            plSession.artist = clean(artist);
+        }
+        if (!nz(browseId).trim().isEmpty()) {
+            plSession.browseId = clean(browseId);
+        }
+        if (!nz(playlistId).trim().isEmpty()) {
+            plSession.playlistId = clean(playlistId);
+        }
+        if (!nz(params).trim().isEmpty()) {
+            plSession.params = clean(params);
+        }
+    }
+
+    /** Satu baris tahap (parse/continuation/video/
+     *  dedupe/gabung/detail). Baris persis sama yang
+     *  berurutan tidak diulang. */
+    public static synchronized void playlistStage(long token,
+            String line) {
+        if (plSession == null
+                || (token != 0
+                    && plSession.startedAt != token)) return;
+        String cleaned = clean(line);
+        if (cleaned.isEmpty()) return;
+        int n = plSession.stages.size();
+        if (n == 0 || !plSession.stages.get(n - 1)
+                .equals(cleaned)) {
+            plSession.stages.add(cleaned);
+        }
+    }
+
+    public static synchronized void addPlaylistServerTracks(
+            long token, List<Api.Item> items,
+            java.util.function.Predicate<Api.Item> isVideo) {
+        if (plSession == null
+                || (token != 0
+                    && plSession.startedAt != token)
+                || items == null) return;
+        plSession.serverCount = items.size();
+        for (Api.Item i : items) {
+            addTrackTo(plSession, i,
+                    isVideo != null && isVideo.test(i));
+        }
+    }
+
+    public static synchronized void playlistPageCacheHit(
+            String kind, String title, String artist,
+            String browseId, String playlistId,
+            String params, boolean loggedIn,
+            List<Api.Item> shown, int pending) {
+        long token = startPlaylist(kind, title, artist,
+                browseId, playlistId, params, loggedIn);
+        plSession.pageCacheHit = true;
+        plSession.serverCount = shown == null ? 0 : shown.size();
+        if (shown != null) {
+            for (Api.Item i : shown) {
+                addTrackTo(plSession, i, i.audioSwapPending);
+            }
+        }
+        playlistStage(token, "detail: cache halaman hit, "
+                + "tidak ada muatan/penukaran baru yang "
+                + "dicatat; buka lagi sesudah cache lewat "
+                + "atau tarik untuk memuat ulang");
+        playlistFinish(token, plSession.serverCount,
+                plSession.serverCount, 0, pending, false, "");
+    }
+
+    public static synchronized void playlistFinish(long token,
+            int serverCount, int shownCount, int dropped,
+            int pending, boolean incomplete, String error) {
+        if (plSession == null
+                || (token != 0
+                    && plSession.startedAt != token)) return;
+        if (serverCount >= 0) plSession.serverCount = serverCount;
+        plSession.shownCount = shownCount;
+        plSession.dropped = dropped;
+        plSession.pending = Math.max(0, pending);
+        plSession.incomplete = incomplete;
+        plSession.error = clean(error);
+        plSession.finishedAt = System.currentTimeMillis();
+        lastPlaylistText = render(plSession, true);
+        try {
+            Context ctx = InnerTube.appContext;
+            if (ctx != null) {
+                NativeData.setRaw(ctx, PL_KEY,
+                        lastPlaylistText);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    /** Laporan kartu mix Radio terakhir dirakit: membuktikan
+     *  kartu Mix Anda/mood yang gugur di parse/dedupe/
+     *  gabung perpustakaan walau kartunya tidak pernah
+     *  bisa diketuk untuk membuka detail playlist. */
+    public static synchronized void mixCardReport(String text) {
+        String cleaned = clean(text);
+        if (cleaned.isEmpty()) return;
+        // clean() meratakan baris baru; laporan kartu
+        // dibangun per baris oleh pemanggil lewat
+        // mixCardLines, jadi di sini hanya jaring rahasia
+        // per baris yang dipertahankan.
+        StringBuilder b = new StringBuilder();
+        for (String line : nz(text).split("\\n")) {
+            if (b.length() > 0) b.append("\n");
+            b.append(clean(line));
+        }
+        lastMixCardText = b.toString();
+        try {
+            Context ctx = InnerTube.appContext;
+            if (ctx != null) {
+                NativeData.setRaw(ctx, MIX_KEY,
+                        lastMixCardText);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    public static synchronized String playlistText(Context ctx) {
+        String body = "";
+        if (plSession != null && plSession.finishedAt > 0) {
+            body = render(plSession, true);
+        } else if (!lastPlaylistText.isEmpty()) {
+            body = lastPlaylistText;
+        } else {
+            try {
+                if (ctx != null) {
+                    String saved = NativeData.getRaw(ctx,
+                            PL_KEY, "");
+                    if (saved != null && !saved.isEmpty()) {
+                        lastPlaylistText = saved;
+                        body = saved;
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+        String mix = lastMixCardText;
+        if (mix.isEmpty()) {
+            try {
+                if (ctx != null) {
+                    String saved = NativeData.getRaw(ctx,
+                            MIX_KEY, "");
+                    if (saved != null && !saved.isEmpty()) {
+                        lastMixCardText = saved;
+                        mix = saved;
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+        if (body.isEmpty()) return mix;
+        return mix.isEmpty() ? body
+                : body + "\n\n" + mix;
+    }
+
     private static Track find(String videoId, String title) {
-        if (session == null) return null;
-        Track t = session.tracks.get(trackKey(videoId, title));
+        return findIn(session, videoId, title);
+    }
+
+    private static Track findIn(Session target, String videoId,
+            String title) {
+        if (target == null) return null;
+        Track t = target.tracks.get(trackKey(videoId, title));
         if (t != null) return t;
         // Judul bisa dibersihkan sebelum query; cocokkan
-        // videoId saja bila unik.
+        // videoId saja bila unik di sesi itu.
         Track found = null;
-        for (Track x : session.tracks.values()) {
+        for (Track x : target.tracks.values()) {
             if (!nz(videoId).isEmpty()
                     && nz(videoId).equals(x.videoId)) {
                 if (found != null) return null;
@@ -216,37 +431,38 @@ public final class AlbumDiag {
         if (cap != null && !cap.contains(cleaned)) {
             cap.add(cleaned);
         }
-        Track t = find(videoId, title);
-        if (t == null) return;
-        // Semua baris kandidat/percobaan dicatat; batas jumlah
-        // baris lama membuat kandidat jalur anonim hilang
-        // diam-diam sesudah jalur akun memenuhi kuotanya.
-        // Baris persis sama tidak diulang: percobaan kedua
-        // dalam satu muatan yang kena cache negatif dulu
-        // menulis baris hit negatif yang sama dua kali.
-        if (!t.lines.contains(cleaned)) t.lines.add(cleaned);
+        // Baris penukaran masuk ke sesi album DAN playlist
+        // yang memuat lagu ini (satu lagu bisa jadi bukti
+        // di keduanya; sesi lain yang tidak memuatnya
+        // tidak ikut tercemar).
+        for (Session target : new Session[]{session, plSession}) {
+            Track t = findIn(target, videoId, title);
+            if (t == null) continue;
+            if (!t.lines.contains(cleaned)) t.lines.add(cleaned);
+        }
     }
 
     public static synchronized void swapOutcome(String videoId,
             String title, String outcome) {
-        Track t = find(videoId, title);
-        if (t == null) return;
         String cleaned = clean(outcome);
-        // Hit cache negatif duplikat dalam pemuatan yang
-        // sama tidak menimpa hasil pencarian sebenarnya.
-        if (cleaned.startsWith(
-                        "tampil belum tertukar: cache negatif")
-                && !t.outcome.startsWith("video, menunggu")
-                && !t.outcome.startsWith(
-                        "tampil belum tertukar: cache")) {
-            return;
+        for (Session target : new Session[]{session, plSession}) {
+            Track t = findIn(target, videoId, title);
+            if (t == null) continue;
+            if (cleaned.startsWith(
+                            "tampil belum tertukar: cache negatif")
+                    && !t.outcome.startsWith("video, menunggu")
+                    && !t.outcome.startsWith(
+                            "tampil belum tertukar: cache")) {
+                continue;
+            }
+            t.outcome = cleaned;
         }
-        t.outcome = cleaned;
     }
 
     public static synchronized boolean isActiveTrack(
             String videoId, String title) {
-        return find(videoId, title) != null;
+        return findIn(session, videoId, title) != null
+                || findIn(plSession, videoId, title) != null;
     }
 
     public static synchronized void finish(int serverCount,
@@ -636,8 +852,14 @@ public final class AlbumDiag {
      * batas tempel chat.
      */
     private static String render(Session s) {
+        return render(s, false);
+    }
+
+    private static String render(Session s, boolean playlist) {
         StringBuilder b = new StringBuilder();
-        b.append("Album terakhir dibuka: ")
+        b.append(playlist
+                        ? "Playlist terakhir dibuka: "
+                        : "Album terakhir dibuka: ")
                 .append(cap(s.title, 180));
         if (!s.artist.isEmpty()) {
             b.append(" — ").append(cap(s.artist, 120));
@@ -648,14 +870,24 @@ public final class AlbumDiag {
                     .append(")");
         }
         b.append("\nJenis: ").append(s.kind.isEmpty()
-                ? "album" : s.kind)
-                .append(" | browseId: ").append(s.browseId)
+                ? (playlist ? "playlist" : "album") : s.kind)
+                .append(" | browseId: ")
+                .append(s.browseId.isEmpty()
+                        ? "(kosong)" : s.browseId)
                 .append(" | akun: ").append(s.loggedIn
                         ? "masuk" : "belum masuk")
                 .append(" | hl/gl: ").append(s.hl)
                 .append("/").append(s.gl)
                 .append(" | cache halaman: ")
                 .append(s.pageCacheHit ? "hit" : "tidak hit");
+        if (playlist) {
+            b.append("\nplaylistId: ")
+                    .append(s.playlistId.isEmpty()
+                            ? "(kosong)" : s.playlistId)
+                    .append(" | params: ")
+                    .append(s.params.isEmpty()
+                            ? "(kosong)" : s.params);
+        }
         b.append("\nDibuka: ").append(time(s.startedAt));
         if (s.finishedAt > 0) {
             b.append(" | selesai: ").append(time(s.finishedAt))
@@ -688,13 +920,21 @@ public final class AlbumDiag {
                 .append(" | tertukar ke audio: ").append(swapped)
                 .append(" | audio apa adanya: ").append(audioAsIs)
                 .append(" | tampil belum tertukar: ")
-                .append(pending)
+                .append(playlist
+                        ? Math.max(pending, s.pending)
+                        : pending)
                 .append(" | hilang/dibuang: ").append(s.dropped)
                 .append(" | belum lengkap: ")
                 .append(s.incomplete ? "ya" : "tidak");
         if (!s.error.isEmpty()) {
             b.append("\nError halaman: ")
                     .append(cap(s.error, 320));
+        }
+        if (playlist && !s.stages.isEmpty()) {
+            b.append("\nTahap:");
+            for (String stage : s.stages) {
+                b.append("\n- ").append(cap(stage, 420));
+            }
         }
         if (s.tracks.isEmpty()) {
             b.append("\nBelum ada daftar lagu server yang "

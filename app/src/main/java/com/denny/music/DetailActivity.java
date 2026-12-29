@@ -115,6 +115,21 @@ public class DetailActivity extends Activity implements Host {
     private Ui.IconView artistPlayIcon;
     private int signatureColor = 0;
     private String signatureFor = "";
+    // Signature siap pakai render ulang progresif: bitmap
+    // yang sama dipasang sinkron di heroView, nama biasa
+    // tidak berkedip dulu lalu berganti signature.
+    private android.graphics.Bitmap signatureBitmap;
+    private String signatureBitmapFor = "";
+    private String signatureUrl = "";
+    // Cache hero/barcode satu halaman: render progresif
+    // tidak memproses ulang fade/blur, tidak me-restart
+    // cover bergerak, tidak memanggil ulang barcode.
+    private String heroBitmapKey = "";
+    private android.graphics.Bitmap heroRawBitmap;
+    private android.graphics.Bitmap heroFadedBitmap;
+    private String barcodeCacheKey = "";
+    private AppleArt.ReleaseInfo barcodeCacheInfo;
+    private boolean renderLoading = false;
     private LinearLayout songListBox;
     private LinearLayout bottomBar;
     private FrameLayout detailMini;
@@ -713,6 +728,7 @@ public class DetailActivity extends Activity implements Host {
     // ---- rendering ---------------------------------------------------------
 
     private void render(Api.Detail d, boolean loading) {
+        renderLoading = loading || (d != null && d.loading);
         Ui.P p = Ui.palette(darkTheme);
         content.removeAllViews();
         songListBox = null;
@@ -1031,6 +1047,12 @@ public class DetailActivity extends Activity implements Host {
 
         boolean empty = originalSongs.isEmpty() && ordered.isEmpty()
                 && rilis.isEmpty();
+        if (empty && renderLoading) {
+            // Snapshot progresif belum berisi bukan halaman
+            // kosong/gagal: tetap memuat sampai hasil akhir.
+            content.addView(Ui.loading(this, "Memuat…"));
+            return;
+        }
         if (empty) {
             boolean failed = d == null || d.failed
                     || Ui.incompleteFlag(d);
@@ -1046,8 +1068,12 @@ public class DetailActivity extends Activity implements Host {
         int droppedTotal = (d == null ? 0 : d.droppedCount)
                 + invalidTrackCount;
         int pendingTotal = d == null ? 0 : d.pendingSwapCount;
-        if (d != null && (d.incomplete || d.failed
-                || droppedTotal > 0 || pendingTotal > 0)) {
+        // Banner belum lengkap hanya sesudah muatan akhir;
+        // snapshot progresif memang belum lengkap dan
+        // bannernya akan tampil lalu hilang berkedip.
+        if (!renderLoading && d != null && (d.incomplete
+                || d.failed || droppedTotal > 0
+                || pendingTotal > 0)) {
             content.addView(Ui.empty(this,
                     droppedTotal > 0
                             ? droppedTotal + " lagu belum bisa "
@@ -1146,19 +1172,36 @@ public class DetailActivity extends Activity implements Host {
             footer.setVisibility(View.GONE);
             content.addView(footer);
             final int gen = ++barcodeGen;
-            AppleArt.releaseInfo(this, title,
-                    firstNonEmpty(d.artist, item.artist),
-                    originalSongs.isEmpty() ? ""
-                            : nz(originalSongs.get(0).title),
-                    firstNonEmpty(d.meta, subtitle),
-                    info -> {
-                        if (destroyed || gen != barcodeGen
-                                || info == null
-                                || info.upc.isEmpty()) {
-                            return;
-                        }
-                        fillBarcodeFooter(footer, info);
-                    });
+            final String bcArtist =
+                    firstNonEmpty(d.artist, item.artist);
+            final String bcFirst = originalSongs.isEmpty() ? ""
+                    : nz(originalSongs.get(0).title);
+            final String bcMeta =
+                    firstNonEmpty(d.meta, subtitle);
+            final String bcKey = title + "|" + bcArtist + "|"
+                    + bcFirst + "|" + bcMeta;
+            if (bcKey.equals(barcodeCacheKey)
+                    && barcodeCacheInfo != null
+                    && !barcodeCacheInfo.upc.isEmpty()) {
+                // Render progresif: footer yang sama diisi
+                // sinkron, tidak hilang lalu muncul lagi.
+                fillBarcodeFooter(footer, barcodeCacheInfo);
+            } else {
+                AppleArt.releaseInfo(this, title, bcArtist,
+                        bcFirst, bcMeta, info -> {
+                            if (info != null
+                                    && !info.upc.isEmpty()) {
+                                barcodeCacheKey = bcKey;
+                                barcodeCacheInfo = info;
+                            }
+                            if (destroyed || gen != barcodeGen
+                                    || info == null
+                                    || info.upc.isEmpty()) {
+                                return;
+                            }
+                            fillBarcodeFooter(footer, info);
+                        });
+            }
         }
     }
 
@@ -1358,6 +1401,7 @@ public class DetailActivity extends Activity implements Host {
     /** Rak belum lengkap tidak diam: keterangan + coba
      *  lagi memuat ulang halaman ini. */
     private View withShelfFailure(Api.Section s, View inner) {
+        if (renderLoading) return inner;
         if (s == null || (!s.incomplete && !s.failed
                 && s.droppedCount <= 0)) return inner;
         LinearLayout wrap = new LinearLayout(this);
@@ -1590,13 +1634,66 @@ public class DetailActivity extends Activity implements Host {
             logoLp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
             logoLp.bottomMargin = Math.round(height * 0.03f);
             hero.addView(logo, logoLp);
+            // Signature yang bitmapnya sudah siap (cache/
+            // prefetch/render progresif) dipasang sinkron
+            // sebelum frame pertama: nama biasa tidak
+            // tampil dulu lalu berganti. Belum siap = nama
+            // tampil seperti biasa, crossfade saat tiba.
+            android.graphics.Bitmap ready =
+                    readySignatureBitmap(title);
+            if (ready != null) {
+                logo.setImageBitmap(ready);
+                logo.setVisibility(View.VISIBLE);
+                name.setVisibility(View.GONE);
+            }
         }
         hero.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, height));
         return hero;
     }
 
-    /** v1.7.1: logo nama artis Apple Music, foto tetap diam. */
+    /** Bitmap signature siap tampil sinkron untuk artis
+     *  ini, atau null. Hanya dari cache terbukti judul +
+     *  bitmap memori Img; tidak menahan render. */
+    private android.graphics.Bitmap readySignatureBitmap(
+            String title) {
+        if (signatureBitmap != null
+                && !signatureBitmap.isRecycled()
+                && title.equals(signatureBitmapFor)) {
+            return signatureBitmap;
+        }
+        try {
+            List<String> titles = new ArrayList<>();
+            for (Api.Item song : originalSongs) {
+                if (!nz(song.title).isEmpty()) {
+                    titles.add(song.title);
+                }
+                if (!nz(song.album).isEmpty()) {
+                    titles.add(song.album);
+                }
+            }
+            String url = AppleArt.cachedArtistLogoUrl(
+                    this, title, titles);
+            if (!url.isEmpty()) {
+                android.graphics.Bitmap bmp = Img.peek(url);
+                if (bmp != null && !bmp.isRecycled()) {
+                    signatureBitmap = bmp;
+                    signatureBitmapFor = title;
+                    signatureUrl = url;
+                    signatureColor = dominantColor(bmp);
+                    signatureFor = title;
+                    return bmp;
+                }
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    /** v1.7.1: logo nama artis Apple Music, foto tetap diam.
+     *  Signature tiba sesudah nama tampil = crossfade
+     *  280 ms di posisi absolute yang sama (tanpa lompat
+     *  layout); artis tanpa signature tetap nama biasa;
+     *  halaman tidak pernah ditahan menunggu signature. */
     private void loadArtistLogo(String title) {
         List<String> titles = new ArrayList<>();
         for (Api.Item s : originalSongs) {
@@ -1612,27 +1709,74 @@ public class DetailActivity extends Activity implements Host {
             if (content.getChildCount() == 0) return;
             View first = content.getChildAt(0);
             if (!(first instanceof FrameLayout)) return;
-            FrameLayout hero = (FrameLayout) first;
+            final FrameLayout hero = (FrameLayout) first;
             ImageView logo = null;
             View name = null;
             for (int i = 0; i < hero.getChildCount(); i++) {
                 View c = hero.getChildAt(i);
-                if ("artistLogo".equals(c.getTag())) logo = (ImageView) c;
+                if ("artistLogo".equals(c.getTag())) {
+                    logo = (ImageView) c;
+                }
                 if ("artistName".equals(c.getTag())) name = c;
             }
             if (logo == null) return;
             final ImageView lg = logo;
             final View nm = name;
+            // AppleArt memuat bitmap sebelum callback;
+            // peek biasanya langsung ketemu.
+            android.graphics.Bitmap ready = Img.peek(url);
+            if (ready != null && !ready.isRecycled()) {
+                applySignature(title, url, ready, hero, lg, nm,
+                        gen);
+                return;
+            }
             Img.load(url, 1000, bmp -> {
-                if (bmp == null || destroyed || gen != loadGen) return;
-                signatureColor = dominantColor(bmp);
-                signatureFor = title;
-                applyArtistPlayColor();
-                lg.setImageBitmap(bmp);
-                lg.setVisibility(View.VISIBLE);
-                if (nm != null) nm.setVisibility(View.GONE);
+                if (bmp == null || destroyed || gen != loadGen) {
+                    return;
+                }
+                applySignature(title, url, bmp, hero, lg, nm,
+                        gen);
             });
         });
+    }
+
+    private void applySignature(String title, String url,
+                                android.graphics.Bitmap bmp,
+                                FrameLayout hero, ImageView lg,
+                                View nm, int gen) {
+        if (destroyed || gen != loadGen || bmp == null
+                || content.getChildCount() == 0
+                || content.getChildAt(0) != hero) return;
+        signatureBitmap = bmp;
+        signatureBitmapFor = title;
+        signatureUrl = url;
+        signatureColor = dominantColor(bmp);
+        signatureFor = title;
+        applyArtistPlayColor();
+        boolean alreadyShown =
+                lg.getVisibility() == View.VISIBLE
+                        && lg.getDrawable() != null;
+        lg.setImageBitmap(bmp);
+        if (alreadyShown) {
+            lg.setAlpha(1f);
+            if (nm != null) nm.setVisibility(View.GONE);
+            return;
+        }
+        if (Ui.reduceAnimations(this) || nm == null
+                || nm.getVisibility() != View.VISIBLE) {
+            lg.setAlpha(1f);
+            lg.setVisibility(View.VISIBLE);
+            if (nm != null) nm.setVisibility(View.GONE);
+            return;
+        }
+        lg.setAlpha(0f);
+        lg.setVisibility(View.VISIBLE);
+        lg.animate().alpha(1f).setDuration(280).start();
+        nm.animate().alpha(0f).setDuration(280)
+                .withEndAction(() -> {
+                    nm.setVisibility(View.GONE);
+                    nm.setAlpha(1f);
+                }).start();
     }
 
     /** Cover memudar di bawah + latar blur, diproses off-main. */
@@ -1643,73 +1787,90 @@ public class DetailActivity extends Activity implements Host {
     private void loadHeroBitmaps(final String cover,
                                  final boolean shortFade,
                                  final int size) {
+        final String key = cover + "|" + shortFade;
+        // Render progresif cover yang sama: bitmap fade/
+        // blur yang sudah diproses dipasang sinkron,
+        // tidak kosong berkedip + proses ulang tiap render.
+        if (key.equals(heroBitmapKey)
+                && heroFadedBitmap != null
+                && !heroFadedBitmap.isRecycled()
+                && heroRawBitmap != null
+                && !heroRawBitmap.isRecycled()) {
+            heroGen++;
+            applyHeroBitmapsReady(heroRawBitmap,
+                    heroFadedBitmap, heroBackdrop, false);
+            return;
+        }
         final int gen = ++heroGen;
         Img.load(Img.thumb(cover, size), size, bmp -> {
             if (destroyed || gen != heroGen) return;
             if (bmp == null) {
-                // URL ukuran besar gagal: coba ukuran lain /
-                // URL asli sebelum menyerah, supaya latar
-                // dinamis Album/EP/Single tidak kosong.
                 if (size > 400) {
                     loadHeroBitmaps(cover, shortFade, 400);
                 } else if (!cover.equals(Img.thumb(cover, size))) {
                     Img.load(cover, 400, raw -> {
                         if (raw != null && !destroyed
                                 && gen == heroGen) {
-                            applyHeroBitmap(raw, shortFade, gen);
+                            applyHeroBitmap(raw, shortFade,
+                                    gen, key);
                         }
                     });
                 }
                 return;
             }
-            applyHeroBitmap(bmp, shortFade, gen);
+            applyHeroBitmap(bmp, shortFade, gen, key);
         });
     }
 
     private void applyHeroBitmap(final Bitmap bmp,
                                  final boolean shortFade,
-                                 final int gen) {
-        {
-            if (bmp == null || destroyed) return;
-            Ui.io(() -> {
-                // Halaman Album/EP/Single: cover diam
-                // meleleh hanya di 8% terbawah. Artis
-                // memakai fade lama; pemutar tidak disentuh.
-                Bitmap faded = shortFade
-                        ? Img.fadeBottomAlbumStill(bmp)
-                        : Img.fadeBottom(bmp, 1f, false);
-                float seamF = (float) getResources()
-                        .getDisplayMetrics().widthPixels
-                        / Math.max(1, getResources()
-                                .getDisplayMetrics().heightPixels);
-                Bitmap blurred = Img.blurBg(bmp,
-                        shortFade ? seamF : seamF * 1.1f);
-                Ui.main(() -> {
-                    if (destroyed || gen != heroGen) return;
-                    ImageView hero = findHeroImage();
-                    if (hero != null && faded != null) {
-                        hero.setImageBitmap(faded);
-                    }
-                    applyDynamicContrast(bmp);
-                    // Mock 5: warna nama artis mengikuti
-                    // kegelapan cover di belakang nama.
-                    // Di dalam blok gen yang sama, jadi bitmap
-                    // basi (ganti artis/muat ulang) tidak
-                    // mewarnai nama halaman baru.
-                    applyArtistNameContrast(bmp);
-                    if (blurred != null) {
-                        heroBackdrop = blurred; // v1.8.1
-                        updateHeroFade();
-                        bgBlur.setImageBitmap(blurred);
-                        bgBlur.animate().alpha(1f)
-                                .setDuration(350).start();
-                    } else if (heroFadeColor != 0) {
-                        // Blur gagal: latar tetap dinamis dari
-                        // warna cover, bukan tema polos.
-                        root.setBackgroundColor(heroFadeColor);
-                    }
-                });
+                                 final int gen,
+                                 final String key) {
+        if (bmp == null || destroyed) return;
+        Ui.io(() -> {
+            Bitmap faded = shortFade
+                    ? Img.fadeBottomAlbumStill(bmp)
+                    : Img.fadeBottom(bmp, 1f, false);
+            float seamF = (float) getResources()
+                    .getDisplayMetrics().widthPixels
+                    / Math.max(1, getResources()
+                            .getDisplayMetrics().heightPixels);
+            Bitmap blurred = Img.blurBg(bmp,
+                    shortFade ? seamF : seamF * 1.1f);
+            Ui.main(() -> {
+                if (destroyed || gen != heroGen) return;
+                heroBitmapKey = key;
+                heroRawBitmap = bmp;
+                heroFadedBitmap = faded;
+                applyHeroBitmapsReady(bmp, faded, blurred,
+                        true);
             });
+        });
+    }
+
+    private void applyHeroBitmapsReady(Bitmap raw,
+                                       Bitmap faded,
+                                       Bitmap blurred,
+                                       boolean animateBlur) {
+        ImageView hero = findHeroImage();
+        if (hero != null && faded != null) {
+            hero.setImageBitmap(faded);
+        }
+        applyDynamicContrast(raw);
+        applyArtistNameContrast(raw);
+        if (blurred != null && !blurred.isRecycled()) {
+            heroBackdrop = blurred;
+            updateHeroFade();
+            bgBlur.setImageBitmap(blurred);
+            if (animateBlur) {
+                bgBlur.animate().alpha(1f)
+                        .setDuration(350).start();
+            } else {
+                bgBlur.animate().cancel();
+                bgBlur.setAlpha(1f);
+            }
+        } else if (heroFadeColor != 0) {
+            root.setBackgroundColor(heroFadeColor);
         }
     }
 
@@ -1954,10 +2115,30 @@ public class DetailActivity extends Activity implements Host {
                                 String firstTrack, String meta) {
         heroMotionArgs = new String[]{nz(album), nz(artist),
                 nz(firstTrack), nz(meta)};
-        stopHeroMotion();
-        if (!resumed || destroyed || offlineBlocked) return;
         final String key = album + "|" + artist + "|" + firstTrack
                 + "|" + meta;
+        // Render progresif rilisan persis yang sama:
+        // player cover bergerak yang sedang jalan tidak
+        // dihentikan/di-restart, surface dipindah ke
+        // TextureView hero baru saja.
+        if (key.equals(heroMotionFor)
+                && heroMotionPlayer != null
+                && !heroMotionPath.isEmpty()
+                && resumed && !destroyed && !offlineBlocked) {
+            attachHeroSurfaceListener();
+            if (heroMotion != null) {
+                heroMotion.setAlpha(1f);
+                if (heroMotion.isAvailable()) {
+                    attachHeroSurface(heroMotionPlayer);
+                }
+            }
+            if (heroFade != null && heroAlbum) {
+                heroFade.setAlpha(1f);
+            }
+            return;
+        }
+        stopHeroMotion();
+        if (!resumed || destroyed || offlineBlocked) return;
         heroMotionFor = key;
         AppleArt.motionFile(this, album, artist, firstTrack, meta,
                 path -> {
@@ -1993,29 +2174,34 @@ public class DetailActivity extends Activity implements Host {
                     stopHeroMotion();
                     return true;
                 });
-                heroMotion.setSurfaceTextureListener(
-                        new TextureView.SurfaceTextureListener() {
-                    @Override public void onSurfaceTextureAvailable(
-                            SurfaceTexture st, int w, int h) {
-                        if (heroMotionPlayer != null && resumed) {
-                            attachHeroSurface(heroMotionPlayer);
-                        }
-                    }
-                    @Override public void onSurfaceTextureSizeChanged(
-                            SurfaceTexture st, int w, int h) {}
-                    @Override public boolean
-                            onSurfaceTextureDestroyed(
-                                    SurfaceTexture st) {
-                        releaseHeroSurface();
-                        return true;
-                    }
-                    @Override public void onSurfaceTextureUpdated(
-                            SurfaceTexture st) {}
-                });
+                attachHeroSurfaceListener();
                 heroMotionPlayer.prepareAsync();
             } catch (Throwable t) {
                 stopHeroMotion();
             }
+        });
+    }
+
+    private void attachHeroSurfaceListener() {
+        if (heroMotion == null) return;
+        heroMotion.setSurfaceTextureListener(
+                new TextureView.SurfaceTextureListener() {
+            @Override public void onSurfaceTextureAvailable(
+                    SurfaceTexture st, int w, int h) {
+                if (heroMotionPlayer != null && resumed) {
+                    attachHeroSurface(heroMotionPlayer);
+                }
+            }
+            @Override public void onSurfaceTextureSizeChanged(
+                    SurfaceTexture st, int w, int h) {}
+            @Override public boolean
+                    onSurfaceTextureDestroyed(
+                            SurfaceTexture st) {
+                releaseHeroSurface();
+                return true;
+            }
+            @Override public void onSurfaceTextureUpdated(
+                    SurfaceTexture st) {}
         });
     }
 
@@ -2629,6 +2815,11 @@ public class DetailActivity extends Activity implements Host {
                 new LinearLayout.LayoutParams(
                         Ui.dp(this, 34), Ui.dp(this, 34));
         plusLp.leftMargin = Ui.dp(this, 8);
+        // Denny: tombol + digeser sedikit ke kiri saja
+        // (tidak dihilangkan, ukuran/ikon/klik sama);
+        // meta menyusut 6dp, jarak teks-ke-tombol tetap
+        // 8dp dan tombol menjauh dari tepi kanan kartu.
+        plusLp.rightMargin = Ui.dp(this, 6);
         card.addView(plus, plusLp);
         Ui.a11y(card, "Rilisan terbaru, " + nz(rel.title), null);
         // Ripple kartu rilisan terbaru terpotong radius

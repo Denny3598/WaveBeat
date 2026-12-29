@@ -717,6 +717,12 @@ public class SettingsActivity extends Activity {
                         "Last opened album and missing songs"),
                 "", this::showAlbumDiagnostics));
         g7.addView(divider());
+        g7.addView(valueRow(Ui.IconView.LIST, 0xFF22C55E, 0xFF0EA5E9,
+                t("Diagnostik playlist", "Playlist diagnostics"),
+                t("Playlist/mix terakhir dibuka dan lagu yang hilang",
+                        "Last opened playlist/mix and missing songs"),
+                "", this::showPlaylistDiagnostics));
+        g7.addView(divider());
         g7.addView(valueRow(Ui.IconView.WRENCH, 0xFFEF4444, 0xFFF97316,
                 t("Diagnostik aplikasi", "App diagnostics"),
                 t("Catatan crash terakhir dan penyebabnya",
@@ -5925,7 +5931,7 @@ public class SettingsActivity extends Activity {
      * pemotongan baris, stack trace, atau panjang laporan
      * (Denny, 2026-12-29).
      */
-    private String sanitizeDiagnostics(String raw) {
+    private static String sanitizeDiagnostics(String raw) {
         if (raw == null) return "";
         String out = raw;
         // Header cookie/authorization utuh (semua cookie,
@@ -5968,9 +5974,37 @@ public class SettingsActivity extends Activity {
         out = out.replaceAll("(https?://[^\\s?#]+)"
                         + "(\\?[^\\s#]*)?(#[^\\s]*)?",
                 "$1");
+        // ID publik berlabel diagnostik (browseId/
+        // playlistId/params/videoId) adalah bukti yang
+        // memang harus terbaca, bukan rahasia: lindungi
+        // dari redaksi generik string panjang di bawah.
+        // Token/cookie/email di atas tetap diredaksi.
+        java.util.List<String> protectedIds =
+                new java.util.ArrayList<>();
+        java.util.regex.Matcher idm = java.util.regex.Pattern
+                .compile("(?i)\\b(browseId|playlistId|params"
+                        + "|videoId)(\\s*[:=]\\s*)"
+                        + "([A-Za-z0-9_+/=%-]{32,})")
+                .matcher(out);
+        StringBuffer idBuf = new StringBuffer();
+        while (idm.find()) {
+            protectedIds.add(idm.group(3));
+            idm.appendReplacement(idBuf,
+                    java.util.regex.Matcher.quoteReplacement(
+                            idm.group(1) + idm.group(2)
+                                    + "\u0001"
+                                    + (protectedIds.size() - 1)
+                                    + "\u0002"));
+        }
+        idm.appendTail(idBuf);
+        out = idBuf.toString();
         // Fragmen token: rangkaian base64/hex panjang.
         out = out.replaceAll("[A-Za-z0-9_+/=-]{32,}",
                 "<redacted>");
+        for (int i = 0; i < protectedIds.size(); i++) {
+            out = out.replace("\u0001" + i + "\u0002",
+                    protectedIds.get(i));
+        }
         return out;
     }
 
@@ -6016,6 +6050,28 @@ public class SettingsActivity extends Activity {
         return sanitizeDiagnostics(raw);
     }
 
+    private String playlistDiagText() {
+        String raw = AlbumDiag.playlistText(this);
+        if (raw == null || raw.isEmpty()) {
+            return t("Belum ada playlist yang dibuka.",
+                    "No playlist has been opened yet.");
+        }
+        return sanitizeDiagnostics(raw);
+    }
+
+    private void showPlaylistDiagnostics() {
+        TextView tv = Ui.text(this, playlistDiagText(),
+                12.5f, false, p.text);
+        tv.setTextIsSelectable(true);
+        int pad = Ui.dp(this, 20);
+        tv.setPadding(pad, pad, pad, pad);
+        LinearLayout panel = SongMenu.newPanel(this, p);
+        panel.addView(popupTitle(t("Diagnostik playlist",
+                "Playlist diagnostics")));
+        panel.addView(tv);
+        frostedPanel(panel);
+    }
+
     private void showAlbumDiagnostics() {
         TextView tv = Ui.text(this, albumDiagText(),
                 12.5f, false, p.text);
@@ -6046,6 +6102,8 @@ public class SettingsActivity extends Activity {
                 t("Diagnostik lirik", "Lyrics diagnostics"),
                 t("Diagnostik aplikasi", "App diagnostics"),
                 t("Diagnostik album", "Album diagnostics"),
+                t("Diagnostik playlist",
+                        "Playlist diagnostics"),
                 t("Semua", "All")};
         pick(t("Salin laporan diagnostik",
                         "Copy diagnostics report"),
@@ -6053,7 +6111,7 @@ public class SettingsActivity extends Activity {
     }
 
     /** Satu bagian laporan: 0 pemutaran lagu, 1 lirik,
-     *  2 aplikasi, 3 album. */
+     *  2 aplikasi, 3 album, 4 playlist. */
     private String diagnosticsSection(int which) {
         return diagnosticsSection(which, false);
     }
@@ -6079,17 +6137,21 @@ public class SettingsActivity extends Activity {
                                                 this)
                                 : MusicApp.appDiagnostics(
                                         this));
-            default:
+            case 3:
                 return t("Diagnostik album",
                         "Album diagnostics") + ":\n"
                         + albumDiagText();
+            default:
+                return t("Diagnostik playlist",
+                        "Playlist diagnostics") + ":\n"
+                        + playlistDiagText();
         }
     }
 
     /**
-     * Menyalin bagian terpilih (0-3) dengan header
+     * Menyalin bagian terpilih (0-4) dengan header
      * versi/tanggal/perangkat, atau laporan lengkap
-     * (4 = Semua). Semua menaruh album ringkas di depan
+     * (5 = Semua). Semua menaruh playlist + album di depan
      * dan aplikasi bentuk ringkas di belakang, supaya
      * bukti album tidak terpotong saat ditempel ke chat;
      * stack trace lengkap tetap di Diagnostik aplikasi
@@ -6105,8 +6167,9 @@ public class SettingsActivity extends Activity {
                 + "\n" + t("Perangkat", "Device") + ": "
                 + Build.MANUFACTURER + " " + Build.MODEL
                 + " (Android " + Build.VERSION.RELEASE + ")";
-        String report = header + "\n\n" + (which == 4
-                ? diagnosticsSection(3) + "\n\n"
+        String report = header + "\n\n" + (which == 5
+                ? diagnosticsSection(4) + "\n\n"
+                        + diagnosticsSection(3) + "\n\n"
                         + diagnosticsSection(0) + "\n\n"
                         + diagnosticsSection(1) + "\n\n"
                         + diagnosticsSection(2, true)

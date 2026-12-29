@@ -235,7 +235,11 @@ public final class Api {
         public boolean authExpired = false;
         public String errorKind = "";
         public int droppedCount = 0;
-        /** Lagu album tampil belum tertukar audio. */
+        /** Snapshot progresif: isi sudah tampil, muatan
+         *  lengkap (continuation/swap) masih berjalan.
+         *  Bukan hasil akhir dan tidak di-cache final. */
+        public boolean loading = false;
+        /** Lagu album/playlist tampil belum tertukar. */
         public int pendingSwapCount = 0;
         // Keadaan simpan/subscribe di akun bila header
         // menyatakannya secara struktural (tombol toggle).
@@ -411,6 +415,22 @@ public final class Api {
         i.thumbnail = nz(i.thumbnail);
         i.browseId = nz(i.browseId);
         i.playlistId = nz(i.playlistId);
+        // Identitas kartu playlist/mix selalu utuh
+        // VL+playlistId (v1.24.1): kartu yang hanya
+        // membawa salah satunya tetap bisa dibuka dan
+        // didiagnostik, params-nya tidak dibuang.
+        if ("playlist".equals(i.kind)
+                || "mix".equals(i.kind)) {
+            if (i.playlistId.isEmpty()
+                    && i.browseId.startsWith("VL")
+                    && i.browseId.length() > 2) {
+                i.playlistId = i.browseId.substring(2);
+            }
+            if (i.browseId.isEmpty()
+                    && !i.playlistId.isEmpty()) {
+                i.browseId = "VL" + i.playlistId;
+            }
+        }
         i.subtitle = nz(i.subtitle);
         if ("song".equals(i.kind) || "album".equals(i.kind)
                 || "single".equals(i.kind)
@@ -692,6 +712,64 @@ public final class Api {
     private static final Map<String, PageLoad> PAGE_INFLIGHT =
             new ConcurrentHashMap<>();
 
+    /** Snapshot detail terakhir per identitas halaman
+     *  untuk paint pertama saat dibuka lagi (stale-while-
+     *  revalidate): halaman tampil seketika dari snapshot,
+     *  muatan segar tetap jalan dan menggantikannya.
+     *  Bukan cache final: hasil incomplete tidak pernah
+     *  disajikan sebagai hasil akhir. */
+    private static final Map<String, Detail> DETAIL_SNAPSHOTS =
+            new java.util.LinkedHashMap<>();
+    private static final Map<String, Long> DETAIL_SNAPSHOT_AT =
+            new HashMap<>();
+
+    private static String detailSnapshotKey(Item item) {
+        return pageKey("detailSnap|" + joinKey(item.kind,
+                item.browseId, item.params, item.playlistId));
+    }
+
+    private static void putDetailSnapshot(Item item,
+            Detail detail) {
+        if (item == null || detail == null
+                || nz(item.browseId).isEmpty()) return;
+        if ((detail.songs == null || detail.songs.isEmpty())
+                && (detail.shelves == null
+                    || detail.shelves.isEmpty())) return;
+        synchronized (DETAIL_SNAPSHOTS) {
+            String key = detailSnapshotKey(item);
+            DETAIL_SNAPSHOTS.put(key, copyDetail(detail));
+            DETAIL_SNAPSHOT_AT.put(key,
+                    System.currentTimeMillis());
+            while (DETAIL_SNAPSHOTS.size() > 24) {
+                String oldest = DETAIL_SNAPSHOTS.keySet()
+                        .iterator().next();
+                DETAIL_SNAPSHOTS.remove(oldest);
+                DETAIL_SNAPSHOT_AT.remove(oldest);
+            }
+        }
+    }
+
+    private static Detail getDetailSnapshot(Item item) {
+        if (item == null || nz(item.browseId).isEmpty()) {
+            return null;
+        }
+        synchronized (DETAIL_SNAPSHOTS) {
+            String key = detailSnapshotKey(item);
+            Detail d = DETAIL_SNAPSHOTS.get(key);
+            Long at = DETAIL_SNAPSHOT_AT.get(key);
+            if (d == null || at == null
+                    || System.currentTimeMillis() - at
+                            > 30L * 60 * 1000) {
+                return null;
+            }
+            Detail copy = copyDetail(d);
+            copy.loading = true;
+            copy.incomplete = true;
+            copy.failed = false;
+            return copy;
+        }
+    }
+
     private static String accountKey() {
         // F40: rotasi cookie utuh bukan ganti akun. Identitas
         // = nama akun + nilai SAPISID saja (stabil lintas
@@ -731,6 +809,10 @@ public final class Api {
      *  konten atau negara otomatis berubah). */
     public static void clearContentCaches(Context ctx) {
         PAGE_CACHE.clear();
+        synchronized (DETAIL_SNAPSHOTS) {
+            DETAIL_SNAPSHOTS.clear();
+            DETAIL_SNAPSHOT_AT.clear();
+        }
         mixArtworkCache.clear();
         mixArtworkMissAt.clear();
         moodCache = null;
@@ -878,6 +960,19 @@ public final class Api {
                     PAGE_CACHE.remove(k);
                     break;
                 }
+            }
+        }
+        synchronized (DETAIL_SNAPSHOTS) {
+            List<String> gone = new ArrayList<>();
+            for (String k : DETAIL_SNAPSHOTS.keySet()) {
+                if (k.contains("detailSnap|")
+                        && k.contains(browseId)) {
+                    gone.add(k);
+                }
+            }
+            for (String k : gone) {
+                DETAIL_SNAPSHOTS.remove(k);
+                DETAIL_SNAPSHOT_AT.remove(k);
             }
         }
     }
@@ -1031,6 +1126,7 @@ public final class Api {
         c.songs = copyItems(d.songs);
         c.shelves = copySections(d.shelves);
         c.incomplete = d.incomplete;
+        c.loading = d.loading;
         c.failed = d.failed;
         c.authExpired = d.authExpired;
         c.errorKind = nz(d.errorKind);
@@ -1201,6 +1297,8 @@ public final class Api {
         if (endpoint == null) return nav;
         JSONObject be = obj(endpoint, "browseEndpoint");
         JSONObject we = obj(endpoint, "watchEndpoint");
+        JSONObject wpe = obj(endpoint,
+                "watchPlaylistEndpoint");
         if (be != null) {
             nav.browseId = trimWs(str(be, "browseId"));
             nav.params = str(be, "params");
@@ -1212,6 +1310,21 @@ public final class Api {
         if (we != null) {
             nav.videoId = trimWs(str(we, "videoId"));
             nav.playlistId = trimWs(str(we, "playlistId"));
+            // Params watchEndpoint ikut terbawa (dulu
+            // dibuang): kartu mix seed-song membuka
+            // playlist-nya dengan params ini bila tidak
+            // ada params browse.
+            if (nav.params.isEmpty()) {
+                nav.params = str(we, "params");
+            }
+        }
+        if (wpe != null) {
+            if (nav.playlistId.isEmpty()) {
+                nav.playlistId = trimWs(str(wpe, "playlistId"));
+            }
+            if (nav.params.isEmpty()) {
+                nav.params = str(wpe, "params");
+            }
         }
         return nav;
     }
@@ -1228,22 +1341,47 @@ public final class Api {
         if (primary.playlistId.isEmpty()) {
             primary.playlistId = extra.playlistId;
         }
-        if (primary.videoId.isEmpty()
-                && primary.browseId.startsWith("MPED")) {
-            primary.videoId = extra.videoId;
-        }
+        // browseId dilengkapi walau videoId lagu benih
+        // sudah ada (dulu digugurkan di sini, sehingga
+        // kartu mix watch+overlay kehilangan alamat
+        // playlist-nya). Params browse yang menyertai
+        // browseId itu menang atas params watch untuk
+        // membuka halaman; tanpa params browse, params
+        // watch dipertahankan.
         if (primary.browseId.isEmpty()
-                && primary.videoId.isEmpty()) {
+                && !extra.browseId.isEmpty()) {
             primary.browseId = extra.browseId;
-            primary.videoId = extra.videoId;
             if (primary.pageType.isEmpty()) {
                 primary.pageType = extra.pageType;
             }
-            if (primary.params.isEmpty()) {
+            if (!extra.params.isEmpty()) {
                 primary.params = extra.params;
             }
         }
+        if (primary.pageType.isEmpty()) {
+            primary.pageType = extra.pageType;
+        }
+        if (primary.params.isEmpty()) {
+            primary.params = extra.params;
+        }
+        // VideoId lagu benih tidak ditempel ke kartu
+        // playlist/album/artis yang alamat browse-nya
+        // sudah jelas (kartu tetap kartu, bukan lagu
+        // lepas); episode podcast (MPED) pengecualian.
+        if (primary.videoId.isEmpty()
+                && (primary.browseId.isEmpty()
+                    || primary.browseId.startsWith("MPED"))) {
+            primary.videoId = extra.videoId;
+        }
         return primary;
+    }
+
+    /** Alamat browse ini halaman playlist (VL... atau
+     *  pageType playlist server), bukan lagu/artis/album. */
+    private static boolean isPlaylistBrowseNav(Nav nav) {
+        if (nav == null) return false;
+        return nz(nav.browseId).startsWith("VL")
+                || nz(nav.pageType).contains("PLAYLIST");
     }
 
     /** Identitas item dari semua endpoint-nya sendiri:
@@ -1256,12 +1394,28 @@ public final class Api {
     private static Nav itemNav(JSONObject it) {
         Nav nav = navInfo(obj(it, "navigationEndpoint"));
         nav = mergeNav(nav, navInfo(obj(it, "onTap")));
-        JSONObject overlay = obj(it, "overlay");
-        JSONObject playBtn = overlay == null ? null
-                : obj(overlay, "musicPlayButtonRenderer");
-        if (playBtn == null) {
-            playBtn = obj(it, "musicPlayButtonRenderer");
+        // Tombol putar overlay dalam semua bentuk
+        // bungkusnya (v1.24.1, akar Mix Anda masih satu
+        // kartu): overlay.musicPlayButtonRenderer,
+        // overlay.musicItemThumbnailOverlayRenderer
+        // .content.musicPlayButtonRenderer, dan
+        // thumbnailOverlay.* yang sama. Dulu hanya bentuk
+        // pertama yang dibaca, jadi playlistId/params
+        // mix pribadi di overlay terbungkus tidak pernah
+        // terbaca dan kartunya gugur sebagai lagu video.
+        // Pencarian dibatasi subtree overlay/thumbnail
+        // item INI saja (bukan menu item lain).
+        for (String key : new String[]{"overlay",
+                "thumbnailOverlay"}) {
+            JSONObject box = obj(it, key);
+            if (box == null) continue;
+            for (JSONObject playBtn : findAll(box,
+                    "musicPlayButtonRenderer")) {
+                nav = mergeNav(nav, navInfo(obj(playBtn,
+                        "playNavigationEndpoint")));
+            }
         }
+        JSONObject playBtn = obj(it, "musicPlayButtonRenderer");
         if (playBtn != null) {
             nav = mergeNav(nav, navInfo(
                     obj(playBtn, "playNavigationEndpoint")));
@@ -1409,9 +1563,19 @@ public final class Api {
             for (Section s : shelves) {
                 // Rak campuran: hanya lagu video yang disaring;
                 // album/artis/playlist/podcast tetap terjangkau.
+                // Kartu mix lagu benih di rak mix diubah jadi
+                // kartu mix dulu, bukan dibuang sebagai video.
+                List<Item> source = s.items;
+                if (!s.videoShelf && isMixShelf(s)) {
+                    source = new ArrayList<>();
+                    for (Item i : s.items) {
+                        source.add(isPlaylistCardInMixShelf(i)
+                                ? asMixItem(i) : i);
+                    }
+                }
                 List<Item> items = s.videoShelf
                         ? new ArrayList<>(s.items)
-                        : audioOnlyItems(s.items);
+                        : audioOnlyItems(source);
                 int dropped = (s.items == null ? 0 : s.items.size())
                         - items.size();
                 if (!items.isEmpty()) {
@@ -1471,6 +1635,18 @@ public final class Api {
             List<Item> songs, boolean keepOriginal,
             java.util.function.Consumer<SwapResult> progress,
             boolean progressive) {
+        return swapVideoSongsResult(songs, keepOriginal,
+                progress, progressive, 0L);
+    }
+
+    /** budgetMs > 0: anggaran total pemanggil (detail
+     *  progresif sudah tampil, jadi anggaran swap tidak
+     *  lagi menahan paint pertama; batasnya tetap ada
+     *  supaya hasil akhir/cache/diagnostik selesai). */
+    private static SwapResult swapVideoSongsResult(
+            List<Item> songs, boolean keepOriginal,
+            java.util.function.Consumer<SwapResult> progress,
+            boolean progressive, long budgetMs) {
         SwapResult out = new SwapResult();
         if (songs == null || songs.isEmpty()) return out;
         // mega Api#2: konkurensi TERBATAS (maks 8 pencarian
@@ -1497,7 +1673,8 @@ public final class Api {
         // jadi tidak ada deadline halaman 15 dtk yang
         // dibagi ke semua lagu. Pass 1 akun saja, pass 2
         // penuh (anonim/varian) di latar belakang.
-        long totalBudgetMs = progressive ? 120000L
+        long totalBudgetMs = budgetMs > 0 ? budgetMs
+                : progressive ? 120000L
                 : keepOriginal ? 15000L : 25000L;
         int batches = Math.max(1,
                 (pending.size() + 7) / 8);
@@ -1956,6 +2133,10 @@ public final class Api {
             // di subtitle adalah buktinya. "Epik High"
             // bukan segmen EP, tetap lagu.
             kind = "album";
+        } else if (isPlaylistBrowseNav(nav)) {
+            // Kartu playlist VL dengan lagu benih watch:
+            // tetap kartu playlist, bukan lagu lepas.
+            kind = "playlist";
         } else if (!nav.browseId.isEmpty() && videoId.isEmpty()) {
             kind = "playlist";
         }
@@ -2130,6 +2311,13 @@ public final class Api {
         else if ("MUSIC_PAGE_TYPE_ALBUM".equals(nav.pageType)
                 || nz(nav.browseId).startsWith("MPRE")
                 || isReleaseSubtitle(parts)) kind = "album";
+        else if (isPlaylistBrowseNav(nav)) kind = "playlist";
+        else if (nz(nav.playlistId).startsWith("RD"))
+            // Kartu carousel mix radio: watch lagu benih +
+            // playlistId RD adalah kartu mix, bukan lagu.
+            // (Baris lagu di dalam playlist adalah
+            // listItem, bukan twoRow, jadi tidak ikut.)
+            kind = "mix";
         else if (!nav.videoId.isEmpty()) kind = "song";
         item.kind = kind;
         item.videoId = nav.videoId;
@@ -2251,8 +2439,8 @@ public final class Api {
                         || nz(nav.browseId).startsWith("MPRE")
                         || isReleaseSubtitle(subtitleParts)
                         ? "album"
-                : nz(nav.browseId).startsWith("VL")
-                        ? "playlist"
+                : isPlaylistBrowseNav(nav) ? "playlist"
+                : nz(nav.playlistId).startsWith("RD") ? "mix"
                 : videoId.isEmpty() ? "playlist" : "song";
         item.videoId = videoId;
         item.browseId = nav.browseId;
@@ -2639,7 +2827,8 @@ public final class Api {
                 joinKey(title, subtitle, shelfKind));
         for (Item i : items) {
             key.append(joinKey(i.kind, i.videoId, i.browseId,
-                    i.params, i.setVideoId, i.title));
+                    i.playlistId, i.params, i.setVideoId,
+                    i.title));
         }
         if (!seen.add(key.toString())) return null;
         Section sec = new Section(nz(title), nz(subtitle), items);
@@ -2717,7 +2906,10 @@ public final class Api {
         Set<String> seen = new HashSet<>();
         List<Item> items = new ArrayList<>();
         int dropped = 0;
-        for (Item i : s.items == null ? Collections.<Item>emptyList() : s.items) {
+        boolean mixShelf = isMixShelf(s);
+        for (Item raw : s.items == null ? Collections.<Item>emptyList() : s.items) {
+            Item i = mixShelf && isPlaylistCardInMixShelf(raw)
+                    ? asMixItem(raw) : raw;
             if (i == null || nz(i.title).isEmpty()) continue;
             // Rak campuran: item bukan-lagu (album/artis/
             // playlist) tetap terjangkau; hanya episode/
@@ -2732,7 +2924,7 @@ public final class Api {
             }
             if (isVideoSong(i)) { dropped++; continue; }
             String id = joinKey(i.kind, i.videoId, i.browseId,
-                    i.params, i.setVideoId,
+                    i.playlistId, i.params, i.setVideoId,
                     nz(i.videoId).isEmpty()
                             && nz(i.browseId).isEmpty()
                             ? i.title : "");
@@ -2837,6 +3029,7 @@ public final class Api {
     private static class HomeSource {
         List<Section> sections = new ArrayList<>();
         boolean failed = false, incomplete = false;
+        int pages = 0;
         boolean authExpired = false;
         String errorKind = "";
     }
@@ -2887,6 +3080,72 @@ public final class Api {
         // hasil terpotong dinyatakan incomplete (H3), tidak
         // mengganti cache persisten sebagai lengkap.
         if (tokenRemains && !out.incomplete) {
+            out.incomplete = true;
+            if (out.errorKind.isEmpty()) {
+                out.errorKind = "continuation";
+            }
+        }
+        out.sections = shelves;
+        if (shelves.isEmpty()) {
+            out.failed = true;
+            out.incomplete = true;
+            if (out.errorKind.isEmpty()) out.errorKind = "empty";
+        }
+        return out;
+    }
+
+    /** Beranda untuk Radio: ikuti continuation (seperti
+     *  Beranda 3 halaman lanjutan) sampai rak Mix Anda
+     *  berisi minimal 2 kartu playlist terbaca, lalu
+     *  berhenti -- rak itu bisa ada di halaman lanjutan,
+     *  dan halaman pertama saja menyisakan Mix Anda
+     *  satu kartu dari gabungan perpustakaan. */
+    private static HomeSource fetchRadioHome() {
+        HomeSource out = new HomeSource();
+        RootResult first = browseResult("FEmusic_home", null);
+        if (first.failed) {
+            out.failed = true;
+            out.incomplete = true;
+            out.authExpired = first.authExpired;
+            out.errorKind = first.errorKind;
+            return out;
+        }
+        JSONObject root = first.root;
+        List<Section> shelves = parseShelves(root);
+        out.pages = 1;
+        for (int page = 0; page < 3
+                && yourMixCardCount(shelves) < 2
+                && root != null; page++) {
+            String cont = homeContinuationToken(root);
+            if (cont.isEmpty()) break;
+            JSONObject payload = payload("continuation", cont);
+            JSONObject rc = obj(root, "responseContext");
+            String vd = rc == null ? "" : str(rc, "visitorData");
+            if (!vd.isEmpty()) {
+                try {
+                    payload.put("__visitorData", vd);
+                } catch (Exception ignored) {}
+            }
+            InnerTube.YtmResult more =
+                    InnerTube.postYtmResult("browse", payload);
+            if (!more.ok) {
+                out.incomplete = true;
+                out.authExpired = more.authExpired;
+                out.errorKind = nz(more.errorKind);
+                break;
+            }
+            root = more.json;
+            List<Section> moreShelves = parseShelves(root);
+            if (moreShelves.isEmpty()) {
+                out.incomplete = true;
+                break;
+            }
+            shelves.addAll(moreShelves);
+            out.pages++;
+        }
+        if (yourMixCardCount(shelves) < 2
+                && root != null
+                && !homeContinuationToken(root).isEmpty()) {
             out.incomplete = true;
             if (out.errorKind.isEmpty()) {
                 out.errorKind = "continuation";
@@ -3999,7 +4258,7 @@ public final class Api {
         if (!nz(i.videoId).isEmpty()
                 || !nz(i.browseId).isEmpty()) {
             return joinKey(i.kind, i.videoId, i.browseId,
-                    i.params, i.setVideoId);
+                    i.playlistId, i.params, i.setVideoId);
         }
         return "t:" + joinKey(normName(i.title),
                 normName(i.artist));
@@ -4817,12 +5076,16 @@ public final class Api {
         if (i == null) return false;
         if (isMixItem(i)) return true;
         if ("song".equals(i.kind)
-                && !nz(i.playlistId).isEmpty()) return true;
+                && (!nz(i.playlistId).isEmpty()
+                    || nz(i.browseId).startsWith("VL"))) {
+            return true;
+        }
         // Kartu playlist biasa (VL...) di rak mix adalah
         // mix pribadi yang id-nya bukan awalan RD; v1.23
         // hanya mengakui bentuk watchEndpoint sehingga
         // rak ini tetap gugur seluruhnya di HP Denny.
-        return "playlist".equals(i.kind)
+        return ("playlist".equals(i.kind)
+                || "mix".equals(i.kind))
                 && (nz(i.browseId).startsWith("VL")
                     || !nz(i.playlistId).isEmpty());
     }
@@ -4917,20 +5180,75 @@ public final class Api {
         if (!isMixShelf(sh)) return null;
         List<Item> items = new ArrayList<>();
         Set<String> seen = new HashSet<>();
+        int dropped = 0;
         for (Item i : sh.items) {
             if (i == null) continue;
             Item c;
             if (isPlaylistCardInMixShelf(i)) {
                 c = asMixItem(i);
             } else {
-                if (isVideoSong(i)) continue;
+                // Bukan kartu playlist dan lagu video:
+                // identitas playlist-nya memang tidak
+                // terbaca dari renderer mana pun. Gugur
+                // tercatat (incomplete, tidak di-cache
+                // final), bukan hilang diam-diam.
+                if (isVideoSong(i)) { dropped++; continue; }
                 c = copyItem(i);
                 if ("playlist".equals(c.kind)) c.kind = "mix";
             }
             if (seen.add(mixDedupeKey(c))) items.add(c);
+            else dropped++;
         }
-        return items.isEmpty() ? null
-                : copySectionWithItems(sh, items);
+        if (items.isEmpty()) return null;
+        Section out = copySectionWithItems(sh, items);
+        out.droppedCount += dropped;
+        if (dropped > 0) out.incomplete = true;
+        return out;
+    }
+
+    /** Gabung rak Mix Anda duplikat dari halaman
+     *  continuation Beranda berikutnya ke rak pertama
+     *  (dedupe identitas mix), urutan server dipertahankan. */
+    private static List<Section> mergeYourMixShelves(
+            List<Section> shelves) {
+        Section first = null;
+        List<Section> out = new ArrayList<>();
+        for (Section sh : shelves) {
+            if (YOUR_MIX_RE.matcher(nz(sh.title)).find()) {
+                if (first == null) {
+                    first = sh;
+                    out.add(sh);
+                    continue;
+                }
+                Set<String> seen = new HashSet<>();
+                for (Item i : first.items) {
+                    seen.add(mixDedupeKey(i));
+                }
+                for (Item i : sh.items) {
+                    if (seen.add(mixDedupeKey(i))) {
+                        first.items.add(i);
+                    }
+                }
+                first.droppedCount += sh.droppedCount;
+                first.incomplete |= sh.incomplete;
+                continue;
+            }
+            out.add(sh);
+        }
+        return out;
+    }
+
+    private static int yourMixCardCount(List<Section> shelves) {
+        int n = 0;
+        for (Section sh : shelves) {
+            if (!YOUR_MIX_RE.matcher(nz(sh.title)).find()) {
+                continue;
+            }
+            for (Item i : sh.items) {
+                if (isPlaylistCardInMixShelf(i)) n++;
+            }
+        }
+        return n;
     }
 
     /**
@@ -5003,8 +5321,8 @@ public final class Api {
         List<String> failedSources = new ArrayList<>();
         boolean authExpired = false;
         String errorKind = "";
-        Future<RootResult> homeFut = PARALLEL_POOL.submit(
-                () -> browseResult("FEmusic_home", null));
+        Future<HomeSource> homeFut = PARALLEL_POOL.submit(
+                Api::fetchRadioHome);
         Future<GridResult> libFut = loggedIn()
                 ? PARALLEL_POOL.submit(
                         () -> libraryResult("playlist", null))
@@ -5013,20 +5331,44 @@ public final class Api {
                 Api::moodsRaw);
         long radioStart = System.currentTimeMillis();
         List<Section> homeShelves = new ArrayList<>();
+        int homePages = 0;
+        // Anggaran tiap sumber mandiri dari awal muatan
+        // (dulu batas bersama 15 dtk: Beranda yang lambat
+        // membatalkan perpustakaan/mood yang berjalan
+        // paralel). Tugas yang timeout tidak dibatalkan
+        // paksa: muatan perpustakaan bersama Perpus tetap
+        // selesai dan masuk cache untuk kunjungan berikut.
         try {
-            RootResult got = homeFut.get(15000,
+            HomeSource got = homeFut.get(20000,
                     TimeUnit.MILLISECONDS);
             if (got == null || got.failed) {
                 failedSources.add("home");
                 authExpired |= got != null && got.authExpired;
                 if (got != null) errorKind = got.errorKind;
             } else {
-                homeShelves = parseShelves(got.root);
+                homeShelves = got.sections;
+                homePages = got.pages;
+                if (got.incomplete) {
+                    failedSources.add("homeContinuation");
+                    authExpired |= got.authExpired;
+                    if (errorKind.isEmpty()) {
+                        errorKind = got.errorKind;
+                    }
+                }
             }
         } catch (Throwable t) {
-            homeFut.cancel(true);
             failedSources.add("home");
             errorKind = "timeout";
+        }
+        int homeYourMixRaw = 0, homeYourMixCards = 0;
+        for (Section sh : homeShelves) {
+            if (!YOUR_MIX_RE.matcher(nz(sh.title)).find()) {
+                continue;
+            }
+            homeYourMixRaw += sh.items == null
+                    ? 0 : sh.items.size();
+            homeYourMixCards += yourMixCardCount(
+                    Collections.singletonList(sh));
         }
         for (Section sh : homeShelves) {
             Section clean = cleanRadioMixShelf(sh);
@@ -5044,10 +5386,18 @@ public final class Api {
                 }
             }
         }
+        shelves = mergeYourMixShelves(shelves);
+        int libraryMixCount = 0;
+        int yourMixBeforeMerge = 0;
+        for (Section sh : shelves) {
+            if (YOUR_MIX_RE.matcher(nz(sh.title)).find()) {
+                yourMixBeforeMerge = sh.items.size();
+            }
+        }
         if (libFut != null) {
             List<Item> mixes = new ArrayList<>();
             try {
-                long remain = radioStart + 15000
+                long remain = radioStart + 25000
                         - System.currentTimeMillis();
                 GridResult got = libFut.get(Math.max(remain, 1),
                         TimeUnit.MILLISECONDS);
@@ -5070,7 +5420,8 @@ public final class Api {
                     }
                 }
             } catch (Throwable t) {
-                libFut.cancel(true);
+                // Tidak cancel: muatan perpustakaan bersama
+                // Perpus dibiarkan selesai masuk cache.
                 failedSources.add("library");
                 if (errorKind.isEmpty()) errorKind = "timeout";
             }
@@ -5078,11 +5429,12 @@ public final class Api {
             // mix pribadi perpustakaan: gabung yang belum
             // ada (mergeLibraryMixes), jangan cuma sintetis
             // saat raknya absen.
+            libraryMixCount = mixes.size();
             mergeLibraryMixes(shelves, mixes);
         }
         List<Mood> moodList = new ArrayList<>();
         try {
-            long remain = radioStart + 15000
+            long remain = radioStart + 20000
                     - System.currentTimeMillis();
             List<Mood> got = moodFut.get(Math.max(remain, 1),
                     TimeUnit.MILLISECONDS);
@@ -5092,7 +5444,6 @@ public final class Api {
                 if (errorKind.isEmpty()) errorKind = "empty";
             }
         } catch (Throwable t) {
-            moodFut.cancel(true);
             failedSources.add("mood");
             if (errorKind.isEmpty()) errorKind = "timeout";
         }
@@ -5194,6 +5545,60 @@ public final class Api {
             shelves.addAll(part.sections);
         }
         boolean incomplete = !failedSources.isEmpty();
+        // Bukti kartu mix untuk Diagnostik playlist:
+        // tahap parse/gabung/dedupe rak Mix Anda dan
+        // identitas kartu yang tampil.
+        try {
+            StringBuilder rep = new StringBuilder();
+            rep.append("Kartu mix Radio terakhir dirakit:");
+            rep.append("\n- parse Beranda: ").append(homePages)
+                    .append(" halaman, rak Mix Anda mentah ")
+                    .append(homeYourMixRaw)
+                    .append(" item, kartu playlist terbaca ")
+                    .append(homeYourMixCards);
+            rep.append("\n- gabung perpustakaan: mix pribadi ")
+                    .append(libraryMixCount)
+                    .append(", Mix Anda sebelum gabung ")
+                    .append(yourMixBeforeMerge).append(" kartu");
+            int moodCards = 0;
+            for (Section sh : shelves) {
+                if (!YOUR_MIX_RE.matcher(nz(sh.title))
+                        .find()) {
+                    moodCards += sh.items == null
+                            ? 0 : sh.items.size();
+                }
+            }
+            rep.append("\n- rak mood: ").append(moodCards)
+                    .append(" kartu mix");
+            if (!failedSources.isEmpty()) {
+                rep.append("\n- sumber belum lengkap: ")
+                        .append(failedSources);
+            }
+            for (Section sh : shelves) {
+                if (!YOUR_MIX_RE.matcher(nz(sh.title))
+                        .find()) continue;
+                rep.append("\nMix Anda tampil: ")
+                        .append(sh.items.size())
+                        .append(" kartu, gugur/dedupe ")
+                        .append(sh.droppedCount);
+                int shown = 0;
+                for (Item i : sh.items) {
+                    if (shown++ >= 20) break;
+                    rep.append("\n- ").append(nz(i.title))
+                            .append(" | kind: ").append(nz(i.kind))
+                            .append(" | browseId: ")
+                            .append(nz(i.browseId).isEmpty()
+                                    ? "(kosong)" : i.browseId)
+                            .append(" | playlistId: ")
+                            .append(nz(i.playlistId).isEmpty()
+                                    ? "(kosong)" : i.playlistId)
+                            .append(" | params: ")
+                            .append(nz(i.params).isEmpty()
+                                    ? "(kosong)" : i.params);
+                }
+            }
+            AlbumDiag.mixCardReport(rep.toString());
+        } catch (Throwable ignored) {}
         return sectionsResult(shelves, incomplete,
                 shelves.isEmpty(), authExpired,
                 errorKind, failedSources);
@@ -6239,24 +6644,91 @@ public final class Api {
     private static class ContinuationStatus {
         boolean incomplete = false, authExpired = false;
         String errorKind = "";
+        int pages = 0, added = 0, containers = 0;
+        String kinds = "";
     }
 
     private static ContinuationStatus loadPlaylistContinuation(
             JSONObject root) {
+        return loadPlaylistContinuation(root, null);
+    }
+
+    /** Continuation semua rak daftar paralel (halaman
+     *  satu rak tetap berurutan karena tokennya), plus
+     *  wadah carousel/grid/generic utama bila rak daftar
+     *  tidak berisi lagu (playlist mix carousel dulu
+     *  terpotong di halaman pertama). Rak rekomendasi
+     *  tidak diikuti continuation-nya. */
+    private static ContinuationStatus loadPlaylistContinuation(
+            JSONObject root, List<Section> parsed) {
         ContinuationStatus status = new ContinuationStatus();
         try {
-            // SEMUA rak daftar dilanjutkan (mega Api#3), bukan
-            // rak pertama saja; rak kedua tidak terpotong
-            // diam-diam lalu ter-cache lengkap.
             List<JSONObject> shelves = new ArrayList<>();
-            shelves.addAll(findAll(root,
-                    "musicPlaylistShelfRenderer"));
-            shelves.addAll(findAll(root, "musicShelfRenderer"));
+            List<String> keys = new ArrayList<>();
+            for (JSONObject sh : findAll(root,
+                    "musicPlaylistShelfRenderer")) {
+                shelves.add(sh); keys.add("contents");
+            }
+            for (JSONObject sh : findAll(root,
+                    "musicShelfRenderer")) {
+                shelves.add(sh); keys.add("contents");
+            }
+            List<Section> known = parsed != null ? parsed
+                    : parseShelves(root);
+            boolean listHasSongs = false;
+            for (Section sh : known) {
+                if (!"shelf".equals(sh.shelfKind)
+                        && !"playlistShelf"
+                                .equals(sh.shelfKind)) {
+                    continue;
+                }
+                for (Item i : sh.items) {
+                    if ("song".equals(i.kind)
+                            && !nz(i.videoId).isEmpty()) {
+                        listHasSongs = true;
+                    }
+                }
+            }
+            if (!listHasSongs) {
+                JSONObject generic = mainGenericContainer(root);
+                if (generic != null) {
+                    shelves.add(generic);
+                    keys.add(arr(generic, "contents") != null
+                            ? "contents" : "items");
+                }
+            }
+            status.containers = shelves.size();
             if (shelves.isEmpty()) return status;
             String visitorData = responseVisitorData(root);
-            for (JSONObject shelf : shelves) {
-                visitorData = loadShelfContinuation(shelf,
-                        visitorData, status);
+            List<Callable<ContinuationStatus>> tasks =
+                    new ArrayList<>();
+            for (int i = 0; i < shelves.size(); i++) {
+                final JSONObject shelf = shelves.get(i);
+                final String key = keys.get(i);
+                tasks.add(() -> {
+                    ContinuationStatus one =
+                            new ContinuationStatus();
+                    loadShelfContinuation(shelf, key,
+                            visitorData, one);
+                    return one;
+                });
+            }
+            for (ContinuationStatus one
+                    : parallel(tasks, 90000)) {
+                if (one == null) {
+                    status.incomplete = true;
+                    if (status.errorKind.isEmpty()) {
+                        status.errorKind = "continuation";
+                    }
+                    continue;
+                }
+                status.incomplete |= one.incomplete;
+                status.authExpired |= one.authExpired;
+                if (status.errorKind.isEmpty()) {
+                    status.errorKind = one.errorKind;
+                }
+                status.pages += one.pages;
+                status.added += one.added;
             }
         } catch (Throwable t) {
             status.incomplete = true;
@@ -6267,11 +6739,95 @@ public final class Api {
         return status;
     }
 
+    /** Wadah carousel/grid/generic pertama yang isinya
+     *  mayoritas lagu dan bukan rekomendasi/video. */
+    private static JSONObject mainGenericContainer(
+            JSONObject root) {
+        List<JSONObject> candidates = new ArrayList<>();
+        candidates.addAll(findAll(root,
+                "musicCarouselShelfRenderer"));
+        candidates.addAll(findAll(root,
+                "musicImmersiveCarouselShelfRenderer"));
+        candidates.addAll(findAll(root, "gridRenderer"));
+        collectGenericContainers(root, candidates, 0);
+        for (JSONObject c : candidates) {
+            String title = runsText(obj(c, "title"));
+            if (title.isEmpty()) {
+                JSONObject header = obj(c, "header");
+                if (header != null) {
+                    for (String hk : new String[]{
+                            "musicCarouselShelfBasicHeaderRenderer",
+                            "gridHeaderRenderer"}) {
+                        JSONObject hr = obj(header, hk);
+                        if (hr != null) {
+                            title = runsText(obj(hr, "title"));
+                        }
+                    }
+                }
+            }
+            if (RECOMMEND_SHELF_RE.matcher(title).find()
+                    || isVideoShelfTitle(title)) {
+                continue;
+            }
+            List<Item> items = arr(c, "contents") != null
+                    ? shelfItems(c) : gridItems(c);
+            int songs = 0;
+            for (Item i : items) {
+                if ("song".equals(i.kind)
+                        && !nz(i.videoId).isEmpty()) songs++;
+            }
+            if (songs > 0 && songs * 2 >= items.size()) {
+                return c;
+            }
+        }
+        return null;
+    }
+
+    private static void collectGenericContainers(Object node,
+            List<JSONObject> out, int depth) {
+        if (depth > 24 || node == null || out.size() > 64) {
+            return;
+        }
+        if (node instanceof JSONArray) {
+            JSONArray a = (JSONArray) node;
+            for (int i = 0; i < a.length(); i++) {
+                collectGenericContainers(a.opt(i), out,
+                        depth + 1);
+            }
+            return;
+        }
+        if (!(node instanceof JSONObject)) return;
+        JSONObject o = (JSONObject) node;
+        Iterator<String> it = o.keys();
+        while (it.hasNext()) {
+            String k = it.next();
+            if (k.contains("menu") || k.contains("Menu")) {
+                continue;
+            }
+            JSONObject v = o.optJSONObject(k);
+            if (v == null) continue;
+            if (k.endsWith("Renderer")
+                    && (arr(v, "contents") != null
+                        || arr(v, "items") != null)
+                    && !out.contains(v)) {
+                out.add(v);
+            }
+            collectGenericContainers(v, out, depth + 1);
+        }
+    }
+
     private static String loadShelfContinuation(JSONObject shelf,
             String visitorData, ContinuationStatus status) {
+        return loadShelfContinuation(shelf, "contents",
+                visitorData, status);
+    }
+
+    private static String loadShelfContinuation(JSONObject shelf,
+            String itemsKey, String visitorData,
+            ContinuationStatus status) {
         try {
-            return loadShelfContinuationInner(shelf, visitorData,
-                    status);
+            return loadShelfContinuationInner(shelf, itemsKey,
+                    visitorData, status);
         } catch (Throwable t) {
             status.incomplete = true;
             if (status.errorKind.isEmpty()) {
@@ -6282,11 +6838,12 @@ public final class Api {
     }
 
     private static String loadShelfContinuationInner(
-            JSONObject shelf, String visitorData,
+            JSONObject shelf, String itemsKey,
+            String visitorData,
             ContinuationStatus status) throws Exception {
         Set<String> usedTokens = new HashSet<>();
         Set<String> seenItems = new HashSet<>();
-        JSONArray initial = arr(shelf, "contents");
+        JSONArray initial = arr(shelf, itemsKey);
         if (initial != null) {
             for (int i = 0; i < initial.length(); i++) {
                 Object it = initial.opt(i);
@@ -6296,7 +6853,7 @@ public final class Api {
             }
         }
         for (int page = 0; ; page++) {
-            JSONArray contents = arr(shelf, "contents");
+            JSONArray contents = arr(shelf, itemsKey);
             String cont = playlistContToken(contents, shelf);
             if (cont.isEmpty()) break;
             if (page >= 50 || !usedTokens.add(cont)) {
@@ -6348,8 +6905,17 @@ public final class Api {
                     contShelves = findAll(more,
                             "musicShelfContinuation");
                 }
+                if (contShelves.isEmpty()) {
+                    contShelves = findAll(more,
+                            "gridContinuation");
+                }
+                if (contShelves.isEmpty()) {
+                    contShelves = findAll(more,
+                            "musicCarouselShelfContinuation");
+                }
                 for (JSONObject cs : contShelves) {
                     JSONArray items = arr(cs, "contents");
+                    if (items == null) items = arr(cs, "items");
                     if (items != null) {
                         for (int j = 0; j < items.length(); j++) {
                             moreContents.put(items.opt(j));
@@ -6387,7 +6953,9 @@ public final class Api {
                 merged.put(it);
                 added++;
             }
-            shelf.put("contents", merged);
+            shelf.put(itemsKey, merged);
+            status.pages++;
+            status.added += added;
             if (contShelf != null) {
                 Object nextConts = contShelf.opt("continuations");
                 if (nextConts == null
@@ -6401,14 +6969,14 @@ public final class Api {
             }
             if (added == 0) {
                 String next = playlistContToken(
-                        arr(shelf, "contents"), shelf);
+                        arr(shelf, itemsKey), shelf);
                 if (next.isEmpty()) break;
                 // Token maju walau halaman duplikat: lanjut,
                 // usedTokens/cap menjaga loop.
                 continue;
             }
         }
-        JSONArray contents = arr(shelf, "contents");
+        JSONArray contents = arr(shelf, itemsKey);
         if (contents != null && contents.length() > 0) {
             JSONArray cleaned = new JSONArray();
             boolean anyCont = false;
@@ -6420,7 +6988,7 @@ public final class Api {
                     cleaned.put(it);
                 }
             }
-            if (anyCont) shelf.put("contents", cleaned);
+            if (anyCont) shelf.put(itemsKey, cleaned);
         }
         return visitorData;
     }
@@ -6446,19 +7014,80 @@ public final class Api {
         return songs;
     }
 
-    /** Lagu daftar utama album/playlist (H9): hanya rak
-     *  daftar (shelf/playlistShelf), bukan rak rekomendasi
-     *  carousel/grid "Mungkin Anda suka". Tanpa rak daftar,
-     *  semua rak seperti dulu. */
-    private static List<Item> mainSongs(List<Section> shelves) {
-        List<Section> main = new ArrayList<>();
-        for (Section sh : shelves) {
+    /** Judul rak rekomendasi (bukan isi playlist/album):
+     *  lagunya tidak ikut daftar utama Putar/Acak. */
+    private static final Pattern RECOMMEND_SHELF_RE =
+            Pattern.compile("mungkin anda suka|you might also like|"
+                    + "recommended|rekomendasi|related|serupa|"
+                    + "similar|fans also|penggemar juga|"
+                    + "more like|lagu terkait",
+                    Pattern.CASE_INSENSITIVE);
+
+    /** Indeks rak daftar utama: rak daftar
+     *  (shelf/playlistShelf) bila berisi lagu; bila tidak
+     *  ada, rak carousel/grid/generic lagu pertama yang
+     *  bukan rekomendasi/video (playlist mix bisa datang
+     *  sebagai carousel kartu lagu, dulu lagunya tidak
+     *  keluar sama sekali). */
+    private static List<Integer> mainShelfIndices(
+            List<Section> shelves) {
+        List<Integer> main = new ArrayList<>();
+        if (shelves == null) return main;
+        for (int i = 0; i < shelves.size(); i++) {
+            Section sh = shelves.get(i);
+            if (sh == null) continue;
             if ("shelf".equals(sh.shelfKind)
                     || "playlistShelf".equals(sh.shelfKind)) {
-                main.add(sh);
+                main.add(i);
             }
         }
-        return songsOf(main.isEmpty() ? shelves : main, false);
+        if (!songsOfIndices(shelves, main).isEmpty()) {
+            return main;
+        }
+        main.clear();
+        for (int i = 0; i < shelves.size(); i++) {
+            Section sh = shelves.get(i);
+            if (sh == null || sh.videoShelf
+                    || RECOMMEND_SHELF_RE.matcher(nz(sh.title))
+                            .find()) {
+                continue;
+            }
+            int songs = 0;
+            for (Item item : sh.items) {
+                if ("song".equals(item.kind)
+                        && !nz(item.videoId).isEmpty()) songs++;
+            }
+            if (songs > 0 && songs * 2 >= sh.items.size()) {
+                main.add(i);
+                return main;
+            }
+        }
+        return main;
+    }
+
+    private static List<Item> songsOfIndices(
+            List<Section> shelves, List<Integer> indices) {
+        List<Section> picked = new ArrayList<>();
+        for (int i : indices) {
+            if (i >= 0 && i < shelves.size()) {
+                picked.add(shelves.get(i));
+            }
+        }
+        return songsOf(picked, false);
+    }
+
+    /** Lagu daftar utama album/playlist (H9): rak daftar
+     *  didahulukan, bukan rak rekomendasi carousel/grid
+     *  "Mungkin Anda suka". Tanpa rak daftar berisi lagu,
+     *  rak carousel/grid lagu pertama jadi daftar utama
+     *  (playlist mix), bukan kosong. */
+    private static List<Item> mainSongs(List<Section> shelves) {
+        if (shelves == null || shelves.isEmpty()) {
+            return new ArrayList<>();
+        }
+        List<Integer> main = mainShelfIndices(shelves);
+        if (!main.isEmpty()) return songsOfIndices(shelves, main);
+        return songsOf(shelves, false);
     }
 
     private static final Pattern TOP_SONGS_RE =
@@ -6574,7 +7203,11 @@ public final class Api {
                     if (all.size() > 24) {
                         all = new ArrayList<>(all.subList(0, 24));
                     }
-                    SwapResult swapped = swapVideoSongsResult(all);
+                    // Akun dulu untuk semua, jalur penuh
+                    // hanya yang gagal: Top songs tidak
+                    // menunggu akun+anonim berurutan per lagu.
+                    SwapResult swapped = swapVideoSongsResult(
+                            all, false, null, true, 20000L);
                     out.dropped = swapped.dropped;
                     out.incomplete = swapped.incomplete;
                     List<Item> top = swapped.items;
@@ -6648,6 +7281,7 @@ public final class Api {
             if (!c.items.isEmpty()) d.shelves.add(c);
         }
         d.incomplete = true; // tampilan bertahap, belum final
+        d.loading = true;
         int topIdx = artistTopSongsIndex(d.shelves);
         for (int si = 0; si < d.shelves.size(); si++) {
             if (si != topIdx) continue;
@@ -6696,6 +7330,21 @@ public final class Api {
             java.util.function.Consumer<Detail> early) {
         Item item = itemIn == null ? null
                 : sanitize(copyItem(itemIn));
+        // Identitas kartu dilengkapi sebelum cache/detail:
+        // playlistId saja cukup membuka VL-nya, browseId
+        // VL saja cukup mengisi playlistId-nya.
+        if (item != null && !"song".equals(item.kind)) {
+            if (nz(item.browseId).isEmpty()
+                    && !nz(item.playlistId).isEmpty()) {
+                item.browseId = "VL" + item.playlistId;
+            }
+            if (nz(item.playlistId).isEmpty()
+                    && nz(item.browseId).startsWith("VL")
+                    && item.browseId.length() > 2) {
+                item.playlistId = item.browseId.substring(2);
+            }
+            sanitize(item);
+        }
         if (item == null || nz(item.browseId).isEmpty()) {
             Detail d = new Detail();
             d.failed = true;
@@ -6703,23 +7352,40 @@ public final class Api {
             d.errorKind = "client";
             return d;
         }
+        String cacheKey = "detail|" + joinKey(item.kind,
+                item.browseId, item.params, item.playlistId,
+                item.title, item.artist, item.thumbnail,
+                item.subtitle);
+        Detail hit = pageCacheGet(pageKey(cacheKey),
+                Api::copyDetail);
         final boolean[] diagLoaded = {false};
-        Detail out = cachedPage(
-                "detail|" + joinKey(item.kind, item.browseId,
-                        item.params, item.playlistId, item.title,
-                        item.artist, item.thumbnail,
-                        item.subtitle),
-                5 * 60 * 1000L,
-                () -> {
-                    diagLoaded[0] = true;
-                    return detailUncached(item, early);
-                },
-                Api::copyDetail,
-                // Kosong/sebagian/gagal tidak di-cache final.
-                v -> v != null && !v.incomplete && !v.failed
-                        && ((v.songs != null && !v.songs.isEmpty())
-                            || (v.shelves != null
-                                && !v.shelves.isEmpty())));
+        Detail out;
+        if (hit != null) {
+            out = hit;
+        } else {
+            // Paint pertama dari snapshot kunjungan
+            // sebelumnya selagi muatan segar berjalan;
+            // halaman tidak ditahan menunggu jaringan.
+            if (early != null) {
+                Detail snap = getDetailSnapshot(item);
+                if (snap != null) {
+                    try { early.accept(snap); }
+                    catch (Throwable ignored) {}
+                }
+            }
+            out = cachedPage(cacheKey, 5 * 60 * 1000L,
+                    () -> {
+                        diagLoaded[0] = true;
+                        return detailUncached(item, early);
+                    },
+                    Api::copyDetail,
+                    // Kosong/sebagian/gagal tidak di-cache final.
+                    v -> v != null && !v.incomplete && !v.failed
+                            && ((v.songs != null
+                                    && !v.songs.isEmpty())
+                                || (v.shelves != null
+                                    && !v.shelves.isEmpty())));
+        }
         if (out == null) {
             out = new Detail();
             out.kind = nz(item.kind);
@@ -6729,8 +7395,10 @@ public final class Api {
             out.incomplete = true;
             out.errorKind = "network";
         }
-        // Diagnostik album: cache halaman hit berarti tidak
-        // ada pencarian penukaran baru yang bisa dicatat.
+        putDetailSnapshot(item, out);
+        // Diagnostik album/playlist: cache halaman hit
+        // berarti tidak ada pencarian penukaran baru yang
+        // bisa dicatat.
         if (!diagLoaded[0]
                 && ("album".equals(item.kind)
                     || nz(item.browseId).startsWith("MPRE"))) {
@@ -6740,8 +7408,34 @@ public final class Api {
                     nz(out.artist).isEmpty()
                             ? item.artist : out.artist,
                     item.browseId, loggedIn(), out.songs);
+        } else if (!diagLoaded[0]
+                && isPlaylistPageItem(item)) {
+            AlbumDiag.playlistPageCacheHit(item.kind,
+                    nz(out.title).isEmpty()
+                            ? item.title : out.title,
+                    nz(out.artist).isEmpty()
+                            ? item.artist : out.artist,
+                    item.browseId,
+                    nz(out.playlistId).isEmpty()
+                            ? item.playlistId : out.playlistId,
+                    item.params, loggedIn(), out.songs,
+                    out.pendingSwapCount);
         }
         return out;
+    }
+
+    /** Halaman playlist/mix (bukan album/artis/podcast)
+     *  untuk diagnostik + lagu pending tampil. */
+    private static boolean isPlaylistPageItem(Item item) {
+        if (item == null) return false;
+        if ("album".equals(item.kind)
+                || "artist".equals(item.kind)
+                || "podcast".equals(item.kind)
+                || "song".equals(item.kind)) return false;
+        return "playlist".equals(item.kind)
+                || "mix".equals(item.kind)
+                || nz(item.browseId).startsWith("VL")
+                || !nz(item.playlistId).isEmpty();
     }
 
     /** Keadaan simpan/subscribe + target like dari header,
@@ -6809,13 +7503,18 @@ public final class Api {
         PlayerService.applyAlbumSwapUpdates(byOriginal);
     }
 
-    /** Snapshot album untuk tampil dulu + pembaruan
-     *  progresif: semua lagu server tampil urutan persis,
-     *  yang belum tertukar ditandai pending. */
-    private static Detail albumSnapshot(Item item,
+    /** Snapshot detail untuk tampil dulu + pembaruan
+     *  progresif (album/playlist/podcast): lagu daftar
+     *  utama tampil urutan server persis, yang belum
+     *  tertukar ditandai pending dan gerbang putar/
+     *  download menukarnya sebelum bunyi; lagu video rak
+     *  rekomendasi disaring sampai versi audionya ketemu
+     *  supaya tidak tampil lalu hilang. */
+    private static Detail detailSnapshot(Item item,
             List<Section> shelves, Header head,
             String headTitle, String headArtist,
-            String cover) {
+            String cover, boolean isAlbum,
+            List<Integer> mainIndices) {
         Detail d = new Detail();
         d.kind = nz(item.kind);
         d.title = headTitle;
@@ -6823,6 +7522,11 @@ public final class Api {
         d.thumbnail = cover;
         d.browseId = nz(item.browseId);
         d.playlistId = nz(item.playlistId);
+        if (d.playlistId.isEmpty()
+                && d.browseId.startsWith("VL")
+                && d.browseId.length() > 2) {
+            d.playlistId = d.browseId.substring(2);
+        }
         if (head != null) {
             d.subtitle = head.subtitle;
             if (!head.second.isEmpty()) {
@@ -6841,16 +7545,25 @@ public final class Api {
                 }
             }
         }
+        if (d.subtitle.isEmpty()) d.subtitle = nz(item.subtitle);
         d.shelves = copySections(shelves);
-        for (Section sh : d.shelves) {
+        for (int si = 0; si < d.shelves.size(); si++) {
+            Section sh = d.shelves.get(si);
+            boolean keepPending = isAlbum
+                    || (mainIndices != null
+                        && mainIndices.contains(si));
+            if (!keepPending && !sh.videoShelf) {
+                sh.items.removeIf(i -> isVideoSong(i)
+                        && !isReleaseItem(i));
+            }
             for (Item i : sh.items) {
-                if (isVideoSong(i)
-                        && !"MUSIC_VIDEO_TYPE_ATV".equals(
-                                nz(i.musicVideoType))) {
+                if (keepPending && isVideoSong(i)) {
                     i.audioSwapPending = true;
                 }
-                if (!cover.isEmpty()
-                        && "song".equals(i.kind)) {
+                if ("song".equals(i.kind)
+                        && !cover.isEmpty()
+                        && (isAlbum
+                            || nz(i.thumbnail).isEmpty())) {
                     i.thumbnail = cover;
                 }
             }
@@ -6861,13 +7574,112 @@ public final class Api {
                 }
             }
         }
+        d.shelves.removeIf(sh -> sh.items.isEmpty());
         d.songs = mainSongs(d.shelves);
         d.pendingSwapCount = 0;
         for (Item i : d.songs) {
             if (i.audioSwapPending) d.pendingSwapCount++;
         }
-        d.incomplete = d.pendingSwapCount > 0;
+        d.incomplete = true;
+        d.loading = true;
         return d;
+    }
+
+    private static String shelfSummary(List<Section> shelves) {
+        StringBuilder b = new StringBuilder();
+        for (Section sh : shelves) {
+            if (b.length() > 0) b.append("; ");
+            int songs = 0;
+            for (Item i : sh.items) {
+                if ("song".equals(i.kind)) songs++;
+            }
+            b.append(nz(sh.title).isEmpty()
+                            ? "(tanpa judul)" : sh.title)
+                    .append(" [").append(nz(sh.shelfKind))
+                    .append(" ").append(sh.items.size())
+                    .append(" item/").append(songs)
+                    .append(" lagu")
+                    .append(sh.videoShelf ? "/video" : "")
+                    .append("]");
+            if (b.length() > 700) {
+                b.append("; ...");
+                break;
+            }
+        }
+        return b.toString();
+    }
+
+
+    /** Rak detail dari root: urutan artis (Top songs
+     *  depan, rak video artis dibuang), Rilis untuk Anda
+     *  belakang, fallback metadata album. Dipakai parse
+     *  halaman pertama dan parse ulang sesudah
+     *  continuation supaya aturannya sama persis. */
+    private static List<Section> parseDetailShelves(
+            JSONObject root, boolean isArtist,
+            boolean isAlbumPage, String headTitle,
+            String headArtist, String headArtistId,
+            Item item) {
+        List<Section> shelves = new ArrayList<>();
+        for (Section s : parseShelves(root)) {
+            if (!s.items.isEmpty()) shelves.add(s);
+        }
+        if (isArtist) {
+            int topIdx = artistTopSongsIndex(shelves);
+            if (topIdx > 0) {
+                Section top = shelves.remove(topIdx);
+                shelves.add(0, top);
+            }
+            shelves.removeIf(Api::isArtistVideoShelf);
+        }
+        Collections.sort(shelves, new Comparator<Section>() {
+            @Override public int compare(Section a, Section b) {
+                int ra = RILIS_UNTUKMU_RE.matcher(nz(a.title))
+                        .find() ? 1 : 0;
+                int rb = RILIS_UNTUKMU_RE.matcher(nz(b.title))
+                        .find() ? 1 : 0;
+                return ra - rb;
+            }
+        });
+        if (isAlbumPage) {
+            for (Section sh : shelves) {
+                for (Item i : sh.items) {
+                    applyAlbumFallback(i, headTitle, headArtist,
+                            headArtistId, nz(item.browseId));
+                }
+            }
+        }
+        return shelves;
+    }
+
+    /** Bagi hasil penukaran gabungan kembali ke rak:
+     *  album semua rak + daftar utama playlist/podcast
+     *  lagu pending tetap tampil; rak lain/artis lagu
+     *  video gagal tukar dibuang tercatat seperti dulu.
+     *  Return {dropped, pendingAtauDropped}. */
+    private static int[] distributeSwap(List<Section> shelves,
+            List<Integer> mainIndices, boolean isAlbumPage,
+            boolean isArtist,
+            Map<String, Item> swappedByVideo) {
+        int dropped = 0, unresolved = 0;
+        for (int si = 0; si < shelves.size(); si++) {
+            Section sh = shelves.get(si);
+            if (sh.videoShelf && !isArtist) continue;
+            boolean keep = isAlbumPage
+                    || (mainIndices != null
+                        && mainIndices.contains(si));
+            SwapResult part = assembleSwapResult(sh.items,
+                    swappedByVideo, keep);
+            sh.items = part.items;
+            // Ditulis ulang, bukan ditambah: distribusi
+            // progresif bisa jalan beberapa kali.
+            sh.droppedCount = part.dropped;
+            sh.pendingSwapCount = part.pending;
+            if (part.incomplete) sh.incomplete = true;
+            dropped += part.dropped;
+            unresolved += part.dropped + part.pending;
+        }
+        return new int[]{dropped, unresolved};
     }
 
     private static Detail detailUncached(
@@ -6875,6 +7687,18 @@ public final class Api {
             java.util.function.Consumer<Detail> early) {
         Item item = itemIn == null ? null
                 : sanitize(copyItem(itemIn));
+        if (item != null && !"song".equals(item.kind)) {
+            if (nz(item.browseId).isEmpty()
+                    && !nz(item.playlistId).isEmpty()) {
+                item.browseId = "VL" + item.playlistId;
+            }
+            if (nz(item.playlistId).isEmpty()
+                    && nz(item.browseId).startsWith("VL")
+                    && item.browseId.length() > 2) {
+                item.playlistId = item.browseId.substring(2);
+            }
+            sanitize(item);
+        }
         Detail d = new Detail();
         d.kind = nz(item == null ? "" : item.kind);
         d.title = nz(item == null ? "" : item.title);
@@ -6883,16 +7707,43 @@ public final class Api {
         final boolean albumDiag = item != null
                 && ("album".equals(item.kind)
                     || nz(item.browseId).startsWith("MPRE"));
+        final boolean playlistDiag = item != null
+                && !albumDiag && isPlaylistPageItem(item);
         int diagServerCount = -1;
+        long plToken = 0;
         if (albumDiag) {
             AlbumDiag.start(item.kind, item.title, item.artist,
                     item.browseId, loggedIn());
+        }
+        if (playlistDiag) {
+            plToken = AlbumDiag.startPlaylist(item.kind,
+                    item.title, item.artist, item.browseId,
+                    item.playlistId, item.params, loggedIn());
+            AlbumDiag.playlistStage(plToken,
+                    "detail: kartu dibuka kind=" + item.kind
+                            + " browseId=" + item.browseId
+                            + " playlistId="
+                            + (nz(item.playlistId).isEmpty()
+                                    ? "(kosong)"
+                                    : item.playlistId)
+                            + " params="
+                            + (nz(item.params).isEmpty()
+                                    ? "(kosong)" : item.params));
         }
         try {
             if (item == null || nz(item.browseId).isEmpty()) {
                 d.failed = true;
                 d.incomplete = true;
                 d.errorKind = "client";
+                if (playlistDiag) {
+                    AlbumDiag.playlistStage(plToken,
+                            "detail: gugur sebelum browse, "
+                                    + "browseId kosong dan "
+                                    + "playlistId tidak bisa "
+                                    + "melengkapinya");
+                    AlbumDiag.playlistFinish(plToken, -1, 0,
+                            0, 0, true, "client");
+                }
                 return d;
             }
             RootResult page = browseResult(item.browseId,
@@ -6909,39 +7760,29 @@ public final class Api {
                                         ? " (sesi kedaluwarsa)"
                                         : ""));
                 }
+                if (playlistDiag) {
+                    AlbumDiag.playlistStage(plToken,
+                            "detail: browse gagal "
+                                    + page.errorKind
+                                    + (page.authExpired
+                                            ? " (sesi kedaluwarsa)"
+                                            : ""));
+                    AlbumDiag.playlistFinish(plToken, -1, 0,
+                            0, 0, true,
+                            "browse gagal: " + page.errorKind);
+                }
                 return d;
             }
             JSONObject root = page.root;
-            ContinuationStatus cont =
-                    loadPlaylistContinuation(root);
             Header head = headerInfo(root);
-            List<Section> shelves = new ArrayList<>();
-            for (Section s : parseShelves(root)) {
-                if (!s.items.isEmpty()) shelves.add(s);
-            }
             final boolean isArtist = "artist".equals(item.kind)
                     || nz(item.browseId).startsWith("UC");
-            if (isArtist) {
-                int topIdx = artistTopSongsIndex(shelves);
-                if (topIdx > 0) {
-                    Section top = shelves.remove(topIdx);
-                    shelves.add(0, top);
-                }
-                shelves.removeIf(Api::isArtistVideoShelf);
-            }
-            Collections.sort(shelves, new Comparator<Section>() {
-                @Override public int compare(Section a, Section b) {
-                    int ra = RILIS_UNTUKMU_RE.matcher(nz(a.title)).find() ? 1 : 0;
-                    int rb = RILIS_UNTUKMU_RE.matcher(nz(b.title)).find() ? 1 : 0;
-                    return ra - rb;
-                }
-            });
+            final boolean isAlbumPage = "album".equals(item.kind)
+                    || nz(item.browseId).startsWith("MPRE");
             String cover = head != null && !head.thumbnail.isEmpty()
                     ? head.thumbnail : nz(item.thumbnail);
             String headTitle = head != null && !head.title.isEmpty()
                     ? head.title : nz(item.title);
-            final boolean isAlbumPage = "album".equals(item.kind)
-                    || nz(item.browseId).startsWith("MPRE");
             final String headArtistId = head != null
                     && !head.straplineArtistId.isEmpty()
                     ? head.straplineArtistId
@@ -6950,14 +7791,26 @@ public final class Api {
                     head != null && !head.strapline.isEmpty()
                             ? head.strapline : nz(item.artist),
                     headArtistId);
-            if (isAlbumPage) {
-                for (Section sh : shelves) {
-                    for (Item i : sh.items) {
-                        applyAlbumFallback(i, headTitle,
-                                headArtist, headArtistId,
-                                nz(item.browseId));
-                    }
-                }
+            if (playlistDiag) {
+                AlbumDiag.setPlaylistHeader(plToken, headTitle,
+                        headArtist, item.browseId,
+                        item.playlistId, item.params);
+            }
+
+            // Paint pertama dari halaman pertama SEBELUM
+            // continuation + penukaran audio (dulu semua
+            // itu serial menahan halaman album/playlist/
+            // artis): isi tampil seketika, kelengkapan
+            // menyusul progresif tanpa mengurangi lagu.
+            List<Section> shelves = parseDetailShelves(root,
+                    isArtist, isAlbumPage, headTitle,
+                    headArtist, headArtistId, item);
+            if (playlistDiag) {
+                AlbumDiag.playlistStage(plToken,
+                        "parse halaman pertama: "
+                                + shelfSummary(shelves)
+                                + " | lagu utama "
+                                + mainSongs(shelves).size());
             }
             Future<TopSongsResult> topFuture = null;
             if (isArtist) {
@@ -6968,16 +7821,76 @@ public final class Api {
                                 shelves));
                     } catch (Throwable ignored) {}
                 }
+                // Signature diprefetch paralel sejak header
+                // tiba (dengan judul lagu pembuktian), bukan
+                // sesudah halaman selesai: nama biasa tidak
+                // lama berganti signature.
+                try {
+                    Context ctx = InnerTube.appContext;
+                    if (ctx != null) {
+                        List<String> titles = new ArrayList<>();
+                        for (Section sh : shelves) {
+                            for (Item i : sh.items) {
+                                if ("song".equals(i.kind)
+                                        && titles.size() < 24) {
+                                    if (!nz(i.title).isEmpty()) {
+                                        titles.add(i.title);
+                                    }
+                                    if (!nz(i.album).isEmpty()) {
+                                        titles.add(i.album);
+                                    }
+                                }
+                            }
+                        }
+                        AppleArt.prefetchArtistLogo(ctx,
+                                headTitle, titles);
+                    }
+                } catch (Throwable ignored) {}
                 final JSONObject rootF = root;
-                // Salinan dalam: thread utama memutasi shelves
-                // (swap) bersamaan tidak lagi balapan (mega
-                // Api#1 CME/indeks geser).
                 final List<Section> shelvesF =
                         copySections(shelves);
                 final String headTitleF = headTitle;
                 topFuture = PARALLEL_POOL.submit(() ->
                         artistTopSongsResult(rootF, shelvesF,
                                 headTitleF));
+            } else if (early != null) {
+                try {
+                    early.accept(detailSnapshot(item, shelves,
+                            head, headTitle, headArtist, cover,
+                            isAlbumPage,
+                            mainShelfIndices(shelves)));
+                } catch (Throwable ignored) {}
+            }
+
+            ContinuationStatus cont =
+                    loadPlaylistContinuation(root, shelves);
+            if (cont.pages > 0 || cont.added > 0) {
+                shelves = parseDetailShelves(root, isArtist,
+                        isAlbumPage, headTitle, headArtist,
+                        headArtistId, item);
+                if (early != null && !isArtist) {
+                    try {
+                        early.accept(detailSnapshot(item,
+                                shelves, head, headTitle,
+                                headArtist, cover, isAlbumPage,
+                                mainShelfIndices(shelves)));
+                    } catch (Throwable ignored) {}
+                }
+            }
+            if (playlistDiag) {
+                AlbumDiag.playlistStage(plToken,
+                        "continuation/gabung: "
+                                + cont.containers + " wadah, "
+                                + cont.pages + " halaman, +"
+                                + cont.added + " item"
+                                + (cont.incomplete
+                                        ? ", belum lengkap ("
+                                                + cont.errorKind
+                                                + ")"
+                                        : ", tuntas"));
+                AlbumDiag.playlistStage(plToken,
+                        "parse akhir: "
+                                + shelfSummary(shelves));
             }
             if (albumDiag) {
                 AlbumDiag.setHeader(headTitle, headArtist);
@@ -6987,57 +7900,121 @@ public final class Api {
                 AlbumDiag.addServerTracks(rawMain,
                         Api::isVideoSong);
             }
+
+            List<Integer> mainIndices =
+                    mainShelfIndices(shelves);
+            List<Item> mainBefore = mainSongs(shelves);
+            if (playlistDiag) {
+                diagServerCount = mainBefore.size();
+                AlbumDiag.addPlaylistServerTracks(plToken,
+                        copyItems(mainBefore),
+                        Api::isVideoSong);
+                int video = 0, dup = 0;
+                Set<String> seenSong = new HashSet<>();
+                for (Item i : mainBefore) {
+                    if (isVideoSong(i)) video++;
+                    if (!seenSong.add(nz(i.videoId) + "|"
+                            + nz(i.title))) dup++;
+                }
+                int nonMainSongs = 0;
+                for (int si = 0; si < shelves.size(); si++) {
+                    if (mainIndices.contains(si)) continue;
+                    for (Item i : shelves.get(si).items) {
+                        if ("song".equals(i.kind)) {
+                            nonMainSongs++;
+                        }
+                    }
+                }
+                AlbumDiag.playlistStage(plToken,
+                        "detail/daftar utama: rak utama "
+                                + mainIndices + " berisi "
+                                + mainBefore.size()
+                                + " lagu server; lagu rak lain "
+                                + nonMainSongs
+                                + " tidak ikut daftar utama "
+                                + "(rekomendasi/section)");
+                AlbumDiag.playlistStage(plToken,
+                        "video: " + video + " lagu video "
+                                + "ditukar ke audio, "
+                                + (mainBefore.size() - video)
+                                + " audio apa adanya; gagal "
+                                + "tukar tetap tampil pending "
+                                + "(gerbang putar/download), "
+                                + "tidak dibuang");
+                AlbumDiag.playlistStage(plToken,
+                        "dedupe: " + dup + " duplikat "
+                                + "videoId+judul di daftar "
+                                + "utama tetap tampil sebagai "
+                                + "duplikat sah playlist");
+            }
+
+            // Satu penukaran gabungan semua rak (dulu per
+            // rak serial, anggaran 15/25 dtk berlipat):
+            // batch paralel 8, akun dulu lalu jalur penuh
+            // untuk yang gagal, snapshot progresif
+            // dibatasi 700 ms supaya render tidak beruntun.
             int dropped = 0;
             boolean swapIncomplete = false;
-            List<Item> mainBefore = mainSongs(shelves);
-            int pendingBefore = 0;
-            for (Item i : mainBefore) {
-                if (isVideoSong(i)) pendingBefore++;
+            List<Item> union = new ArrayList<>();
+            for (int si = 0; si < shelves.size(); si++) {
+                Section sh = shelves.get(si);
+                if (sh.videoShelf && !isArtist) continue;
+                union.addAll(sh.items);
             }
-            final boolean progressiveAlbum = isAlbumPage
-                    && early != null
-                    && (mainBefore.size() > 20
-                            || pendingBefore > 12);
-            if (progressiveAlbum) {
-                try {
-                    early.accept(albumSnapshot(item, shelves,
-                            head, headTitle, headArtist,
-                            cover));
-                } catch (Throwable ignored) {}
-            }
-            for (Section sh : shelves) {
-                if (sh.videoShelf && !isArtist) {
-                    // Rak video album/playlist tetap tampil;
-                    // klik ditukar versi audio oleh UI.
-                    continue;
+            int pendingUnion = 0;
+            Set<String> pendingIds = new HashSet<>();
+            for (Item i : union) {
+                if (isVideoSong(i)
+                        && pendingIds.add(nz(i.videoId))) {
+                    pendingUnion++;
                 }
-                SwapResult swapped = progressiveAlbum
-                        ? swapVideoSongsResult(sh.items, true,
-                                snap -> {
-                                    sh.items = snap.items;
-                                    sh.pendingSwapCount =
-                                            snap.pending;
-                                    pushSwapUpdatesToQueue(
-                                            snap.swappedByVideo);
-                                    try {
-                                        early.accept(
-                                                albumSnapshot(
-                                                        item,
-                                                        shelves,
-                                                        head,
-                                                        headTitle,
-                                                        headArtist,
-                                                        cover));
-                                    } catch (Throwable ignored) {}
-                                }, true)
-                        : swapVideoSongsResult(
-                                sh.items, isAlbumPage);
-                sh.items = swapped.items;
-                sh.droppedCount += swapped.dropped;
-                sh.pendingSwapCount += swapped.pending;
-                if (swapped.incomplete) sh.incomplete = true;
-                dropped += swapped.dropped;
-                swapIncomplete |= swapped.incomplete;
+            }
+            long swapBudget;
+            if (pendingUnion == 0) {
+                swapBudget = 1000L;
+            } else if (early == null) {
+                swapBudget = isAlbumPage ? 15000L : 25000L;
+            } else {
+                int batches = Math.max(1,
+                        (pendingUnion + 7) / 8);
+                swapBudget = Math.min(45000L,
+                        15000L + batches * 3500L);
+            }
+            final List<Section> shelvesRef = shelves;
+            final long[] lastProgressAt = {0L};
+            java.util.function.Consumer<SwapResult> progress =
+                    early == null || isArtist ? null : snap -> {
+                        pushSwapUpdatesToQueue(
+                                snap.swappedByVideo);
+                        long now = System.currentTimeMillis();
+                        if (now - lastProgressAt[0] < 700L) {
+                            return;
+                        }
+                        lastProgressAt[0] = now;
+                        distributeSwap(shelvesRef, mainIndices,
+                                isAlbumPage, isArtist,
+                                snap.swappedByVideo);
+                        try {
+                            early.accept(detailSnapshot(item,
+                                    shelvesRef, head, headTitle,
+                                    headArtist, cover,
+                                    isAlbumPage, mainIndices));
+                        } catch (Throwable ignored) {}
+                    };
+            SwapResult swappedAll = swapVideoSongsResult(
+                    union, true, progress, true, swapBudget);
+            pushSwapUpdatesToQueue(swappedAll.swappedByVideo);
+            int[] dist = distributeSwap(shelves, mainIndices,
+                    isAlbumPage, isArtist,
+                    swappedAll.swappedByVideo);
+            dropped += dist[0];
+            swapIncomplete = swappedAll.incomplete
+                    && dist[1] > 0;
+            // Pending di daftar utama bukan kegagalan
+            // tampil: lagu tetap ada, halaman ditandai
+            // belum lengkap supaya tidak di-cache final.
+            if (swappedAll.pending > 0) {
+                swapIncomplete = true;
             }
             shelves.removeIf(sh -> sh.items.isEmpty());
             List<Item> songs;
@@ -7046,12 +8023,9 @@ public final class Api {
                 TopSongsResult top = null;
                 if (topFuture != null) {
                     try {
-                        top = topFuture.get(25,
+                        top = topFuture.get(15,
                                 java.util.concurrent.TimeUnit.SECONDS);
                     } catch (Throwable t) {
-                        // Timeout: batalkan, JANGAN jalankan
-                        // ulang sinkron (mega Api#1); pakai
-                        // baris rak teratas yang sudah ada.
                         topFuture.cancel(true);
                         topIncomplete = true;
                     }
@@ -7082,8 +8056,6 @@ public final class Api {
                     }
                 }
             } else {
-                // Playlist/album: duplikat sah dipertahankan,
-                // rak rekomendasi tidak ikut (H9).
                 songs = mainSongs(shelves);
             }
             boolean isAlbum = isAlbumPage;
@@ -7101,12 +8073,10 @@ public final class Api {
                     applyArtistFallback(song, headTitle,
                             nz(item.browseId));
                 } else {
-                    if (nz(song.album).isEmpty()) {
-                        song.album = headTitle;
-                    }
-                    if (nz(song.artist).isEmpty()) {
-                        song.artist = headArtist;
-                    }
+                    // Playlist: judul playlist bukan album
+                    // lagu dan pemilik bukan artis lagu;
+                    // metadata asal dipertahankan apa
+                    // adanya (dulu diisi palsu di sini).
                     sanitize(song);
                 }
             }
@@ -7156,17 +8126,38 @@ public final class Api {
             d.authExpired = cont.authExpired;
             d.errorKind = cont.errorKind;
             if (songs.isEmpty() && shelves.isEmpty()) {
-                // Respons sah tapi tanpa isi yang bisa tampil:
-                // bukan final, jangan di-cache.
                 d.incomplete = true;
                 d.failed = true;
                 if (d.errorKind.isEmpty()) d.errorKind = "empty";
             }
             applyHeaderToggleState(d, root);
+            if (!d.likePlaylistId.isEmpty()
+                    && d.playlistId.isEmpty()) {
+                d.playlistId = d.likePlaylistId;
+            }
             if (albumDiag) {
                 AlbumDiag.finish(diagServerCount,
                         songs == null ? 0 : songs.size(),
                         dropped, d.incomplete, d.errorKind);
+            }
+            if (playlistDiag) {
+                AlbumDiag.setPlaylistHeader(plToken, d.title,
+                        d.artist, d.browseId, d.playlistId,
+                        item.params);
+                AlbumDiag.playlistStage(plToken,
+                        "detail akhir: server "
+                                + diagServerCount
+                                + " lagu utama, tampil "
+                                + songs.size() + ", hilang/"
+                                + "dibuang " + dropped
+                                + ", pending "
+                                + d.pendingSwapCount
+                                + ", belum lengkap "
+                                + (d.incomplete ? "ya" : "tidak"));
+                AlbumDiag.playlistFinish(plToken,
+                        diagServerCount, songs.size(), dropped,
+                        d.pendingSwapCount, d.incomplete,
+                        d.errorKind);
             }
             return d;
         } catch (Throwable t) {
@@ -7178,6 +8169,14 @@ public final class Api {
                         d.songs == null ? 0 : d.songs.size(),
                         d.droppedCount, true,
                         "pengecualian: "
+                                + t.getClass().getSimpleName());
+            }
+            if (playlistDiag) {
+                AlbumDiag.playlistFinish(plToken,
+                        diagServerCount,
+                        d.songs == null ? 0 : d.songs.size(),
+                        d.droppedCount, d.pendingSwapCount,
+                        true, "pengecualian: "
                                 + t.getClass().getSimpleName());
             }
             return d;
@@ -7230,6 +8229,8 @@ public final class Api {
         Item item = itemIn == null ? null
                 : sanitize(copyItem(itemIn));
         GridResult out = new GridResult();
+        long plToken = 0;
+        boolean playlistDiag = false;
         try {
             if (item == null) {
                 out.incomplete = true;
@@ -7246,11 +8247,40 @@ public final class Api {
             if (browseId.isEmpty()
                     && !nz(item.playlistId).isEmpty()) {
                 browseId = "VL" + item.playlistId;
+                item.browseId = browseId;
+            }
+            if (nz(item.playlistId).isEmpty()
+                    && browseId.startsWith("VL")
+                    && browseId.length() > 2) {
+                item.playlistId = browseId.substring(2);
+            }
+            sanitize(item);
+            playlistDiag = isPlaylistPageItem(item);
+            if (playlistDiag) {
+                plToken = AlbumDiag.startPlaylist(item.kind,
+                        item.title, item.artist, browseId,
+                        item.playlistId, item.params,
+                        loggedIn());
+                AlbumDiag.playlistStage(plToken,
+                        "detail: putar langsung kartu kind="
+                                + item.kind + " browseId="
+                                + browseId + " playlistId="
+                                + (nz(item.playlistId).isEmpty()
+                                        ? "(kosong)"
+                                        : item.playlistId)
+                                + " params="
+                                + (nz(item.params).isEmpty()
+                                        ? "(kosong)"
+                                        : item.params));
             }
             if (browseId.isEmpty()) {
                 out.incomplete = true;
                 out.failed = true;
                 out.errorKind = "client";
+                if (playlistDiag) {
+                    AlbumDiag.playlistFinish(plToken, -1, 0,
+                            0, 0, true, "client");
+                }
                 return out;
             }
             RootResult page = browseResult(browseId,
@@ -7260,15 +8290,25 @@ public final class Api {
                 out.failed = true;
                 out.authExpired = page.authExpired;
                 out.errorKind = page.errorKind;
+                if (playlistDiag) {
+                    AlbumDiag.playlistFinish(plToken, -1, 0,
+                            0, 0, true,
+                            "browse gagal: " + page.errorKind);
+                }
                 return out;
             }
             JSONObject root = page.root;
-            ContinuationStatus cont =
-                    loadPlaylistContinuation(root);
             Header head = headerInfo(root);
-            List<Item> raw = mainSongs(parseShelves(root));
-            if ("album".equals(item.kind)
-                    || browseId.startsWith("MPRE")) {
+            List<Section> shelves = parseShelves(root);
+            ContinuationStatus cont =
+                    loadPlaylistContinuation(root, shelves);
+            if (cont.pages > 0 || cont.added > 0) {
+                shelves = parseShelves(root);
+            }
+            List<Item> raw = mainSongs(shelves);
+            boolean albumPage = "album".equals(item.kind)
+                    || browseId.startsWith("MPRE");
+            if (albumPage) {
                 String haId = head != null
                         && !head.straplineArtistId.isEmpty()
                         ? head.straplineArtistId
@@ -7284,38 +8324,91 @@ public final class Api {
                             browseId);
                 }
             }
-            boolean albumPage = "album".equals(item.kind)
-                    || browseId.startsWith("MPRE");
-            int pendingRaw = 0;
+            int pendingRaw = 0, dup = 0;
+            Set<String> seenSong = new HashSet<>();
             for (Item i : raw) {
                 if (isVideoSong(i)) pendingRaw++;
+                if (!seenSong.add(nz(i.videoId) + "|"
+                        + nz(i.title))) dup++;
             }
+            if (playlistDiag) {
+                AlbumDiag.setPlaylistHeader(plToken,
+                        head != null && !head.title.isEmpty()
+                                ? head.title : item.title,
+                        head != null ? head.strapline
+                                : item.artist,
+                        browseId, item.playlistId, item.params);
+                AlbumDiag.addPlaylistServerTracks(plToken,
+                        copyItems(raw), Api::isVideoSong);
+                AlbumDiag.playlistStage(plToken,
+                        "parse: " + shelfSummary(shelves)
+                                + " | lagu utama server "
+                                + raw.size());
+                AlbumDiag.playlistStage(plToken,
+                        "continuation/gabung: "
+                                + cont.containers + " wadah, "
+                                + cont.pages + " halaman, +"
+                                + cont.added + " item"
+                                + (cont.incomplete
+                                        ? ", belum lengkap ("
+                                                + cont.errorKind
+                                                + ")"
+                                        : ", tuntas"));
+                AlbumDiag.playlistStage(plToken,
+                        "video/dedupe: " + pendingRaw
+                                + " lagu video ditukar, gagal "
+                                + "tetap tampil pending; " + dup
+                                + " duplikat sah tetap tampil");
+            }
+            // Playlist/mix sama seperti album: lagu gagal
+            // tukar tetap tampil pending, tidak dibuang
+            // sampai playlist kosong. Gerbang putar/
+            // download menukar dulu, video asal tidak
+            // pernah diputar/diunduh diam-diam.
+            boolean keep = albumPage || playlistDiag
+                    || "podcast".equals(item.kind);
             SwapResult swapped;
-            if (albumPage && (raw.size() > 20
-                    || pendingRaw > 12)) {
-                // Putar langsung album besar tidak menunggu
-                // swap: antrean berisi baris pending (gerbang
-                // putar menukar sebelum bunyi), swap latar
-                // belakang memperbarui antrean progresif.
+            boolean background = keep && (raw.size() > 20
+                    || pendingRaw > 12);
+            if (background) {
                 swapped = assembleSwapResult(raw,
                         new HashMap<>(), true);
                 final List<Item> rawF = copyItems(raw);
-                PARALLEL_POOL.submit(() ->
-                        swapVideoSongsResult(rawF, true,
-                                snap -> pushSwapUpdatesToQueue(
-                                        snap.swappedByVideo),
-                                true));
+                final long tokenF = plToken;
+                final boolean diagF = playlistDiag;
+                final int serverF = raw.size();
+                PARALLEL_POOL.submit(() -> {
+                    SwapResult done = swapVideoSongsResult(
+                            rawF, true,
+                            snap -> pushSwapUpdatesToQueue(
+                                    snap.swappedByVideo),
+                            true, 120000L);
+                    pushSwapUpdatesToQueue(
+                            done.swappedByVideo);
+                    if (diagF) {
+                        AlbumDiag.playlistStage(tokenF,
+                                "video latar belakang selesai: "
+                                        + "pending "
+                                        + done.pending
+                                        + ", hilang "
+                                        + done.dropped);
+                        AlbumDiag.playlistFinish(tokenF,
+                                serverF, done.items.size(),
+                                done.dropped, done.pending,
+                                done.incomplete, "");
+                    }
+                    return null;
+                });
             } else {
-                swapped = swapVideoSongsResult(raw,
-                        albumPage);
+                swapped = swapVideoSongsResult(raw, keep,
+                        null, true,
+                        albumPage ? 15000L : 25000L);
             }
             String cover = head != null
                     && !head.thumbnail.isEmpty()
                     ? head.thumbnail : nz(item.thumbnail);
             for (Item song : swapped.items) {
-                if (("album".equals(item.kind)
-                        || browseId.startsWith("MPRE"))
-                        && !cover.isEmpty()) {
+                if (albumPage && !cover.isEmpty()) {
                     song.thumbnail = cover;
                 } else if (nz(song.thumbnail).isEmpty()) {
                     song.thumbnail = cover;
@@ -7336,11 +8429,36 @@ public final class Api {
                     out.errorKind = "empty";
                 }
             }
+            if (playlistDiag) {
+                AlbumDiag.playlistStage(plToken,
+                        "detail akhir: server " + raw.size()
+                                + ", tampil "
+                                + out.items.size()
+                                + ", hilang/dibuang "
+                                + out.droppedCount
+                                + ", pending "
+                                + out.pendingSwapCount
+                                + (background
+                                        ? " (swap latar "
+                                                + "belakang jalan)"
+                                        : ""));
+                AlbumDiag.playlistFinish(plToken, raw.size(),
+                        out.items.size(), out.droppedCount,
+                        out.pendingSwapCount, out.incomplete,
+                        out.errorKind);
+            }
             return out;
         } catch (Throwable t) {
             out.incomplete = true;
             out.failed = out.items.isEmpty();
             if (out.errorKind.isEmpty()) out.errorKind = "network";
+            if (playlistDiag) {
+                AlbumDiag.playlistFinish(plToken, -1,
+                        out.items.size(), out.droppedCount,
+                        out.pendingSwapCount, true,
+                        "pengecualian: "
+                                + t.getClass().getSimpleName());
+            }
             return out;
         }
     }
