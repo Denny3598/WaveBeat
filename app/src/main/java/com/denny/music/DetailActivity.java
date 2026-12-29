@@ -136,6 +136,7 @@ public class DetailActivity extends Activity implements Host {
     private android.graphics.Bitmap heroBackdrop; // v1.8.1
     private float heroFadeEdge = 0.7f;
     private boolean heroAlbum = false;
+    private boolean heroLongMelt = false;
     private final android.os.Handler mainHandler =
             new android.os.Handler(android.os.Looper.getMainLooper());
     private boolean resumed = false;
@@ -660,10 +661,7 @@ public class DetailActivity extends Activity implements Host {
             // Pull-to-refresh / coba lagi: buang cache halaman
             // INI saja (bukan semua detail), supaya benar-benar
             // dimuat ulang dari server.
-            Api.invalidatePageCache("detail|" + nz(item.kind)
-                    + "|" + nz(item.browseId));
-            Api.invalidatePageCache("browseSongs|" + nz(item.kind)
-                    + "|" + nz(item.browseId));
+            Api.invalidateDetail(item);
             // Coba lagi juga mengulang pencarian versi audio
             // lagu yang hilang: cache negatif penukaran
             // dibuang (positif tetap), jadi tombol ini tidak
@@ -915,6 +913,7 @@ public class DetailActivity extends Activity implements Host {
         // Hero + judul.
         if (!cover.isEmpty()) {
             heroAlbum = isAlbum;
+            heroLongMelt = isAlbum || isPlaylist;
             content.addView(heroView(p, cover, isArtist, title));
             loadHeroBitmaps(cover, isAlbum);
             if (isArtist) loadArtistLogo(title);
@@ -1072,13 +1071,6 @@ public class DetailActivity extends Activity implements Host {
             } else if (isPodcast) {
                 content.addView(saveDownloadRow(p));
             }
-            if (isAlbum) {
-                String about = d == null ? "" : nz(d.description);
-                if (!about.isEmpty()) {
-                    content.addView(aboutView(p, "About the album",
-                            about));
-                }
-            }
             if (isArtist) {
                 View latest = latestReleaseView(p, ordered);
                 if (latest != null) content.addView(latest);
@@ -1112,6 +1104,17 @@ public class DetailActivity extends Activity implements Host {
                 songListBox.setOrientation(LinearLayout.VERTICAL);
                 content.addView(songListBox);
                 renderSongList();
+            }
+        }
+
+        // Denny v1.24: Tentang album di bawah daftar
+        // lagu (sebelumnya di atasnya), barcode tetap
+        // paling bawah sesudah rak-rak.
+        if (isAlbum && d != null) {
+            String about = nz(d.description);
+            if (!about.isEmpty()) {
+                content.addView(aboutView(p, "About the album",
+                        about));
             }
         }
 
@@ -1322,14 +1325,10 @@ public class DetailActivity extends Activity implements Host {
         row.addView(h, new LinearLayout.LayoutParams(0,
                 Ui.dp(this, 34), 1f));
         TextView a = Ui.text(this, "Lihat semua", 16, false, Ui.ACCENT);
-        a.setGravity(Gravity.CENTER_VERTICAL);
-        a.setIncludeFontPadding(false);
-        a.setPadding(Ui.dp(this, 16), 0, 0, 0);
+        Ui.prepareSeeAll(a, darkTheme);
         Ui.a11y(a, "Lihat semua " + heading, null);
-        Ui.expandTouch(a);
         a.setOnClickListener(v -> seeAll.run());
-        row.addView(a, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 34)));
+        row.addView(a, Ui.seeAllLayoutParams(this));
         return row;
     }
 
@@ -1502,31 +1501,35 @@ public class DetailActivity extends Activity implements Host {
             // meniru fadeBottom cover diam persis.
             heroFade = new View(this);
             heroFade.setTag("heroFade");
-            // Overlay melt HANYA untuk cover BERGERAK.
-            // Cover diam (album maupun playlist) sudah
-            // meleleh di bitmapnya sendiri sampai
-            // transparan di tepi bawah. Overlay lama yang
-            // tetap tampil di playlist menimpa melt itu
-            // dengan bitmap backdrop + shade terkompresi
-            // setinggi overlay: alpha-nya memuncak tepat
-            // di tepi hero lalu turun di ekor 56dp, dan
-            // pemetaannya tidak mengikuti latar tetap di
-            // belakang scroll -- itulah garis horizontal
-            // di atas judul playlist yang terlihat patah
-            // saat digeser. Overlay tampil lagi bersama
-            // video yang benar-benar jalan (album 92%).
-            heroFade.setAlpha(0f);
-            heroFadeEdge = height / (float) (height + Ui.dp(this, 56));
+            // Denny v1.24 (mock batas cover playlist/
+            // album seperti artis): melt panjang 300dp
+            // MELEWATI tepi bawah cover, warna cover
+            // berlanjut di belakang judul, tombol, dan
+            // lagu pertama lalu memudar ke latar. Overlay
+            // ikut scroll bersama isi (bukan latar layar
+            // tetap) dan digambar sebelum judul/tombol,
+            // jadi teks tetap di atasnya. Album: alpha
+            // baru naik di 92% cover sehingga tulisan di
+            // bawah cover (DEADLINE) tetap terbaca, lalu
+            // turun smootherstep 300dp di bawah tepi.
+            // Playlist: naik dari 58% seperti fade cover
+            // diamnya. Podcast tidak berubah (alpha 0,
+            // ekor lama 56dp).
+            heroFade.setClickable(false);
+            heroFade.setFocusable(false);
+            heroFade.setImportantForAccessibility(
+                    View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            heroFade.setAlpha(heroLongMelt ? 1f : 0f);
+            int meltTail = heroLongMelt ? Ui.dp(this, 300)
+                    : Ui.dp(this, 56);
+            heroFadeEdge = height / (float) (height + meltTail);
             updateHeroFade();
-            // v1.7.4 (Denny): fade memanjang 150dp MELEWATI tepi
-            // bawah cover dan meleleh ke latar di bawahnya,
-            // tidak berhenti solid di tepi (garis kasar).
             hero.setClipChildren(false);
             hero.setClipToPadding(false);
             FrameLayout.LayoutParams fadeLp =
                     new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
-                    height + Ui.dp(this, 56));
+                    height + meltTail);
             fadeLp.gravity = Gravity.TOP;
             hero.addView(heroFade, fadeLp);
         }
@@ -2040,7 +2043,7 @@ public class DetailActivity extends Activity implements Host {
             heroMotion.animate().cancel();
             heroMotion.setAlpha(0f);
         }
-        if (heroFade != null && heroAlbum) {
+        if (heroFade != null && heroAlbum && !heroLongMelt) {
             heroFade.animate().cancel();
             heroFade.setAlpha(0f);
         }
@@ -3834,6 +3837,13 @@ public class DetailActivity extends Activity implements Host {
     }
 
     private boolean isDuplicateOfMain(Api.Section s, Set<String> mainIds) {
+        // Rak rilisan (Single/EP/Album) bukan duplikat
+        // lagu teratas walau lagu benihnya sama dengan
+        // top songs (BABYMONSTER: section-nya hilang).
+        if (java.util.regex.Pattern.compile(
+                "\\b(album|single|singel|ep)\\b",
+                java.util.regex.Pattern.CASE_INSENSITIVE)
+                .matcher(nz(s.title)).find()) return false;
         if (!isPureSongShelf(s)) return false;
         int hit = 0;
         for (Api.Item i : s.items) if (mainIds.contains(i.videoId)) hit++;

@@ -694,7 +694,8 @@ public final class TabsExploreRadio {
             head.setPadding(Ui.dp(ctx, 20), host.insetTop() + Ui.dp(ctx, 12),
                     Ui.dp(ctx, 20), Ui.dp(ctx, 4));
             View back = Ui.topGlassCircle(host,
-                    Ui.IconView.CHEVRON_LEFT, v -> closeMood());
+                    Ui.IconView.CHEVRON_LEFT, v -> closeMood(),
+                    Ui.TAB_HEADER_CIRCLE_DP);
             Ui.a11y(back, "Kembali", null);
             head.addView(back);
             Ui.P p = Ui.palette(host.dark());

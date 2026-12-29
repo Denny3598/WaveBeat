@@ -2072,25 +2072,48 @@ public final class Ui {
      *  Ikon selalu hitam karena kacanya terang frosted,
      *  termasuk tema gelap. Acak/+ baris Putar TIDAK
      *  memakai ini: tetap 56dp kaca bening seperti acak. */
+    /** Diameter lingkaran header tab + Lihat Semua: sama
+     *  persis tinggi kolom pencarian Cari (isi 36dp +
+     *  padding pill 6+6dp = 48dp), permintaan Denny
+     *  v1.24. Halaman detail/Pengaturan/pemutar tidak
+     *  memakai ukuran ini. */
+    public static final int TAB_HEADER_CIRCLE_DP = 48;
+
     public static FrameLayout topGlassCircle(Host host,
                                              int iconType,
                                              View.OnClickListener click) {
+        return topGlassCircle(host, iconType, click, 45);
+    }
+
+    /** Varian diameter visual eksplisit untuk header tab
+     *  dan Lihat Semua (48dp = tinggi kolom cari). Ikon
+     *  diskala sebanding; wadah sentuh tidak pernah lebih
+     *  kecil dari lingkaran visualnya. */
+    public static FrameLayout topGlassCircle(Host host,
+                                             int iconType,
+                                             View.OnClickListener click,
+                                             int diameterDp) {
         Context ctx = host.ctx();
+        int touchDp = Math.max(48, diameterDp);
+        int iconDp = Math.max(18,
+                Math.round(diameterDp * 22f / 45f));
         FrameLayout b = new FrameLayout(ctx);
         View circle = new View(ctx);
         circle.setBackground(topGlass(ctx));
-        b.addView(circle, centered(dp(ctx, 45), dp(ctx, 45)));
+        b.addView(circle, centered(dp(ctx, diameterDp),
+                dp(ctx, diameterDp)));
         IconView icon = new IconView(ctx, iconType);
         icon.setIconColor(0xFF111111);
         icon.setStrokeUnits(1.8f);
-        b.addView(icon, centered(dp(ctx, 22), dp(ctx, 22)));
+        b.addView(icon, centered(dp(ctx, iconDp), dp(ctx, iconDp)));
         b.setLayoutParams(new LinearLayout.LayoutParams(
-                dp(ctx, 48), dp(ctx, 48)));
+                dp(ctx, touchDp), dp(ctx, touchDp)));
         a11y(b, iconLabel(iconType), null);
         if (click != null) {
-            // Ripple terpotong lingkaran kaca 45dp, bukan
-            // wadah sentuh 48dp; kaca frosted tidak berubah.
-            rippleInset(b, 999, host.dark(), 1.5f);
+            // Ripple terpotong lingkaran kaca visualnya,
+            // bukan wadah sentuh; kaca frosted tidak berubah.
+            rippleInset(b, 999, host.dark(),
+                    (touchDp - diameterDp) / 2f);
             b.setOnClickListener(click);
         }
         return b;
@@ -2186,6 +2209,11 @@ public final class Ui {
     private static final WeakHashMap<ScrollView,
             List<StickyHeaderBinding>> STICKY_HEADERS =
             new WeakHashMap<>();
+    private static final WeakHashMap<ScrollView,
+            List<java.lang.ref.WeakReference<TopFadeColumn>>>
+            TOP_FADES = new WeakHashMap<>();
+    private static final WeakHashMap<ScrollView, Integer>
+            TOP_FADE_SCROLL_Y = new WeakHashMap<>();
 
     private static void collectStickyScrollAway(View view,
                                                 List<View> out) {
@@ -2263,10 +2291,69 @@ public final class Ui {
      *  nilai yang sama tidak dipasang ulang. */
     private static void syncStickyHeaders(ScrollView scroll) {
         if (scroll == null) return;
+        // Akar overlap Cari v1.23: gradasi TopFadeColumn
+        // digambar di dispatchDraw kolom, tetapi scroll
+        // hanya menggeser RenderNode kolom yang sudah
+        // terekam; tanpa invalidate, zona pudar tetap di
+        // posisi scroll lama sementara isi naik ke header.
+        // Invalidate tepat saat scrollY berubah, dari
+        // jalur computeScroll/onScrollChanged yang sama
+        // dengan sinkronisasi header, sebelum frame ini
+        // digambar. dispatchDraw dengan y sama tidak
+        // menginvalidate lagi (tidak ada loop gambar).
+        int y = scroll.getScrollY();
+        Integer lastY = TOP_FADE_SCROLL_Y.get(scroll);
+        if (lastY == null || lastY.intValue() != y) {
+            TOP_FADE_SCROLL_Y.put(scroll, y);
+            List<java.lang.ref.WeakReference<TopFadeColumn>>
+                    fades = TOP_FADES.get(scroll);
+            if (fades != null) {
+                for (int i = fades.size() - 1; i >= 0; i--) {
+                    TopFadeColumn fade = fades.get(i).get();
+                    if (fade == null) fades.remove(i);
+                    else fade.invalidate();
+                }
+            }
+        }
         List<StickyHeaderBinding> bindings =
                 STICKY_HEADERS.get(scroll);
         if (bindings == null || bindings.isEmpty()) return;
         applyStickyHeaders(scroll, bindings);
+    }
+
+    private static void registerTopFade(TopFadeColumn fade) {
+        View current = fade.getParent() instanceof View
+                ? (View) fade.getParent() : null;
+        while (current != null
+                && !(current instanceof ScrollView)) {
+            current = current.getParent() instanceof View
+                    ? (View) current.getParent() : null;
+        }
+        if (!(current instanceof ScrollView)) return;
+        ScrollView scroll = (ScrollView) current;
+        List<java.lang.ref.WeakReference<TopFadeColumn>> fades =
+                TOP_FADES.get(scroll);
+        if (fades == null) {
+            fades = new ArrayList<>();
+            TOP_FADES.put(scroll, fades);
+        }
+        for (java.lang.ref.WeakReference<TopFadeColumn> ref
+                : fades) {
+            if (ref.get() == fade) return;
+        }
+        fades.add(new java.lang.ref.WeakReference<>(fade));
+        TOP_FADE_SCROLL_Y.remove(scroll);
+    }
+
+    private static void unregisterTopFade(TopFadeColumn fade) {
+        for (List<java.lang.ref.WeakReference<TopFadeColumn>>
+                fades : TOP_FADES.values()) {
+            for (int i = fades.size() - 1; i >= 0; i--) {
+                if (fades.get(i).get() == fade) {
+                    fades.remove(i);
+                }
+            }
+        }
     }
 
     private static void setIfChanged(View view, float translationY,
@@ -2463,11 +2550,24 @@ public final class Ui {
             setOrientation(VERTICAL);
             fadeBg = bgColor;
             fadeLen = dp(ctx, 32);
+            setClipChildren(false);
+            setClipToPadding(false);
+        }
+
+        @Override
+        protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            registerTopFade(this);
+        }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            unregisterTopFade(this);
+            super.onDetachedFromWindow();
         }
 
         @Override
         protected void dispatchDraw(Canvas canvas) {
-            super.dispatchDraw(canvas);
             ScrollView scroll = null;
             View current = getParent() instanceof View
                     ? (View) getParent() : null;
@@ -2479,9 +2579,15 @@ public final class Ui {
                 current = current.getParent() instanceof View
                         ? (View) current.getParent() : null;
             }
-            if (scroll == null || getWidth() <= 0) return;
+            if (scroll == null || getWidth() <= 0) {
+                super.dispatchDraw(canvas);
+                return;
+            }
             int y = Math.max(0, scroll.getScrollY());
-            if (y <= 0) return;
+            if (y <= 0) {
+                super.dispatchDraw(canvas);
+                return;
+            }
 
             // Bawah tumpukan header menetap dalam koordinat
             // kolom ini. Tanpa header di dalam kolom, itu
@@ -2508,9 +2614,23 @@ public final class Ui {
                 }
             }
 
-            float factor = Math.min(1f, y / (float) fadeLen);
-            int alpha = Math.round(255f * factor);
-            if (alpha <= 0) return;
+            // Isi di zona header dipotong keras di garis
+            // bawah header sebelum digambar, lalu gradasi
+            // 32dp di bawah garis memudarkannya masuk.
+            // Pemotongan ini jaminan strukturalnya: walau
+            // gradasi gagal, tidak ada teks isi yang bisa
+            // terbaca di belakang pill/avatar. Header
+            // menetap di dalam kolom digambar ulang di
+            // bawah sesudah potongan dilepas.
+            int save = canvas.save();
+            try {
+                canvas.clipRect(0, fadeComplete, getWidth(),
+                        Math.max(fadeComplete, getHeight()));
+                super.dispatchDraw(canvas);
+            } finally {
+                canvas.restoreToCount(save);
+            }
+            int alpha = 255;
             int rgb = fadeBg & 0x00FFFFFF;
             // Zona di atas garis: isi sudah habis memudar,
             // ditutup warna latar supaya tidak terbaca di
@@ -2668,22 +2788,26 @@ public final class Ui {
                 || title.equals("Radio"));
         if (logoHeader) {
             FrameLayout row = new FrameLayout(ctx);
-            row.setPadding(dp(ctx, 20), host.insetTop() + dp(ctx, 14),
-                    dp(ctx, 20), dp(ctx, 8));
+            // Lingkaran 48dp (sama tinggi kolom cari);
+            // padding vertikal dikurangi 4+4dp supaya
+            // pusat lingkaran dan tinggi header persis
+            // seperti sebelumnya, isi tidak bergeser.
+            row.setPadding(dp(ctx, 20), host.insetTop() + dp(ctx, 10),
+                    dp(ctx, 20), dp(ctx, 4));
             row.setOnApplyWindowInsetsListener((v, insets) -> {
                 int top = insets.getSystemWindowInsetTop();
                 if (top > 0) {
-                    v.setPadding(v.getPaddingLeft(), top + dp(ctx, 14),
+                    v.setPadding(v.getPaddingLeft(), top + dp(ctx, 10),
                             v.getPaddingRight(), v.getPaddingBottom());
                 }
                 return insets;
             });
             // Logo di dalam lingkaran frosted yang sama
             // dengan kaca tombol atas (topGlass), ukuran
-            // lingkaran sama persis avatar (40dp) dan
-            // sejajar tengah vertikal dengannya; garis
-            // logonya dikecilkan di dalam lingkaran (26dp)
-            // supaya tidak memenuhi lingkaran.
+            // lingkaran sama persis avatar dan tinggi
+            // kolom cari (48dp), sejajar tengah vertikal
+            // dengannya; garis logonya diskala sebanding
+            // (31dp) supaya tetap ada napas di lingkaran.
             FrameLayout logoCircle = new FrameLayout(ctx);
             logoCircle.setBackground(topGlass(ctx));
             logoCircle.setImportantForAccessibility(
@@ -2693,9 +2817,10 @@ public final class Ui {
             logo.setImportantForAccessibility(
                     View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             logoCircle.addView(logo, centered(
-                    dp(ctx, 26), dp(ctx, 26)));
+                    dp(ctx, 31), dp(ctx, 31)));
             FrameLayout.LayoutParams logoLp = new FrameLayout.LayoutParams(
-                    dp(ctx, 40), dp(ctx, 40),
+                    dp(ctx, TAB_HEADER_CIRCLE_DP),
+                    dp(ctx, TAB_HEADER_CIRCLE_DP),
                     Gravity.LEFT | Gravity.CENTER_VERTICAL);
             row.addView(logoCircle, logoLp);
             TextView t = text(ctx, title, 32, true, p.text);
@@ -2712,8 +2837,8 @@ public final class Ui {
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     Gravity.CENTER);
             // Margin simetris supaya pusat judul = pusat layar.
-            titleLp.leftMargin = dp(ctx, 64);
-            titleLp.rightMargin = dp(ctx, 64);
+            titleLp.leftMargin = dp(ctx, 72);
+            titleLp.rightMargin = dp(ctx, 72);
             row.addView(t, titleLp);
             RoundImage avatar = new RoundImage(ctx, 999);
             avatar.setBackgroundColor(p.surface2);
@@ -2728,7 +2853,8 @@ public final class Ui {
                     ? "Akun dan Pengaturan"
                     : "Akun " + accName + ", buka Pengaturan", null);
             FrameLayout.LayoutParams avatarLp = new FrameLayout.LayoutParams(
-                    dp(ctx, 40), dp(ctx, 40),
+                    dp(ctx, TAB_HEADER_CIRCLE_DP),
+                    dp(ctx, TAB_HEADER_CIRCLE_DP),
                     Gravity.RIGHT | Gravity.CENTER_VERTICAL);
             row.addView(avatar, avatarLp);
             expandTouch(avatar);
@@ -2737,6 +2863,11 @@ public final class Ui {
         LinearLayout row = new LinearLayout(ctx);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
+        // Avatar/tombol 48dp sama tinggi kolom cari.
+        // Baris ini sebelumnya sudah setinggi 48dp
+        // (wadah tombol riwayat), jadi padding tetap
+        // 14/8: pusat lingkaran dan posisi isi Perpus
+        // tidak bergeser.
         row.setPadding(dp(ctx, 20), host.insetTop() + dp(ctx, 14),
                 dp(ctx, 20), dp(ctx, 8));
         // Inset bisa tiba sesudah header dibangun (tab
@@ -2774,7 +2905,9 @@ public final class Ui {
         a11y(avatar, accName == null || accName.isEmpty()
                 ? "Akun dan Pengaturan"
                 : "Akun " + accName + ", buka Pengaturan", null);
-        row.addView(avatar, new LinearLayout.LayoutParams(dp(ctx, 40), dp(ctx, 40)));
+        row.addView(avatar, new LinearLayout.LayoutParams(
+                dp(ctx, TAB_HEADER_CIRCLE_DP),
+                dp(ctx, TAB_HEADER_CIRCLE_DP)));
         expandTouch(avatar);
         return row;
     }
@@ -3164,22 +3297,65 @@ public final class Ui {
      * Nama metode lama dipertahankan supaya pemanggil
      * dan perilaku kliknya tidak berubah.
      */
+    /**
+     * Tulisan Lihat Semua/Semua yang ripple merahnya
+     * benar-benar melebar (Denny v1.24: sebelumnya
+     * terlihat kepotong kotak). Akar: batas view hanya
+     * setinggi 34dp dan padding kanan 0, jadi gelombang
+     * ripple terpotong tepi kanan/atas/bawah view-nya
+     * sendiri sebelum sempat melebar. Sekarang batas
+     * view 48dp tinggi dengan padding simetris 16dp,
+     * margin negatif mengembalikan posisi teks dan
+     * tinggi baris persis seperti sebelumnya, dan induk
+     * tidak memotong gambar yang meluber ke padding
+     * halaman. Teks, ukuran, warna, klik tidak berubah.
+     */
+    public static void prepareSeeAll(TextView v, boolean dark) {
+        Context ctx = v.getContext();
+        v.setGravity(Gravity.CENTER_VERTICAL);
+        v.setIncludeFontPadding(false);
+        v.setPadding(dp(ctx, 16), 0, dp(ctx, 16), 0);
+        ripple(v, 999, dark);
+        v.post(() -> {
+            View current = v.getParent() instanceof View
+                    ? (View) v.getParent() : null;
+            for (int i = 0; i < 3 && current != null; i++) {
+                if (current instanceof ViewGroup) {
+                    ViewGroup group = (ViewGroup) current;
+                    group.setClipChildren(false);
+                    group.setClipToPadding(false);
+                }
+                current = current.getParent() instanceof View
+                        ? (View) current.getParent() : null;
+            }
+        });
+    }
+
+    /** Batas 48dp untuk ripple Lihat Semua; margin
+     *  negatif menjaga baris judul tetap 34dp dan teks
+     *  tetap di tepi kanan yang sama. */
+    public static LinearLayout.LayoutParams seeAllLayoutParams(
+            Context ctx) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 48));
+        lp.topMargin = -dp(ctx, 7);
+        lp.bottomMargin = -dp(ctx, 7);
+        lp.rightMargin = -dp(ctx, 16);
+        return lp;
+    }
+
     public static View sectionChevron(Host host,
                                       Runnable click) {
         Context ctx = host.ctx();
         P p = palette(host.dark());
         TextView seeAll = text(ctx, "Lihat Semua", 16,
                 false, p.text);
-        seeAll.setGravity(Gravity.CENTER_VERTICAL);
-        seeAll.setIncludeFontPadding(false);
-        seeAll.setPadding(dp(ctx, 12), dp(ctx, 4), 0, dp(ctx, 4));
+        prepareSeeAll(seeAll, p.dark);
         seeAll.setContentDescription(Lang.t(ctx, "Lihat Semua"));
         if (click != null) {
-            ripple(seeAll, 999, p.dark);
             seeAll.setOnClickListener(v -> click.run());
         }
-        seeAll.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 34)));
+        seeAll.setLayoutParams(seeAllLayoutParams(ctx));
         expandTouch(seeAll);
         return seeAll;
     }
@@ -3228,18 +3404,11 @@ public final class Ui {
                 // judul section, sejajar tengah judulnya.
                 TextView seeAll = text(ctx, "Lihat semua", 16,
                         false, ACCENT);
-                seeAll.setGravity(Gravity.CENTER_VERTICAL);
-                seeAll.setIncludeFontPadding(false);
-                seeAll.setPadding(dp(ctx, 16), 0, 0, 0);
+                prepareSeeAll(seeAll, p.dark);
                 a11y(seeAll, "Lihat semua " + nzTitle2(section), null);
-                ripple(seeAll, 999, p.dark);
                 seeAll.setOnClickListener(
                         v -> seeAllTextClick.run());
-                expandTouch(seeAll);
-                titleRow.addView(seeAll,
-                        new LinearLayout.LayoutParams(
-                                ViewGroup.LayoutParams.WRAP_CONTENT,
-                                dp(ctx, 34)));
+                titleRow.addView(seeAll, seeAllLayoutParams(ctx));
             }
             head.addView(titleRow);
         } else {

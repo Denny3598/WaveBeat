@@ -827,7 +827,7 @@ public final class AppleArt {
             deliverInfo(cb, null);
             return;
         }
-        final String key = "releaseinfo1:" + albumPart + "|"
+        final String key = "releaseinfo2:" + albumPart + "|"
                 + artistPart + "|" + identity.type + "|"
                 + identity.year + "|" + identity.trackCount;
         final Context app = ctx.getApplicationContext();
@@ -836,10 +836,10 @@ public final class AppleArt {
             deliverInfo(cb, cached);
             return;
         }
-        if (motionBlockedByDataSaver(ctx)) {
-            deliverInfo(cb, null);
-            return;
-        }
+        // Barcode hanya JSON katalog kecil, bukan media:
+        // hemat data tidak menahannya (cover bergerak
+        // tetap ditahan). Menahannya membuat barcode
+        // tidak pernah muncul di data seluler.
         synchronized (INFO_INFLIGHT) {
             List<InfoCallback> waiting = INFO_INFLIGHT.get(key);
             if (waiting != null) {
@@ -900,6 +900,28 @@ public final class AppleArt {
             return null;
         }
         InfoResult r = fetchReleaseInfo(identity);
+        if (r.info == null && !identity.title.isEmpty()
+                && !identity.album.isEmpty()) {
+            // Lagu pertama bisa beda nama di katalog
+            // (intro/penamaan) sehingga bukti lagu gagal
+            // padahal rilisannya persis. Coba sekali tanpa
+            // bukti lagu: judul penuh + tipe + tahun +
+            // artis tetap wajib cocok (artist provisional
+            // ditolak releaseScore tanpa judul lagu), jadi
+            // barcode rilisan tetangga tetap tidak bisa
+            // masuk.
+            ReleaseIdentity noTrack = new ReleaseIdentity();
+            noTrack.album = identity.album;
+            noTrack.artist = identity.artist;
+            noTrack.title = "";
+            noTrack.meta = identity.meta;
+            noTrack.type = identity.type;
+            noTrack.year = identity.year;
+            noTrack.trackCount = identity.trackCount;
+            noTrack.edition = identity.edition;
+            InfoResult retry = fetchReleaseInfo(noTrack);
+            if (retry.info != null) r = retry;
+        }
         if (r.info != null) {
             p.edit().putLong(key + ":at", System.currentTimeMillis())
                     .putString(key + ":upc", r.info.upc)
@@ -1870,10 +1892,18 @@ public final class AppleArt {
             } catch (Throwable ignored) {}
             String[] stores = storeSet.toArray(new String[0]);
             for (int s = 0; s < stores.length; s++) {
-                if (s >= 2 && successData) break;
+                // Rilisan persis terverifikasi tetapi UPC
+                // kosong di US/ID: lanjutkan storefront
+                // lain untuk collectionId yang sama (tetap
+                // catalogMatches tiap kali), jangan berhenti
+                // dan mengunci negatif 2 jam.
+                // Rute katalog yang sama persis dengan cover
+                // bergerak yang terbukti jalan di HP Denny
+                // (extend=editorialVideo): permintaan polos
+                // lama tidak pernah menghasilkan barcode.
                 String url = "https://amp-api.music.apple.com/v1/catalog/"
                         + stores[s] + "/albums/" + cand.id
-                        + "?include=tracks";
+                        + "?extend=editorialVideo&include=tracks";
                 Http h = getHttpRetry(url, tok, 512 * 1024);
                 if ((h.code == 401 || h.code == 403)
                         && !tokenRefreshed) {
@@ -1932,8 +1962,12 @@ public final class AppleArt {
             if (successData) verifiedKey = identityKey(cand);
             if (!successData && !notFound) transientFail = true;
         }
+        // Terverifikasi persis tetapi UPC kosong di semua
+        // storefront = sementara (30 menit), bukan
+        // no-match 2 jam: katalog bisa melengkapinya.
         return new InfoResult(
-                transientFail ? ST_TRANSIENT : ST_NO_MATCH, null);
+                transientFail || verifiedKey != null
+                        ? ST_TRANSIENT : ST_NO_MATCH, null);
     }
 
     /**

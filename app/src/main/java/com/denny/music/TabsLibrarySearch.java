@@ -225,7 +225,17 @@ public final class TabsLibrarySearch {
                                       float titleSp,
                                       View.OnClickListener onBack,
                                       View.OnClickListener onSort) {
-        return subPageHeader(host, title, titleSp, onBack, onSort, null);
+        return subPageHeader(host, title, titleSp, onBack, onSort,
+                null, true);
+    }
+
+    private static View subPageHeader(final Host host, String title,
+                                      float titleSp,
+                                      View.OnClickListener onBack,
+                                      View.OnClickListener onSort,
+                                      boolean largeCircles) {
+        return subPageHeader(host, title, titleSp, onBack, onSort,
+                null, largeCircles);
     }
 
     private static View subPageHeader(final Host host, String title,
@@ -233,17 +243,29 @@ public final class TabsLibrarySearch {
                                       View.OnClickListener onBack,
                                       View.OnClickListener onSort,
                                       View.OnClickListener onPlus) {
+        return subPageHeader(host, title, titleSp, onBack, onSort,
+                onPlus, true);
+    }
+
+    private static View subPageHeader(final Host host, String title,
+                                      float titleSp,
+                                      View.OnClickListener onBack,
+                                      View.OnClickListener onSort,
+                                      View.OnClickListener onPlus,
+                                      boolean largeCircles) {
         Context ctx = host.ctx();
         Ui.P p = Ui.palette(host.dark());
         LinearLayout wrap = col(ctx);
         LinearLayout head = row(ctx);
         head.setPadding(dp(host, 20), host.insetTop() + dp(host, 10),
                 dp(host, 20), dp(host, 6));
-        // Denny: tombol atas kembali/sortir/+ header lebih
-        // kecil (visual 44dp) dan kacanya lebih frosted
-        // seperti foto referensi; acak/+ baris Putar tetap.
+        // Denny v1.24: lingkaran header Lihat Semua sama
+        // tinggi kolom pencarian (48dp). Riwayat bukan
+        // halaman Lihat Semua, tetap 45dp seperti semula.
+        int circleDp = largeCircles
+                ? Ui.TAB_HEADER_CIRCLE_DP : 45;
         View back = Ui.topGlassCircle(host,
-                Ui.IconView.CHEVRON_LEFT, onBack);
+                Ui.IconView.CHEVRON_LEFT, onBack, circleDp);
         Ui.a11y(back, "Kembali", null);
         head.addView(back);
         head.addView(new View(ctx), weightLp());
@@ -251,25 +273,25 @@ public final class TabsLibrarySearch {
             // Denny: Playlist baru bukan kartu lagi; tombol +
             // di kiri tombol urutkan kanan atas Lihat semua.
             View plus = Ui.topGlassCircle(host,
-                    Ui.IconView.PLUS, onPlus);
+                    Ui.IconView.PLUS, onPlus, circleDp);
             plus.setContentDescription("Playlist baru");
             head.addView(plus);
             // Pasangan +/sortir header lebih dekat seperti
             // mock revisi: spacer 5dp + inset visual
             // 1,5dp tiap tombol = celah visual ~8dp.
             View spacer = new View(ctx);
-            head.addView(spacer, lp(dp(host, 5), 1));
+            head.addView(spacer, lp(dp(host, largeCircles ? 8 : 5), 1));
         }
         if (onSort != null) {
             View sort = Ui.topGlassCircle(host,
-                    Ui.IconView.SORT, onSort);
+                    Ui.IconView.SORT, onSort, circleDp);
             sort.setTag("sortBtn");
             Ui.a11y(sort, "Urutkan", null);
             head.addView(sort);
             View spacer = new View(ctx);
             head.addView(spacer, lp(dp(host, 10), 1));
         }
-        head.addView(avatarView(host, 38));
+        head.addView(avatarView(host, largeCircles ? Ui.TAB_HEADER_CIRCLE_DP : 38));
         wrap.addView(head);
         TextView t = Ui.oneLine(Ui.text(ctx, title, titleSp, true, p.text));
         t.setTag(Ui.STICKY_SCROLL_AWAY_TAG);
@@ -347,13 +369,10 @@ public final class TabsLibrarySearch {
         if (action != null && onAction != null) {
             TextView a = Ui.text(ctx, action, 16, false, p.text);
             a.setTag("seeAll");
-            a.setPadding(dp(host, 12), dp(host, 4), 0, dp(host, 4));
-            a.setGravity(Gravity.CENTER_VERTICAL);
+            Ui.prepareSeeAll(a, host.dark());
             Ui.a11y(a, action + " " + title, null);
-            Ui.ripple(a, 999, host.dark());
             a.setOnClickListener(onAction);
-            head.addView(a);
-            Ui.expandTouch(a);
+            head.addView(a, Ui.seeAllLayoutParams(ctx));
         }
         return head;
     }
@@ -837,11 +856,12 @@ public final class TabsLibrarySearch {
             // 1,5dp sehingga celah visual ke avatar ~7,5dp
             // seperti mock (~17px pada screenshot 907px).
             View historyBtn = Ui.topGlassCircle(host,
-                    Ui.IconView.CLOCK, v -> openHistory());
+                    Ui.IconView.CLOCK, v -> openHistory(),
+                    Ui.TAB_HEADER_CIRCLE_DP);
             LinearLayout.LayoutParams historyLp =
                     (LinearLayout.LayoutParams)
                             historyBtn.getLayoutParams();
-            historyLp.rightMargin = -dp(host, 6);
+            historyLp.rightMargin = -dp(host, 4);
             historyBtn.setLayoutParams(historyLp);
             headerView = Ui.header(host, "Perpustakaan", historyBtn);
             content.addView(headerView);
@@ -1381,11 +1401,12 @@ public final class TabsLibrarySearch {
             int idx = contentCol.indexOfChild(headerView);
             if (idx < 0) return;
             View historyBtn = Ui.topGlassCircle(host,
-                    Ui.IconView.CLOCK, v -> openHistory());
+                    Ui.IconView.CLOCK, v -> openHistory(),
+                    Ui.TAB_HEADER_CIRCLE_DP);
             LinearLayout.LayoutParams historyLp =
                     (LinearLayout.LayoutParams)
                             historyBtn.getLayoutParams();
-            historyLp.rightMargin = -dp(host, 6);
+            historyLp.rightMargin = -dp(host, 4);
             historyBtn.setLayoutParams(historyLp);
             headerView = Ui.header(host, "Perpustakaan",
                     historyBtn);
@@ -2072,10 +2093,10 @@ public final class TabsLibrarySearch {
                                     : "di perangkat ini"),
                     14, false, 0xE6FFFFFF));
             meta.addView(sub);
+            // Denny v1.24: tulisan "Lihat detail" dihapus
+            // supaya baris lagu/perangkat tampil utuh;
+            // seluruh kartu tetap bisa diketuk.
             bottom.addView(meta, weightLp());
-            TextView detail = Ui.text(ctx, "Lihat detail", 15,
-                    true, Color.WHITE);
-            bottom.addView(detail);
             LinearLayout.LayoutParams bottomLp = lp(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -2617,7 +2638,7 @@ public final class TabsLibrarySearch {
         private void openHistory() {
             LinearLayout content = overlay.show();
             View header = subPageHeader(host, "Riwayat", 32,
-                    v -> overlay.hide(), null);
+                    v -> overlay.hide(), null, false);
             content.addView(header);
             Ui.stickyHeaderButtons(header);
             final List<InnerTube.Song> songs = parseSongs(
@@ -2903,7 +2924,7 @@ public final class TabsLibrarySearch {
             input.setTypeface(Ui.font(ctx, 400));
             input.setSingleLine(true);
             input.setBackground(null);
-            input.setPadding(dp(host, 9), dp(host, 8), dp(host, 4), dp(host, 8));
+            input.setPadding(dp(host, 9), dp(host, 7), dp(host, 4), dp(host, 7));
             input.setImeOptions(EditorInfo.IME_ACTION_SEARCH
                     | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
             input.setInputType(android.text.InputType.TYPE_CLASS_TEXT);
@@ -2940,7 +2961,7 @@ public final class TabsLibrarySearch {
             top.addView(pill, weightLp());
             View spacer = new View(ctx);
             top.addView(spacer, lp(dp(host, 12), 1));
-            avatarSlot = avatarView(host, 40);
+            avatarSlot = avatarView(host, Ui.TAB_HEADER_CIRCLE_DP);
             top.addView(avatarSlot);
             content.addView(top);
             Ui.stickyHeaderButtons(top);
@@ -3077,7 +3098,7 @@ public final class TabsLibrarySearch {
                 if (topRow != null && avatarSlot != null) {
                     int idx = topRow.indexOfChild(avatarSlot);
                     if (idx >= 0) {
-                        avatarSlot = avatarView(host, 40);
+                        avatarSlot = avatarView(host, Ui.TAB_HEADER_CIRCLE_DP);
                         topRow.removeViewAt(idx);
                         topRow.addView(avatarSlot, idx);
                     }
@@ -3544,7 +3565,7 @@ public final class TabsLibrarySearch {
                     dp(host, 20), dp(host, 10));
             View allBack = Ui.topGlassCircle(host,
                     Ui.IconView.CHEVRON_LEFT,
-                    v -> handleBack());
+                    v -> handleBack(), Ui.TAB_HEADER_CIRCLE_DP);
             Ui.a11y(allBack, "Kembali ke hasil pencarian", null);
             head.addView(allBack);
             TextView t = Ui.oneLine(Ui.text(ctx, title, 28, true, p.text));

@@ -851,6 +851,37 @@ public final class Api {
         }
     }
 
+    /** Buang cache detail + browseSongs untuk item ini.
+     *  Kunci aslinya "detail|" + joinKey(kind, browseId,
+     *  ...) berformat panjang-prefiks, jadi prefix lama
+     *  "detail|kind|browseId" tidak pernah cocok dan
+     *  pull-to-refresh tidak pernah membuang cache
+     *  (section yang hilang ikut tersimpan 5 menit).
+     *  Prefix joinKey dua bagian pertama cocok persis
+     *  dengan awal kunci aslinya. */
+    public static void invalidateDetail(Item item) {
+        if (item == null) return;
+        String browseId = nz(item.browseId);
+        if (browseId.isEmpty() && !nz(item.playlistId).isEmpty()) {
+            browseId = "VL" + item.playlistId;
+        }
+        String[] prefixes = {
+                "detail|" + joinKey(item.kind, nz(item.browseId)),
+                "browseSongs|" + joinKey(item.kind, browseId)};
+        for (String k : PAGE_CACHE.keySet()) {
+            int first = k.indexOf('|');
+            int second = first < 0 ? -1
+                    : k.indexOf('|', first + 1);
+            String rest = second < 0 ? k : k.substring(second + 1);
+            for (String prefix : prefixes) {
+                if (rest.startsWith(prefix)) {
+                    PAGE_CACHE.remove(k);
+                    break;
+                }
+            }
+        }
+    }
+
     private static Item copyItem(Item i) {
         if (i == null) return null;
         Item c = new Item();
@@ -1183,6 +1214,83 @@ public final class Api {
             nav.playlistId = trimWs(str(we, "playlistId"));
         }
         return nav;
+    }
+
+    /** Lengkapi identitas endpoint utama dari endpoint
+     *  lain item yang sama (onTap/overlay play): playlistId
+     *  yang hanya ada di overlay tidak lagi hilang, tetapi
+     *  browseId navigasi tidak ditimpa videoId lagu benih
+     *  overlay (kartu playlist/album tetap kartu, bukan
+     *  lagu lepas). */
+    private static Nav mergeNav(Nav primary, Nav extra) {
+        if (primary == null) return extra == null ? new Nav() : extra;
+        if (extra == null) return primary;
+        if (primary.playlistId.isEmpty()) {
+            primary.playlistId = extra.playlistId;
+        }
+        if (primary.videoId.isEmpty()
+                && primary.browseId.startsWith("MPED")) {
+            primary.videoId = extra.videoId;
+        }
+        if (primary.browseId.isEmpty()
+                && primary.videoId.isEmpty()) {
+            primary.browseId = extra.browseId;
+            primary.videoId = extra.videoId;
+            if (primary.pageType.isEmpty()) {
+                primary.pageType = extra.pageType;
+            }
+            if (primary.params.isEmpty()) {
+                primary.params = extra.params;
+            }
+        }
+        return primary;
+    }
+
+    /** Identitas item dari semua endpoint-nya sendiri:
+     *  navigationEndpoint, onTap, dan tombol putar
+     *  overlay. Akar Mix Anda v1.23 masih satu kartu:
+     *  playlistId mix pribadi sering hanya ada di
+     *  overlay/onTap, parser lama hanya membaca
+     *  navigationEndpoint sehingga kartu tidak pernah
+     *  memenuhi syarat kartu playlist. */
+    private static Nav itemNav(JSONObject it) {
+        Nav nav = navInfo(obj(it, "navigationEndpoint"));
+        nav = mergeNav(nav, navInfo(obj(it, "onTap")));
+        JSONObject overlay = obj(it, "overlay");
+        JSONObject playBtn = overlay == null ? null
+                : obj(overlay, "musicPlayButtonRenderer");
+        if (playBtn == null) {
+            playBtn = obj(it, "musicPlayButtonRenderer");
+        }
+        if (playBtn != null) {
+            nav = mergeNav(nav, navInfo(
+                    obj(playBtn, "playNavigationEndpoint")));
+        }
+        return nav;
+    }
+
+    /** Segmen subtitle adalah kata jenis rilisan utuh
+     *  (Single/Singel/EP/Album) di posisi pertama, atau
+     *  berdampingan segmen tahun. "Epik High" bukan EP,
+     *  album bernama "Single" di tengah subtitle lagu
+     *  bukan rilisan. */
+    private static boolean isReleaseSubtitle(List<String> parts) {
+        if (parts == null || parts.isEmpty()) return false;
+        java.util.function.Predicate<String> typeWord = part -> {
+            String t = lower(trimWs(part));
+            return t.equals("album") || t.equals("single")
+                    || t.equals("singel") || t.equals("ep")
+                    || t.equals("\u00e1lbum");
+        };
+        if (typeWord.test(parts.get(0))) return true;
+        boolean hasType = false, hasYear = false;
+        for (String part : parts) {
+            if (typeWord.test(part)) hasType = true;
+            if (YEAR_RE.matcher(trimWs(part)).matches()) {
+                hasYear = true;
+            }
+        }
+        return hasType && hasYear;
     }
 
     /**
@@ -1701,7 +1809,7 @@ public final class Api {
                 subRuns = synth;
             }
         }
-        Nav nav = navInfo(obj(it, "navigationEndpoint"));
+        Nav nav = itemNav(it);
         JSONObject pid = obj(it, "playlistItemData");
         String videoId = pid == null ? ""
                 : trimWs(str(pid, "videoId"));
@@ -1842,10 +1950,11 @@ public final class Api {
             kind = "artist";
         } else if ("MUSIC_PAGE_TYPE_ALBUM".equals(nav.pageType)
                 || nz(nav.browseId).startsWith("MPRE")
-                || (videoId.isEmpty()
-                    && TYPE_WORD_RE.matcher(typeWord).find())) {
-            // Kata jenis tidak mengalahkan videoId (mega9/10):
-            // lagu artis "Epik High" tetap lagu.
+                || isReleaseSubtitle(subParts)) {
+            // Kartu Single/EP/Album berbentuk watchEndpoint
+            // lagu benih tetap rilisan: segmen jenis utuh
+            // di subtitle adalah buktinya. "Epik High"
+            // bukan segmen EP, tetap lagu.
             kind = "album";
         } else if (!nav.browseId.isEmpty() && videoId.isEmpty()) {
             kind = "playlist";
@@ -1897,6 +2006,10 @@ public final class Api {
                 ? item.artist : joinParts(artistRuns)
                         .replace(" \u2022 ", ", ");
         item.browseId = nav.browseId;
+        if ("album".equals(kind) && item.browseId.isEmpty()
+                && !nz(item.playlistId).isEmpty()) {
+            item.browseId = "VL" + item.playlistId;
+        }
         item.params = nav.params;
         item.pageType = nav.pageType;
         if (pid != null) {
@@ -1946,7 +2059,7 @@ public final class Api {
     private static Item parseTwoRow(JSONObject it) {
         Item item = new Item();
         if (it == null) return item;
-        Nav nav = navInfo(obj(it, "navigationEndpoint"));
+        Nav nav = itemNav(it);
         JSONObject subtitle = obj(it, "subtitle");
         JSONArray subRuns = subtitle == null ? null : arr(subtitle, "runs");
         List<String> parts = new ArrayList<>();
@@ -2015,11 +2128,16 @@ public final class Api {
         else if ("MUSIC_PAGE_TYPE_ARTIST".equals(nav.pageType)
                 || nz(nav.browseId).startsWith("UC")) kind = "artist";
         else if ("MUSIC_PAGE_TYPE_ALBUM".equals(nav.pageType)
-                || nz(nav.browseId).startsWith("MPRE")) kind = "album";
+                || nz(nav.browseId).startsWith("MPRE")
+                || isReleaseSubtitle(parts)) kind = "album";
         else if (!nav.videoId.isEmpty()) kind = "song";
         item.kind = kind;
         item.videoId = nav.videoId;
         item.browseId = nav.browseId;
+        if ("album".equals(kind) && item.browseId.isEmpty()
+                && !nz(nav.playlistId).isEmpty()) {
+            item.browseId = "VL" + nav.playlistId;
+        }
         item.params = nav.params;
         item.pageType = nav.pageType;
         item.playlistId = nav.playlistId;
@@ -2105,35 +2223,45 @@ public final class Api {
     private static Item parseMultiRow(JSONObject it) {
         Item item = new Item();
         if (it == null) return item;
-        String videoId = "";
-        // Overlay item INI saja (E17): overlay bersarang
-        // episode lain tidak menang.
-        JSONObject overlay = obj(it, "overlay");
-        JSONObject playBtn = overlay == null ? null
-                : obj(overlay, "musicPlayButtonRenderer");
-        if (playBtn == null) {
-            playBtn = obj(it, "musicPlayButtonRenderer");
+        // Identitas dari onTap + overlay item INI saja
+        // (E17): playlistId di salah satunya tidak hilang,
+        // browseId kartu tidak ditimpa lagu benih overlay.
+        Nav nav = itemNav(it);
+        String videoId = nav.videoId;
+        item.playlistId = nav.playlistId;
+        item.title = textField(it, "title");
+        item.thumbnail = thumbOf(it);
+        item.subtitle = textField(it, "subtitle");
+        List<String> subtitleParts = new ArrayList<>();
+        for (String part : item.subtitle.split(
+                "\\s*[\u2022\u00b7|]\\s*")) {
+            if (!trimWs(part).isEmpty()) {
+                subtitleParts.add(trimWs(part));
+            }
         }
-        if (playBtn != null) {
-            Nav nav = navInfo(obj(playBtn, "playNavigationEndpoint"));
-            videoId = nav.videoId;
-            item.playlistId = nav.playlistId;
-        }
-        Nav nav = navInfo(obj(it, "onTap"));
-        if (videoId.isEmpty()) videoId = nav.videoId;
         item.kind = "MUSIC_PAGE_TYPE_PODCAST_SHOW_DETAIL_PAGE"
                         .equals(nav.pageType)
                         || nz(nav.browseId).startsWith("MPSP")
                 ? "podcast"
                 : nz(nav.browseId).startsWith("MPED") ? "song"
+                : "MUSIC_PAGE_TYPE_ARTIST".equals(nav.pageType)
+                        || nz(nav.browseId).startsWith("UC")
+                        ? "artist"
+                : "MUSIC_PAGE_TYPE_ALBUM".equals(nav.pageType)
+                        || nz(nav.browseId).startsWith("MPRE")
+                        || isReleaseSubtitle(subtitleParts)
+                        ? "album"
+                : nz(nav.browseId).startsWith("VL")
+                        ? "playlist"
                 : videoId.isEmpty() ? "playlist" : "song";
         item.videoId = videoId;
         item.browseId = nav.browseId;
+        if ("album".equals(item.kind) && item.browseId.isEmpty()
+                && !nz(item.playlistId).isEmpty()) {
+            item.browseId = "VL" + item.playlistId;
+        }
         item.params = nav.params;
         item.pageType = nav.pageType;
-        item.title = textField(it, "title");
-        item.thumbnail = thumbOf(it);
-        item.subtitle = textField(it, "subtitle");
         // secondTitle bisa jumlah pemutaran, bukan artis.
         // Bila begitu, cari artis/album dari bagian
         // subtitle yang bukan hitungan/tanggal/durasi.
@@ -2209,26 +2337,43 @@ public final class Api {
         return sanitize(i);
     }
 
+    /** Satu item rak/grid dari renderer dikenal, termasuk
+     *  bila dibungkus renderer tak dikenal satu lapis
+     *  (varian server baru tidak menghilangkan section). */
+    private static Item parseShelfItem(JSONObject c) {
+        if (c == null) return null;
+        JSONObject list = obj(c, "musicResponsiveListItemRenderer");
+        JSONObject two = obj(c, "musicTwoRowItemRenderer");
+        JSONObject multi = obj(c, "musicMultiRowListItemRenderer");
+        JSONObject navBtn = obj(c, "musicNavigationButtonRenderer");
+        if (list != null) return parseListItem(list);
+        if (two != null) return parseTwoRow(two);
+        if (multi != null) return parseMultiRow(multi);
+        if (navBtn != null) return parseNavigationButton(navBtn);
+        Iterator<String> it = c.keys();
+        while (it.hasNext()) {
+            String k = it.next();
+            if (k.contains("menu") || k.contains("Menu")) continue;
+            JSONObject v = c.optJSONObject(k);
+            if (v == null) continue;
+            Item item = parseShelfItem(v);
+            if (item != null && !nz(item.title).isEmpty()) {
+                return item;
+            }
+        }
+        return null;
+    }
+
     private static List<Item> shelfItems(JSONObject shelf) {
         List<Item> items = new ArrayList<>();
-        JSONArray contents = shelf == null ? null : arr(shelf, "contents");
+        JSONArray contents = shelf == null ? null
+                : arr(shelf, "contents");
         if (contents == null) return items;
         for (int i = 0; i < contents.length(); i++) {
-            JSONObject c = contents.optJSONObject(i);
-            if (c == null) continue;
-            JSONObject list = obj(c, "musicResponsiveListItemRenderer");
-            JSONObject two = obj(c, "musicTwoRowItemRenderer");
-            JSONObject multi = obj(c, "musicMultiRowListItemRenderer");
-            JSONObject navBtn = obj(c,
-                    "musicNavigationButtonRenderer");
-            Item item = null;
-            if (list != null) item = parseListItem(list);
-            else if (two != null) item = parseTwoRow(two);
-            else if (multi != null) item = parseMultiRow(multi);
-            else if (navBtn != null) {
-                item = parseNavigationButton(navBtn);
+            Item item = parseShelfItem(contents.optJSONObject(i));
+            if (item != null && !item.title.isEmpty()) {
+                items.add(item);
             }
-            if (item != null && !item.title.isEmpty()) items.add(item);
         }
         return items;
     }
@@ -2236,26 +2381,48 @@ public final class Api {
     /** Item gridRenderer (Sorotan / Selengkapnya / hero). */
     private static List<Item> gridItems(JSONObject grid) {
         List<Item> items = new ArrayList<>();
-        JSONArray arrItems = grid == null ? null : arr(grid, "items");
+        JSONArray arrItems = grid == null ? null
+                : arr(grid, "items");
         if (arrItems == null) return items;
         for (int i = 0; i < arrItems.length(); i++) {
-            JSONObject c = arrItems.optJSONObject(i);
-            if (c == null) continue;
-            JSONObject list = obj(c, "musicResponsiveListItemRenderer");
-            JSONObject two = obj(c, "musicTwoRowItemRenderer");
-            JSONObject multi = obj(c, "musicMultiRowListItemRenderer");
-            JSONObject navBtn = obj(c,
-                    "musicNavigationButtonRenderer");
-            Item item = null;
-            if (list != null) item = parseListItem(list);
-            else if (two != null) item = parseTwoRow(two);
-            else if (multi != null) item = parseMultiRow(multi);
-            else if (navBtn != null) {
-                item = parseNavigationButton(navBtn);
+            Item item = parseShelfItem(arrItems.optJSONObject(i));
+            if (item != null && !item.title.isEmpty()) {
+                items.add(item);
             }
-            if (item != null && !item.title.isEmpty()) items.add(item);
         }
         return items;
+    }
+
+    /** Item rilisan (Album/Single/EP) apa pun bentuk
+     *  endpoint-nya: kind album, atau segmen jenis utuh
+     *  di subtitle. */
+    private static boolean isReleaseItem(Item i) {
+        if (i == null) return false;
+        if ("album".equals(i.kind)) return true;
+        List<String> parts = new ArrayList<>();
+        for (String part : nz(i.subtitle).split(
+                "\\s*[\u2022\u00b7|]\\s*")) {
+            if (!trimWs(part).isEmpty()) parts.add(trimWs(part));
+        }
+        return isReleaseSubtitle(parts);
+    }
+
+    /** Rak rilisan artis (Album / Single & EP): judul
+     *  menyebut jenisnya, atau mayoritas item rilisan.
+     *  Rak seperti ini tidak boleh dibuang sebagai rak
+     *  video/duplikat lagu teratas (BABYMONSTER v1.24). */
+    private static boolean isReleaseShelf(Section sec) {
+        if (sec == null || sec.items == null
+                || sec.items.isEmpty()) return false;
+        if (Pattern.compile(
+                "\\b(album|single|singel|ep)\\b",
+                Pattern.CASE_INSENSITIVE)
+                .matcher(nz(sec.title)).find()) return true;
+        int releases = 0;
+        for (Item i : sec.items) {
+            if (isReleaseItem(i)) releases++;
+        }
+        return releases * 2 >= sec.items.size();
     }
 
     private static boolean isVideoShelfTitle(String title) {
@@ -2400,6 +2567,49 @@ public final class Api {
             applyShelfMore(sec, shelfMoreNav(shelf, null));
             return;
         }
+        // Renderer rak tak dikenal: objek berjudul dengan
+        // contents/items berisi item dikenal tetap rak,
+        // bukan hilang diam-diam (section Single/EP
+        // artis bisa datang dalam varian renderer baru).
+        Iterator<String> git = o.keys();
+        while (git.hasNext()) {
+            String k = git.next();
+            if (k.contains("menu") || k.contains("Menu")
+                    || !k.endsWith("Renderer")) {
+                continue;
+            }
+            JSONObject v = o.optJSONObject(k);
+            if (v == null) continue;
+            List<Item> items = arr(v, "contents") != null
+                    ? shelfItems(v) : gridItems(v);
+            if (items.isEmpty()) continue;
+            String title = runsText(obj(v, "title"));
+            String sub = runsText(obj(v, "subtitle"));
+            if (title.isEmpty()) {
+                JSONObject header = obj(v, "header");
+                if (header != null) {
+                    title = runsText(obj(header, "title"));
+                    Iterator<String> hit = header.keys();
+                    while (title.isEmpty() && hit.hasNext()) {
+                        JSONObject hr = header.optJSONObject(
+                                hit.next());
+                        if (hr == null) continue;
+                        title = runsText(obj(hr, "title"));
+                        if (sub.isEmpty()) {
+                            sub = runsText(obj(hr, "strapline"));
+                        }
+                        if (sub.isEmpty()) {
+                            sub = runsText(obj(hr, "subtitle"));
+                        }
+                    }
+                }
+            }
+            if (!title.isEmpty()) {
+                addShelf(shelves, seen, title, sub, items,
+                        "generic");
+                return;
+            }
+        }
         Iterator<String> it = o.keys();
         while (it.hasNext()) {
             String k = it.next();
@@ -2451,6 +2661,7 @@ public final class Api {
                 || "playlistShelf".equals(sec.shelfKind)) {
             return false;
         }
+        if (isReleaseShelf(sec)) return false;
         int songs = 0, videos = 0;
         for (Item i : sec.items) {
             if (!"song".equals(i.kind)) continue;
@@ -4374,6 +4585,16 @@ public final class Api {
             if (i == null || nz(i.title).isEmpty()) continue;
             // Kandidat dobel rak+renderer tidak dobel (E20).
             if (!seenCand.add(gridItemKey(i))) continue;
+            // Kartu mix perpustakaan berbentuk lagu benih
+            // bukan lagu video lepas: ubah jadi kartu
+            // playlist/mix sebelum saringan video, kalau
+            // tidak mix pribadi hilang sebelum digabung
+            // ke Mix Anda Radio.
+            if ("playlist".equals(sec.id)
+                    && "song".equals(i.kind)
+                    && isPlaylistCardInMixShelf(i)) {
+                i.kind = isMixItem(i) ? "mix" : "playlist";
+            }
             if (isVideoSong(i)) continue;
             if (ADD_PODCAST_RE.matcher(i.title.trim()).matches()) {
                 continue;
@@ -4562,8 +4783,10 @@ public final class Api {
 
     private static final Pattern MIX_RE = Pattern.compile(
             "\\bmix\\b", Pattern.CASE_INSENSITIVE);
-    private static final Pattern YOUR_MIX_RE =
-            Pattern.compile("mix anda|your mix", Pattern.CASE_INSENSITIVE);
+    private static final Pattern YOUR_MIX_RE = Pattern.compile(
+            "mix anda|your mix|mix untuk anda|mix untukmu|"
+                    + "mixed for you|mixes for you",
+            Pattern.CASE_INSENSITIVE);
     private static final Map<String, String> mixArtworkCache =
             new ConcurrentHashMap<>();
     private static final Map<String, Long> mixArtworkMissAt =
@@ -4591,9 +4814,34 @@ public final class Api {
      * "Mix Anda hanya satu kartu Episode Baru".
      */
     private static boolean isPlaylistCardInMixShelf(Item i) {
-        return isMixItem(i) || (i != null
-                && "song".equals(i.kind)
-                && !nz(i.playlistId).isEmpty());
+        if (i == null) return false;
+        if (isMixItem(i)) return true;
+        if ("song".equals(i.kind)
+                && !nz(i.playlistId).isEmpty()) return true;
+        // Kartu playlist biasa (VL...) di rak mix adalah
+        // mix pribadi yang id-nya bukan awalan RD; v1.23
+        // hanya mengakui bentuk watchEndpoint sehingga
+        // rak ini tetap gugur seluruhnya di HP Denny.
+        return "playlist".equals(i.kind)
+                && (nz(i.browseId).startsWith("VL")
+                    || !nz(i.playlistId).isEmpty());
+    }
+
+    /** Mix pribadi perpustakaan: struktural RD, atau
+     *  kartu playlist VL berjudul mix kata utuh
+     *  ("My Mix 1", "Supermix", "Mix Favorit Saya").
+     *  Judul saja tanpa identitas playlist tidak cukup,
+     *  dan "Remix Favorit" bukan mix pribadi. */
+    private static boolean isLibraryMixItem(Item i) {
+        if (isMixItem(i)) return true;
+        if (i == null || !"playlist".equals(i.kind)) return false;
+        if (!nz(i.browseId).startsWith("VL")
+                && nz(i.playlistId).isEmpty()) return false;
+        String t = nz(i.title);
+        return MIX_RE.matcher(t).find()
+                || Pattern.compile("\\b(supermix|my mix|mix saya|"
+                        + "mix favorit)\\b",
+                        Pattern.CASE_INSENSITIVE).matcher(t).find();
     }
 
     private static boolean isMixShelf(Section sh) {
@@ -4609,10 +4857,13 @@ public final class Api {
             return true;
         }
         // Rak Mix Anda sungguhan tetap rak mix walau id
-        // mix pribadinya bukan awalan RD; rak lagu biasa
-        // tidak ikut tertelan aturan ini.
+        // mix pribadinya bukan awalan RD dan walau kartu
+        // playlistnya bukan mayoritas (mis. dicampur
+        // kartu episode): satu kartu playlist sah cukup,
+        // sisanya dibersihkan per item. Syarat mayoritas
+        // lama menggugurkan seluruh rak di HP Denny.
         return YOUR_MIX_RE.matcher(nz(sh.title)).find()
-                && cards > 0 && cards * 2 >= sh.items.size();
+                && cards > 0;
     }
 
     /** Identitas mix untuk dedupe lintas sumber (Beranda
@@ -4780,6 +5031,18 @@ public final class Api {
         for (Section sh : homeShelves) {
             Section clean = cleanRadioMixShelf(sh);
             if (clean != null) shelves.add(clean);
+            // Rak Mix Anda terlihat tetapi bersihnya kosong
+            // atau menyusut jadi satu kartu dari banyak:
+            // hasil belum lengkap, jangan di-cache final
+            // seolah memang hanya segitu isinya.
+            if (YOUR_MIX_RE.matcher(nz(sh.title)).find()
+                    && sh.items != null && sh.items.size() > 1
+                    && (clean == null
+                        || clean.items.size() <= 1)) {
+                if (!failedSources.contains("mix")) {
+                    failedSources.add("mix");
+                }
+            }
         }
         if (libFut != null) {
             List<Item> mixes = new ArrayList<>();
@@ -4798,7 +5061,7 @@ public final class Api {
                 if (got != null) {
                     Set<String> seenMix = new HashSet<>();
                     for (Item i : got.items) {
-                        if (isMixItem(i)) {
+                        if (isLibraryMixItem(i)) {
                             Item c = asMixItem(i);
                             if (seenMix.add(mixDedupeKey(c))) {
                                 mixes.add(c);
@@ -4883,7 +5146,9 @@ public final class Api {
                             // Bentuk watchEndpoint (browseId
                             // kosong, playlistId RD) sah juga:
                             // asMixItem melengkapi browseId-nya.
-                            if (!isMixItem(i)) continue;
+                            if (!isPlaylistCardInMixShelf(i)) {
+                                continue;
+                            }
                             Item c = asMixItem(i);
                             String k = mixIdentity(c);
                             if (!k.isEmpty() && seen.add(k)) {
@@ -6259,6 +6524,8 @@ public final class Api {
     private static boolean isArtistVideoShelf(Section sh) {
         if (sh == null) return false;
         if (isArtistTopSongsShelf(sh)) return false;
+        if (isReleaseShelf(sh)
+                && !isVideoShelfTitle(sh.title)) return false;
         if (sh.videoShelf) return true;
         return VIDEO_SHELF_RE.matcher(nz(sh.title).trim()).find()
                 && !"shelf".equals(sh.shelfKind);
@@ -6373,8 +6640,11 @@ public final class Api {
         for (Section sh : shelves) {
             Section c = copySection(sh);
             // Episode podcast bukan video; lagu video
-            // (termasuk dari kata Video di subtitle) disaring.
-            c.items.removeIf(Api::isVideoSong);
+            // disaring, tetapi kartu rilisan Single/EP/
+            // Album berbentuk lagu benih tetap tampil
+            // sejak paint pertama.
+            c.items.removeIf(i -> isVideoSong(i)
+                    && !isReleaseItem(i));
             if (!c.items.isEmpty()) d.shelves.add(c);
         }
         d.incomplete = true; // tampilan bertahap, belum final

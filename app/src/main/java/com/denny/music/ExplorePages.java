@@ -135,7 +135,8 @@ public final class ExplorePages {
         head.setPadding(Ui.dp(ctx, 20), host.insetTop() + Ui.dp(ctx, 14),
                 Ui.dp(ctx, 20), Ui.dp(ctx, 4));
         View back = Ui.topGlassCircle(host,
-                Ui.IconView.CHEVRON_LEFT, v -> pop());
+                Ui.IconView.CHEVRON_LEFT, v -> pop(),
+                Ui.TAB_HEADER_CIRCLE_DP);
         Ui.a11y(back, "Kembali", null);
         head.addView(back);
         TextView t = Ui.text(ctx, title, 32, true, p.text);
@@ -779,7 +780,7 @@ public final class ExplorePages {
                 all.setPadding(Ui.dp(ctx, 20), Ui.dp(ctx, 12),
                         Ui.dp(ctx, 20), Ui.dp(ctx, 12));
                 Ui.a11y(all, "Lihat Semua", null);
-                Ui.ripple(all, 12, host.dark());
+                Ui.ripple(all, 999, host.dark());
                 all.setOnClickListener(v -> openSectionAll(sec));
                 wrap.addView(all);
             }
