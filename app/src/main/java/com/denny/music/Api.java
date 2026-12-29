@@ -515,8 +515,10 @@ public final class Api {
      *  penuh -> pemanggil menjalankan sendiri (backpressure),
      *  bukan thread baru tanpa batas. */
     private static final ExecutorService PARALLEL_POOL =
+            // Inti = maks, kalau tidak antrean menelan tugas
+            // dan thread di atas inti tidak pernah lahir.
             new java.util.concurrent.ThreadPoolExecutor(
-                    4, 12, 30, TimeUnit.SECONDS,
+                    12, 12, 30, TimeUnit.SECONDS,
                     new java.util.concurrent.LinkedBlockingQueue<>(512),
                     DAEMON,
                     new java.util.concurrent.ThreadPoolExecutor
@@ -1867,6 +1869,14 @@ public final class Api {
         i.browseId = m.browseId;
         i.params = m.params;
         i.thumbnail = nz(m.thumbnail);
+        if (i.thumbnail.isEmpty()) {
+            // Tombol kategori tidak membawa cover; pakai cover
+            // mood yang sudah diketahui Jelajahi bila ada.
+            loadMoodCovers();
+            String cover = moodCoverCache.get(
+                    m.browseId + "|" + m.params);
+            if (cover != null) i.thumbnail = cover;
+        }
         return sanitize(i);
     }
 
@@ -4490,6 +4500,90 @@ public final class Api {
                 }
             }
             return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /**
+     * Cover tile kategori (Jenis musik & suasana di Beranda/
+     * Lihat Semua): tombol navigasi server tidak membawa
+     * thumbnail, jadi ambil artwork rak pertama halaman
+     * kategorinya seperti tile Jelajahi, simpan ke cache
+     * cover mood yang sama. True bila ada yang berubah.
+     * Panggil di latar; hemat data/offline ditahan pemanggil.
+     */
+    public static boolean fillTileArtwork(List<Section> shelves) {
+        try {
+            if (shelves == null) return false;
+            loadMoodCovers();
+            Map<String, List<Item>> need = new java.util.LinkedHashMap<>();
+            boolean changed = false;
+            for (Section sh : shelves) {
+                if (sh == null || sh.items == null) continue;
+                for (Item i : sh.items) {
+                    if (i == null || !"tile".equals(i.kind)
+                            || !nz(i.thumbnail).isEmpty()
+                            || nz(i.browseId).isEmpty()) continue;
+                    String key = i.browseId + "|" + nz(i.params);
+                    String cover = moodCoverCache.get(key);
+                    if (cover != null && !cover.isEmpty()) {
+                        i.thumbnail = cover;
+                        changed = true;
+                    } else {
+                        List<Item> list = need.get(key);
+                        if (list == null) {
+                            list = new ArrayList<>();
+                            need.put(key, list);
+                        }
+                        list.add(i);
+                    }
+                }
+            }
+            if (need.isEmpty()) return changed;
+            List<String> keys = new ArrayList<>(need.keySet());
+            // Batasi sekali jalan supaya Beranda tidak menembak
+            // puluhan browse; sisanya kunjungan berikutnya
+            // (cache persisten mengisi yang sudah ketemu).
+            if (keys.size() > 24) keys = keys.subList(0, 24);
+            List<Callable<String>> tasks = new ArrayList<>();
+            for (String key : keys) {
+                final Item proto = need.get(key).get(0);
+                tasks.add(() -> {
+                    JSONObject root = browseRoot(proto.browseId,
+                            nz(proto.params).isEmpty()
+                                    ? null : proto.params);
+                    if (root == null) return "";
+                    Header head = headerInfo(root);
+                    if (head != null
+                            && !nz(head.thumbnail).isEmpty()) {
+                        return head.thumbnail;
+                    }
+                    for (Section s : parseShelvesOrdered(root)) {
+                        if (s == null || s.items == null) continue;
+                        for (Item item : s.items) {
+                            if (item != null
+                                    && !nz(item.thumbnail)
+                                            .isEmpty()) {
+                                return item.thumbnail;
+                            }
+                        }
+                    }
+                    return "";
+                });
+            }
+            List<String> urls = parallel(tasks, 15000);
+            for (int k = 0; k < keys.size(); k++) {
+                String url = urls.get(k) == null ? "" : urls.get(k);
+                if (url.isEmpty()) continue;
+                moodCoverCache.put(keys.get(k), url);
+                for (Item item : need.get(keys.get(k))) {
+                    item.thumbnail = url;
+                }
+                changed = true;
+            }
+            if (changed) saveMoodCovers();
+            return changed;
         } catch (Throwable t) {
             return false;
         }

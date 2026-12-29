@@ -120,11 +120,11 @@ public final class LyricsEngine {
 
     public interface Callback { void onResult(Result result); }
 
-    // v1.21 (G54): pool berbatas, bukan cached tak terbatas.
-    // 32 cukup untuk fetch+prefs+6 sumber+picker bersamaan;
-    // antrean menampung sisanya tanpa thread baru tanpa batas.
+    // Pool berbatas, bukan cached tak terbatas. Inti =
+    // maks supaya enam sumber + picker benar-benar jalan
+    // bersamaan, tidak antre di belakang sedikit thread.
     private static final ExecutorService IO = new ThreadPoolExecutor(
-            0, 32, 60L, TimeUnit.SECONDS,
+            32, 32, 60L, TimeUnit.SECONDS,
             new LinkedBlockingQueue<Runnable>(256),
             r -> {
                 Thread t = new Thread(r, "wavebeat-lyrics");
@@ -932,7 +932,7 @@ public final class LyricsEngine {
             java.util.concurrent.Future<Result> prefFuture =
                     IO.submit(() -> fetchSourceSync(ctx, song, pref));
             try {
-                r = prefFuture.get(6,
+                r = prefFuture.get(3,
                         java.util.concurrent.TimeUnit.SECONDS);
                 if (usable(r)) return r;
             } catch (java.util.concurrent.TimeoutException e) {
@@ -1062,7 +1062,7 @@ public final class LyricsEngine {
                         Result y = all.get(SOURCES[j]);
                         if (usable(y) && y.hasLines()) { lower = y; break; }
                     }
-                    if (lower != null && elapsed >= 5000) {
+                    if (lower != null && elapsed >= 3000) {
                         FETCH_INCOMPLETE.set(true);
                         return lower;
                     }
@@ -1161,7 +1161,7 @@ public final class LyricsEngine {
             // mencuri bandwidth dan tidak ada yang selesai
             // sebelum tenggat picker.
             java.util.concurrent.Semaphore gate =
-                    new java.util.concurrent.Semaphore(3, true);
+                    new java.util.concurrent.Semaphore(6, true);
             java.util.Set<String> started =
                     java.util.Collections.synchronizedSet(
                             new java.util.HashSet<String>());
@@ -1229,8 +1229,8 @@ public final class LyricsEngine {
                 long elapsed = System.currentTimeMillis() - startMs;
                 boolean anyAvailable;
                 synchronized (out) { anyAvailable = !out.isEmpty(); }
-                if (elapsed >= 15000 && anyAvailable) break;
-                if (elapsed >= 35000) break;
+                if (elapsed >= 8000 && anyAvailable) break;
+                if (elapsed >= 18000) break;
                 try { Thread.sleep(100); }
                 catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
@@ -1361,7 +1361,7 @@ public final class LyricsEngine {
         boolean failed = false;
         HTTP_ERROR.set(false);
         CURRENT_SOURCE.set(source);
-        SOURCE_DEADLINE.set(System.currentTimeMillis() + 60000);
+        SOURCE_DEADLINE.set(System.currentTimeMillis() + 20000);
         try {
             if (sourceCoolingDown(source)) {
                 // Retry-After server belum lewat: jangan
@@ -4816,8 +4816,8 @@ public final class LyricsEngine {
             // lirik puluhan KB butuh waktu; tenggat total
             // di fetchSync/picker yang membatasi tampilan,
             // hasil telat tetap masuk SOURCE_CACHE.
-            c.setConnectTimeout(10000);
-            c.setReadTimeout(20000);
+            c.setConnectTimeout(4000);
+            c.setReadTimeout(7000);
             c.setInstanceFollowRedirects(true);
             c.setRequestProperty("Accept-Encoding", "gzip");
             if (headers != null) {
@@ -4850,7 +4850,7 @@ public final class LyricsEngine {
                     byte[] buf = new byte[8192];
                     int n;
                     long deadline = System.currentTimeMillis()
-                            + 30000;
+                            + 12000;
                     while ((n = bin.read(buf)) > 0) {
                         if (bos.size() + n > 4 * 1024 * 1024
                                 || System.currentTimeMillis()

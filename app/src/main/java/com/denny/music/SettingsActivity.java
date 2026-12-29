@@ -946,14 +946,13 @@ public class SettingsActivity extends Activity {
         return divider(false);
     }
 
-    /** Indent sejajar teks: compact 16+40+12=68,
-     *  biasa 16+44+14=74. */
+    /** Indent sejajar teks semua section: 16+42+13=71. */
     private View divider(boolean compact) {
         View v = new View(this);
         v.setBackgroundColor(p.line);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, Ui.dp(this, 1)));
-        lp.leftMargin = Ui.dp(this, compact ? 68 : 74);
+        lp.leftMargin = Ui.dp(this, 71);
         v.setLayoutParams(lp);
         return v;
     }
@@ -970,9 +969,12 @@ public class SettingsActivity extends Activity {
                 logo, false);
     }
 
-    // compact hanya untuk TAMPILAN + BAHASA (Denny): baris
-    // lebih ringkas seperti bagian lain, teks membungkus
-    // penuh (tidak terpotong), bagian lain tidak berubah.
+    // Semua section sama di tengah (mock disetujui Denny
+    // 2026-12-29): padding vertikal 11dp — sedikit lebih
+    // lega dari ringkas lama (9dp), tidak selonggar lama
+    // (13dp); ikon 42dp, teks di tengah kedua ukuran lama.
+    // Parameter compact dipertahankan di pemanggil lama
+    // tetapi tidak lagi membedakan tampilan.
     private LinearLayout rowBase(int iconType, int colorFrom, int colorTo,
                                  String label, String sub, boolean logo,
                                  boolean compact) {
@@ -980,8 +982,8 @@ public class SettingsActivity extends Activity {
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(Ui.dp(this, 16),
-                Ui.dp(this, compact ? 9 : 13),
-                Ui.dp(this, 16), Ui.dp(this, compact ? 9 : 13));
+                Ui.dp(this, 11),
+                Ui.dp(this, 16), Ui.dp(this, 11));
 
         // v1.5.8 (Denny): ikon flat biasa seperti mockup /
         // ikon kualitas audio, bukan emoji 3D; glyph putih
@@ -997,17 +999,17 @@ public class SettingsActivity extends Activity {
             // Ui.WaveBeatLogoView); latar tile gradasi baris
             // tidak diubah.
             iconBox.addView(new Ui.WaveBeatLogoView(this),
-                    Ui.centered(Ui.dp(this, compact ? 30 : 34),
-                            Ui.dp(this, compact ? 20 : 23)));
+                    Ui.centered(Ui.dp(this, 32),
+                            Ui.dp(this, 22)));
         } else {
             Ui.IconView icon = new Ui.IconView(this, iconType);
             icon.setIconColor(0xFFFFFFFF);
             icon.setStrokeUnits(2.2f);
             iconBox.addView(icon, Ui.centered(
-                    Ui.dp(this, compact ? 23 : 26),
-                    Ui.dp(this, compact ? 23 : 26)));
+                    Ui.dp(this, 25),
+                    Ui.dp(this, 25)));
         }
-        int iconSize = compact ? 40 : 44;
+        int iconSize = 42;
         row.addView(iconBox, new LinearLayout.LayoutParams(
                 Ui.dp(this, iconSize), Ui.dp(this, iconSize)));
 
@@ -1015,19 +1017,19 @@ public class SettingsActivity extends Activity {
         meta.setOrientation(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams metaLp = new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        metaLp.leftMargin = Ui.dp(this, compact ? 12 : 14);
+        metaLp.leftMargin = Ui.dp(this, 13);
         // Judul + subjudul membungkus (tidak terpotong
         // "…") di semua bahasa; nilai kanan dibatasi
         // lebarnya di valueRowTail supaya tidak menekan.
         TextView labelTv = Ui.text(this, label,
-                compact ? 16 : 17, false, p.text);
+                16.5f, false, p.text);
         labelTv.setMaxLines(2);
         labelTv.setEllipsize(null);
         meta.addView(labelTv);
         if (sub != null && !sub.isEmpty()) {
             TextView s = Ui.text(this, sub,
-                    compact ? 12.5f : 13.5f, false, p.muted);
-            s.setMaxLines(compact ? 2 : 3);
+                    13f, false, p.muted);
+            s.setMaxLines(3);
             s.setEllipsize(null);
             s.setTag("rowSubtitle");
             LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(
@@ -1140,20 +1142,16 @@ public class SettingsActivity extends Activity {
                               Runnable fn, boolean compact) {
         if (value != null && !value.isEmpty()) {
             TextView v = Ui.text(this, value,
-                    compact ? 14 : 15, false,
+                    14.5f, false,
                     t("Hapus", "Clear").equals(value) ? Ui.ACCENT : p.muted);
-            if (compact) {
-                // Nilai panjang (mis. "Ikuti bahasa aplikasi",
-                // "Otomatis dari lokasi (Indonesia)") membungkus
-                // maks 2 baris, tidak terpotong "...".
-                v.setMaxLines(2);
-                v.setEllipsize(null);
-            } else {
-                Ui.oneLine(v);
-            }
+            // Nilai panjang (mis. "Ikuti bahasa aplikasi",
+            // "Otomatis dari lokasi (Indonesia)") membungkus
+            // maks 2 baris di semua section, tidak terpotong.
+            v.setMaxLines(2);
+            v.setEllipsize(null);
             v.setTag("rowValue");
             v.setGravity(Gravity.END);
-            v.setMaxWidth(Ui.dp(this, compact ? 118 : 132));
+            v.setMaxWidth(Ui.dp(this, 125));
             LinearLayout.LayoutParams vLp =
                     new LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.WRAP_CONTENT,

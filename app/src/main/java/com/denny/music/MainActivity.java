@@ -2278,6 +2278,8 @@ public class MainActivity extends Activity implements Host {
         // keluar semuanya -- render cache Beranda seketika,
         // segarkan diam-diam di belakang.
         final String[] lastRenderSig = {""};
+        final java.util.function.Consumer<List<Api.Section>>[]
+                renderBox = new java.util.function.Consumer[1];
         java.util.function.Consumer<List<Api.Section>> render = sections -> {
             // Suplemen progresif dengan isi sama tidak
             // membangun ulang semua rak (jank + scroll
@@ -2355,7 +2357,34 @@ public class MainActivity extends Activity implements Host {
                 if (keepY > 0) scroll.scrollTo(0, keepY);
             });
             Ui.refreshFrosted(mini);
+            // Cover tile kategori (Jenis musik & suasana)
+            // menyusul di latar, Beranda tidak ditahan.
+            boolean tileMissing = false;
+            for (Api.Section sec : sections) {
+                if (sec == null || sec.items == null) continue;
+                for (Api.Item it : sec.items) {
+                    if (it != null && "tile".equals(it.kind)
+                            && (it.thumbnail == null
+                                    || it.thumbnail.isEmpty())) {
+                        tileMissing = true;
+                    }
+                }
+            }
+            if (tileMissing && !AudioFx.isOfflineMode(this)
+                    && !AudioFx.dataSaverOnMobile(this)) {
+                Ui.io(() -> {
+                    if (Api.fillTileArtwork(sections)) {
+                        Ui.main(() -> {
+                            lastRenderSig[0] = "";
+                            if (renderBox[0] != null) {
+                                renderBox[0].accept(sections);
+                            }
+                        });
+                    }
+                });
+            }
         };
+        renderBox[0] = render;
         try {
             // Cache Beranda hanya untuk akun yang sama:
             // penanda tanda-akun disimpan UI karena envelope

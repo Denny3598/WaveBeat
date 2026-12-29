@@ -2422,6 +2422,23 @@ public class InnerTube {
                 if (st2.equals(nt)) score += 100;
                 else if (tokenSubset(st2, nt) || tokenSubset(nt, st2)) score += 55;
                 else continue;
+                // Varian lain (Reprise/Instrumental/Unplugged/
+                // live/remix/dll) bukan rekaman yang sama,
+                // kecuali lagu asalnya sendiri varian itu.
+                // Tanpa ini "Bulleya (Reprise)" mengalahkan
+                // "Bulleya" asli karena albumnya Deluxe.
+                boolean wrongVariant = false;
+                for (String vw : new String[]{"reprise",
+                        "instrumental", "unplugged", "live",
+                        "remix", "karaoke", "acoustic", "sped",
+                        "slowed", "nightcore", "cover", "demo"}) {
+                    if (tokenSubset(vw, st2)
+                            && !tokenSubset(vw, nt)) {
+                        wrongVariant = true;
+                        break;
+                    }
+                }
+                if (wrongVariant) continue;
                 String saClean = sa.replaceAll(" topic$", "").trim();
                 boolean artistOk = !na.isEmpty() && !saClean.isEmpty()
                         && (saClean.equals(na)
@@ -2435,14 +2452,39 @@ public class InnerTube {
                 String sal0 = norm(s.album);
                 boolean albumExact = !nal.isEmpty()
                         && sal0.equals(nal);
+                // Soundtrack: artis lagu album adalah komposer
+                // (Pritam), kandidat audio penyanyinya (Arijit
+                // Singh). Bukti "(From \"<album>\")" pada judul/
+                // album kandidat yang cocok dengan album asal
+                // + durasi nyaris sama menggantikan bukti artis;
+                // tanpa bukti itu artis beda tetap ditolak.
+                boolean fromAlbum = false;
+                for (String src : new String[]{st2, sal0}) {
+                    int fi = src.indexOf(" from ");
+                    if (fi >= 0 && !nal.isEmpty()) {
+                        String tail = src.substring(fi + 6).trim();
+                        if (!tail.isEmpty()
+                                && tokenSubset(tail, nal)) {
+                            fromAlbum = true;
+                        }
+                    }
+                }
+                int durDiff = (durationSec > 0
+                        && s.durationSec > 0)
+                        ? Math.abs(s.durationSec - durationSec)
+                        : Integer.MAX_VALUE;
+                boolean fromProof = fromAlbum && durDiff <= 8;
                 if (!na.isEmpty() && !saClean.isEmpty()
-                        && !artistOk) continue;
+                        && !artistOk && !fromProof) continue;
                 if (!na.isEmpty() && saClean.isEmpty()
-                        && !albumExact) continue;
-                if (na.isEmpty() && !albumExact) continue;
+                        && !albumExact && !fromProof) continue;
+                if (na.isEmpty() && !albumExact
+                        && !fromProof) continue;
                 if (artistOk) {
                     score += 60;
                     if (sa.endsWith(" topic")) score += 15;
+                } else if (fromProof) {
+                    score += 60;
                 }
                 if (!nal.isEmpty() && !s.album.isEmpty()) {
                     String sal = norm(s.album);
@@ -2697,7 +2739,14 @@ public class InnerTube {
                     for (int pi = 0; pi < parts.size(); pi++) {
                         String part = parts.get(pi);
                         boolean last = pi == parts.size() - 1;
-                        if (part.matches("\\d+:\\d{2}(:\\d{2})?")) {
+                        // Durasi locale Indonesia memakai titik
+                        // ("5.49"), bukan titik dua; regex lama
+                        // v1.9-v1.20 menerima keduanya. Parser
+                        // v1.21 hanya titik dua sehingga durasi
+                        // kandidat hilang, bonus durasi swap
+                        // lenyap, dan lagu album ikut hilang.
+                        if (part.matches(
+                                "\\d+([.:])\\d{2}(\\1\\d{2})?")) {
                             s.durationSec = parseDuration(part);
                         } else if (pi == 0 && part.matches(
                                 "(?i)lagu|video|album|single|ep|song")) {
@@ -2916,8 +2965,11 @@ public class InnerTube {
     public static int parseDuration(String s) {
         if (s == null) return 0;
         String t = s.trim();
-        if (!t.matches("\\d+:\\d{2}(:\\d{2})?")) return 0;
-        String[] parts = t.split(":");
+        // "5:49" dan format Indonesia "5.49" sama-sama durasi;
+        // pemisah harus konsisten, "3.45.5"/detik >=60 tetap
+        // ditolak di bawah.
+        if (!t.matches("\\d+([.:])\\d{2}(\\1\\d{2})?")) return 0;
+        String[] parts = t.split("[.:]");
         try {
             long total;
             if (parts.length == 2) {

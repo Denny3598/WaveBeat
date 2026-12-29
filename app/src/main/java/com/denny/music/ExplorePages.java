@@ -276,6 +276,26 @@ public final class ExplorePages {
                 nz(section.subtitle));
         LinearLayout body = bodyOf(col);
         renderAllCards(body, section.items, section.videoShelf);
+        fillTileCovers(body, section);
+    }
+
+    /** Cover tile kategori menyusul, lalu kartu digambar ulang. */
+    private void fillTileCovers(LinearLayout body,
+                                Api.Section section) {
+        if (AudioFx.isOfflineMode(ctx)
+                || AudioFx.dataSaverOnMobile(ctx)) return;
+        List<Api.Section> one = new ArrayList<>();
+        one.add(section);
+        Ui.io(() -> {
+            if (Api.fillTileArtwork(one)) {
+                Ui.main(() -> {
+                    if (!alive(body)) return;
+                    body.removeAllViews();
+                    renderAllCards(body, section.items,
+                            section.videoShelf);
+                });
+            }
+        });
     }
 
     /** Gabung kartu section + grid Selengkapnya server. */
@@ -351,6 +371,15 @@ public final class ExplorePages {
         Ui.io(() -> {
             Api.GridResult result = Api.browseGridResult(
                     section.moreBrowseId, section.moreParams);
+            // Cover tile kategori diisi sebelum tampil supaya
+            // Lihat Semua tidak kosong abu-abu.
+            if (!AudioFx.dataSaverOnMobile(ctx)) {
+                Api.Section wrap = new Api.Section();
+                wrap.items = mergedAll(section, result.items);
+                List<Api.Section> one = new ArrayList<>();
+                one.add(wrap);
+                Api.fillTileArtwork(one);
+            }
             Ui.main(() -> {
                 if (!currentLoad(body, g)) return;
                 body.removeAllViews();
