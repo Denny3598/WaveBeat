@@ -376,6 +376,8 @@ public class PlayerActivity extends Activity {
                 View.SYSTEM_UI_FLAG_LAYOUT_STABLE
                         | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
                         | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+        // Di atas cover: ikon selalu putih supaya terbaca.
+        Ui.applySystemBars(w, true);
         w.getDecorView().setOnApplyWindowInsetsListener((v, insets) -> {
             insetTop = insets.getSystemWindowInsetTop();
             insetBottom = insets.getSystemWindowInsetBottom();
@@ -1655,6 +1657,7 @@ public class PlayerActivity extends Activity {
 
     @Override
     protected void onResume() {
+        SettingsActivity.romanisationMode(this);
         super.onResume();
         applyKeepScreen();
         applyLyricFontIfChanged(); // font lirik dari Pengaturan

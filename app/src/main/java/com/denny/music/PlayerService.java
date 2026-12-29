@@ -465,6 +465,14 @@ public class PlayerService extends Service {
                     int pos = intent.getIntExtra("positionMs", 0);
                     setQueueFromJson(q, idx);
                     pendingSeekMs = pos;
+                    // Timer tidur bawaan (Pengaturan >
+                    // Pemutaran): dipasang saat mulai putar
+                    // bila belum ada timer manual berjalan.
+                    int sleepDefault = SettingsActivity
+                            .sleepDefaultMinutes(this);
+                    if (sleepDefault > 0 && sleepTimerEndMs == 0) {
+                        setSleepTimer(sleepDefault);
+                    }
                     loadAndPlay(idx);
                     // Pre-resolve the next song too, but delayed so it
                     // never competes with the current song's resolve +

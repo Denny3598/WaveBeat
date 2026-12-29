@@ -41,6 +41,8 @@ public class WebLoginActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
+        // Halaman login Google berlatar putih: ikon hitam.
+        Ui.applySystemBars(getWindow(), false);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(Color.WHITE);

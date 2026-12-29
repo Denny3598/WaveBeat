@@ -649,6 +649,13 @@ public final class AppleArt {
     public static void motionFile(Context ctx, String album,
                                   String artist, String title,
                                   String meta, Callback cb) {
+        // Cover bergerak Mati di Pengaturan: cover diam
+        // saja di pemutar + hero album (identitas rilisan
+        // persis tidak berubah saat Aktif).
+        if (!SettingsActivity.coverMotionEnabled(ctx)) {
+            deliver(cb, "");
+            return;
+        }
         final ReleaseIdentity identity =
                 releaseIdentity(album, artist, title, meta);
         final String albumPart = album != null && !album.trim().isEmpty()

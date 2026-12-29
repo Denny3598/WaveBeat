@@ -40,7 +40,8 @@ public class InnerTube {
     public static JSONObject postYtm(String endpoint, JSONObject payload) {
         try {
             JSONObject client = obj("clientName", "WEB_REMIX",
-                    "clientVersion", "1.20250101.01.00", "hl", "id", "gl", "ID",
+                    "clientVersion", "1.20250101.01.00",
+                    "hl", ContentLocale.hl(), "gl", ContentLocale.gl(),
                     "utcOffsetMinutes", 420);
             JSONObject body = new JSONObject();
             body.put("context", obj("client", client));
@@ -66,7 +67,8 @@ public class InnerTube {
                     "X-Origin", "https://music.youtube.com",
                     "X-YouTube-Client-Name", "67",
                     "X-YouTube-Client-Version", "1.20250101.01.00",
-                    "Accept-Language", "id-ID,id;q=0.9,en;q=0.8");
+                    "Accept-Language", ContentLocale.hl() + "-" + ContentLocale.gl()
+                            + "," + ContentLocale.hl() + ";q=0.9,en;q=0.8");
             try {
                 if (appContext != null) {
                     JSONObject auth = new JSONObject(
@@ -2470,7 +2472,8 @@ public class InnerTube {
         List<Song> out = new ArrayList<>();
         try {
             JSONObject client = obj("clientName", "WEB_REMIX",
-                    "clientVersion", "1.20241202.01.00", "hl", "id", "gl", "ID",
+                    "clientVersion", "1.20241202.01.00",
+                    "hl", ContentLocale.hl(), "gl", ContentLocale.gl(),
                     "utcOffsetMinutes", 420);
             JSONObject payload = obj(
                     "context", obj("client", client),

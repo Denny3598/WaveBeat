@@ -323,7 +323,21 @@ public final class Api {
     }
 
     private static String pageKey(String key) {
-        return accountKey() + "|" + key;
+        // Cache terpisah per akun + bahasa/wilayah konten:
+        // ganti bahasa/wilayah tidak memakai cache lama.
+        return accountKey() + "|" + ContentLocale.hl()
+                + "/" + ContentLocale.gl() + "|" + key;
+    }
+
+    /** Buang semua cache konten (ganti bahasa/wilayah
+     *  konten atau negara otomatis berubah). */
+    public static void clearContentCaches(Context ctx) {
+        PAGE_CACHE.clear();
+        moodCache = null;
+        if (ctx != null) {
+            try { NativeData.setHomeCacheJson(ctx, null); }
+            catch (Throwable ignored) {}
+        }
     }
 
     @SuppressWarnings("unchecked")
@@ -384,10 +398,7 @@ public final class Api {
     public static void invalidatePageCache(String prefix) {
         if (prefix == null) return;
         for (String k : PAGE_CACHE.keySet()) {
-            int bar = k.indexOf('|');
-            if (bar >= 0 && k.substring(bar + 1).startsWith(prefix)) {
-                PAGE_CACHE.remove(k);
-            }
+            if (k.contains("|" + prefix)) PAGE_CACHE.remove(k);
         }
     }
 
@@ -1451,7 +1462,12 @@ public final class Api {
                 return out;
             }
             JSONObject root = new JSONObject(raw);
-            if (root.optInt("v", -1) != HOME_CACHE_VERSION) {
+            if (root.optInt("v", -1) != HOME_CACHE_VERSION
+                    || !ContentLocale.hl().equals(
+                            root.optString("hl"))
+                    || !ContentLocale.gl().equals(
+                            root.optString("gl"))) {
+                // Cache bahasa/wilayah lama tidak dipakai.
                 NativeData.setHomeCacheJson(ctx, null);
                 return out;
             }
@@ -1534,6 +1550,8 @@ public final class Api {
             if (arr.length() == 0) return;
             JSONObject root = new JSONObject();
             root.put("v", HOME_CACHE_VERSION);
+            root.put("hl", ContentLocale.hl());
+            root.put("gl", ContentLocale.gl());
             root.put("savedAt", System.currentTimeMillis());
             root.put("sections", arr);
             String raw = root.toString();
@@ -3498,6 +3516,59 @@ public final class Api {
         return new ArrayList<>();
     }
 
+    /** Salinan awal halaman artis untuk tampil bertahap:
+     *  section apa adanya, lagu video disaring keluar
+     *  (audio saja; versi audio resminya menyusul di
+     *  hasil akhir). */
+    private static Detail earlyArtistDetail(
+            Item item, Header head, String headTitle,
+            String headArtist, String cover,
+            List<Section> shelves) {
+        Detail d = new Detail();
+        d.kind = "artist";
+        d.title = headTitle;
+        String sub = "";
+        if (head != null) {
+            if (!head.subtitle.isEmpty()) sub = head.subtitle;
+            if (!head.second.isEmpty()) {
+                sub = sub.isEmpty() ? head.second
+                        : sub + "\n" + head.second;
+            }
+        }
+        d.subtitle = sub.isEmpty() ? nz(item.subtitle) : sub;
+        d.thumbnail = cover;
+        d.description = head == null ? "" : head.description;
+        d.artist = headArtist;
+        d.browseId = nz(item.browseId);
+        d.playlistId = nz(item.playlistId);
+        for (Section sh : shelves) {
+            Section c = copySection(sh);
+            c.items.removeIf(i -> "song".equals(i.kind)
+                    && !nz(i.musicVideoType).isEmpty()
+                    && !"MUSIC_VIDEO_TYPE_ATV"
+                            .equals(i.musicVideoType));
+            if (!c.items.isEmpty()) d.shelves.add(c);
+        }
+        for (Section sh : d.shelves) {
+            if (!TOP_SONGS_RE.matcher(nz(sh.title)).find()) continue;
+            for (Item i : sh.items) {
+                if ("song".equals(i.kind)
+                        && !nz(i.videoId).isEmpty()) {
+                    Item c = copyItem(i);
+                    if (nz(c.artist).isEmpty()) c.artist = headTitle;
+                    if (nz(c.thumbnail).isEmpty()) {
+                        c.thumbnail = cover;
+                    }
+                    sanitize(c);
+                    d.songs.add(c);
+                }
+                if (d.songs.size() >= 20) break;
+            }
+            break;
+        }
+        return d;
+    }
+
     /**
      * Album/artist/playlist/mix/podcast page data: header, main song
      * list (deduped, cover/album inherited), and all shelves in
@@ -3505,16 +3576,34 @@ public final class Api {
      * Null when the item has no browseId or the page cannot load.
      */
     public static Detail detail(Item item) {
+        return detailProgressive(item, null);
+    }
+
+    /**
+     * Halaman artis tampil bertahap (Denny, 2026-12-29):
+     * begitu data utama artis tiba, early dipanggil dengan
+     * foto/nama/rilisan terbaru/section pertama (lagu video
+     * disaring, audio saja), sementara Top songs lengkap +
+     * penukaran audio section lain menyusul di latar
+     * belakang dan hasil akhirnya tetap masuk cache 5 menit
+     * seperti biasa. Cache hit: early tidak dipanggil,
+     * hasil langsung kembali.
+     */
+    public static Detail detailProgressive(
+            Item item,
+            java.util.function.Consumer<Detail> early) {
         if (item == null || nz(item.browseId).isEmpty()) return null;
         return cachedPage(
                 "detail|" + nz(item.kind) + "|" + nz(item.browseId),
                 5 * 60 * 1000L,
-                () -> detailUncached(item),
+                () -> detailUncached(item, early),
                 Api::copyDetail,
                 v -> v != null);
     }
 
-    private static Detail detailUncached(Item item) {
+    private static Detail detailUncached(
+            Item item,
+            java.util.function.Consumer<Detail> early) {
         try {
             if (item == null || nz(item.browseId).isEmpty()) return null;
             JSONObject root = browseRoot(item.browseId, null);
@@ -3570,6 +3659,24 @@ public final class Api {
                     }
                 }
             }
+            // Tampil bertahap: kirim halaman awal sekarang,
+            // Top songs lengkap jalan sejajar dengan
+            // penukaran audio section-section di bawah.
+            Future<List<Item>> topFuture = null;
+            if (isArtist) {
+                if (early != null) {
+                    try {
+                        early.accept(earlyArtistDetail(item, head,
+                                headTitle, headArtist, cover,
+                                shelves));
+                    } catch (Throwable ignored) {}
+                }
+                final JSONObject rootF = root;
+                final List<Section> shelvesF = shelves;
+                final String headTitleF = headTitle;
+                topFuture = PARALLEL_POOL.submit(() ->
+                        artistTopSongs(rootF, shelvesF, headTitleF));
+            }
             // Audio-only: video tracks swap to ATV audio or drop.
             for (Section sh : shelves) {
                 sh.items = swapVideoSongs(sh.items);
@@ -3577,7 +3684,16 @@ public final class Api {
             shelves.removeIf(sh -> sh.items.isEmpty());
             List<Item> songs;
             if (isArtist) {
-                songs = artistTopSongs(root, shelves, headTitle);
+                songs = null;
+                if (topFuture != null) {
+                    try {
+                        songs = topFuture.get(25,
+                                java.util.concurrent.TimeUnit.SECONDS);
+                    } catch (Throwable ignored) {}
+                }
+                if (songs == null) {
+                    songs = artistTopSongs(root, shelves, headTitle);
+                }
                 if (songs.isEmpty()) {
                     songs = songsOf(shelves);
                     if (songs.size() > 20) {

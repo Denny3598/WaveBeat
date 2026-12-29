@@ -119,7 +119,7 @@ public final class ExplorePages {
             page.setTranslationX(w * 0.35f);
             page.setAlpha(0f);
             page.animate().translationX(0).alpha(1f)
-                    .setDuration(260).start();
+                    .setDuration(Ui.animMs(ctx, 260)).start();
         }
         return col;
     }
@@ -134,7 +134,7 @@ public final class ExplorePages {
             overlay.removeView(page);
         } else {
             page.animate().translationX(overlay.getWidth() * 0.35f)
-                    .alpha(0f).setDuration(220)
+                    .alpha(0f).setDuration(Ui.animMs(ctx, 220))
                     .withEndAction(() -> overlay.removeView(page))
                     .start();
         }

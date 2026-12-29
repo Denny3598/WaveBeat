@@ -336,7 +336,7 @@ public final class TabsLibrarySearch {
             root.setVisibility(View.VISIBLE);
             root.setAlpha(0f);
             root.setTranslationX(dp(host, 36));
-            root.animate().alpha(1f).translationX(0f).setDuration(220).start();
+            root.animate().alpha(1f).translationX(0f).setDuration(Ui.animMs(host.ctx(), 220)).start();
             open = true;
             return content;
         }
@@ -345,7 +345,7 @@ public final class TabsLibrarySearch {
             if (!open) return;
             open = false;
             root.animate().alpha(0f).translationX(dp(host, 36))
-                    .setDuration(180)
+                    .setDuration(Ui.animMs(host.ctx(), 180))
                     .withEndAction(() -> {
                         root.setVisibility(View.GONE);
                         root.removeAllViews();

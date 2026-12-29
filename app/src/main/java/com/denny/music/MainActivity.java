@@ -56,6 +56,7 @@ public class MainActivity extends Activity implements Host {
     private final Handler main = new Handler(Looper.getMainLooper());
     private boolean dark = false;
     private String builtLang = "id";
+    private int builtContentVersion = 0;
     private int insetTop = 0, insetBottom = 0;
 
     private FrameLayout root;
@@ -64,6 +65,12 @@ public class MainActivity extends Activity implements Host {
     private boolean offlineWasActive = false;
     private Host.TabPage[] pages = new Host.TabPage[5];
     private int activeTab = TAB_HOME;
+    /** Riwayat tab untuk tombol kembali HP: kembali ke
+     *  tab sebelumnya satu langkah, bukan langsung
+     *  Beranda. Tanpa duplikat berurutan. */
+    private final java.util.ArrayDeque<Integer> tabHistory =
+            new java.util.ArrayDeque<>();
+    private boolean tabHistoryReady = false;
 
     private FrameLayout dockWrap;
     private LinearLayout dockBar;
@@ -290,11 +297,24 @@ public class MainActivity extends Activity implements Host {
         PlayerService.autoplay = SettingsActivity.savedAutoplay(this);
         dark = "dark".equals(NativeData.theme(this));
         builtLang = Lang.code(this);
+        builtContentVersion = getSharedPreferences(
+                SettingsActivity.PREFS, MODE_PRIVATE)
+                .getInt("contentVersion", 0);
         loadAccountCache();
         setupWindow();
         buildShell();
+        // Tab awal dari Pengaturan; extra intent (dari
+        // halaman detail dll) tetap menang.
+        int startTab = getSharedPreferences(
+                SettingsActivity.PREFS, MODE_PRIVATE)
+                .getInt("startTab", TAB_HOME);
         selectTab(Math.max(0, Math.min(4,
-                getIntent().getIntExtra("tab", TAB_HOME))), false);
+                getIntent().getIntExtra("tab", startTab))), false);
+        tabHistoryReady = true;
+        // Bahasa/wilayah konten Otomatis dari lokasi:
+        // dicek sekali saat aplikasi dibuka (tanpa
+        // pelacakan latar belakang terus-menerus).
+        ContentLocale.refreshFromLocation(this, null);
         // Animasi pembuka/splash dihapus (Denny: kadang
         // keluar). Cold start langsung Beranda; cek update
         // cold-start tetap jalan seperti sebelumnya.
@@ -366,20 +386,8 @@ public class MainActivity extends Activity implements Host {
     }
 
     private void applyBarColors() {
-        Window w = getWindow();
-        w.setStatusBarColor(Color.TRANSPARENT);
-        w.setNavigationBarColor(Color.TRANSPARENT);
-        View decor = w.getDecorView();
-        int flags = decor.getSystemUiVisibility();
-        if (Build.VERSION.SDK_INT >= 23) {
-            flags = dark ? flags & ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
-                    : flags | View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
-        }
-        if (Build.VERSION.SDK_INT >= 26) {
-            flags = dark ? flags & ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
-                    : flags | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
-        }
-        decor.setSystemUiVisibility(flags);
+        // Tema gelap: ikon status bar putih; terang: hitam.
+        Ui.applySystemBars(getWindow(), dark);
     }
 
     @Override
@@ -398,10 +406,19 @@ public class MainActivity extends Activity implements Host {
         // v1.7.6: tema/bahasa dari Pengaturan diterapkan di
         // semua tempat -- shell dibangun ulang saat berubah.
         boolean nowDark = "dark".equals(NativeData.theme(this));
+        int contentVersion = getSharedPreferences(
+                SettingsActivity.PREFS, MODE_PRIVATE)
+                .getInt("contentVersion", 0);
         if (root != null && (nowDark != dark
-                || !Lang.code(this).equals(builtLang))) {
+                || !Lang.code(this).equals(builtLang)
+                || contentVersion != builtContentVersion)) {
+            // Tema/bahasa aplikasi/bahasa-wilayah konten
+            // berubah: tab dibangun ulang, isi dimuat
+            // ulang dengan bahasa/wilayah baru.
             dark = nowDark;
             builtLang = Lang.code(this);
+            builtContentVersion = contentVersion;
+            applyBarColors();
             rebuildShellForTheme();
         }
         // v1.5.7 (Denny): dialog pembaruan hanya saat aplikasi
@@ -422,10 +439,16 @@ public class MainActivity extends Activity implements Host {
 
     @Override
     public void onBackPressed() {
-        if (activeTab == TAB_HOME && explorePages != null
-                && explorePages.handleBack()) return;
-        if (activeTab != TAB_HOME) selectTab(TAB_HOME, true);
-        else moveTaskToBack(true);
+        if (explorePages != null && explorePages.handleBack()) return;
+        // Kembali mengikuti riwayat tab satu langkah.
+        while (!tabHistory.isEmpty()) {
+            int prev = tabHistory.pop();
+            if (prev != activeTab) {
+                selectTab(prev, true, false);
+                return;
+            }
+        }
+        moveTaskToBack(true);
     }
 
     @Override
@@ -940,6 +963,7 @@ public class MainActivity extends Activity implements Host {
         // Compact circles
         compactActiveCircle = buildCompactCircle(p, TAB_ICONS[activeTab]);
         compactActiveIcon = (Ui.IconView) compactActiveCircle.getChildAt(0);
+        compactActiveIcon.setIconColor(Ui.tabColor(activeTab));
         compactActiveCircle.setOnClickListener(v -> setCompact(false));
         FrameLayout.LayoutParams cacLp = new FrameLayout.LayoutParams(
                 Ui.dp(this, 58), Ui.dp(this, 58));
@@ -950,6 +974,8 @@ public class MainActivity extends Activity implements Host {
         dockWrap.addView(compactActiveCircle, cacLp);
 
         compactSearchCircle = buildCompactCircle(p, Ui.IconView.SEARCH);
+        ((Ui.IconView) compactSearchCircle.getChildAt(0))
+                .setIconColor(Ui.tabColor(TAB_SEARCH));
         compactSearchCircle.setOnClickListener(v -> {
             setCompact(false);
             selectTab(TAB_SEARCH, true);
@@ -998,6 +1024,7 @@ public class MainActivity extends Activity implements Host {
             item.setGravity(Gravity.CENTER);
             Ui.IconView icon = new Ui.IconView(this, TAB_ICONS[i]);
             icon.setStrokeUnits(1.8f);
+            icon.setIconColor(Ui.tabColor(i));
             item.addView(icon, new LinearLayout.LayoutParams(
                     Ui.dp(this, 24), Ui.dp(this, 24)));
             // v1.3.8: long label (Perpustakaan) slightly
@@ -1035,8 +1062,10 @@ public class MainActivity extends Activity implements Host {
                 Ui.P pp = Ui.palette(dark);
                 int inactive = dark ? 0xFFD1D1D6 : 0xFF3A3A3C;
                 for (int i = 0; i < 5; i++) {
-                    dockIcons[i].setIconColor(i == tab ? pp.text : inactive);
+                    dockIcons[i].setIconColor(Ui.tabColor(i));
                     dockLabels[i].setTextColor(i == tab ? pp.text : inactive);
+                    dockLabels[i].setTypeface(Ui.font(
+                            MainActivity.this, i == tab ? 700 : 400));
                 }
             }
             @Override public void onTab(int tab) {
@@ -1283,7 +1312,18 @@ public class MainActivity extends Activity implements Host {
     // ---- dock animation ---------------------------------------------------------
 
     private void selectTab(int tab, boolean animate) {
+        selectTab(tab, animate, true);
+    }
+
+    private void selectTab(int tab, boolean animate,
+                           boolean recordHistory) {
         int prevTab = activeTab;
+        if (recordHistory && tabHistoryReady && prevTab != tab
+                && (tabHistory.isEmpty()
+                        || tabHistory.peek() != prevTab)) {
+            tabHistory.push(prevTab);
+            while (tabHistory.size() > 30) tabHistory.removeLast();
+        }
         activeTab = tab;
         // Mode offline: Beranda/Jelajahi/Radio/Cari tidak
         // dibuat/dimuat (onShow = muat jaringan); overlay
@@ -1311,13 +1351,13 @@ public class MainActivity extends Activity implements Host {
                 newView.setAlpha(0f);
                 newView.setTranslationX(dir * Ui.dp(this, 26));
                 newView.animate().alpha(1f).translationX(0f)
-                        .setDuration(300)
+                        .setDuration(Ui.animMs(this, 300))
                         .setInterpolator(new DecelerateInterpolator(1.6f))
                         .start();
                 final View out = oldView;
                 out.animate().alpha(0f)
                         .translationX(-dir * Ui.dp(this, 18))
-                        .setDuration(240)
+                        .setDuration(Ui.animMs(this, 240))
                         .withEndAction(() -> {
                             tabContainer.removeView(out);
                             out.setAlpha(1f);
@@ -1334,18 +1374,21 @@ public class MainActivity extends Activity implements Host {
         for (int i = 0; i < 5; i++) {
             boolean active = i == tab;
             int inactive = dark ? 0xFFD1D1D6 : 0xFF3A3A3C;
-            // v1.7.3 (Denny): ikon disorot hitam, bukan merah.
-            dockIcons[i].setIconColor(active ? p.text : inactive);
+            // Ikon warna-warni per tab (mock Denny);
+            // label aktif tebal + warna teks tema.
+            dockIcons[i].setIconColor(Ui.tabColor(i));
             dockLabels[i].setTextColor(active ? p.text : inactive);
+            dockLabels[i].setTypeface(Ui.font(this, active ? 700 : 400));
         }
         if (compactActiveIcon != null) {
             compactActiveIcon.setType(TAB_ICONS[tab]);
+            compactActiveIcon.setIconColor(Ui.tabColor(tab));
         }
         if (animate && dockIcons[tab] != null) {
             dockIcons[tab].setScaleX(0.82f);
             dockIcons[tab].setScaleY(0.82f);
             dockIcons[tab].animate().scaleX(1f).scaleY(1f)
-                    .setDuration(320)
+                    .setDuration(Ui.animMs(this, 320))
                     .setInterpolator(new DecelerateInterpolator(1.8f))
                     .start();
         }
@@ -1498,7 +1541,7 @@ public class MainActivity extends Activity implements Host {
                 if (animate) {
                     ValueAnimator anim = ValueAnimator.ofFloat(
                             dockPill.getTranslationX(), targetX);
-                    anim.setDuration(340);
+                    anim.setDuration(Ui.animMs(this, 340));
                     anim.setInterpolator(new DecelerateInterpolator(1.6f));
                     anim.addUpdateListener(a ->
                             dockPill.setTranslationX(
@@ -1522,7 +1565,7 @@ public class MainActivity extends Activity implements Host {
             return;
         }
         compactAnim = ValueAnimator.ofFloat(compactProgress, target);
-        compactAnim.setDuration(300);
+        compactAnim.setDuration(Ui.animMs(this, 300));
         compactAnim.setInterpolator(new DecelerateInterpolator(1.5f));
         compactAnim.addUpdateListener(a ->
                 applyCompactProgress((Float) a.getAnimatedValue()));

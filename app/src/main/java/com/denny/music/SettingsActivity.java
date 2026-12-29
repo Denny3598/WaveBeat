@@ -111,19 +111,8 @@ public class SettingsActivity extends Activity {
                             | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
                             | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
         }
-        w.setStatusBarColor(Color.TRANSPARENT);
-        w.setNavigationBarColor(Color.TRANSPARENT);
-        View decor = w.getDecorView();
-        int flags = decor.getSystemUiVisibility();
-        if (Build.VERSION.SDK_INT >= 23) {
-            flags = dark ? flags & ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
-                    : flags | View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
-        }
-        if (Build.VERSION.SDK_INT >= 26) {
-            flags = dark ? flags & ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
-                    : flags | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
-        }
-        decor.setSystemUiVisibility(flags);
+        // Tema gelap: ikon status bar putih; terang: hitam.
+        Ui.applySystemBars(w, dark);
     }
 
     private int insetTop() {
@@ -201,18 +190,65 @@ public class SettingsActivity extends Activity {
                         "Change the home-screen icon background"),
                 AppIcons.currentLabel(this), this::showAppIconsPage));
         g1.addView(divider());
-        g1.addView(valueRow(Ui.IconView.GLOBE, 0xFF0EA5E9, 0xFF2563EB,
-                t("Bahasa aplikasi", "App language"),
-                t("Bahasa tampilan WaveBeat", "WaveBeat display language"),
-                Lang.NAMES[Lang.indexOf(langCode)], this::pickLanguage));
+        g1.addView(switchRow(Ui.IconView.DISC, 0xFFEC4899, 0xFF8B5CF6,
+                t("Cover bergerak", "Animated cover"),
+                t("Cover album bergerak di pemutar",
+                        "Moving album cover in the player"),
+                coverMotionEnabled(this), on ->
+                        prefs.edit().putBoolean("coverMotion", on)
+                                .apply()));
+        g1.addView(divider());
+        g1.addView(valueRow(Ui.IconView.HOME, 0xFFFA2D55, 0xFFF97316,
+                t("Tab awal", "Start tab"),
+                t("Tab saat aplikasi dibuka",
+                        "Tab shown when the app opens"),
+                startTabLabel(), this::pickStartTab));
+        g1.addView(divider());
+        g1.addView(switchRow(Ui.IconView.WAVE, 0xFF0EA5E9, 0xFF22C55E,
+                t("Kurangi animasi", "Reduce animations"),
+                t("Animasi lebih ringan untuk HP berat",
+                        "Lighter animations for slower phones"),
+                prefs.getBoolean("reduceAnimations", false), on ->
+                        prefs.edit()
+                                .putBoolean("reduceAnimations", on)
+                                .apply()));
         col.addView(g1);
+
+        // ---- BAHASA ----
+        col.addView(sectionLabel(t("BAHASA", "LANGUAGE")));
+        LinearLayout gLang = group();
+        gLang.addView(valueRow(Ui.IconView.GLOBE, 0xFF0EA5E9, 0xFF2563EB,
+                t("Bahasa aplikasi", "App language"),
+                t("Bahasa tampilan WaveBeat",
+                        "WaveBeat display language"),
+                Lang.NAMES[Lang.indexOf(langCode)],
+                this::pickLanguage));
+        gLang.addView(divider());
+        gLang.addView(valueRow(Ui.IconView.MIC, 0xFF7C3AED, 0xFFEC4899,
+                t("Bahasa konten", "Content language"),
+                t("Bahasa isi YouTube Music",
+                        "YouTube Music content language"),
+                contentLanguageLabel(), this::pickContentLanguage));
+        gLang.addView(divider());
+        gLang.addView(valueRow(Ui.IconView.EXPLORE, 0xFF22C55E, 0xFF0EA5E9,
+                t("Wilayah konten", "Content region"),
+                t("Negara isi YouTube Music",
+                        "YouTube Music content country"),
+                contentRegionLabel(), this::pickContentRegion));
+        gLang.addView(divider());
+        gLang.addView(valueRow(Ui.IconView.TEXT_A, 0xFFF59E0B, 0xFFEF4444,
+                t("Romanisasi lirik", "Lyrics romanisation"),
+                t("Tulisan Latin di bawah lirik",
+                        "Latin text under the lyrics"),
+                romanisationLabel(), this::pickRomanisation));
+        col.addView(gLang);
 
         // ---- PEMUTARAN ----
         col.addView(sectionLabel(t("PEMUTARAN", "PLAYBACK")));
         LinearLayout g2 = group();
         g2.addView(valueRow(Ui.IconView.BARS, 0xFF2563EB, 0xFF06B6D4,
                 t("Kualitas audio", "Audio quality"),
-                t("Streaming & unduhan", "Streaming & downloads"),
+                t("Kualitas streaming lagu", "Song streaming quality"),
                 qualityLabel(), this::pickQuality));
         g2.addView(divider());
         g2.addView(switchRow(Ui.IconView.SUN, 0xFFF59E0B, 0xFFF97316,
@@ -244,6 +280,12 @@ public class SettingsActivity extends Activity {
                         ? AudioFx.eq9PresetLabel(this)
                         : t("Mati", "Off"),
                 this::showEqualizerPage));
+        g2.addView(divider());
+        g2.addView(valueRow(Ui.IconView.MOON, 0xFF334155, 0xFF7C3AED,
+                t("Timer tidur bawaan", "Default sleep timer"),
+                t("Otomatis saat mulai memutar",
+                        "Applied automatically when playback starts"),
+                sleepDefaultLabel(), this::pickSleepDefault));
         col.addView(g2);
 
         // ---- LIRIK ----
@@ -283,6 +325,20 @@ public class SettingsActivity extends Activity {
                                 + Downloads.formatBytes(
                                         Downloads.totalBytes(this)),
                 this::showDownloadsPage));
+        g4.addView(divider());
+        g4.addView(valueRow(Ui.IconView.BARS, 0xFF0D9488, 0xFF2563EB,
+                t("Kualitas unduhan", "Download quality"),
+                t("Kualitas lagu yang diunduh",
+                        "Quality of downloaded songs"),
+                downloadQualityLabel(), this::pickDownloadQuality));
+        g4.addView(divider());
+        g4.addView(switchRow(Ui.IconView.RADIO, 0xFF0EA5E9, 0xFF22C55E,
+                t("Unduh hanya lewat Wi-Fi",
+                        "Download only on Wi-Fi"),
+                t("Hemat kuota data seluler",
+                        "Save mobile data"),
+                wifiOnlyDownloads(this), on -> prefs.edit()
+                        .putBoolean("wifiOnlyDownloads", on).apply()));
         g4.addView(divider());
         g4.addView(switchRow(Ui.IconView.RADIO, 0xFF334155, 0xFF64748B,
                 t("Mode offline", "Offline mode"),
@@ -330,16 +386,22 @@ public class SettingsActivity extends Activity {
                     "", () -> startActivityForResult(
                             new Intent(this, LoginActivity.class), 42)));
         } else {
-            if (!Auth.hasBearer(this)) {
-                g5.addView(valueRow(Ui.IconView.PLAY, 0xFF22C55E, 0xFF16A34A,
-                        t("Aktifkan putar full (login pakai kode)",
-                                "Enable full playback (code sign-in)"),
-                        t("Sekali saja, akun tetap masuk",
-                                "One time only, account stays signed in"),
-                        "", () -> startActivityForResult(
-                                new Intent(this, LoginActivity.class), 42)));
-                g5.addView(divider());
-            }
+            boolean fullActive = Auth.hasBearer(this);
+            g5.addView(valueRow(Ui.IconView.PLAY, 0xFF22C55E, 0xFF16A34A,
+                    t("Putar full", "Full playback"),
+                    fullActive
+                            ? t("Login kode sudah aktif",
+                                    "Code sign-in is active")
+                            : t("Aktifkan sekali pakai kode",
+                                    "Activate once with a code"),
+                    fullActive ? t("Aktif", "Active") : "",
+                    fullActive
+                            ? () -> toast(t("Putar full sudah aktif",
+                                    "Full playback is already active"))
+                            : () -> startActivityForResult(
+                                    new Intent(this,
+                                            LoginActivity.class), 42)));
+            g5.addView(divider());
             g5.addView(valueRow(Ui.IconView.POWER, 0xFFEF4444, 0xFFF97316,
                     t("Keluar dari akun", "Sign out"),
                     t("Keluar dari YouTube Music di aplikasi ini",
@@ -366,18 +428,60 @@ public class SettingsActivity extends Activity {
                     Updater.checkManual(this);
                 }));
         g6.addView(divider());
-        g6.addView(valueRow(Ui.IconView.WRENCH, 0xFF64748B, 0xFF334155,
+        g6.addView(valueRow(Ui.IconView.KEY, 0xFF0EA5E9, 0xFF22C55E,
+                t("Kebijakan privasi", "Privacy policy"),
+                t("Data yang dipakai WaveBeat",
+                        "Data WaveBeat uses"),
+                "", this::showPrivacy));
+        g6.addView(divider());
+        g6.addView(valueRow(Ui.IconView.INFO, 0xFF64748B, 0xFF0EA5E9,
+                t("Lisensi sumber terbuka", "Open-source licences"),
+                t("Font dan layanan yang dipakai",
+                        "Fonts and services used"),
+                "", this::showLicences));
+        g6.addView(divider());
+        g6.addView(valueRow(Ui.IconView.SHARE, 0xFFEC4899, 0xFFF97316,
+                t("Bagikan WaveBeat", "Share WaveBeat"),
+                t("Kirim tautan unduhan ke teman",
+                        "Send the download link to friends"),
+                "", this::shareWaveBeat));
+        g6.addView(divider());
+        g6.addView(valueRow(Ui.IconView.COPY, 0xFF7C3AED, 0xFF2563EB,
+                t("Cadangkan & pulihkan pengaturan",
+                        "Back up & restore settings"),
+                t("Simpan atau muat file pengaturan",
+                        "Save or load a settings file"),
+                "", this::showBackupRestore));
+        col.addView(g6);
+
+        // ---- DIAGNOSTIK ----
+        col.addView(sectionLabel(t("DIAGNOSTIK", "DIAGNOSTICS")));
+        LinearLayout g7 = group();
+        g7.addView(valueRow(Ui.IconView.WRENCH, 0xFF64748B, 0xFF334155,
                 t("Diagnostik pemutaran lagu",
                         "Song playback diagnostics"),
                 t("Catatan putar terakhir", "Last playback log"),
                 "", this::showDiagnostics));
-        g6.addView(divider());
-        g6.addView(valueRow(Ui.IconView.WRENCH, 0xFFEF4444, 0xFFF97316,
+        g7.addView(divider());
+        g7.addView(valueRow(Ui.IconView.MIC, 0xFFEC4899, 0xFF7C3AED,
+                t("Diagnostik lirik", "Lyrics diagnostics"),
+                t("Hasil layanan lirik lagu terakhir",
+                        "Last song lyric service results"),
+                "", this::showLyricDiagnostics));
+        g7.addView(divider());
+        g7.addView(valueRow(Ui.IconView.WRENCH, 0xFFEF4444, 0xFFF97316,
                 t("Diagnostik aplikasi", "App diagnostics"),
                 t("Catatan crash terakhir dan penyebabnya",
                         "Last crash log and its cause"),
                 "", this::showAppDiagnostics));
-        col.addView(g6);
+        g7.addView(divider());
+        g7.addView(valueRow(Ui.IconView.COPY, 0xFF22C55E, 0xFF0EA5E9,
+                t("Salin laporan diagnostik",
+                        "Copy diagnostics report"),
+                t("Satu teks untuk dikirim ke pengembang",
+                        "One text to send to the developer"),
+                "", this::copyDiagnosticsReport));
+        col.addView(g7);
 
         // Tulisan paling bawah Pengaturan ("WaveBeat /
         // Dibuat dengan hati...") dihapus (Denny,
@@ -676,9 +780,15 @@ public class SettingsActivity extends Activity {
         LinearLayout.LayoutParams metaLp = new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         metaLp.leftMargin = Ui.dp(this, 14);
-        meta.addView(Ui.oneLine(Ui.text(this, label, 17, false, p.text)));
+        // Judul + subjudul membungkus (tidak terpotong
+        // "…") di semua bahasa; nilai kanan dibatasi
+        // lebarnya di valueRowTail supaya tidak menekan.
+        TextView labelTv = Ui.text(this, label, 17, false, p.text);
+        labelTv.setMaxLines(2);
+        meta.addView(labelTv);
         if (sub != null && !sub.isEmpty()) {
-            TextView s = Ui.oneLine(Ui.text(this, sub, 13.5f, false, p.muted));
+            TextView s = Ui.text(this, sub, 13.5f, false, p.muted);
+            s.setMaxLines(3);
             LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -695,11 +805,16 @@ public class SettingsActivity extends Activity {
     private Switch coloredSwitch(boolean on, BoolFn fn) {
         Switch sw = new Switch(this);
         try {
-            sw.setThumbTintList(android.content.res.ColorStateList
-                    .valueOf(0xFFFFFFFF));
+            // Keadaan mati lebih kelihatan (Denny): track
+            // mati lebih gelap/tegas, ukuran baris sama.
+            sw.setThumbTintList(new android.content.res.ColorStateList(
+                    new int[][]{{android.R.attr.state_checked}, {}},
+                    new int[]{0xFFFFFFFF,
+                            dark ? 0xFFE5E5EA : 0xFFFFFFFF}));
             sw.setTrackTintList(new android.content.res.ColorStateList(
                     new int[][]{{android.R.attr.state_checked}, {}},
-                    new int[]{0xFFF43F5E, dark ? 0xFF3A3A3C : 0xFFD1D1D6}));
+                    new int[]{0xFFF43F5E,
+                            dark ? 0xFF636366 : 0xFFAEAEB2}));
         } catch (Throwable ignored) {}
         sw.setChecked(on);
         sw.setOnCheckedChangeListener((b, checked) -> fn.run(checked));
@@ -736,6 +851,13 @@ public class SettingsActivity extends Activity {
             TextView v = Ui.oneLine(Ui.text(this, value, 15, false,
                     t("Hapus", "Clear").equals(value) ? Ui.ACCENT : p.muted));
             v.setGravity(Gravity.END);
+            v.setMaxWidth(Ui.dp(this, 132));
+            LinearLayout.LayoutParams vLp =
+                    new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT);
+            vLp.leftMargin = Ui.dp(this, 8);
+            v.setLayoutParams(vLp);
             row.addView(v);
         }
         TextView chev = Ui.text(this, " \u203A", 22, false, p.muted);
@@ -3440,6 +3562,589 @@ public class SettingsActivity extends Activity {
         return row;
     }
 
+
+    // ---- Bahasa konten / wilayah / romanisasi ----
+
+    private String contentLanguageLabel() {
+        String choice = ContentLocale.languageChoice(this);
+        if (ContentLocale.AUTO.equals(choice)) {
+            String country = ContentLocale.autoCountry(this);
+            return country.isEmpty()
+                    ? t("Otomatis dari lokasi", "Automatic from location")
+                    : t("Otomatis dari lokasi",
+                            "Automatic from location")
+                            + " (" + Lang.NAMES[Lang.indexOf(
+                                    ContentLocale.languageForCountry(
+                                            country))] + ")";
+        }
+        if (ContentLocale.FOLLOW.equals(choice)) {
+            return t("Ikuti bahasa aplikasi",
+                    "Follow app language");
+        }
+        return Lang.NAMES[Lang.indexOf(choice)];
+    }
+
+    private void pickContentLanguage() {
+        String[] labels = new String[Lang.NAMES.length + 2];
+        labels[0] = t("Ikuti bahasa aplikasi",
+                "Follow app language");
+        System.arraycopy(Lang.NAMES, 0, labels, 1,
+                Lang.NAMES.length);
+        labels[labels.length - 1] = t("Otomatis dari lokasi",
+                "Automatic from location");
+        String choice = ContentLocale.languageChoice(this);
+        int checked = ContentLocale.AUTO.equals(choice)
+                ? labels.length - 1
+                : ContentLocale.FOLLOW.equals(choice) ? 0
+                : Lang.indexOf(choice) + 1;
+        pick(t("Bahasa konten", "Content language"), labels,
+                checked, which -> {
+                    String value = which == 0
+                            ? ContentLocale.FOLLOW
+                            : which == labels.length - 1
+                                    ? ContentLocale.AUTO
+                                    : Lang.CODES[which - 1];
+                    prefs.edit().putString("contentLanguage", value)
+                            .apply();
+                    contentLocaleChanged(
+                            ContentLocale.AUTO.equals(value));
+                });
+    }
+
+    private String contentRegionLabel() {
+        String choice = ContentLocale.regionChoice(this);
+        if (ContentLocale.AUTO.equals(choice)) {
+            String country = ContentLocale.autoCountry(this);
+            return country.isEmpty()
+                    ? t("Otomatis dari lokasi",
+                            "Automatic from location")
+                    : t("Otomatis dari lokasi",
+                            "Automatic from location") + " ("
+                            + ContentLocale.countryName(
+                                    this, country) + ")";
+        }
+        return ContentLocale.countryName(this, choice);
+    }
+
+    private void pickContentRegion() {
+        String[] labels =
+                new String[ContentLocale.COUNTRIES.length + 1];
+        for (int i = 0; i < ContentLocale.COUNTRIES.length; i++) {
+            labels[i] = ContentLocale.countryName(
+                    this, ContentLocale.COUNTRIES[i]);
+        }
+        labels[labels.length - 1] = t("Otomatis dari lokasi",
+                "Automatic from location");
+        String choice = ContentLocale.regionChoice(this);
+        int checked = labels.length - 1;
+        for (int i = 0; i < ContentLocale.COUNTRIES.length; i++) {
+            if (ContentLocale.COUNTRIES[i].equals(choice)) {
+                checked = i;
+                break;
+            }
+        }
+        pick(t("Wilayah konten", "Content region"), labels,
+                checked, which -> {
+                    String value = which == labels.length - 1
+                            ? ContentLocale.AUTO
+                            : ContentLocale.COUNTRIES[which];
+                    prefs.edit().putString("contentRegion", value)
+                            .apply();
+                    contentLocaleChanged(
+                            ContentLocale.AUTO.equals(value));
+                });
+    }
+
+    /**
+     * Bahasa/wilayah konten berubah: cache konten lama
+     * dibuang, tab utama dimuat ulang saat kembali, dan
+     * mode otomatis meminta izin lokasi perkiraan sekali
+     * (hanya untuk negara konten; bahasa aplikasi tidak
+     * pernah berubah karena lokasi).
+     */
+    private void contentLocaleChanged(boolean autoChosen) {
+        Api.clearContentCaches(this);
+        prefs.edit().putInt("contentVersion",
+                prefs.getInt("contentVersion", 0) + 1).apply();
+        if (autoChosen
+                && !ContentLocale.hasLocationPermission(this)) {
+            toast(t("Izin lokasi perkiraan hanya untuk "
+                            + "bahasa dan negara konten",
+                    "Approximate location is only for content "
+                            + "language and country"));
+            if (Build.VERSION.SDK_INT >= 23) {
+                requestPermissions(new String[]{
+                        android.Manifest.permission
+                                .ACCESS_COARSE_LOCATION}, 77);
+            }
+        } else {
+            ContentLocale.refreshFromLocation(this, () -> {
+                if (!isFinishing() && !isDestroyed()) recreate();
+            });
+        }
+        recreate();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode,
+            String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions,
+                grantResults);
+        if (requestCode == 77) {
+            boolean granted = grantResults.length > 0
+                    && grantResults[0]
+                            == android.content.pm.PackageManager
+                                    .PERMISSION_GRANTED;
+            if (granted) {
+                ContentLocale.refreshFromLocation(this, () -> {
+                    if (!isFinishing() && !isDestroyed()) {
+                        recreate();
+                    }
+                });
+            } else {
+                toast(t("Tanpa izin lokasi, bahasa dan negara "
+                                + "konten tetap pilihan manual",
+                        "Without location permission, content "
+                                + "language and country stay manual"));
+            }
+        }
+    }
+
+    private String romanisationLabel() {
+        switch (romanisationMode(this)) {
+            case "always":
+                return t("Selalu tampil", "Always show");
+            case "hide":
+                return t("Sembunyikan", "Hide");
+            default:
+                return t("Otomatis", "Automatic");
+        }
+    }
+
+    private void pickRomanisation() {
+        String[] labels = {t("Otomatis", "Automatic"),
+                t("Selalu tampil", "Always show"),
+                t("Sembunyikan", "Hide")};
+        String mode = romanisationMode(this);
+        int checked = "always".equals(mode) ? 1
+                : "hide".equals(mode) ? 2 : 0;
+        pick(t("Romanisasi lirik", "Lyrics romanisation"),
+                labels, checked, which -> {
+                    prefs.edit().putString("romanisation",
+                            which == 1 ? "always"
+                                    : which == 2 ? "hide" : "auto")
+                            .apply();
+                    romanisationMode(this);
+                    recreate();
+                });
+    }
+
+    // ---- Tab awal / timer tidur bawaan / kualitas unduhan ----
+
+    private String[] startTabLabels() {
+        return new String[]{t("Beranda", "Home"),
+                t("Jelajahi", "Explore"), t("Radio", "Radio"),
+                t("Perpus", "Library"), t("Cari", "Search")};
+    }
+
+    private String startTabLabel() {
+        int tab = Math.max(0, Math.min(4,
+                prefs.getInt("startTab", 0)));
+        return startTabLabels()[tab];
+    }
+
+    private void pickStartTab() {
+        int checked = Math.max(0, Math.min(4,
+                prefs.getInt("startTab", 0)));
+        pick(t("Tab awal", "Start tab"), startTabLabels(),
+                checked, which -> {
+                    prefs.edit().putInt("startTab", which).apply();
+                    recreate();
+                });
+    }
+
+    private String sleepDefaultLabel() {
+        int m = sleepDefaultMinutes(this);
+        return m <= 0 ? t("Mati", "Off")
+                : m + " " + t("menit", "minutes");
+    }
+
+    private void pickSleepDefault() {
+        final int[] options = {0, 5, 15, 30, 45, 60};
+        String[] labels = new String[options.length];
+        int checked = 0;
+        for (int i = 0; i < options.length; i++) {
+            labels[i] = options[i] == 0 ? t("Mati", "Off")
+                    : options[i] + " " + t("menit", "minutes");
+            if (options[i] == sleepDefaultMinutes(this)) {
+                checked = i;
+            }
+        }
+        pick(t("Timer tidur bawaan", "Default sleep timer"),
+                labels, checked, which -> {
+                    int minutes = options[which];
+                    prefs.edit().putInt("sleepDefault", minutes)
+                            .apply();
+                    // Berlaku juga untuk lagu yang sedang
+                    // jalan; memilih Mati tidak membatalkan
+                    // timer manual dari popup pemutar.
+                    if (minutes > 0) {
+                        try {
+                            startService(new Intent(this,
+                                    PlayerService.class)
+                                    .setAction(PlayerService
+                                            .ACTION_SLEEP_TIMER)
+                                    .putExtra("minutes", minutes));
+                        } catch (Throwable ignored) {}
+                    }
+                    recreate();
+                });
+    }
+
+    private String downloadQualityLabel() {
+        switch (downloadQuality(this)) {
+            case "low": return t("Rendah", "Low");
+            case "medium": return t("Sedang", "Medium");
+            default: return t("Tinggi", "High");
+        }
+    }
+
+    private void pickDownloadQuality() {
+        String[] labels = {t("Rendah (hemat data)",
+                        "Low (data saver)"),
+                t("Sedang", "Medium"), t("Tinggi", "High")};
+        String q = downloadQuality(this);
+        int checked = "low".equals(q) ? 0
+                : "medium".equals(q) ? 1 : 2;
+        pick(t("Kualitas unduhan", "Download quality"), labels,
+                checked, which -> {
+                    prefs.edit().putString("downloadQuality",
+                            which == 0 ? "low"
+                                    : which == 1 ? "medium" : "high")
+                            .apply();
+                    recreate();
+                });
+    }
+
+    // ---- Tentang: privasi / lisensi / bagikan ----
+
+    private void showTextPanel(String title, String body) {
+        TextView tv = Ui.text(this, body, 14.5f, false, p.text);
+        tv.setTextIsSelectable(true);
+        int pad = Ui.dp(this, 20);
+        tv.setPadding(pad, Ui.dp(this, 6), pad, pad);
+        tv.setLineSpacing(0, 1.25f);
+        LinearLayout panel = SongMenu.newPanel(this, p);
+        panel.addView(popupTitle(title));
+        panel.addView(tv);
+        frostedPanel(panel);
+    }
+
+    private void showPrivacy() {
+        String body =
+                t("WaveBeat memakai akun YouTube Music yang kamu hubungkan untuk Beranda, playlist, suka, dan riwayatmu.",
+                        "WaveBeat uses the YouTube Music account you connect for your Home, playlists, likes, and history.")
+                + "\n\n" + t("Sesi login tersimpan di HP ini dan hanya dikirim ke YouTube Music.",
+                        "Your sign-in session stays on this phone and is only sent to YouTube Music.")
+                + "\n\n" + t("Izin lokasi perkiraan hanya diminta bila bahasa atau wilayah konten diatur Otomatis dari lokasi, hanya untuk menentukan negara konten.",
+                        "Approximate location is only requested when content language or region is set to Automatic from location, only to work out the content country.")
+                + "\n\n" + t("WaveBeat tidak melacak lokasimu terus-menerus di latar belakang dan tidak menyimpan koordinatmu.",
+                        "WaveBeat does not track your location continuously in the background and does not store your coordinates.")
+                + "\n\n" + t("Unduhan, cache, favorit, dan pengaturan tersimpan di HP ini.",
+                        "Downloads, cache, favourites, and settings are stored on this phone.")
+                + "\n\n" + t("Laporan diagnostik yang kamu salin tidak berisi email, lokasi, token, atau data akun.",
+                        "The diagnostics report you copy contains no email, location, tokens, or account data.")
+                + "\n\n" + t("Lirik diambil dari layanan lirik pihak ketiga; cover bergerak dari Apple Music.",
+                        "Lyrics come from third-party lyric services; animated covers come from Apple Music.");
+        showTextPanel(t("Kebijakan privasi", "Privacy policy"),
+                body);
+    }
+
+    private void showLicences() {
+        String body =
+                t("WaveBeat tidak membundel pustaka kode pihak ketiga; aplikasi dibangun dengan API Android bawaan.",
+                        "WaveBeat bundles no third-party code libraries; it is built with built-in Android APIs.")
+                + "\n\n" + t("Font yang dipakai berlisensi SIL Open Font License 1.1:",
+                        "Fonts used are under the SIL Open Font License 1.1:")
+                + "\nPlus Jakarta Sans, Poppins, Inter, Montserrat, Nunito, Quicksand, Oswald, Lora, Playfair Display, Caveat, Pacifico, JetBrains Mono."
+                + "\n\n" + t("Layanan konten dan lirik:",
+                        "Content and lyric services:")
+                + "\nYouTube Music, Apple Music, lrc.red, Better Lyrics, LRCLIB, LyricsPlus, UNISON."
+                + "\n\n" + t("Nama dan merek layanan di atas milik pemiliknya masing-masing.",
+                        "The service names and brands above belong to their respective owners.");
+        showTextPanel(t("Lisensi sumber terbuka",
+                "Open-source licences"), body);
+    }
+
+    private void shareWaveBeat() {
+        try {
+            Intent send = new Intent(Intent.ACTION_SEND);
+            send.setType("text/plain");
+            send.putExtra(Intent.EXTRA_SUBJECT, "WaveBeat");
+            send.putExtra(Intent.EXTRA_TEXT,
+                    "WaveBeat 🎵🌊\nhttps://github.com/Denny3598/"
+                            + "WaveBeat/releases/latest");
+            startActivity(Intent.createChooser(send,
+                    t("Bagikan WaveBeat", "Share WaveBeat")));
+        } catch (Throwable ignored) {
+            toast(t("Bagikan tidak tersedia",
+                    "Sharing unavailable"));
+        }
+    }
+
+    // ---- Cadangkan & pulihkan pengaturan ----
+
+    private void showBackupRestore() {
+        String[] labels = {
+                t("Cadangkan pengaturan", "Back up settings"),
+                t("Pulihkan pengaturan", "Restore settings")};
+        pick(t("Cadangkan & pulihkan pengaturan",
+                "Back up & restore settings"), labels, -1,
+                which -> {
+                    try {
+                        if (which == 0) {
+                            Intent i = new Intent(
+                                    Intent.ACTION_CREATE_DOCUMENT);
+                            i.addCategory(
+                                    Intent.CATEGORY_OPENABLE);
+                            i.setType("application/json");
+                            i.putExtra(Intent.EXTRA_TITLE,
+                                    "wavebeat-pengaturan.json");
+                            startActivityForResult(i, 71);
+                        } else {
+                            Intent i = new Intent(
+                                    Intent.ACTION_OPEN_DOCUMENT);
+                            i.addCategory(
+                                    Intent.CATEGORY_OPENABLE);
+                            i.setType("application/json");
+                            startActivityForResult(i, 72);
+                        }
+                    } catch (Throwable ignored) {
+                        toast(t("File tidak bisa dibuka",
+                                "Could not open the file"));
+                    }
+                });
+    }
+
+    /** Kunci pengaturan yang aman dicadangkan. Tanpa akun,
+     *  unduhan, token, lokasi, atau rahasia apa pun. */
+    private static boolean backupKeyAllowed(String key) {
+        if (key == null) return false;
+        if (key.startsWith("fx") || key.startsWith("eq")) {
+            return true;
+        }
+        switch (key) {
+            case "accent": case "appIcon": case "language":
+            case "contentLanguage": case "contentRegion":
+            case "romanisation": case "coverMotion":
+            case "startTab": case "reduceAnimations":
+            case "quality": case "downloadQuality":
+            case "wifiOnlyDownloads": case "keepScreen":
+            case "autoplay": case "sleepDefault":
+            case "crossfadeSec": case "lyricSource":
+            case "lyricSize": case "lyric_font":
+            case "offlineMode": case "cacheLimitMb":
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private String backupJson() throws Exception {
+        JSONObject settings = new JSONObject();
+        for (java.util.Map.Entry<String, ?> e
+                : prefs.getAll().entrySet()) {
+            if (!backupKeyAllowed(e.getKey())) continue;
+            Object v = e.getValue();
+            String type = v instanceof Boolean ? "bool"
+                    : v instanceof Integer ? "int"
+                    : v instanceof Long ? "long"
+                    : v instanceof Float ? "float"
+                    : v instanceof String ? "string" : "";
+            if (type.isEmpty()) continue;
+            settings.put(e.getKey(), new JSONObject()
+                    .put("type", type).put("value", v));
+        }
+        JSONObject root = new JSONObject();
+        root.put("app", "WaveBeat");
+        root.put("version", 1);
+        root.put("theme", dark ? "dark" : "light");
+        root.put("settings", settings);
+        return root.toString(2);
+    }
+
+    private void writeBackup(android.net.Uri uri) {
+        Ui.io(() -> {
+            boolean ok = false;
+            try (java.io.OutputStream out = getContentResolver()
+                    .openOutputStream(uri)) {
+                if (out != null) {
+                    out.write(backupJson().getBytes(
+                            java.nio.charset.StandardCharsets.UTF_8));
+                    ok = true;
+                }
+            } catch (Throwable ignored) {}
+            final boolean done = ok;
+            Ui.main(() -> toast(done
+                    ? t("Pengaturan dicadangkan",
+                            "Settings backed up")
+                    : t("Cadangan gagal", "Backup failed")));
+        });
+    }
+
+    private void readBackup(android.net.Uri uri) {
+        Ui.io(() -> {
+            String error = "";
+            try {
+                StringBuilder sb = new StringBuilder();
+                try (java.io.InputStream in = getContentResolver()
+                        .openInputStream(uri)) {
+                    if (in == null) throw new Exception("no stream");
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        sb.append(new String(buf, 0, n,
+                                java.nio.charset
+                                        .StandardCharsets.UTF_8));
+                        if (sb.length() > 512 * 1024) {
+                            throw new Exception("too big");
+                        }
+                    }
+                }
+                JSONObject root = new JSONObject(sb.toString());
+                if (!"WaveBeat".equals(root.optString("app"))
+                        || root.optInt("version", -1) != 1) {
+                    throw new Exception("bad file");
+                }
+                JSONObject settings =
+                        root.optJSONObject("settings");
+                if (settings == null) throw new Exception("bad");
+                SharedPreferences.Editor ed = prefs.edit();
+                java.util.Iterator<String> keys = settings.keys();
+                while (keys.hasNext()) {
+                    String key = keys.next();
+                    // Kunci tak dikenal diabaikan.
+                    if (!backupKeyAllowed(key)) continue;
+                    JSONObject item = settings.optJSONObject(key);
+                    if (item == null) continue;
+                    String type = item.optString("type");
+                    switch (type) {
+                        case "bool":
+                            ed.putBoolean(key,
+                                    item.optBoolean("value"));
+                            break;
+                        case "int":
+                            ed.putInt(key, item.optInt("value"));
+                            break;
+                        case "long":
+                            ed.putLong(key, item.optLong("value"));
+                            break;
+                        case "float":
+                            ed.putFloat(key, (float)
+                                    item.optDouble("value"));
+                            break;
+                        case "string":
+                            ed.putString(key,
+                                    item.optString("value"));
+                            break;
+                        default:
+                            break;
+                    }
+                }
+                ed.apply();
+                String theme = root.optString("theme");
+                if ("dark".equals(theme) || "light".equals(theme)) {
+                    NativeData.setRaw(this, NativeData.KEY_THEME,
+                            JSONObject.quote(theme));
+                }
+            } catch (Throwable t) {
+                error = "bad";
+            }
+            final String err = error;
+            Ui.main(() -> {
+                if (!err.isEmpty()) {
+                    toast(t("File cadangan tidak valid",
+                            "Invalid backup file"));
+                    return;
+                }
+                // Terapkan ikon + bahasa/wilayah + romanisasi.
+                AppIcons.apply(this,
+                        AppIcons.find(AppIcons.currentKey(this)));
+                Api.clearContentCaches(this);
+                prefs.edit().putInt("contentVersion",
+                        prefs.getInt("contentVersion", 0) + 1)
+                        .apply();
+                romanisationMode(this);
+                PlayerService.autoplay = savedAutoplay(this);
+                toast(t("Pengaturan dipulihkan",
+                        "Settings restored"));
+                recreate();
+            });
+        });
+    }
+
+    // ---- Diagnostik lirik + salin laporan ----
+
+    private String lyricDiagText() {
+        String raw = LyricsEngine.lyricDiagnostics(this);
+        if (raw == null || raw.isEmpty()) {
+            return t("Belum ada lagu yang liriknya dimuat.",
+                    "No song lyrics have loaded yet.");
+        }
+        return raw
+                .replace("berhasil (sinkron)",
+                        t("berhasil (sinkron)",
+                                "succeeded (synced)"))
+                .replace("berhasil (teks biasa)",
+                        t("berhasil (teks biasa)",
+                                "succeeded (plain text)"))
+                .replace("gagal dimuat (jaringan/server)",
+                        t("gagal dimuat (jaringan/server)",
+                                "failed to load (network/server)"))
+                .replace("tidak ada liriknya",
+                        t("tidak ada liriknya", "no lyrics"))
+                .replace("belum ditanya",
+                        t("belum ditanya", "not asked yet"))
+                .replace("Dipakai: ",
+                        t("Dipakai: ", "Used: "))
+                .replace("tidak ada",
+                        t("tidak ada", "none"));
+    }
+
+    private void showLyricDiagnostics() {
+        showTextPanel(t("Diagnostik lirik",
+                "Lyrics diagnostics"), lyricDiagText());
+    }
+
+    private void copyDiagnosticsReport() {
+        String report = "WaveBeat v" + versionName()
+                + "\n" + t("Perangkat", "Device") + ": "
+                + Build.MANUFACTURER + " " + Build.MODEL
+                + " (Android " + Build.VERSION.RELEASE + ")"
+                + "\n\n" + t("Diagnostik pemutaran lagu",
+                        "Song playback diagnostics") + ":\n"
+                + InnerTube.diagSummary()
+                + "\n\n" + t("Diagnostik aplikasi",
+                        "App diagnostics") + ":\n"
+                + MusicApp.appDiagnostics(this)
+                + "\n\n" + t("Diagnostik lirik",
+                        "Lyrics diagnostics") + ":\n"
+                + lyricDiagText();
+        try {
+            android.content.ClipboardManager cm =
+                    (android.content.ClipboardManager)
+                            getSystemService(CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(android.content.ClipData
+                        .newPlainText("WaveBeat", report));
+            }
+            toast(t("Laporan diagnostik disalin",
+                    "Diagnostics report copied"));
+        } catch (Throwable ignored) {
+            toast(t("Salin gagal", "Copy failed"));
+        }
+    }
+
     private void showDiagnostics() {
         TextView tv = Ui.text(this,
                 t("Diagnostik pemutaran lagu:\n",
@@ -3481,6 +4186,16 @@ public class SettingsActivity extends Activity {
     protected void onActivityResult(int requestCode, int resultCode,
                                     Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == 71 && resultCode == RESULT_OK
+                && data != null && data.getData() != null) {
+            writeBackup(data.getData());
+            return;
+        }
+        if (requestCode == 72 && resultCode == RESULT_OK
+                && data != null && data.getData() != null) {
+            readBackup(data.getData());
+            return;
+        }
         if (requestCode == 42) {
             if (resultCode == RESULT_OK && Auth.isLoggedIn(this)) {
                 InnerTube.authCookie = Auth.cookie(this);
@@ -3499,6 +4214,61 @@ public class SettingsActivity extends Activity {
         } catch (Throwable t) {
             return true;
         }
+    }
+
+    // ---- pilihan Pengaturan yang dibaca bagian lain ----
+
+    private static android.content.SharedPreferences sp(
+            android.content.Context ctx) {
+        return ctx.getSharedPreferences(PREFS, MODE_PRIVATE);
+    }
+
+    /** Cover bergerak (Tampilan), bawaan Aktif. */
+    public static boolean coverMotionEnabled(
+            android.content.Context ctx) {
+        try { return sp(ctx).getBoolean("coverMotion", true); }
+        catch (Throwable t) { return true; }
+    }
+
+    /** Kualitas unduhan terpisah dari kualitas streaming. */
+    public static String downloadQuality(
+            android.content.Context ctx) {
+        try {
+            String q = sp(ctx).getString("downloadQuality", "high");
+            return "low".equals(q) || "medium".equals(q)
+                    ? q : "high";
+        } catch (Throwable t) { return "high"; }
+    }
+
+    public static boolean wifiOnlyDownloads(
+            android.content.Context ctx) {
+        try { return sp(ctx).getBoolean("wifiOnlyDownloads", false); }
+        catch (Throwable t) { return false; }
+    }
+
+    /** Timer tidur bawaan (menit), 0 = Mati. */
+    public static int sleepDefaultMinutes(
+            android.content.Context ctx) {
+        try {
+            int m = sp(ctx).getInt("sleepDefault", 0);
+            return m == 5 || m == 15 || m == 30 || m == 45
+                    || m == 60 ? m : 0;
+        } catch (Throwable t) { return 0; }
+    }
+
+    /** Romanisasi lirik: "auto" / "always" / "hide".
+     *  Sekalian menyinkronkan Romanizer supaya halaman
+     *  lirik + preview pemutar konsisten. */
+    public static String romanisationMode(
+            android.content.Context ctx) {
+        String mode = "auto";
+        try {
+            String v = sp(ctx).getString("romanisation", "auto");
+            if ("always".equals(v) || "hide".equals(v)) mode = v;
+        } catch (Throwable ignored) {}
+        Romanizer.setMode("always".equals(mode) ? 1
+                : "hide".equals(mode) ? 2 : 0);
+        return mode;
     }
 
     public static boolean savedKeepScreen(android.content.Context ctx) {

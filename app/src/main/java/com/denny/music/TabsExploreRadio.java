@@ -500,7 +500,7 @@ public final class TabsExploreRadio {
             int h = root.getHeight();
             if (h > 0) {
                 moodPage.setTranslationY(h);
-                moodPage.animate().translationY(0).setDuration(380).start();
+                moodPage.animate().translationY(0).setDuration(Ui.animMs(host.ctx(), 380)).start();
             }
             loadMood(mood, false);
         }
@@ -509,7 +509,7 @@ public final class TabsExploreRadio {
             final int myGen = ++moodGen; // drop in-flight result
             int h = root.getHeight();
             if (h > 0 && moodPage.getVisibility() == View.VISIBLE) {
-                moodPage.animate().translationY(h).setDuration(320)
+                moodPage.animate().translationY(h).setDuration(Ui.animMs(host.ctx(), 320))
                         .withEndAction(() -> {
                             moodPage.setVisibility(View.GONE);
                             moodPage.setTranslationY(0);

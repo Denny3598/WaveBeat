@@ -69,49 +69,121 @@ public final class Ui {
         }
     }
 
+    /** Warna ikon bottom bar (Denny, mock Warna-warni):
+     *  Beranda pink, Jelajahi oranye, Radio ungu,
+     *  Perpus teal, Cari biru. Dipakai Main + Detail +
+     *  lingkaran menyusut supaya selalu sama. */
+    public static int tabColor(int tab) {
+        switch (tab) {
+            case 0: return 0xFFFA2D55;
+            case 1: return 0xFFFF9500;
+            case 2: return 0xFFAF52DE;
+            case 3: return 0xFF00B4AA;
+            default: return 0xFF007AFF;
+        }
+    }
+
+    /** Kurangi animasi (Pengaturan > Tampilan): animasi
+     *  perpindahan tab/oval/halaman dipersingkat jauh,
+     *  tata letak akhir sama persis. Pemutar tidak
+     *  diubah geometri/animasi buka-tutupnya. */
+    public static boolean reduceAnimations(Context ctx) {
+        try {
+            return ctx.getSharedPreferences(
+                    SettingsActivity.PREFS, Context.MODE_PRIVATE)
+                    .getBoolean("reduceAnimations", false);
+        } catch (Throwable ignored) { return false; }
+    }
+
+    public static long animMs(Context ctx, long normalMs) {
+        return reduceAnimations(ctx)
+                ? Math.min(normalMs, 60L) : normalMs;
+    }
+
     public static P palette(boolean dark) { return new P(dark); }
 
-    /** v1.7.3 (Denny): liquid glass mini/bottom bar -- latar
-     *  transparan bergradasi + tepi terang, isi di belakang
-     *  kelihatan tembus. Dipakai mini, dock, lingkaran menyusut. */
+    /** Minibar/bottom bar (termasuk menyusut) memakai kaca
+     *  frosted yang sama persis dengan tombol atas
+     *  (topGlass): isi abu terang 0x8CE6E6E6 + tepi putih
+     *  0xE6FFFFFF, bukan gradasi putih pekat lama yang
+     *  terbaca abu solid. Isi di belakang tetap tembus
+     *  sebagai bayangan lembut di halaman terang maupun
+     *  gelap; geometri/posisi bar tidak berubah. */
     public static GradientDrawable liquidGlass(Context ctx, P p,
                                                boolean oval) {
-        GradientDrawable bg = new GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                // Denny: bottom/mini bar (termasuk menyusut) lebih
-                // kaca dan judul/penyanyi jelas terbaca -- frosted
-                // lebih pekat (seperti backdrop blur) + sorotan atas
-                // + tepi terang, isi belakang tinggal bayangan
-                // lembut, tidak lagi menembus tulisan. Letak/ukuran
-                // tidak berubah.
-                p.dark ? new int[]{0x99FFFFFF, 0x8C2C2C2E, 0xA61C1C1E}
-                       : new int[]{0xF2FFFFFF, 0xE6FFFFFF, 0xD9F2F2F7});
+        GradientDrawable bg = new GradientDrawable();
         if (oval) bg.setShape(GradientDrawable.OVAL);
         else bg.setCornerRadius(dp(ctx, 999));
-        bg.setStroke(Math.max(1, dp(ctx, 1)),
-                p.dark ? 0xB3FFFFFF : 0xFFFFFFFF);
+        bg.setColor(0x8CE6E6E6);
+        bg.setStroke(Math.max(1, dp(ctx, 1)), 0xE6FFFFFF);
         return bg;
     }
 
-
-    /** v1.7.4 (Denny): oval bottom bar ala liquid glass --
-     *  gradasi kaca transparan + sorotan atas + tepi terang. */
+    /** Oval tab aktif di atas kaca frosted: isian putih
+     *  sangat tipis + tepi yang terbaca di kedua tema,
+     *  supaya oval aktif tetap kelihatan tanpa menutupi
+     *  ikon warna-warni dan labelnya. */
     public static GradientDrawable liquidGlassPill(Context ctx, P p,
                                                    boolean dragging) {
-        GradientDrawable bg = new GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                // Sama seperti liquidGlass: lebih frosted/pekat
-                // supaya ikon+label bottom bar jelas, tetap kaca.
-                p.dark ? new int[]{dragging ? 0xB3FFFFFF : 0x8CFFFFFF,
-                        0x73FFFFFF, 0x59FFFFFF}
-                       : new int[]{dragging ? 0xF2FFFFFF : 0xE6FFFFFF,
-                        0xD9FFFFFF, 0xE6F2F2F7});
+        GradientDrawable bg = new GradientDrawable();
         bg.setCornerRadius(dp(ctx, 999));
-        // Tepi oval tema terang sedikit abu supaya oval tetap
-        // kelihatan di atas dock kaca putih.
+        bg.setColor(dragging ? 0x59FFFFFF : 0x33FFFFFF);
         bg.setStroke(Math.max(1, dp(ctx, 1)),
-                p.dark ? 0xB3FFFFFF : 0x1F000000);
+                p.dark ? 0xB3FFFFFF : 0x40000000);
         return bg;
+    }
+
+    /** Ikon/teks status+navigation bar mengikuti tema:
+     *  tema gelap ikon putih, tema terang ikon hitam.
+     *  Akar bug lama: tema menyatakan windowLightStatusBar
+     *  =true dan kode hanya membalik flag deprecated
+     *  SYSTEM_UI_FLAG_LIGHT_*; di Android/XOS baru flag itu
+     *  tidak lagi mengalahkan tema, jadi ikon tetap hitam
+     *  di atas latar hitam. Sekarang appearance dipasang
+     *  lewat WindowInsetsController (API 30+) DAN flag
+     *  deprecated untuk API lama. Bar tetap transparan,
+     *  layout/inset tidak berubah. lightIcons=true berarti
+     *  ikon terang (putih) di atas latar gelap/foto. */
+    public static void applySystemBars(android.view.Window w,
+                                       boolean lightIcons) {
+        try {
+            w.setStatusBarColor(Color.TRANSPARENT);
+            w.setNavigationBarColor(Color.TRANSPARENT);
+            View decor = w.getDecorView();
+            int flags = decor.getSystemUiVisibility()
+                    | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
+            if (android.os.Build.VERSION.SDK_INT >= 23) {
+                flags = lightIcons
+                        ? flags & ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                        : flags | View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+            }
+            if (android.os.Build.VERSION.SDK_INT >= 26) {
+                flags = lightIcons
+                        ? flags
+                            & ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+                        : flags
+                            | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            }
+            decor.setSystemUiVisibility(flags);
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                android.view.WindowInsetsController c =
+                        w.getInsetsController();
+                if (c != null) {
+                    int appearance = lightIcons ? 0
+                            : android.view.WindowInsetsController
+                                    .APPEARANCE_LIGHT_STATUS_BARS
+                              | android.view.WindowInsetsController
+                                    .APPEARANCE_LIGHT_NAVIGATION_BARS;
+                    c.setSystemBarsAppearance(appearance,
+                            android.view.WindowInsetsController
+                                    .APPEARANCE_LIGHT_STATUS_BARS
+                            | android.view.WindowInsetsController
+                                    .APPEARANCE_LIGHT_NAVIGATION_BARS);
+                }
+            }
+        } catch (Throwable ignored) {}
     }
 
     /** v1.7.4 (Denny): fade cover bergerak HARUS menyatu.

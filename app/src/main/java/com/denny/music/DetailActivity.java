@@ -318,19 +318,12 @@ public class DetailActivity extends Activity implements Host {
         if (Build.VERSION.SDK_INT >= 30) {
             w.setDecorFitsSystemWindows(false);
         }
-        // Ikon status bar: putih di atas foto artis / tema gelap,
-        // gelap di tema terang (detailDarkTop di JS).
+        // Ikon status bar: putih di tema gelap / di atas
+        // foto artis, hitam di tema terang. Lewat
+        // WindowInsetsController juga (flag deprecated
+        // saja tidak mengalahkan tema di HP Denny).
         boolean lightIcons = darkTheme || "artist".equals(item.kind);
-        int flags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
-        if (!lightIcons && Build.VERSION.SDK_INT >= 23) {
-            flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
-        }
-        if (!darkTheme && Build.VERSION.SDK_INT >= 26) {
-            flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
-        }
-        w.getDecorView().setSystemUiVisibility(flags);
+        Ui.applySystemBars(w, lightIcons);
         w.getDecorView().setOnApplyWindowInsetsListener((v, insets) -> {
             insetTopPx = insets.getSystemWindowInsetTop();
             // Pisahkan keyboard dari nav bar: insetBottomPx tetap
@@ -559,7 +552,25 @@ public class DetailActivity extends Activity implements Host {
         final Api.Item target = item;
         Ui.io(() -> {
             Api.Detail got = null;
-            try { got = Api.detail(target); } catch (Throwable ignored) {}
+            try {
+                // Artis: tampil bertahap begitu data utama
+                // tiba; hasil lengkap menyusul menggantikannya
+                // dengan posisi scroll dipertahankan.
+                got = Api.detailProgressive(target, early -> {
+                    if (early == null) return;
+                    Ui.main(() -> {
+                        if (destroyed || gen != loadGen) return;
+                        detail = early;
+                        int y = scroll == null ? 0
+                                : scroll.getScrollY();
+                        render(early, false);
+                        recolorContent(content);
+                        if (y > 0 && scroll != null) {
+                            scroll.post(() -> scroll.scrollTo(0, y));
+                        }
+                    });
+                });
+            } catch (Throwable ignored) {}
             final Api.Detail result = got;
             Ui.main(() -> {
                 if (destroyed || gen != loadGen) return;
@@ -974,14 +985,20 @@ public class DetailActivity extends Activity implements Host {
             // meniru fadeBottom cover diam persis.
             heroFade = new View(this);
             heroFade.setTag("heroFade");
-            // Album/EP/Single: overlay melt hanya untuk
-            // cover BERGERAK. Cover diam sudah meleleh di
-            // bitmapnya sendiri; overlay lama (mulai 58%)
-            // ikut menimpa cover diam dan menenggelamkan
-            // tulisan bawah cover (DEADLINE). Overlay
-            // tampil lagi bersama video yang benar-benar
-            // jalan, dengan melt mulai 92% yang sama.
-            heroFade.setAlpha(heroAlbum ? 0f : 1f);
+            // Overlay melt HANYA untuk cover BERGERAK.
+            // Cover diam (album maupun playlist) sudah
+            // meleleh di bitmapnya sendiri sampai
+            // transparan di tepi bawah. Overlay lama yang
+            // tetap tampil di playlist menimpa melt itu
+            // dengan bitmap backdrop + shade terkompresi
+            // setinggi overlay: alpha-nya memuncak tepat
+            // di tepi hero lalu turun di ekor 56dp, dan
+            // pemetaannya tidak mengikuti latar tetap di
+            // belakang scroll -- itulah garis horizontal
+            // di atas judul playlist yang terlihat patah
+            // saat digeser. Overlay tampil lagi bersama
+            // video yang benar-benar jalan (album 92%).
+            heroFade.setAlpha(0f);
             heroFadeEdge = height / (float) (height + Ui.dp(this, 56));
             updateHeroFade();
             // v1.7.4 (Denny): fade memanjang 150dp MELEWATI tepi
@@ -1504,13 +1521,20 @@ public class DetailActivity extends Activity implements Host {
         String subLow = nz(rel.subtitle).toLowerCase(Locale.ROOT);
         String type = subLow.startsWith("single") ? "Single"
                 : subLow.startsWith("ep") ? "EP" : "Album";
+        // Ukuran seperti foto pembanding Denny: teks kartu
+        // lebih kecil (meta/rilisan 14->12,5sp, judul
+        // 19->16,5sp) supaya judul panjang tampil lebih
+        // utuh, dan buletan kaca + jauh lebih kecil
+        // (56->34dp, ikon 24->16dp); kaca circleBtn sama
+        // persis, hanya ukurannya. Acak/Putar/bintang di
+        // atas kartu tidak diubah.
         meta.addView(Ui.text(this,
                 year.isEmpty() ? type : type + " \u2022 " + year,
-                14, false, p.muted));
-        TextView t = Ui.text(this, rel.title, 19, true, p.text);
+                12.5f, false, p.muted));
+        TextView t = Ui.text(this, rel.title, 16.5f, true, p.text);
         t.setMaxLines(2);
         meta.addView(t);
-        meta.addView(Ui.text(this, "Rilisan terbaru", 14, false,
+        meta.addView(Ui.text(this, "Rilisan terbaru", 12.5f, false,
                 p.muted));
         card.addView(meta, mlp);
         FrameLayout plus = circleBtn(p, null,
@@ -1518,9 +1542,12 @@ public class DetailActivity extends Activity implements Host {
         Ui.IconView plusIcon = new Ui.IconView(this, Ui.IconView.PLUS);
         plusIcon.setIconColor(p.text);
         plus.addView(plusIcon,
-                Ui.centered(Ui.dp(this, 24), Ui.dp(this, 24)));
-        card.addView(plus, new LinearLayout.LayoutParams(
-                Ui.dp(this, 56), Ui.dp(this, 56)));
+                Ui.centered(Ui.dp(this, 16), Ui.dp(this, 16)));
+        LinearLayout.LayoutParams plusLp =
+                new LinearLayout.LayoutParams(
+                        Ui.dp(this, 34), Ui.dp(this, 34));
+        plusLp.leftMargin = Ui.dp(this, 8);
+        card.addView(plus, plusLp);
         card.setOnClickListener(v -> openItem(rel));
         return card;
     }
@@ -1558,7 +1585,11 @@ public class DetailActivity extends Activity implements Host {
         LinearLayout b = new LinearLayout(this);
         b.setOrientation(LinearLayout.HORIZONTAL);
         b.setGravity(Gravity.CENTER);
-        b.setBackground(Ui.rounded(bgColor, Ui.dp(this, 13)));
+        // Oval penuh seperti mock terakhir Denny (sudut
+        // 13dp lama -> pill); ukuran/warna/ikon/perilaku
+        // sama, grup ikon+label tetap di tengah (Gravity
+        // CENTER pada baris tombol).
+        b.setBackground(Ui.rounded(bgColor, Ui.dp(this, 999)));
         b.addView(icon, new LinearLayout.LayoutParams(
                 Ui.dp(this, 20), Ui.dp(this, 20)));
         TextView tv = Ui.text(this, label, 17, true, fgColor);
@@ -1615,7 +1646,7 @@ public class DetailActivity extends Activity implements Host {
 
     /**
      * Kotak cari di playlist: bentuk sama seperti tombol Acak/Putar
-     * (tinggi 52, sudut 13, latar surface2), tanpa ikon, tulisan
+     * (tinggi 52, oval penuh, latar surface2), tanpa ikon, tulisan
      * tengah. Klik/fokus: keyboard naik dan halaman bergeser mulus
      * ke atas (kotak + daftar ikut naik, lihat
      * scrollPlaylistSearchUp + padding keyboard di applyInsets).
@@ -1630,7 +1661,7 @@ public class DetailActivity extends Activity implements Host {
         box.setTypeface(Ui.font(this, 400));
         box.setTextColor(p.text);
         box.setHintTextColor(p.muted);
-        box.setBackground(Ui.rounded(p.surface2, Ui.dp(this, 13)));
+        box.setBackground(Ui.rounded(p.surface2, Ui.dp(this, 999)));
         box.setPadding(Ui.dp(this, 16), 0, Ui.dp(this, 16), 0);
         box.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
         box.setTag("keepColor"); // jangan di-recolor dinamis
@@ -1974,7 +2005,7 @@ public class DetailActivity extends Activity implements Host {
             item.setGravity(Gravity.CENTER);
             Ui.IconView icon = new Ui.IconView(this, icons[i]);
             icon.setStrokeUnits(1.8f);
-            icon.setIconColor(i == originTab ? p.text : (darkTheme ? 0xFFD1D1D6 : 0xFF3A3A3C)); // v1.7.3 hitam
+            icon.setIconColor(Ui.tabColor(i)); // warna-warni per tab
             item.addView(icon, new LinearLayout.LayoutParams(
                     Ui.dp(this, 24), Ui.dp(this, 24)));
             TextView label = Ui.oneLine(Ui.text(this, labels[i],
@@ -2061,6 +2092,8 @@ public class DetailActivity extends Activity implements Host {
                 Ui.IconView.SEARCH};
         compactActiveCircle = buildCompactCircle(p,
                 tabIcons[originTab]);
+        ((Ui.IconView) compactActiveCircle.getChildAt(0))
+                .setIconColor(Ui.tabColor(originTab));
         compactActiveCircle.setOnClickListener(v -> setCompact(false));
         FrameLayout.LayoutParams cacLp = new FrameLayout.LayoutParams(
                 Ui.dp(this, 58), Ui.dp(this, 58));
@@ -2071,6 +2104,8 @@ public class DetailActivity extends Activity implements Host {
         root.addView(compactActiveCircle, cacLp);
         compactSearchCircle = buildCompactCircle(p,
                 Ui.IconView.SEARCH);
+        ((Ui.IconView) compactSearchCircle.getChildAt(0))
+                .setIconColor(Ui.tabColor(4));
         compactSearchCircle.setOnClickListener(v -> {
             Intent in = new Intent(this, MainActivity.class);
             in.putExtra("tab", 4);
@@ -2139,7 +2174,7 @@ public class DetailActivity extends Activity implements Host {
             return;
         }
         compactAnim = ValueAnimator.ofFloat(compactProgress, target);
-        compactAnim.setDuration(300);
+        compactAnim.setDuration(Ui.animMs(this, 300));
         compactAnim.setInterpolator(new DecelerateInterpolator(1.5f));
         compactAnim.addUpdateListener(a ->
                 applyCompactProgress((Float) a.getAnimatedValue()));

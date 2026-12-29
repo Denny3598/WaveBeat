@@ -299,6 +299,70 @@ public final class LyricsEngine {
 
     private LyricsEngine() {}
 
+    // ---- Diagnostik lirik lagu terakhir (Pengaturan) ----
+    private static volatile String lastLyricDiag = "";
+
+    /** Ringkasan hasil tiap layanan lirik untuk lagu
+     *  terakhir: berhasil / gagal dimuat / tidak ada /
+     *  belum ditanya, plus sumber yang akhirnya dipakai.
+     *  Tanpa email/token/data akun. */
+    public static String lyricDiagnostics(Context ctx) {
+        if (!lastLyricDiag.isEmpty()) return lastLyricDiag;
+        try {
+            if (ctx != null) {
+                String saved = NativeData.getRaw(ctx,
+                        "__lyric_diag__", "");
+                if (saved != null && !saved.isEmpty()) {
+                    lastLyricDiag = saved;
+                    return saved;
+                }
+            }
+        } catch (Throwable ignored) {}
+        return "";
+    }
+
+    private static void recordLyricDiagnostics(
+            Context ctx, InnerTube.Song song, Result used) {
+        try {
+            if (song == null) return;
+            String vid = song.videoId == null ? "" : song.videoId;
+            StringBuilder sb = new StringBuilder();
+            sb.append(song.title == null ? "" : song.title);
+            if (song.artist != null && !song.artist.isEmpty()) {
+                sb.append(" — ").append(song.artist);
+            }
+            sb.append("\n");
+            for (String src : SOURCES) {
+                String key = sourceKey(song, src);
+                Result hit = SOURCE_CACHE.get(key);
+                if (hit == null) {
+                    hit = SOURCE_CACHE.get(vid + "|" + src);
+                }
+                String state;
+                if (usable(hit)) {
+                    state = hit.hasLines()
+                            ? "berhasil (sinkron)"
+                            : "berhasil (teks biasa)";
+                } else if (sourceHadError(vid, src)) {
+                    state = "gagal dimuat (jaringan/server)";
+                } else if (SOURCE_PROBE_AT.containsKey(key)) {
+                    state = "tidak ada liriknya";
+                } else {
+                    state = "belum ditanya";
+                }
+                sb.append("• ").append(src).append(": ")
+                        .append(state).append("\n");
+            }
+            sb.append("Dipakai: ").append(usable(used)
+                    ? used.source : "tidak ada");
+            lastLyricDiag = sb.toString();
+            if (ctx != null) {
+                NativeData.setRaw(ctx, "__lyric_diag__",
+                        lastLyricDiag);
+            }
+        } catch (Throwable ignored) {}
+    }
+
     /**
      * Fetch lyrics off the main thread; callback runs on the main
      * thread with the Result, or null when no provider has lyrics.
@@ -358,6 +422,7 @@ public final class LyricsEngine {
                     && (prefNow.isEmpty() || prefNow.equals(r.source))) {
                 CACHE.put(vid, r);
             }
+            recordLyricDiagnostics(app, song, r);
             final List<Callback> cbs;
             synchronized (IN_FLIGHT) { cbs = IN_FLIGHT.remove(vid); }
             if (cbs != null) {
@@ -391,6 +456,7 @@ public final class LyricsEngine {
                     boolean lateIncomplete = Boolean.TRUE.equals(
                             FETCH_INCOMPLETE.get());
                     if (usable(late) && betterThan(late, r)) {
+                        recordLyricDiagnostics(app, song, late);
                         String prefLate = effectivePref(app, vid);
                         if (!lateIncomplete
                                 && (prefLate.isEmpty()
@@ -2857,7 +2923,7 @@ public final class LyricsEngine {
         JSONObject client = new JSONObject()
                 .put("clientName", "WEB_REMIX")
                 .put("clientVersion", "1.20250101.01.00")
-                .put("hl", "id").put("gl", "ID").put("utcOffsetMinutes", 420);
+                .put("hl", ContentLocale.hl()).put("gl", ContentLocale.gl()).put("utcOffsetMinutes", 420);
         JSONObject body = new JSONObject()
                 .put("context", new JSONObject().put("client", client));
         java.util.Iterator<String> it = payload.keys();
@@ -2875,7 +2941,9 @@ public final class LyricsEngine {
         h.put("X-Origin", "https://music.youtube.com");
         h.put("X-YouTube-Client-Name", "67");
         h.put("X-YouTube-Client-Version", "1.20250101.01.00");
-        h.put("Accept-Language", "id-ID,id;q=0.9,en;q=0.8");
+        h.put("Accept-Language", ContentLocale.hl() + "-"
+                + ContentLocale.gl() + "," + ContentLocale.hl()
+                + ";q=0.9,en;q=0.8");
         if (ctx != null) {
             try {
                 JSONObject auth = new JSONObject(Auth.authHeadersJson(ctx));

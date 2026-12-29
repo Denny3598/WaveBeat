@@ -20,9 +20,18 @@ public final class Romanizer {
 
     private Romanizer() {}
 
+    /** Mode Pengaturan > Bahasa > Romanisasi lirik:
+     *  0 Otomatis, 1 Selalu tampil, 2 Sembunyikan.
+     *  Disinkronkan SettingsActivity.romanisationMode(). */
+    private static volatile int mode = 0;
+
+    public static void setMode(int m) {
+        mode = m == 1 || m == 2 ? m : 0;
+    }
+
     /** True bila teks mengandung script yang bisa diromanisasi. */
     public static boolean needsRomanization(String s) {
-        if (s == null) return false;
+        if (s == null || mode == 2) return false;
         for (int i = 0; i < s.length(); i++) {
             if (isRomanizable(s.charAt(i))) return true;
         }
@@ -131,6 +140,16 @@ public final class Romanizer {
     public static boolean shouldShow(String original, String romanized) {
         if (original == null || romanized == null) return false;
         if (!needsRomanization(original)) return false;
+        // Selalu tampil: baris romanisasi tetap keluar
+        // selama hasilnya mengandung huruf Latin.
+        if (mode == 1) {
+            for (int i = 0; i < romanized.length(); i++) {
+                char c = romanized.charAt(i);
+                if ((c >= 'a' && c <= 'z')
+                        || (c >= 'A' && c <= 'Z')) return true;
+            }
+            return false;
+        }
         String a = original.replaceAll("\\s+", "");
         String b = romanized.replaceAll("\\s+", "");
         return !a.equalsIgnoreCase(b);

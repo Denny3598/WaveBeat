@@ -1,6 +1,10 @@
 package com.denny.music;
 
 import android.content.Context;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.os.Build;
 import android.media.MediaMetadataRetriever;
 
 import org.json.JSONArray;
@@ -237,6 +241,16 @@ public final class Downloads {
             }
             return;
         }
+        // Unduh hanya lewat Wi-Fi (Pengaturan): di data
+        // seluler unduhan tidak dimulai, pesan jelas.
+        if (SettingsActivity.wifiOnlyDownloads(app)
+                && !onWifi(app)) {
+            if (cb != null) {
+                cb.onDone(false, "Unduh hanya lewat Wi-Fi aktif, "
+                        + "sambungkan Wi-Fi dulu untuk mengunduh");
+            }
+            return;
+        }
         if (!IN_PROGRESS.add(song.videoId)) {
             if (cb != null) cb.onDone(false, "Sedang diunduh…");
             return;
@@ -267,6 +281,14 @@ public final class Downloads {
             return;
         }
         final Context app = ctx.getApplicationContext();
+        if (SettingsActivity.wifiOnlyDownloads(app)
+                && !onWifi(app)) {
+            if (cb != null) {
+                cb.onDone(false, "Unduh hanya lewat Wi-Fi aktif, "
+                        + "sambungkan Wi-Fi dulu untuk mengunduh");
+            }
+            return;
+        }
         IO.execute(() -> {
             int okCount = 0;
             for (InnerTube.Song s : songs) {
@@ -307,14 +329,23 @@ public final class Downloads {
                     song.videoId, false, false);
         }
         if (cands == null) return false;
-        // HLS dulu (terbukti utuh), lalu progressive.
-        for (int pass = 0; pass < 2; pass++) {
+        // Kualitas unduhan (terpisah dari streaming):
+        // urutan kandidat digeser sesuai pilihan, semua
+        // kandidat tetap dicoba sebagai cadangan supaya
+        // unduhan tidak gagal hanya karena kualitas.
+        cands = orderForDownloadQuality(ctx, cands);
+        // Tinggi: HLS dulu (terbukti utuh), lalu
+        // progressive -- perilaku lama. Sedang/Rendah:
+        // satu putaran mengikuti urutan kualitas di atas.
+        boolean highQ = "high".equals(
+                SettingsActivity.downloadQuality(ctx));
+        for (int pass = 0; pass < (highQ ? 2 : 1); pass++) {
             for (InnerTube.Stream st : cands) {
                 if (st == null || st.url == null || st.url.isEmpty()) {
                     continue;
                 }
-                if (pass == 0 && !st.isHls) continue;
-                if (pass == 1 && st.isHls) continue;
+                if (highQ && pass == 0 && !st.isHls) continue;
+                if (highQ && pass == 1 && st.isHls) continue;
                 File out = new File(dir(ctx), safe(song.videoId)
                         + (st.isHls ? ".aac" : ".prog"));
                 File tmp = new File(dir(ctx),
@@ -333,6 +364,69 @@ public final class Downloads {
             }
         }
         return false;
+    }
+
+    /** Sedang tersambung Wi-Fi/ethernet? */
+    public static boolean onWifi(Context ctx) {
+        try {
+            ConnectivityManager cm = (ConnectivityManager)
+                    ctx.getSystemService(
+                            Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return false;
+            if (Build.VERSION.SDK_INT >= 23) {
+                Network net = cm.getActiveNetwork();
+                if (net == null) return false;
+                NetworkCapabilities caps =
+                        cm.getNetworkCapabilities(net);
+                return caps != null && (caps.hasTransport(
+                        NetworkCapabilities.TRANSPORT_WIFI)
+                        || caps.hasTransport(
+                                NetworkCapabilities.TRANSPORT_ETHERNET));
+            }
+            android.net.NetworkInfo info = cm.getActiveNetworkInfo();
+            return info != null && info.isConnected()
+                    && info.getType() == ConnectivityManager.TYPE_WIFI;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /**
+     * Urutan kandidat unduhan menurut Kualitas unduhan.
+     * Tinggi = perilaku lama persis (HLS dulu). Sedang
+     * mengutamakan progressive ~128-160k (itag 140/251).
+     * Rendah mengutamakan bitrate kecil (139/249/250).
+     * Jalur pemutaran tidak disentuh sama sekali.
+     */
+    private static List<InnerTube.Stream> orderForDownloadQuality(
+            Context ctx, List<InnerTube.Stream> cands) {
+        String q = SettingsActivity.downloadQuality(ctx);
+        if ("high".equals(q)) return cands;
+        List<InnerTube.Stream> out = new ArrayList<>(cands);
+        java.util.Collections.sort(out, (a, b) ->
+                Integer.compare(downloadRank(q, a),
+                        downloadRank(q, b)));
+        return out;
+    }
+
+    private static int downloadRank(String q,
+                                    InnerTube.Stream st) {
+        if (st == null) return 99;
+        if ("low".equals(q)) {
+            switch (st.itag) {
+                case 139: case 249: return 0;
+                case 250: return 1;
+                case 140: case 251: return 2;
+                default: return st.isHls ? 4 : 3;
+            }
+        }
+        // medium
+        switch (st.itag) {
+            case 140: case 251: return 0;
+            case 250: return 1;
+            case 139: case 249: return 2;
+            default: return st.isHls ? 4 : 3;
+        }
     }
 
     private static boolean validFile(File f, int durationSec) {

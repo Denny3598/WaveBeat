@@ -634,6 +634,8 @@ public final class SongMenu {
                 }
                 w.setStatusBarColor(Color.TRANSPARENT);
                 w.setNavigationBarColor(Color.TRANSPARENT);
+                Ui.applySystemBars(w,
+                        "dark".equals(NativeData.theme(ctx)));
                 w.addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS);
                 if (Build.VERSION.SDK_INT >= 30) {
                     w.setDecorFitsSystemWindows(false);

@@ -57,6 +57,7 @@ public class LoginActivity extends Activity {
         GREY = pal.muted;
         CODE_BG = pal.surface2;
         pageBg = pal.bg;
+        Ui.applySystemBars(getWindow(), dark);
 
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(pageBg);
