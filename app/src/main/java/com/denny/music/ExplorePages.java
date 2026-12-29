@@ -30,6 +30,20 @@ public final class ExplorePages {
     private final FrameLayout overlay;
     private final List<View> stack = new ArrayList<>();
     private int gen = 0;
+    // Generasi muatan per halaman: hasil lama halaman yang
+    // sama tidak menimpa hasil coba-lagi yang lebih baru,
+    // tanpa membuang hasil halaman induk (alive()).
+    private final java.util.Map<View, Integer> loadGen =
+            new java.util.WeakHashMap<>();
+    private int nextLoadGen(View body) {
+        int g = loadGen.containsKey(body) ? loadGen.get(body) + 1 : 1;
+        loadGen.put(body, g);
+        return g;
+    }
+    private boolean currentLoad(View body, int g) {
+        Integer cur = loadGen.get(body);
+        return alive(body) && cur != null && cur == g;
+    }
 
     public interface StackListener {
         void onStackChanged(boolean empty);
@@ -61,7 +75,9 @@ public final class ExplorePages {
     private String nz(String s) { return s == null ? "" : s; }
 
     private int screenW() {
-        return ctx.getResources().getDisplayMetrics().widthPixels;
+        int w = overlay == null ? 0 : overlay.getWidth();
+        return w > 0 ? w
+                : ctx.getResources().getDisplayMetrics().widthPixels;
     }
 
     /** Overlay view (untuk backdrop frosted bar di shell). */
@@ -107,7 +123,7 @@ public final class ExplorePages {
         scroll.setVerticalScrollBarEnabled(false);
         LinearLayout col = new LinearLayout(ctx);
         col.setOrientation(LinearLayout.VERTICAL);
-        col.setPadding(0, 0, 0, Ui.dp(ctx, 170));
+        col.setPadding(0, 0, 0, Ui.dp(ctx, 170) + host.insetBottom());
         scroll.addView(col, new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -161,11 +177,79 @@ public final class ExplorePages {
             overlay.setVisibility(View.GONE);
             overlay.removeView(page);
         } else {
+            // Halaman yang sedang keluar tidak boleh
+            // menelan ketukan/fokus halaman di bawahnya.
+            page.setClickable(false);
+            page.setFocusable(false);
+            page.setImportantForAccessibility(
+                    View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            disableTouch(page);
+            page.animate().cancel();
             page.animate().translationX(overlay.getWidth() * 0.35f)
                     .alpha(0f).setDuration(Ui.animMs(ctx, 220))
                     .withEndAction(() -> overlay.removeView(page))
                     .start();
         }
+    }
+
+    private void disableTouch(View v) {
+        if (v == null) return;
+        v.setClickable(false);
+        v.setLongClickable(false);
+        v.setFocusable(false);
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                disableTouch(g.getChildAt(i));
+            }
+        }
+    }
+
+    /** Normalisasi judul rak lintas bahasa konten: huruf
+     *  kecil, diakritik dilipat, NBSP jadi spasi. */
+    static String normTitle(String t) {
+        String n = java.text.Normalizer.normalize(nzStatic(t),
+                java.text.Normalizer.Form.NFD)
+                .replaceAll("\\p{Mn}+", "")
+                .replace('\u00A0', ' ')
+                .toLowerCase(java.util.Locale.ROOT).trim();
+        return n;
+    }
+    private static String nzStatic(String s) {
+        return s == null ? "" : s;
+    }
+    static boolean titleHas(String title, String... needles) {
+        String n = normTitle(title);
+        for (String needle : needles) {
+            if (n.contains(normTitle(needle))) return true;
+        }
+        return false;
+    }
+    /** Rak artis teratas Tangga lagu dalam bahasa konten
+     *  yang didukung (bukan hanya Indonesia). */
+    static boolean isTopArtistsShelf(Api.Section s) {
+        if (s == null) return false;
+        if (titleHas(s.title, "artis teratas", "top artists",
+                "artistas principales", "artistas em alta",
+                "top-kunstler", "top kunstler",
+                "artistes populaires", "meilleurs artistes",
+                "artisti principali", "en iyi sanatcilar",
+                "top artiesten")) return true;
+        // Cadangan struktural: semua item artis berperingkat.
+        if (s.items == null || s.items.isEmpty()) return false;
+        for (Api.Item i : s.items) {
+            if (i == null || !"artist".equals(nzStatic(i.kind))
+                    || nzStatic(i.rank).isEmpty()) return false;
+        }
+        return true;
+    }
+    static boolean isAlbumSingleShelf(Api.Section s) {
+        return s != null && titleHas(s.title,
+                "album & single", "albums & singles",
+                "album dan single", "albumes y sencillos",
+                "albuns e singles", "alben und singles",
+                "albums et singles", "album e singoli",
+                "albumler ve single", "albums en singles");
     }
 
     private LinearLayout bodyOf(LinearLayout col) {
@@ -209,13 +293,26 @@ public final class ExplorePages {
                 if (!section.videoShelf && Api.isVideoSong(i)) {
                     continue;
                 }
-                String id = !nz(i.browseId).isEmpty()
-                        ? "b:" + i.browseId
-                        : !nz(i.videoId).isEmpty()
-                                ? "v:" + i.videoId
-                                : "t:" + i.title.trim().toLowerCase()
-                                        + "|" + nz(i.artist).trim()
-                                                .toLowerCase();
+                // Identitas lengkap: browseId sama dengan
+                // params/pageType beda adalah item beda;
+                // pemisah di judul tidak bisa menyuntik
+                // kunci item lain (panjang ikut dikunci).
+                String id;
+                if (!nz(i.browseId).isEmpty()) {
+                    id = "b\u0001" + i.browseId + "\u0001"
+                            + nz(i.params) + "\u0001" + nz(i.pageType)
+                            + "\u0001" + nz(i.videoId);
+                } else if (!nz(i.videoId).isEmpty()) {
+                    id = "v\u0001" + i.videoId + "\u0001"
+                            + nz(i.setVideoId);
+                } else {
+                    String t = normTitle(i.title);
+                    String a = normTitle(i.artist);
+                    String al = normTitle(i.album);
+                    id = "t\u0001" + t.length() + ":" + t
+                            + "\u0001" + a.length() + ":" + a
+                            + "\u0001" + al;
+                }
                 if (seen.add(id)) out.add(i);
             }
         }
@@ -239,21 +336,41 @@ public final class ExplorePages {
 
     private void loadMoreAll(LinearLayout body,
                              Api.Section section) {
+        if (AudioFx.isOfflineMode(ctx)) {
+            body.removeAllViews();
+            body.addView(loadFailure(
+                    "Mode offline aktif. Kartu yang sudah "
+                            + "dimuat tetap tampil di bawah.",
+                    () -> loadMoreAll(body, section)));
+            renderAllCards(body, section.items, section.videoShelf);
+            return;
+        }
+        final int g = nextLoadGen(body);
         body.removeAllViews();
         body.addView(Ui.loading(host, "Memuat…"));
         Ui.io(() -> {
             Api.GridResult result = Api.browseGridResult(
                     section.moreBrowseId, section.moreParams);
             Ui.main(() -> {
-                if (!alive(body)) return;
+                if (!currentLoad(body, g)) return;
                 body.removeAllViews();
-                if (result.incomplete
-                        || Ui.incompleteFlag(section)) {
+                int dropped = Math.max(0, result.droppedCount)
+                        + Math.max(0, section.droppedCount);
+                if (result.incomplete || result.failed
+                        || Ui.incompleteFlag(section)
+                        || dropped > 0) {
                     body.addView(loadFailure(
-                            "Sebagian kartu belum bisa dimuat. "
-                                    + "Yang tampil di bawah ini "
-                                    + "belum tentu semuanya.",
-                            () -> loadMoreAll(body, section)));
+                            dropped > 0
+                                    ? dropped + " kartu belum bisa "
+                                            + "ditampilkan. Yang tampil "
+                                            + "belum tentu semuanya."
+                                    : "Sebagian kartu belum bisa dimuat. "
+                                            + "Yang tampil di bawah ini "
+                                            + "belum tentu semuanya.",
+                            () -> {
+                                Api.invalidatePageCache("browse|" + nz(section.moreBrowseId));
+                                loadMoreAll(body, section);
+                            }));
                 }
                 renderAllCards(body,
                         mergedAll(section, result.items),
@@ -280,7 +397,14 @@ public final class ExplorePages {
                 Ui.dp(ctx, 18), Ui.dp(ctx, 12));
         btn.setMinHeight(Ui.dp(ctx, 48));
         Ui.a11y(btn, "Coba lagi", null);
-        btn.setOnClickListener(v -> retry.run());
+        Ui.ripple(btn, 999, host.dark());
+        final boolean[] fired = {false};
+        btn.setOnClickListener(v -> {
+            if (fired[0]) return;
+            fired[0] = true;
+            btn.setEnabled(false);
+            retry.run();
+        });
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -376,12 +500,12 @@ public final class ExplorePages {
                 cardW, cardH);
         lp2.leftMargin = gap;
         row.addView(exploreCard("Tangga\nlagu", Ui.IconView.CHART,
-                0xFF7B2EE5, cardW, cardH, this::openCharts), lp2);
+                host.dark() ? 0xFFB388FF : 0xFF5E17B8, cardW, cardH, this::openCharts), lp2);
         LinearLayout.LayoutParams lp3 = new LinearLayout.LayoutParams(
                 cardW, cardH);
         lp3.leftMargin = gap;
         row.addView(exploreCard("Jenis\nmusik", Ui.IconView.SMILE,
-                0xFF0097B8, cardW, cardH, this::openMoods), lp3);
+                host.dark() ? 0xFF4DD0E1 : 0xFF006B7A, cardW, cardH, this::openMoods), lp3);
         wrap.addView(row);
         return wrap;
     }
@@ -410,6 +534,7 @@ public final class ExplorePages {
         tlp.bottomMargin = Ui.dp(ctx, 16);
         card.addView(t, tlp);
         Ui.a11y(card, label.replace("\n", " "), null);
+        Ui.ripple(card, 18, host.dark());
         card.setOnClickListener(v -> click.run());
         return card;
     }
@@ -423,18 +548,35 @@ public final class ExplorePages {
         }
         LinearLayout col = pushPage("Jenis\nmusik & suasana", "");
         LinearLayout body = bodyOf(col);
+        loadMoods(body);
+    }
+
+    private void loadMoods(LinearLayout body) {
+        final int g = nextLoadGen(body);
+        body.removeAllViews();
         body.addView(Ui.loading(host, "Memuat…"));
         Ui.io(() -> {
-            List<Api.MoodSection> sections =
-                    Api.moodSectionsResult().sections;
+            Api.MoodSectionsResult result = Api.moodSectionsResult();
             Ui.main(() -> {
-                if (!alive(body)) return;
+                if (!currentLoad(body, g)) return;
                 body.removeAllViews();
-                if (sections.isEmpty()) {
+                List<Api.MoodSection> sections = result.sections;
+                if (sections == null || sections.isEmpty()) {
                     body.addView(Ui.empty(host,
                             "Jenis musik & suasana tidak bisa dimuat.",
-                            this::openMoodsRetry));
+                            () -> {
+                                Api.invalidatePageCache("moodSections");
+                                loadMoods(body);
+                            }));
                     return;
+                }
+                if (result.incomplete || result.failed) {
+                    body.addView(loadFailure(
+                            "Sebagian jenis musik belum bisa dimuat.",
+                            () -> {
+                                Api.invalidatePageCache("moodSections");
+                                loadMoods(body);
+                            }));
                 }
                 for (Api.MoodSection sec : sections) {
                     renderMoodSection(body, sec);
@@ -443,14 +585,10 @@ public final class ExplorePages {
         });
     }
 
-    private void openMoodsRetry() {
-        Api.invalidatePageCache("moodSections");
-        pop();
-        openMoods();
-    }
-
     private void renderMoodSection(LinearLayout body,
                                    Api.MoodSection sec) {
+        if (sec == null || sec.buttons == null
+                || sec.buttons.isEmpty()) return;
         Ui.P p = Ui.palette(host.dark());
         TextView title = Ui.text(ctx, sec.title, 22, true, p.text);
         title.setPadding(Ui.dp(ctx, 20), Ui.dp(ctx, 26),
@@ -506,60 +644,64 @@ public final class ExplorePages {
         tlp.rightMargin = Ui.dp(ctx, 10);
         btn.addView(t, tlp);
         Ui.a11y(btn, nz(mood.title), null);
+        Ui.ripple(btn, 10, host.dark());
         btn.setOnClickListener(v -> openCategory(mood));
         return btn;
     }
 
     /** Halaman tombol suasana/genre: section YT Music. */
     private void openCategory(Api.Mood mood) {
+        if (AudioFx.isOfflineMode(ctx)) {
+            host.toast("Mode offline aktif");
+            return;
+        }
         LinearLayout col = pushPage(nz(mood.title), "");
         LinearLayout body = bodyOf(col);
-        body.addView(Ui.loading(host, "Memuat…"));
-        Ui.io(() -> {
-            List<Api.Section> sections = Api.categoryShelvesResult(
-                    mood.browseId, mood.params).sections;
-            Ui.main(() -> {
-                if (!alive(body)) return;
-                body.removeAllViews();
-                if (sections.isEmpty()) {
-                    body.addView(Ui.empty(host,
-                            "Halaman ini tidak bisa dimuat. "
-                                    + "Periksa koneksi lalu coba lagi.",
-                            () -> {
-                                Api.invalidatePageCache("browse|");
-                                body.removeAllViews();
-                                body.addView(Ui.loading(host,
-                                        "Memuat…"));
-                                openCategoryReload(mood, body);
-                            }));
-                    return;
-                }
-                for (Api.Section s : sections) {
-                    if (nz(s.title).isEmpty()) continue;
-                    body.addView(sectionWithMore(s, false));
-                }
-            });
-        });
+        openCategoryReload(mood, body);
     }
 
     private void openCategoryReload(Api.Mood mood,
                                     LinearLayout body) {
+        final int g = nextLoadGen(body);
+        body.removeAllViews();
+        body.addView(Ui.loading(host, "Memuat…"));
         Ui.io(() -> {
-            List<Api.Section> sections = Api.categoryShelvesResult(
-                    mood.browseId, mood.params).sections;
+            Api.SectionsResult result = Api.categoryShelvesResult(
+                    mood.browseId, mood.params);
             Ui.main(() -> {
-                if (!alive(body)) return;
+                if (!currentLoad(body, g)) return;
                 body.removeAllViews();
-                if (sections.isEmpty()) {
+                List<Api.Section> sections = result.sections;
+                if (sections == null || sections.isEmpty()) {
                     body.addView(Ui.empty(host,
                             "Halaman ini tidak bisa dimuat. "
                                     + "Periksa koneksi lalu coba lagi.",
-                            () -> openCategoryReload(mood, body)));
+                            () -> {
+                                Api.invalidatePageCache("category|" + nz(mood.browseId));
+                                openCategoryReload(mood, body);
+                            }));
                     return;
                 }
+                if (result.incomplete || result.failed
+                        || result.droppedCount > 0) {
+                    body.addView(loadFailure(
+                            "Sebagian isi halaman ini belum bisa "
+                                    + "dimuat.",
+                            () -> {
+                                Api.invalidatePageCache("category|" + nz(mood.browseId));
+                                openCategoryReload(mood, body);
+                            }));
+                }
                 for (Api.Section s : sections) {
-                    if (nz(s.title).isEmpty()) continue;
-                    body.addView(sectionWithMore(s, false));
+                    // Section tanpa judul tetap isi sah:
+                    // tampilkan kartunya, jangan buang utuh.
+                    if (s == null || s.items == null
+                            || s.items.isEmpty()) continue;
+                    body.addView(sectionWithMore(s, false,
+                            () -> {
+                                Api.invalidatePageCache("category|" + nz(mood.browseId));
+                                openCategoryReload(mood, body);
+                            }));
                 }
             });
         });
@@ -569,15 +711,47 @@ public final class ExplorePages {
      *  nyaman digeser / server punya halaman lanjutan /
      *  hasil ditandai belum lengkap. */
     private View sectionWithMore(Api.Section s, boolean cards) {
-        boolean many = s.items != null && s.items.size() > 20
+        return sectionWithMore(s, cards, null);
+    }
+
+    private View sectionWithMore(Api.Section s, boolean cards,
+                                 Runnable reloadOwner) {
+        // Lihat Semua hanya bila benar ada isi di luar
+        // yang sudah tampil di rak / halaman lanjutan.
+        boolean many = (s.items != null && s.items.size() > 20)
                 || !nz(s.moreBrowseId).isEmpty();
         final Api.Section sec = s;
         LinearLayout wrap = new LinearLayout(ctx);
         wrap.setOrientation(LinearLayout.VERTICAL);
-        if (Ui.incompleteFlag(s)) {
+        if (Ui.incompleteFlag(s) || s.droppedCount > 0) {
+            // Coba lagi memuat ulang halaman pemiliknya,
+            // bukan membuka Lihat Semua.
             wrap.addView(loadFailure(
-                    "Sebagian isi belum bisa dimuat.",
-                    () -> openSectionAll(sec)));
+                    s.droppedCount > 0
+                            ? s.droppedCount + " isi belum bisa "
+                                    + "ditampilkan."
+                            : "Sebagian isi belum bisa dimuat.",
+                    reloadOwner != null ? reloadOwner
+                            : () -> openSectionAll(sec)));
+        }
+        if (nz(s.title).isEmpty()) {
+            LinearLayout inner = new LinearLayout(ctx);
+            inner.setOrientation(LinearLayout.VERTICAL);
+            renderAllCards(inner, s.items, s.videoShelf);
+            wrap.addView(inner);
+            if (many) {
+                TextView all = Ui.text(ctx, "Lihat Semua", 16,
+                        true, Ui.ACCENT);
+                all.setGravity(Gravity.CENTER);
+                all.setMinHeight(Ui.dp(ctx, 48));
+                all.setPadding(Ui.dp(ctx, 20), Ui.dp(ctx, 12),
+                        Ui.dp(ctx, 20), Ui.dp(ctx, 12));
+                Ui.a11y(all, "Lihat Semua", null);
+                Ui.ripple(all, 12, host.dark());
+                all.setOnClickListener(v -> openSectionAll(sec));
+                wrap.addView(all);
+            }
+            return wrap;
         }
         wrap.addView(Ui.sectionView(host, s, cards,
                 many ? () -> openSectionAll(sec) : null, 1));
@@ -593,12 +767,15 @@ public final class ExplorePages {
         }
         LinearLayout col = pushPage("Tangga lagu", "");
         Ui.P p = Ui.palette(host.dark());
-        // Pemilih negara Indonesia seperti YT Music.
-        TextView country = Ui.text(ctx, "Indonesia  ▾", 15, true, p.text);
+        // Label wilayah mengikuti gl konten yang benar-benar
+        // dipakai data; bukan pemilih palsu (tanpa ▾/aksi).
+        String regionName = ContentLocale.countryName(ctx,
+                ContentLocale.gl());
+        TextView country = Ui.text(ctx, regionName, 15, true, p.text);
         country.setBackground(Ui.rounded(p.surface, Ui.dp(ctx, 999)));
         country.setPadding(Ui.dp(ctx, 16), Ui.dp(ctx, 9),
                 Ui.dp(ctx, 16), Ui.dp(ctx, 9));
-        country.setContentDescription("Wilayah tangga lagu: Indonesia");
+        country.setContentDescription("Wilayah tangga lagu: " + regionName);
         country.setFocusable(false);
         LinearLayout countryRow = new LinearLayout(ctx);
         countryRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -613,13 +790,14 @@ public final class ExplorePages {
     }
 
     private void loadCharts(LinearLayout body) {
+        final int g = nextLoadGen(body);
         Ui.io(() -> {
-            List<Api.Section> sections =
-                    Api.chartsSectionsResult().sections;
+            Api.SectionsResult result = Api.chartsSectionsResult();
             Ui.main(() -> {
-                if (!alive(body)) return;
+                if (!currentLoad(body, g)) return;
                 body.removeAllViews();
-                if (sections.isEmpty()) {
+                List<Api.Section> sections = result.sections;
+                if (sections == null || sections.isEmpty()) {
                     body.addView(Ui.empty(host,
                             "Tangga lagu tidak bisa dimuat. "
                                     + "Periksa koneksi lalu coba lagi.",
@@ -632,10 +810,30 @@ public final class ExplorePages {
                             }));
                     return;
                 }
+                if (result.incomplete || result.failed
+                        || result.droppedCount > 0) {
+                    body.addView(loadFailure(
+                            "Sebagian tangga lagu belum bisa dimuat.",
+                            () -> {
+                                Api.invalidatePageCache("charts");
+                                body.removeAllViews();
+                                body.addView(Ui.loading(host,
+                                        "Memuat…"));
+                                loadCharts(body);
+                            }));
+                }
                 for (Api.Section s : sections) {
-                    // Tanpa tulisan Lihat semua / simbol ›.
-                    if (s.title.toLowerCase().contains("artis teratas")) {
+                    if (s == null || s.items == null
+                            || s.items.isEmpty()) continue;
+                    // Tanpa tulisan Lihat semua / simbol ›
+                    // (keputusan Denny untuk Tangga lagu).
+                    if (isTopArtistsShelf(s)) {
                         body.addView(topArtistsSection(s));
+                    } else if (nz(s.title).isEmpty()) {
+                        LinearLayout inner = new LinearLayout(ctx);
+                        inner.setOrientation(LinearLayout.VERTICAL);
+                        renderAllCards(inner, s.items, s.videoShelf);
+                        body.addView(inner);
                     } else {
                         body.addView(Ui.sectionView(host, s, true));
                     }
@@ -710,13 +908,21 @@ public final class ExplorePages {
         rankTv.setGravity(Gravity.CENTER);
         rankCol.addView(rankTv);
         String trend = nz(item.trend);
+        boolean trendKnown = "naik".equals(trend)
+                || "turun".equals(trend) || "tetap".equals(trend);
+        // Tren tak dikenal tidak difabrikasi jadi "tetap";
+        // warna digelapkan/diterangkan agar kontras cukup.
         TextView trendTv = Ui.text(ctx,
                 "naik".equals(trend) ? "▲"
-                        : "turun".equals(trend) ? "▼" : "●",
-                "tetap".equals(trend) || trend.isEmpty() ? 9 : 12,
+                        : "turun".equals(trend) ? "▼"
+                        : trendKnown ? "●" : "",
+                "tetap".equals(trend) ? 9 : 12,
                 true,
-                "naik".equals(trend) ? 0xFF1DB954
-                        : "turun".equals(trend) ? 0xFFE5484D : p.muted);
+                "naik".equals(trend)
+                        ? (host.dark() ? 0xFF4ADE80 : 0xFF0B6E2F)
+                        : "turun".equals(trend)
+                        ? (host.dark() ? 0xFFFF8A8A : 0xFFB42318)
+                        : p.muted);
         trendTv.setGravity(Gravity.CENTER);
         rankCol.addView(trendTv);
         row.addView(rankCol, new LinearLayout.LayoutParams(
@@ -745,8 +951,10 @@ public final class ExplorePages {
 
         // Artis bukan lagu: tidak ada titik tiga menu lagu.
         Ui.a11y(row, "Peringkat " + rank + ", " + nz(item.title)
+                + (trendKnown ? ", tren " + trend : "")
                 + (nz(item.subtitle).isEmpty()
                         ? "" : ", " + item.subtitle), null);
+        Ui.ripple(row, 14, host.dark());
         row.setOnClickListener(v -> host.openItem(item));
         return row;
     }
@@ -765,13 +973,15 @@ public final class ExplorePages {
     }
 
     private void loadNewReleases(LinearLayout body) {
+        final int g = nextLoadGen(body);
         Ui.io(() -> {
-            List<Api.Section> sections =
-                    Api.newReleasesSectionsResult().sections;
+            Api.SectionsResult result =
+                    Api.newReleasesSectionsResult();
             Ui.main(() -> {
-                if (!alive(body)) return;
+                if (!currentLoad(body, g)) return;
                 body.removeAllViews();
-                if (sections.isEmpty()) {
+                List<Api.Section> sections = result.sections;
+                if (sections == null || sections.isEmpty()) {
                     body.addView(Ui.empty(host,
                             "Rilis baru tidak bisa dimuat. "
                                     + "Periksa koneksi lalu coba lagi.",
@@ -784,18 +994,53 @@ public final class ExplorePages {
                             }));
                     return;
                 }
+                if (result.incomplete || result.failed
+                        || result.droppedCount > 0) {
+                    body.addView(loadFailure(
+                            "Sebagian rilis baru belum bisa dimuat.",
+                            () -> {
+                                Api.invalidatePageCache("newReleases");
+                                body.removeAllViews();
+                                body.addView(Ui.loading(host,
+                                        "Memuat…"));
+                                loadNewReleases(body);
+                            }));
+                }
                 for (Api.Section s : sections) {
+                    if (s == null || s.items == null
+                            || s.items.isEmpty()) continue;
+                    // Lihat Semua hanya bila ada halaman
+                    // lanjutan / isi di luar rak tampil.
+                    boolean many = !nz(s.moreBrowseId).isEmpty()
+                            || s.items.size() > 20;
+                    final Api.Section sec = s;
                     if (nz(s.title).isEmpty()) {
-                        // Hero RELEASED + Rilis Baru Mix di atas.
+                        // Hero RELEASED + Rilis Baru Mix di
+                        // atas; item ke-3+ tidak dibuang.
                         body.addView(heroRow(s.items));
-                    } else if (s.title.toLowerCase()
-                            .contains("album & single")) {
-                        // 2 baris kartu geser + simbol › besar.
+                        if (Ui.incompleteFlag(s)
+                                || s.droppedCount > 0) {
+                            body.addView(loadFailure(
+                                    "Sebagian rilis unggulan belum "
+                                            + "bisa dimuat.",
+                                    () -> {
+                                        Api.invalidatePageCache(
+                                                "newReleases");
+                                        body.removeAllViews();
+                                        body.addView(Ui.loading(host,
+                                                "Memuat…"));
+                                        loadNewReleases(body);
+                                    }));
+                        }
+                    } else if (isAlbumSingleShelf(s)) {
+                        // 2 baris kartu geser.
                         body.addView(Ui.sectionView(host, s, true,
-                                () -> openMoreAll(s), 2));
+                                many ? () -> openMoreAll(sec) : null,
+                                2));
                     } else {
                         body.addView(Ui.sectionView(host, s, true,
-                                () -> openMoreAll(s), 1));
+                                many ? () -> openMoreAll(sec) : null,
+                                1));
                     }
                 }
             });
@@ -803,22 +1048,32 @@ public final class ExplorePages {
     }
 
     private View heroRow(List<Api.Item> items) {
-        LinearLayout row = new LinearLayout(ctx);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setPadding(Ui.dp(ctx, 20), Ui.dp(ctx, 18),
-                Ui.dp(ctx, 20), 0);
+        LinearLayout col = new LinearLayout(ctx);
+        col.setOrientation(LinearLayout.VERTICAL);
+        if (items == null) return col;
         int gap = Ui.dp(ctx, 14);
         int cardW = (screenW() - Ui.dp(ctx, 40) - gap) / 2;
         int cardWDp = Math.round(cardW
                 / ctx.getResources().getDisplayMetrics().density);
-        int n = Math.min(items.size(), 2);
-        for (int i = 0; i < n; i++) {
-            View card = Ui.itemCard(host, items.get(i), false, cardWDp);
-            LinearLayout.LayoutParams clp =
-                    (LinearLayout.LayoutParams) card.getLayoutParams();
-            if (i > 0) clp.leftMargin = gap;
-            row.addView(card);
+        // Semua item hero tampil (baris 2 kartu), bukan
+        // hanya 2 pertama.
+        for (int i = 0; i < items.size(); i += 2) {
+            LinearLayout row = new LinearLayout(ctx);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setPadding(Ui.dp(ctx, 20),
+                    Ui.dp(ctx, i == 0 ? 18 : 14),
+                    Ui.dp(ctx, 20), 0);
+            for (int c = 0; c < 2 && i + c < items.size(); c++) {
+                View card = Ui.itemCard(host, items.get(i + c),
+                        false, cardWDp);
+                LinearLayout.LayoutParams clp =
+                        (LinearLayout.LayoutParams)
+                                card.getLayoutParams();
+                if (c > 0) clp.leftMargin = gap;
+                row.addView(card);
+            }
+            col.addView(row);
         }
-        return row;
+        return col;
     }
 }

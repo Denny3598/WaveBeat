@@ -54,6 +54,16 @@ public class SettingsActivity extends Activity {
     private static final int PAGE_DOWNLOADS = 2;
     private static final int PAGE_APP_ICONS = 3;
     private int page = PAGE_MAIN;
+    private ScrollView currentScroll;
+    private static int savedScrollY = 0;
+    private boolean resumedOnce = false;
+    private android.app.Dialog activeDialog;
+    private long lastUpdateCheckMs = 0;
+    private final java.util.List<Fx8dView> diagrams =
+            new java.util.ArrayList<>();
+    private static final java.util.Set<String> emailAttempted =
+            java.util.Collections.synchronizedSet(
+                    new java.util.HashSet<>());
 
     @Override
     public void onBackPressed() {
@@ -67,12 +77,62 @@ public class SettingsActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        // Unduhan bisa selesai/terhapus selagi halaman daftar
-        // terbuka (mis. kembali dari pemutar): segarkan daftar.
-        if (page == PAGE_DOWNLOADS) showDownloadsPage();
+        if (resumedOnce) {
+            // Nilai yang bisa basi saat kembali (akun, ikon,
+            // unduhan, EQ) disegarkan, scroll dipertahankan.
+            if (page == PAGE_DOWNLOADS) {
+                showDownloadsPage();
+            } else if (page == PAGE_APP_ICONS) {
+                showAppIconsPage();
+            } else if (page == PAGE_EQUALIZER) {
+                showEqualizerPage();
+            } else {
+                int y = currentScroll == null ? 0
+                        : currentScroll.getScrollY();
+                build();
+                if (currentScroll != null && y > 0) {
+                    final ScrollView sv = currentScroll;
+                    sv.post(() -> sv.scrollTo(0, y));
+                }
+            }
+        }
+        resumedOnce = true;
+        for (Fx8dView d : diagrams) d.setRunning(true);
         // Kembali dari izin "pasang aplikasi": pakai APK
         // pembaruan yang sudah terunduh, jangan unduh ulang.
         Updater.resumePendingInstall(this);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        for (Fx8dView d : diagrams) d.setRunning(false);
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (activeDialog != null && activeDialog.isShowing()) {
+            try { activeDialog.dismiss(); }
+            catch (Throwable ignored) {}
+        }
+        diagrams.clear();
+        super.onDestroy();
+    }
+
+    /** recreate aman: simpan scroll, jangan setelah
+     *  finishing/destroyed. */
+    private void safeRecreate() {
+        if (isFinishing() || isDestroyed()) return;
+        savedScrollY = currentScroll == null ? 0
+                : currentScroll.getScrollY();
+        recreate();
+    }
+
+    @Override
+    public void recreate() {
+        savedScrollY = currentScroll == null ? savedScrollY
+                : currentScroll.getScrollY();
+        super.recreate();
     }
 
     private String t(String id, String english) {
@@ -88,6 +148,7 @@ public class SettingsActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        Ui.refreshAccent(this);
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
         dark = "dark".equals(NativeData.theme(this));
         langCode = Lang.code(this);
@@ -128,6 +189,47 @@ public class SettingsActivity extends Activity {
         }
     }
 
+    /** Kerangka halaman: inset nyata (status/nav/cutout),
+     *  lebar konten dibatasi di layar lebar, scroll
+     *  dipulihkan sesudah recreate. Mengembalikan kolom. */
+    private LinearLayout pageRoot() {
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(dark ? p.bg : 0xFFF5F5F7);
+        ScrollView scroll = new ScrollView(this);
+        currentScroll = scroll;
+        scroll.setVerticalScrollBarEnabled(false);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(Ui.dp(this, 18), insetTop() + Ui.dp(this, 10),
+                Ui.dp(this, 18), Ui.dp(this, 44));
+        int screenW = getResources().getDisplayMetrics()
+                .widthPixels;
+        int colW = Math.min(screenW, Ui.dp(this, 680));
+        ScrollView.LayoutParams colLp = new ScrollView.LayoutParams(
+                colW, ViewGroup.LayoutParams.WRAP_CONTENT);
+        colLp.gravity = Gravity.CENTER_HORIZONTAL;
+        scroll.addView(col, colLp);
+        root.addView(scroll, Ui.matchParent());
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            int top = insets.getSystemWindowInsetTop();
+            int bottom = insets.getSystemWindowInsetBottom();
+            int left = insets.getSystemWindowInsetLeft();
+            int right = insets.getSystemWindowInsetRight();
+            col.setPadding(Ui.dp(this, 18) + left,
+                    top + Ui.dp(this, 10),
+                    Ui.dp(this, 18) + right,
+                    bottom + Ui.dp(this, 44));
+            return insets;
+        });
+        setContentView(root);
+        if (savedScrollY > 0) {
+            final int y = savedScrollY;
+            savedScrollY = 0;
+            scroll.post(() -> scroll.scrollTo(0, y));
+        }
+        return col;
+    }
+
     private JSONObject account() {
         try {
             String raw = NativeData.accountJson(this);
@@ -138,18 +240,8 @@ public class SettingsActivity extends Activity {
 
     private void build() {
         page = PAGE_MAIN;
-        FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(dark ? p.bg : 0xFFF5F5F7);
-        ScrollView scroll = new ScrollView(this);
-        scroll.setVerticalScrollBarEnabled(false);
-        LinearLayout col = new LinearLayout(this);
-        col.setOrientation(LinearLayout.VERTICAL);
-        col.setPadding(Ui.dp(this, 18), insetTop() + Ui.dp(this, 10),
-                Ui.dp(this, 18), Ui.dp(this, 44));
-        scroll.addView(col, new ScrollView.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
-        root.addView(scroll, Ui.matchParent());
+        diagrams.clear();
+        LinearLayout col = pageRoot();
 
         // Header: back circle, title centre, spacer.
         LinearLayout head = new LinearLayout(this);
@@ -181,32 +273,34 @@ public class SettingsActivity extends Activity {
                             JSONObject.quote(on ? "dark" : "light"));
                     recreate();
                 }));
-        g1.addView(divider());
+        g1.addView(divider(true));
         g1.addView(accentRowCompact(Ui.IconView.PALETTE, 0xFFEC4899, 0xFFF97316,
                 t("Warna aksen", "Accent colour"),
                 t("Warna aplikasi", "App colour"),
                 "", this::pickAccent));
-        g1.addView(divider());
+        g1.addView(divider(true));
         g1.addView(logoValueRowCompact(0xFFF97316, 0xFF8B5CF6,
                 t("Ikon aplikasi", "App icon"),
-                t("Background ikon layar utama",
-                        "Home-screen icon background"),
+                t("Ikon WaveBeat di layar utama",
+                        "WaveBeat icon on the home screen"),
                 t(AppIcons.currentLabel(this), AppIcons.currentLabel(this)), this::showAppIconsPage));
-        g1.addView(divider());
+        g1.addView(divider(true));
         g1.addView(switchRowCompact(Ui.IconView.DISC, 0xFFEC4899, 0xFF8B5CF6,
                 t("Cover bergerak", "Animated cover"),
-                t("Cover bergerak di pemutar",
-                        "Moving cover in the player"),
+                t("Cover bergerak di pemutar dan halaman "
+                                + "album/artis",
+                        "Moving cover in the player and on "
+                                + "album/artist pages"),
                 coverMotionEnabled(this), on ->
                         prefs.edit().putBoolean("coverMotion", on)
                                 .apply()));
-        g1.addView(divider());
+        g1.addView(divider(true));
         g1.addView(valueRowCompact(Ui.IconView.HOME, 0xFFFA2D55, 0xFFF97316,
                 t("Tab awal", "Start tab"),
                 t("Saat aplikasi dibuka",
                         "When the app opens"),
                 startTabLabel(), this::pickStartTab));
-        g1.addView(divider());
+        g1.addView(divider(true));
         g1.addView(switchRowCompact(Ui.IconView.WAVE, 0xFF0EA5E9, 0xFF22C55E,
                 t("Kurangi animasi", "Reduce animations"),
                 t("Animasi lebih ringan",
@@ -225,17 +319,17 @@ public class SettingsActivity extends Activity {
                 t("Tampilan WaveBeat", "WaveBeat display"),
                 Lang.NAMES[Lang.indexOf(langCode)],
                 this::pickLanguage));
-        gLang.addView(divider());
+        gLang.addView(divider(true));
         gLang.addView(valueRowCompact(Ui.IconView.MIC, 0xFF7C3AED, 0xFFEC4899,
                 t("Bahasa konten", "Content language"),
                 t("Isi YouTube Music", "YouTube Music content"),
                 contentLanguageLabel(), this::pickContentLanguage));
-        gLang.addView(divider());
+        gLang.addView(divider(true));
         gLang.addView(valueRowCompact(Ui.IconView.EXPLORE, 0xFF22C55E, 0xFF0EA5E9,
                 t("Wilayah konten", "Content region"),
                 t("Negara konten", "Content country"),
                 contentRegionLabel(), this::pickContentRegion));
-        gLang.addView(divider());
+        gLang.addView(divider(true));
         gLang.addView(valueRowCompact(Ui.IconView.TEXT_A, 0xFFF59E0B, 0xFFEF4444,
                 t("Romanisasi lirik", "Lyrics romanisation"),
                 t("Latin di bawah lirik",
@@ -248,13 +342,18 @@ public class SettingsActivity extends Activity {
         LinearLayout g2 = group();
         g2.addView(valueRow(Ui.IconView.BARS, 0xFF2563EB, 0xFF06B6D4,
                 t("Kualitas audio", "Audio quality"),
-                t("Kualitas streaming lagu", "Song streaming quality"),
+                t("Belum diterapkan ke pemutaran; rute audio "
+                                + "tidak diubah",
+                        "Not applied to playback yet; the audio "
+                                + "route is unchanged"),
                 qualityLabel(), this::pickQuality));
         g2.addView(divider());
         g2.addView(switchRow(Ui.IconView.RADIO, 0xFF0EA5E9, 0xFF22C55E,
                 t("Mode hemat data", "Data saver"),
-                t("Data seluler kualitas rendah, Wi-Fi normal",
-                        "Low quality on mobile data, normal on Wi-Fi"),
+                t("Di data seluler: kualitas lebih rendah, "
+                                + "tanpa prefetch dan cover tambahan",
+                        "On mobile data: lower quality, no "
+                                + "prefetch or extra covers"),
                 dataSaverEnabled(this), on -> prefs.edit()
                         .putBoolean("dataSaver", on).apply()));
         g2.addView(divider());
@@ -269,14 +368,18 @@ public class SettingsActivity extends Activity {
                 t("Putar otomatis", "Autoplay"),
                 t("Lanjutkan lagu sejenis", "Continue with similar songs"),
                 PlayerService.autoplay, on -> {
-                    PlayerService.autoplay = on;
-                    prefs.edit().putBoolean("autoplay", on).apply();
+                    // Jalur mode service yang benar (setModes
+                    // juga menyimpan + menangani antrean).
+                    PlayerService.setModes(PlayerService.shuffle,
+                            PlayerService.repeat, on);
                 }));
         g2.addView(divider());
         g2.addView(valueRow(Ui.IconView.WAVE, 0xFF4F46E5, 0xFF06B6D4,
                 t("Crossfade", "Crossfade"),
-                t("Lagu memudar halus saat berganti",
-                        "Songs fade smoothly between tracks"),
+                t("Lagu memudar halus saat berganti alami; "
+                                + "lewati manual tetap langsung",
+                        "Songs fade on natural change; manual "
+                                + "skip stays instant"),
                 crossfadeLabel(), this::pickCrossfade));
         g2.addView(divider());
         g2.addView(valueRow(Ui.IconView.SORT, 0xFF111111, 0xFF4B4B4F,
@@ -286,7 +389,12 @@ public class SettingsActivity extends Activity {
                 AudioFx.eqEnabled(this)
                         ? t(AudioFx.eq9PresetLabel(this),
                                 AudioFx.eq9PresetLabel(this))
-                        : t("Mati", "Off"),
+                        : (prefs.getInt("fxTempo", 100) != 100
+                                        || prefs.getInt("fxPitch", 0)
+                                                != 0)
+                                ? t("Tempo & nada aktif",
+                                        "Tempo & pitch on")
+                                : t("Mati", "Off"),
                 this::showEqualizerPage));
         g2.addView(divider());
         g2.addView(valueRow(Ui.IconView.MOON, 0xFF334155, 0xFF7C3AED,
@@ -303,7 +411,7 @@ public class SettingsActivity extends Activity {
                 t("Sumber lirik utama", "Main lyrics source"),
                 t("Diprioritaskan saat memutar",
                         "Prioritised while playing"),
-                prefs.getString("lyricSource", t("Otomatis", "Automatic")),
+                lyricSourceLabel(),
                 this::pickLyricSource));
         g3.addView(divider());
         g3.addView(valueRow(Ui.IconView.TEXT_A, 0xFF0D9488, 0xFF22C55E,
@@ -313,8 +421,8 @@ public class SettingsActivity extends Activity {
         g3.addView(divider());
         g3.addView(valueRow(Ui.IconView.TEXT_A, 0xFFEC4899, 0xFFF43F5E,
                 t("Font lirik", "Lyrics font"),
-                t("Font teks lirik di pemutar",
-                        "Lyrics text font in the player"),
+                t("Font teks lirik di halaman lirik",
+                        "Lyrics text font on the lyrics page"),
                 lyricFontLabel(), this::pickLyricFont));
         col.addView(g3);
 
@@ -335,22 +443,28 @@ public class SettingsActivity extends Activity {
                     Downloads.list(this);
             return downloaded.isEmpty()
                     ? t("Belum ada", "None yet")
-                    : downloaded.size() + " " + t("lagu", "songs")
+                    : downloaded.size() + " "
+                            + t("lagu", downloaded.size() == 1
+                                    ? "song" : "songs")
                             + " \u2022 " + Downloads.formatBytes(
                                     Downloads.totalBytes(this));
         });
         g4.addView(divider());
         g4.addView(valueRow(Ui.IconView.BARS, 0xFF0D9488, 0xFF2563EB,
                 t("Kualitas unduhan", "Download quality"),
-                t("Kualitas lagu yang diunduh",
-                        "Quality of downloaded songs"),
+                t("Hanya unduhan baru; yang sudah terunduh "
+                                + "tidak berubah",
+                        "New downloads only; existing downloads "
+                                + "do not change"),
                 downloadQualityLabel(), this::pickDownloadQuality));
         g4.addView(divider());
         g4.addView(switchRow(Ui.IconView.RADIO, 0xFF0EA5E9, 0xFF22C55E,
                 t("Unduh hanya lewat Wi-Fi",
                         "Download only on Wi-Fi"),
-                t("Hemat kuota data seluler",
-                        "Save mobile data"),
+                t("Unduhan menunggu Wi-Fi; hotspot/metered "
+                                + "bisa tetap terhitung kuota",
+                        "Downloads wait for Wi-Fi; hotspots or "
+                                + "metered Wi-Fi may still count"),
                 wifiOnlyDownloads(this), on -> prefs.edit()
                         .putBoolean("wifiOnlyDownloads", on).apply()));
         g4.addView(divider());
@@ -362,18 +476,29 @@ public class SettingsActivity extends Activity {
                     prefs.edit()
                             .putBoolean(AudioFx.KEY_OFFLINE_MODE, on)
                             .apply();
+                    if (on) {
+                        // Unduhan yang berjalan dihentikan;
+                        // streaming yang sedang bunyi
+                        // dihentikan pemutar.
+                        Downloads.cancelDownloads();
+                    }
                     toast(on
                             ? t("Mode offline aktif: hanya lagu "
-                                            + "unduhan",
-                                    "Offline mode on: downloads only")
+                                            + "unduhan, unduhan "
+                                            + "berjalan dihentikan",
+                                    "Offline mode on: downloads "
+                                            + "only, running "
+                                            + "downloads stopped")
                             : t("Mode offline mati",
                                     "Offline mode off"));
                 }));
         g4.addView(divider());
         g4.addView(valueRow(Ui.IconView.DISC, 0xFF475569, 0xFF94A3B8,
                 t("Batas cache", "Cache limit"),
-                t("Cache lagu streaming maksimum",
-                        "Maximum streaming song cache"),
+                t("Batas cache lagu streaming; cover dan "
+                                + "file pembaruan di luar batas ini",
+                        "Streaming song cache limit; covers and "
+                                + "update files are outside it"),
                 cacheLimitLabel(), this::pickCacheLimit));
         g4.addView(divider());
         View clearCacheRow = valueRow(Ui.IconView.TRASH,
@@ -407,17 +532,18 @@ public class SettingsActivity extends Activity {
             g5.addView(valueRow(Ui.IconView.PLAY, 0xFF22C55E, 0xFF16A34A,
                     t("Putar full", "Full playback"),
                     fullActive
-                            ? t("Login kode sudah aktif",
-                                    "Code sign-in is active")
+                            ? t("Login kode tersimpan. Ketuk untuk "
+                                            + "masuk ulang bila putar "
+                                            + "full berhenti",
+                                    "Code sign-in saved. Tap to sign "
+                                            + "in again if full "
+                                            + "playback stops")
                             : t("Aktifkan sekali pakai kode",
                                     "Activate once with a code"),
                     fullActive ? t("Aktif", "Active") : "",
-                    fullActive
-                            ? () -> toast(t("Putar full sudah aktif",
-                                    "Full playback is already active"))
-                            : () -> startActivityForResult(
-                                    new Intent(this,
-                                            LoginActivity.class), 42)));
+                    () -> startActivityForResult(
+                            new Intent(this,
+                                    LoginActivity.class), 42)));
             g5.addView(divider());
             g5.addView(valueRow(Ui.IconView.POWER, 0xFFEF4444, 0xFFF97316,
                     t("Keluar dari akun", "Sign out"),
@@ -440,6 +566,14 @@ public class SettingsActivity extends Activity {
                 t("Periksa versi terbaru WaveBeat",
                         "Check for the latest WaveBeat version"),
                 "", () -> {
+                    long now = System.currentTimeMillis();
+                    if (now - lastUpdateCheckMs < 15000) {
+                        toast(t("Baru saja dicek, tunggu "
+                                        + "sebentar",
+                                "Just checked, wait a moment"));
+                        return;
+                    }
+                    lastUpdateCheckMs = now;
                     toast(t("Mengecek pembaruan\u2026",
                             "Checking for updates\u2026"));
                     Updater.checkManual(this);
@@ -503,8 +637,6 @@ public class SettingsActivity extends Activity {
         // Tulisan paling bawah Pengaturan ("WaveBeat /
         // Dibuat dengan hati...") dihapus (Denny,
         // 2026-12-28): di About sudah ada.
-
-        setContentView(root);
     }
 
     private LinearLayout.LayoutParams topLp(int topDp) {
@@ -517,11 +649,17 @@ public class SettingsActivity extends Activity {
 
     private FrameLayout circleBtn(int iconType) {
         FrameLayout b = new FrameLayout(this);
+        if (iconType == Ui.IconView.CHEVRON_LEFT) {
+            b.setContentDescription(t("Kembali", "Back"));
+            b.setFocusable(true);
+        }
+        Ui.expandTouch(b);
         GradientDrawable bg = new GradientDrawable();
         bg.setShape(GradientDrawable.OVAL);
         bg.setColor(dark ? p.surface : 0xFFFFFFFF);
         bg.setStroke(Math.max(1, Ui.dp(this, 1)), p.line);
         b.setBackground(bg);
+        Ui.ripple(b, 999, dark);
         Ui.IconView icon = new Ui.IconView(this, iconType);
         icon.setIconColor(p.text);
         icon.setStrokeUnits(2f);
@@ -550,10 +688,22 @@ public class SettingsActivity extends Activity {
         card.setBackground(cardBg());
         card.setElevation(Ui.dp(this, 2));
 
+        FrameLayout avatarWrap = new FrameLayout(this);
         Ui.RoundImage avatar = new Ui.RoundImage(this, 999);
         avatar.setBackgroundColor(p.surface2);
-        if (photo.startsWith("http")) Img.load(avatar, photo, 160);
-        card.addView(avatar, new LinearLayout.LayoutParams(
+        // Foto akun lama tidak tampil setelah keluar.
+        boolean hasPhoto = loggedIn && photo.startsWith("http");
+        if (hasPhoto) Img.load(avatar, photo, 160);
+        avatarWrap.addView(avatar, new FrameLayout.LayoutParams(
+                Ui.dp(this, 64), Ui.dp(this, 64)));
+        if (!hasPhoto && loggedIn && !name.trim().isEmpty()) {
+            TextView initial = Ui.text(this,
+                    firstGrapheme(name), 26, true, p.muted);
+            initial.setGravity(Gravity.CENTER);
+            avatarWrap.addView(initial,
+                    Ui.centered(Ui.dp(this, 64), Ui.dp(this, 64)));
+        }
+        card.addView(avatarWrap, new LinearLayout.LayoutParams(
                 Ui.dp(this, 64), Ui.dp(this, 64)));
 
         LinearLayout meta = new LinearLayout(this);
@@ -563,7 +713,13 @@ public class SettingsActivity extends Activity {
         metaLp.leftMargin = Ui.dp(this, 16);
         // Nama lebih kecil (18) supaya tidak terpotong.
         meta.addView(Ui.oneLine(Ui.text(this,
-                loggedIn && !name.isEmpty() ? name
+                loggedIn
+                        ? (!name.trim().isEmpty() ? name
+                                : !handle.trim().isEmpty()
+                                        && !looksEmail(handle)
+                                                ? handle
+                                                : t("Akun YouTube Music",
+                                                        "YouTube Music account"))
                         : t("Belum masuk", "Not signed in"),
                 18, true, p.text)));
         TextView sub = Ui.oneLine(Ui.text(this,
@@ -583,15 +739,31 @@ public class SettingsActivity extends Activity {
         // v1.5.8 (Denny): panah sebelah nama profil
         // dihilangkan, kartu tidak bisa diklik saat masuk.
         if (!loggedIn) {
+            Ui.ripple(card, 24, dark);
             card.setOnClickListener(v -> startActivityForResult(
                     new Intent(this, WebLoginActivity.class), 42));
         }
         return card;
     }
 
+    private static String firstGrapheme(String s) {
+        String t = s == null ? "" : s.trim();
+        if (t.isEmpty()) return "?";
+        java.text.BreakIterator it =
+                java.text.BreakIterator.getCharacterInstance();
+        it.setText(t);
+        int end = it.next();
+        return (end > 0 ? t.substring(0, end)
+                : t.substring(0, 1))
+                .toUpperCase(java.util.Locale.ROOT);
+    }
+
     private static boolean looksEmail(String s) {
-        return s != null && s.trim().matches(
-                "[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}");
+        if (s == null) return false;
+        String v = s.trim();
+        // Apostrof dan domain internasional sah diterima.
+        return v.matches("[^@\\s]+@[^@\\s]+\\.[^@\\s]{2,}")
+                && v.indexOf('@') == v.lastIndexOf('@');
     }
 
     /**
@@ -603,6 +775,18 @@ public class SettingsActivity extends Activity {
      * simpan ke cache akun; tidak ketemu/gagal -> handle lama.
      */
     private void fetchProfileEmail(TextView sub, String fallback) {
+        JSONObject acc0 = account();
+        final String accountStamp = acc0 == null ? ""
+                : acc0.optString("name") + "|"
+                        + acc0.optString("photo") + "|"
+                        + acc0.optString("handle");
+        // Gagal/tidak ketemu tidak diulang tiap build.
+        if (!emailAttempted.add(accountStamp)) {
+            if (fallback != null && !fallback.isEmpty()) {
+                sub.setText(fallback);
+            }
+            return;
+        }
         Ui.io(() -> {
             String found = "";
             try {
@@ -618,15 +802,26 @@ public class SettingsActivity extends Activity {
                     String e = runsText(head.optJSONObject("email"));
                     if (looksEmail(e)) found = e.trim();
                 }
-                if (found.isEmpty() && root != null) {
-                    java.util.List<String> hits = new java.util.ArrayList<>();
-                    collectEmails(root, hits);
+                if (found.isEmpty() && head != null) {
+                    // Hanya header akun aktif; jangan panen
+                    // email akun lain dari pemilih akun.
+                    java.util.List<String> hits =
+                            new java.util.ArrayList<>();
+                    collectEmails(head, hits);
                     found = pickEmail(hits);
                 }
             } catch (Throwable ignored) {}
             final String email = found;
             Ui.main(() -> {
                 if (isFinishing() || isDestroyed()) return;
+                // Akun berganti selama fetch: email lama
+                // tidak ditulis ke akun baru.
+                JSONObject accNow = account();
+                String stampNow = accNow == null ? ""
+                        : accNow.optString("name") + "|"
+                                + accNow.optString("photo") + "|"
+                                + accNow.optString("handle");
+                if (!accountStamp.equals(stampNow)) return;
                 if (!email.isEmpty()) {
                     sub.setText(email);
                     try {
@@ -728,6 +923,9 @@ public class SettingsActivity extends Activity {
 
     private TextView sectionLabel(String s) {
         TextView tv = Ui.text(this, s, 13, true, p.muted);
+        if (Build.VERSION.SDK_INT >= 28) {
+            tv.setAccessibilityHeading(true);
+        }
         LinearLayout.LayoutParams lp = topLp(26);
         lp.leftMargin = Ui.dp(this, 6);
         lp.bottomMargin = Ui.dp(this, 8);
@@ -745,11 +943,17 @@ public class SettingsActivity extends Activity {
     }
 
     private View divider() {
+        return divider(false);
+    }
+
+    /** Indent sejajar teks: compact 16+40+12=68,
+     *  biasa 16+44+14=74. */
+    private View divider(boolean compact) {
         View v = new View(this);
         v.setBackgroundColor(p.line);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, Ui.dp(this, 1)));
-        lp.leftMargin = Ui.dp(this, 76);
+        lp.leftMargin = Ui.dp(this, compact ? 68 : 74);
         v.setLayoutParams(lp);
         return v;
     }
@@ -785,7 +989,7 @@ public class SettingsActivity extends Activity {
         FrameLayout iconBox = new FrameLayout(this);
         GradientDrawable bg = new GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
-                new int[]{colorFrom, colorTo});
+                new int[]{darken(colorFrom), darken(colorTo)});
         bg.setCornerRadius(Ui.dp(this, 13));
         iconBox.setBackground(bg);
         if (logo) {
@@ -833,7 +1037,25 @@ public class SettingsActivity extends Activity {
             meta.addView(s, sLp);
         }
         row.addView(meta, metaLp);
+        // Ripple seluruh baris Pengaturan (mock #3):
+        // persegi mengikuti baris di dalam kartu grup,
+        // sudut luar terpotong outline grup (radius 24,
+        // clipToOutline). Baris tanpa klik tidak pernah
+        // pressed, jadi tampilannya tidak berubah.
+        Ui.ripple(row, 0, dark);
+        row.setContentDescription(label
+                + (sub == null || sub.isEmpty()
+                        ? "" : ", " + sub));
         return row;
+    }
+
+    /** Gelapkan warna tile sedikit supaya glyph putih
+     *  terbaca (kontras), hue tetap. */
+    private static int darken(int color) {
+        int r = (int) (Color.red(color) * 0.82f);
+        int g = (int) (Color.green(color) * 0.82f);
+        int b = (int) (Color.blue(color) * 0.82f);
+        return Color.rgb(r, g, b);
     }
 
     private interface BoolFn { void run(boolean on); }
@@ -851,7 +1073,7 @@ public class SettingsActivity extends Activity {
             sw.setTrackTintList(new android.content.res.ColorStateList(
                     new int[][]{{android.R.attr.state_checked}, {}},
                     new int[]{0xFFF43F5E,
-                            dark ? 0xFF636366 : 0xFFAEAEB2}));
+                            dark ? 0xFF636366 : 0xFF8E8E93}));
         } catch (Throwable ignored) {}
         sw.setChecked(on);
         sw.setOnCheckedChangeListener((b, checked) -> fn.run(checked));
@@ -877,6 +1099,7 @@ public class SettingsActivity extends Activity {
         LinearLayout row = rowBase(iconType, colorFrom, colorTo,
                 label, sub, false, compact);
         Switch sw = coloredSwitch(on, fn);
+        sw.setContentDescription(label);
         row.addView(sw);
         row.setOnClickListener(v -> sw.setChecked(!sw.isChecked()));
         return row;
@@ -940,7 +1163,14 @@ public class SettingsActivity extends Activity {
             row.addView(v);
         }
         TextView chev = Ui.text(this, " \u203A", 22, false, p.muted);
+        chev.setImportantForAccessibility(
+                View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         row.addView(chev);
+        if (value != null && !value.isEmpty()) {
+            CharSequence base = row.getContentDescription();
+            row.setContentDescription(
+                    (base == null ? "" : base + ", ") + value);
+        }
         if (fn != null) row.setOnClickListener(v -> fn.run());
         return row;
     }
@@ -948,7 +1178,7 @@ public class SettingsActivity extends Activity {
 
     /** Warna aksen: warna persis kode lama, urutan sama. */
     private static final int[] ACCENT_COLORS = {
-            0xFFF43F5E, 0xFF8B5CF6, 0xFF3B82F6,
+            0xFFFA2D55, 0xFF8B5CF6, 0xFF3B82F6,
             0xFF22C55E, 0xFFF97316, 0xFFEC4899};
 
     private String[] accentLabels() {
@@ -1028,7 +1258,24 @@ public class SettingsActivity extends Activity {
 
     // v1.6.6: semua popup frosted transparan melayang tengah.
     private android.app.Dialog frostedPanel(LinearLayout panel) {
-        return SongMenu.showPopup(this, 0, panel, true);
+        activeDialog = SongMenu.showPopup(this, 0, panel, true);
+        return activeDialog;
+    }
+
+    /** Gulir popup ke baris terpilih saat dibuka. */
+    private void scrollPopupTo(android.app.Dialog dlg,
+                               LinearLayout panel, int childIndex) {
+        if (dlg == null || childIndex < 0
+                || childIndex >= panel.getChildCount()) return;
+        View row = panel.getChildAt(childIndex);
+        panel.post(() -> {
+            View parent = panel.getParent() instanceof View
+                    ? (View) panel.getParent() : null;
+            if (parent instanceof ScrollView) {
+                ((ScrollView) parent).scrollTo(0,
+                        Math.max(0, row.getTop() - Ui.dp(this, 48)));
+            }
+        });
     }
 
     private TextView popupTitle(String title) {
@@ -1062,13 +1309,29 @@ public class SettingsActivity extends Activity {
                 row.addView(ck, new LinearLayout.LayoutParams(
                         Ui.dp(this, 20), Ui.dp(this, 20)));
             }
+            row.setContentDescription(labels[i]);
+            row.setSelected(i == checked);
+            if (Build.VERSION.SDK_INT >= 30) {
+                row.setStateDescription(i == checked
+                        ? t("Terpilih", "Selected")
+                        : t("Tidak terpilih", "Not selected"));
+            }
+            row.setFocusable(true);
+            Ui.ripple(row, 18, dark);
             row.setOnClickListener(v -> {
                 if (dlg[0] != null) dlg[0].dismiss();
-                fn.accept(which);
+                // Pilihan sama: tidak menerapkan ulang
+                // (tidak hapus cache/izin/timer/recreate).
+                if (which != checked) fn.accept(which);
             });
             panel.addView(row);
         }
         dlg[0] = frostedPanel(panel);
+        // Panel: judul + (divider+row)*; baris terpilih
+        // kira-kira indeks 1 + checked*2.
+        if (checked > 0) {
+            scrollPopupTo(dlg[0], panel, 1 + checked * 2);
+        }
     }
 
     private void pickLanguage() {
@@ -1107,6 +1370,14 @@ public class SettingsActivity extends Activity {
                 cell.setOrientation(LinearLayout.VERTICAL);
                 cell.setGravity(Gravity.CENTER_HORIZONTAL);
                 cell.setContentDescription(labels[which]);
+                cell.setSelected(sel);
+                cell.setFocusable(true);
+                if (Build.VERSION.SDK_INT >= 30) {
+                    cell.setStateDescription(sel
+                            ? t("Terpilih", "Selected")
+                            : t("Tidak terpilih",
+                                    "Not selected"));
+                }
 
                 // Ring luar (hanya terpilih) + lingkaran warna
                 // + centang putih di tengahnya.
@@ -1146,9 +1417,12 @@ public class SettingsActivity extends Activity {
                                 ViewGroup.LayoutParams.WRAP_CONTENT);
                 labelLp.topMargin = Ui.dp(this, 7);
                 cell.addView(label, labelLp);
+                Ui.ripple(cell, 18, dark);
                 cell.setOnClickListener(v -> {
                     if (dlg[0] != null) dlg[0].dismiss();
+                    if (which == selected) return;
                     prefs.edit().putInt("accent", which).apply();
+                    Ui.refreshAccent(this);
                     toast(t("Warna aksen disimpan",
                             "Accent colour saved"));
                     recreate();
@@ -1250,21 +1524,36 @@ public class SettingsActivity extends Activity {
         });
     }
 
+    private String secondsLabel(int sec) {
+        return sec + " " + t("detik",
+                sec == 1 ? "second" : "seconds");
+    }
+
     private String crossfadeLabel() {
         int sec = AudioFx.crossfadeSec(this);
-        return sec <= 0 ? t("Mati", "Off")
-                : sec + " " + t("detik", "seconds");
+        return sec <= 0 ? t("Mati", "Off") : secondsLabel(sec);
     }
 
     private void pickCrossfade() {
-        final int[] options = {0, 2, 4, 6, 8, 10};
+        // Nilai ganjil hasil restore (0-12) tetap tampil
+        // sebagai pilihan, tidak ditandai Mati.
+        java.util.List<Integer> opts = new java.util.ArrayList<>(
+                java.util.Arrays.asList(0, 2, 4, 6, 8, 10));
+        int cur = AudioFx.crossfadeSec(this);
+        if (!opts.contains(cur)) {
+            opts.add(cur);
+            java.util.Collections.sort(opts);
+        }
+        final int[] options = new int[opts.size()];
+        for (int i = 0; i < opts.size(); i++) {
+            options[i] = opts.get(i);
+        }
         String[] labels = new String[options.length];
         int checked = 0;
         for (int i = 0; i < options.length; i++) {
             labels[i] = options[i] == 0
-                    ? t("Mati", "Off")
-                    : options[i] + " " + t("detik", "seconds");
-            if (options[i] == AudioFx.crossfadeSec(this)) checked = i;
+                    ? t("Mati", "Off") : secondsLabel(options[i]);
+            if (options[i] == cur) checked = i;
         }
         pick(t("Crossfade", "Crossfade"), labels, checked, which -> {
             prefs.edit()
@@ -1300,29 +1589,51 @@ public class SettingsActivity extends Activity {
                 int deleted = Downloads.trimSongCache(
                         SettingsActivity.this, null, null);
                 Ui.main(() -> {
+                    if (isFinishing() || isDestroyed()) return;
                     if (deleted > 0) {
                         toast(t("Cache dipangkas sesuai batas",
                                 "Cache trimmed to the limit"));
                     }
-                    recreate();
+                    safeRecreate();
                 });
             });
         });
+    }
+
+    private static final String[] LYRIC_SOURCES = {
+            "Otomatis", "lrc.red", "Better Lyrics", "LRCLIB",
+            "LyricsPlus", "UNISON", "YouTube Music"};
+
+    /** Nilai tersimpan kanonis (tidak bergantung bahasa
+     *  UI); label lama bahasa lain tetap dikenali. */
+    private String lyricSourceCanonical() {
+        String cur = prefs.getString("lyricSource", "Otomatis");
+        if (NativeData.isAutomaticLabel(cur)) return "Otomatis";
+        for (String src : LYRIC_SOURCES) {
+            if (src.equals(cur)) return cur;
+        }
+        return "Otomatis";
+    }
+
+    private String lyricSourceLabel() {
+        String cur = lyricSourceCanonical();
+        return "Otomatis".equals(cur)
+                ? t("Otomatis", "Automatic") : cur;
     }
 
     private void pickLyricSource() {
         String[] labels = {t("Otomatis", "Automatic"), "lrc.red",
                 "Better Lyrics", "LRCLIB", "LyricsPlus", "UNISON",
                 "YouTube Music"};
-        String cur = prefs.getString("lyricSource", labels[0]);
+        String cur = lyricSourceCanonical();
         int checked = 0;
-        for (int i = 0; i < labels.length; i++) {
-            if (labels[i].equals(cur)) checked = i;
+        for (int i = 0; i < LYRIC_SOURCES.length; i++) {
+            if (LYRIC_SOURCES[i].equals(cur)) checked = i;
         }
         pick(t("Sumber lirik utama", "Main lyrics source"), labels, checked,
                 which -> {
-                    prefs.edit().putString("lyricSource", labels[which])
-                            .apply();
+                    prefs.edit().putString("lyricSource",
+                            LYRIC_SOURCES[which]).apply();
                     recreate();
                 });
     }
@@ -1371,10 +1682,14 @@ public class SettingsActivity extends Activity {
         final TextView lineActive = Ui.text(this,
                 t("Ini contoh lirik lagu", "This is a lyric preview"),
                 26 * scales[selected[0]], true, p.text);
-        lineActive.setTypeface(Ui.font(this, 800));
+        // Preview memakai font lirik terpilih seperti
+        // halaman lirik sebenarnya.
+        linePrev.setTypeface(lyricTypeface(lyricFont(), true));
+        lineActive.setTypeface(lyricTypeface(lyricFont(), true));
         final TextView lineNext = Ui.text(this,
                 t("Baris lirik berikutnya", "Next lyric line"),
                 26 * scales[selected[0]] * 0.72f, true, p.muted);
+        lineNext.setTypeface(lyricTypeface(lyricFont(), true));
         preview.addView(linePrev);
         LinearLayout.LayoutParams activeLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1403,7 +1718,12 @@ public class SettingsActivity extends Activity {
                     i == selected[0], p.text);
             chip.setGravity(Gravity.CENTER);
             chip.setPadding(0, Ui.dp(this, 11), 0, Ui.dp(this, 11));
+            chip.setContentDescription(labels[i]);
+            chip.setSelected(i == selected[0]);
+            chip.setFocusable(true);
+            Ui.ripple(chip, 999, dark);
             chip.setOnClickListener(v -> {
+                if (selected[0] == which) return;
                 selected[0] = which;
                 prefs.edit().putString("lyricSize", keys[which])
                         .apply();
@@ -1419,6 +1739,14 @@ public class SettingsActivity extends Activity {
                         26 * scale * 0.72f);
                 for (int j = 0; j < chipViews.length; j++) {
                     styleMonoChip(chipViews[j], j == which);
+                    chipViews[j].setSelected(j == which);
+                    if (Build.VERSION.SDK_INT >= 30) {
+                        chipViews[j].setStateDescription(
+                                j == which
+                                        ? t("Terpilih", "Selected")
+                                        : t("Tidak terpilih",
+                                                "Not selected"));
+                    }
                 }
             });
             chipViews[i] = chip;
@@ -1435,12 +1763,17 @@ public class SettingsActivity extends Activity {
                 16, true, p.text);
         done.setGravity(Gravity.CENTER);
         done.setPadding(0, Ui.dp(this, 13), 0, Ui.dp(this, 13));
+        Ui.ripple(done, 999, dark);
         done.setOnClickListener(v -> {
             if (dlg[0] != null) dlg[0].dismiss();
-            recreate();
         });
         panel.addView(done);
         dlg[0] = frostedPanel(panel);
+        // Label baris segar walau dialog ditutup tanpa
+        // "Selesai" (ketuk luar/Back).
+        if (dlg[0] != null) {
+            dlg[0].setOnDismissListener(d -> safeRecreate());
+        }
     }
 
     /** Chip pilihan monokrom: terpilih terisi hitam/putih. */
@@ -1485,8 +1818,8 @@ public class SettingsActivity extends Activity {
                 ? t("Default", "Default") : cur;
     }
 
-    private final java.util.HashMap<String, Typeface> lyricTypefaces =
-            new java.util.HashMap<>();
+    private static final java.util.HashMap<String, Typeface>
+            lyricTypefaces = new java.util.HashMap<>();
 
     /** Typeface font lirik dari assets/fonts/, seperti
      *  Ui.font memuat Plus Jakarta Sans. */
@@ -1537,18 +1870,29 @@ public class SettingsActivity extends Activity {
                     i == 0 ? name + " \u00B7 "
                             + t("Default", "Default") : name,
                     16.5f, true, p.text));
-            // Nama dalam font itu; terpilih lebih tebal lagi.
-            Typeface nameTf = lyricTypeface(name, true);
-            nameTv.setTypeface(sel && i == 0
-                    ? Ui.font(this, 800)
-                    : sel ? Typeface.create(nameTf, Typeface.BOLD)
-                    : nameTf);
             meta.addView(nameTv);
             TextView sample = Ui.oneLine(Ui.text(this,
                     t("Bernyanyi bersama di bawah bintang",
                             "Singing together under the stars"),
                     14.5f, false, p.muted));
-            sample.setTypeface(lyricTypeface(name, false));
+            // Decode TTF di latar belakang, bukan 21 berkas
+            // sinkron di thread utama; cache statis bersama.
+            final boolean selFinal = sel;
+            final int idxFinal = i;
+            Ui.io(() -> {
+                Typeface nameTf = lyricTypeface(name, true);
+                Typeface sampleTf = lyricTypeface(name, false);
+                Ui.main(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    nameTv.setTypeface(selFinal && idxFinal == 0
+                            ? Ui.font(this, 800)
+                            : selFinal
+                                    ? Typeface.create(nameTf,
+                                            Typeface.BOLD)
+                                    : nameTf);
+                    sample.setTypeface(sampleTf);
+                });
+            });
             // Font script naik/turunnya tinggi: jangan sampai
             // kepotong padding font yang dimatikan Ui.text.
             if ("Caveat".equals(name) || "Pacifico".equals(name)) {
@@ -1571,14 +1915,31 @@ public class SettingsActivity extends Activity {
                 row.addView(ck, new LinearLayout.LayoutParams(
                         Ui.dp(this, 22), Ui.dp(this, 22)));
             }
+            row.setContentDescription(name);
+            row.setSelected(sel);
+            row.setFocusable(true);
+            Ui.ripple(row, 18, dark);
+            if (Build.VERSION.SDK_INT >= 30) {
+                row.setStateDescription(sel
+                        ? t("Terpilih", "Selected")
+                        : t("Tidak terpilih", "Not selected"));
+            }
             row.setOnClickListener(v -> {
                 if (dlg[0] != null) dlg[0].dismiss();
+                if (name.equals(current)) return;
                 prefs.edit().putString("lyric_font", name).apply();
                 recreate();
             });
             panel.addView(row);
         }
         dlg[0] = frostedPanel(panel);
+        int selIdx = 0;
+        for (int i = 0; i < LYRIC_FONTS.length; i++) {
+            if (LYRIC_FONTS[i].equals(current)) selIdx = i;
+        }
+        if (selIdx > 0) {
+            scrollPopupTo(dlg[0], panel, 1 + selIdx * 2);
+        }
     }
 
     /**
@@ -1591,18 +1952,8 @@ public class SettingsActivity extends Activity {
      */
     private void showAppIconsPage() {
         page = PAGE_APP_ICONS;
-        FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(dark ? p.bg : 0xFFF5F5F7);
-        ScrollView scroll = new ScrollView(this);
-        scroll.setVerticalScrollBarEnabled(false);
-        LinearLayout col = new LinearLayout(this);
-        col.setOrientation(LinearLayout.VERTICAL);
-        col.setPadding(Ui.dp(this, 18), insetTop() + Ui.dp(this, 10),
-                Ui.dp(this, 18), Ui.dp(this, 44));
-        scroll.addView(col, new ScrollView.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
-        root.addView(scroll, Ui.matchParent());
+        diagrams.clear();
+        LinearLayout col = pageRoot();
 
         LinearLayout head = new LinearLayout(this);
         head.setOrientation(LinearLayout.HORIZONTAL);
@@ -1644,7 +1995,13 @@ public class SettingsActivity extends Activity {
             subLp.topMargin = Ui.dp(this, 2);
             inner.addView(sub, subLp);
 
-            for (int i = 0; i < section.options.length; i += 3) {
+            int iconCols = getResources().getDisplayMetrics()
+                    .widthPixels >= Ui.dp(this, 840) ? 5
+                    : getResources().getDisplayMetrics()
+                            .widthPixels >= Ui.dp(this, 600)
+                            ? 4 : 3;
+            for (int i = 0; i < section.options.length;
+                    i += iconCols) {
                 LinearLayout row = new LinearLayout(this);
                 row.setOrientation(LinearLayout.HORIZONTAL);
                 LinearLayout.LayoutParams rowLp =
@@ -1652,7 +2009,7 @@ public class SettingsActivity extends Activity {
                                 ViewGroup.LayoutParams.MATCH_PARENT,
                                 ViewGroup.LayoutParams.WRAP_CONTENT);
                 rowLp.topMargin = Ui.dp(this, i == 0 ? 14 : 16);
-                for (int j = 0; j < 3; j++) {
+                for (int j = 0; j < iconCols; j++) {
                     int idx = i + j;
                     View cell = idx < section.options.length
                             ? appIconCell(section.options[idx],
@@ -1671,20 +2028,31 @@ public class SettingsActivity extends Activity {
             col.addView(card, topLp(first ? 18 : 16));
             first = false;
         }
-        setContentView(root);
     }
 
     /** Satu sel ikon persis mock: garis opsi (outline
      *  membulat) mengelilingi ikon + label, ikon dikecilkan
      *  supaya garisnya kelihatan; aktif pink tebal + label
      *  tebal, tidak aktif garis tipis + label redup. */
+    private static final java.util.HashMap<Integer,
+            android.graphics.Bitmap> iconBitmapCache =
+            new java.util.HashMap<>();
+
     private View appIconCell(AppIcons.Option option, boolean selected) {
         LinearLayout cell = new LinearLayout(this);
         cell.setOrientation(LinearLayout.VERTICAL);
         cell.setGravity(Gravity.CENTER_HORIZONTAL);
         cell.setContentDescription(t(option.label, option.label));
+        cell.setSelected(selected);
+        cell.setFocusable(true);
+        if (Build.VERSION.SDK_INT >= 30) {
+            cell.setStateDescription(selected
+                    ? t("Terpilih", "Selected")
+                    : t("Tidak terpilih", "Not selected"));
+        }
         cell.setPadding(Ui.dp(this, 6), Ui.dp(this, 12),
                 Ui.dp(this, 6), Ui.dp(this, 10));
+        Ui.ripple(cell, 18, dark);
         GradientDrawable outline = new GradientDrawable();
         outline.setColor(Color.TRANSPARENT);
         outline.setCornerRadius(Ui.dp(this, 18));
@@ -1709,8 +2077,37 @@ public class SettingsActivity extends Activity {
         };
         android.widget.ImageView img =
                 new android.widget.ImageView(this);
-        img.setImageResource(option.iconRes);
         img.setScaleType(android.widget.ImageView.ScaleType.FIT_XY);
+        // Decode PNG di latar belakang (39 ikon tidak
+        // sinkron di thread utama), cache bersama.
+        android.graphics.Bitmap cached =
+                iconBitmapCache.get(option.iconRes);
+        if (cached != null) {
+            img.setImageBitmap(cached);
+        } else {
+            Ui.io(() -> {
+                try {
+                    android.graphics.BitmapFactory.Options o =
+                            new android.graphics
+                                    .BitmapFactory.Options();
+                    o.inSampleSize = 2;
+                    android.graphics.Bitmap bmp =
+                            android.graphics.BitmapFactory
+                                    .decodeResource(
+                                            getResources(),
+                                            option.iconRes, o);
+                    if (bmp != null) {
+                        iconBitmapCache.put(option.iconRes, bmp);
+                        Ui.main(() -> {
+                            if (!isFinishing()
+                                    && !isDestroyed()) {
+                                img.setImageBitmap(bmp);
+                            }
+                        });
+                    }
+                } catch (Throwable ignored) {}
+            });
+        }
         frame.addView(img, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
@@ -1732,7 +2129,11 @@ public class SettingsActivity extends Activity {
         cell.addView(label, labelLp);
 
         cell.setOnClickListener(v -> {
-            if (option.key.equals(AppIcons.currentKey(this))) return;
+            if (option.key.equals(AppIcons.currentKey(this))) {
+                toast(t("Ikon ini sudah dipakai",
+                        "This icon is already in use"));
+                return;
+            }
             if (AppIcons.apply(this, option)) {
                 toast(t("Ikon aplikasi diganti: ",
                         "App icon changed: ")
@@ -1757,18 +2158,8 @@ public class SettingsActivity extends Activity {
 
     /** Kerangka sub-halaman: header kembali + judul tengah. */
     private LinearLayout subPage(String title) {
-        FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(dark ? p.bg : 0xFFF5F5F7);
-        ScrollView scroll = new ScrollView(this);
-        scroll.setVerticalScrollBarEnabled(false);
-        LinearLayout col = new LinearLayout(this);
-        col.setOrientation(LinearLayout.VERTICAL);
-        col.setPadding(Ui.dp(this, 18), insetTop() + Ui.dp(this, 10),
-                Ui.dp(this, 18), Ui.dp(this, 44));
-        scroll.addView(col, new ScrollView.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
-        root.addView(scroll, Ui.matchParent());
+        diagrams.clear();
+        LinearLayout col = pageRoot();
 
         LinearLayout head = new LinearLayout(this);
         head.setOrientation(LinearLayout.HORIZONTAL);
@@ -1784,7 +2175,6 @@ public class SettingsActivity extends Activity {
         head.addView(new View(this), new LinearLayout.LayoutParams(
                 Ui.dp(this, 42), Ui.dp(this, 42)));
         col.addView(head);
-        setContentView(root);
         return col;
     }
 
@@ -1800,18 +2190,8 @@ public class SettingsActivity extends Activity {
         final boolean[] enabled = {AudioFx.eqEnabled(this)};
         final String[] preset = {AudioFx.eq9Preset(this)};
 
-        FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(dark ? p.bg : 0xFFF5F5F7);
-        ScrollView scroll = new ScrollView(this);
-        scroll.setVerticalScrollBarEnabled(false);
-        LinearLayout col = new LinearLayout(this);
-        col.setOrientation(LinearLayout.VERTICAL);
-        col.setPadding(Ui.dp(this, 18), insetTop() + Ui.dp(this, 10),
-                Ui.dp(this, 18), Ui.dp(this, 44));
-        scroll.addView(col, new ScrollView.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
-        root.addView(scroll, Ui.matchParent());
+        diagrams.clear();
+        LinearLayout col = pageRoot();
         FrameLayout back = circleBtn(Ui.IconView.CHEVRON_LEFT);
         back.setOnClickListener(v -> build());
         col.addView(back, new LinearLayout.LayoutParams(
@@ -1823,16 +2203,25 @@ public class SettingsActivity extends Activity {
         // Jujur soal dukungan: sebagian kontrol di bawah
         // belum punya API efek Android di sesi pemutar dan
         // hanya tersimpan, tidak mengubah suara.
+        String eqStatus = AudioFx.fxSupportStatus(this,
+                "equalizer");
         TextView eqNote = Ui.text(this, t(
-                "Sebagian efek memakai efek bawaan Android. "
-                        + "Yang bertanda belum didukung hanya "
-                        + "tersimpan dan belum mengubah suara.",
-                "Some effects use built-in Android effects. "
-                        + "Ones marked not supported are only "
-                        + "saved and do not change the sound yet."),
+                "Sebagian efek memakai efek bawaan Android; "
+                        + "yang hanya pendekatan disebut di "
+                        + "keterangannya. Tempo & nada tetap "
+                        + "aktif walau master mati.",
+                "Some effects use built-in Android effects; "
+                        + "approximations say so in their "
+                        + "description. Tempo & pitch stay on "
+                        + "even when the master is off.")
+                + ("unsupported".equals(eqStatus)
+                        ? " " + t("Equalizer tidak didukung "
+                                        + "perangkat ini saat ini.",
+                                "The equalizer is not supported "
+                                        + "on this device right now.")
+                        : ""),
                 13, false, p.muted);
         col.addView(eqNote, topLp(6));
-        setContentView(root);
 
         final java.util.List<View> dimCards =
                 new java.util.ArrayList<>();
@@ -1913,6 +2302,7 @@ public class SettingsActivity extends Activity {
                     });
             slider.setContentDescription(
                     AudioFx.BAND9_LABELS[band]);
+            slider.setBandLabel(AudioFx.BAND9_LABELS[band]);
             sliders[band] = slider;
             column.addView(slider, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1943,6 +2333,9 @@ public class SettingsActivity extends Activity {
                 chip.setGravity(Gravity.CENTER);
                 chip.setPadding(Ui.dp(this, 6), Ui.dp(this, 13),
                         Ui.dp(this, 6), Ui.dp(this, 13));
+                // Chip terpilih berlatar aksen: ripple netral
+                // tema supaya tetap terbaca di kedua keadaan.
+                Ui.rippleNeutral(chip, 14, dark);
                 chip.setOnClickListener(v -> {
                     if (!"custom".equals(
                             AudioFx.PRESET9_KEYS[which])) {
@@ -1971,28 +2364,40 @@ public class SettingsActivity extends Activity {
         // Tombol + / unduh / unggah di kepala kartu EQ:
         // + simpan kustom, unduh salin pengaturan, unggah
         // tempel pengaturan dari papan klip.
-        eqHead.addView(eqCircleBtn("+", v -> {
+        eqHead.addView(eqCircleBtn("+",
+                t("Simpan preset kustom", "Save custom preset"),
+                v -> {
             preset[0] = "custom";
             saveEq.run();
             Toast.makeText(this, t("Preset kustom disimpan",
                     "Custom preset saved"), Toast.LENGTH_SHORT)
                     .show();
         }));
-        eqHead.addView(eqCircleBtn("\u2193", v -> {
+        eqHead.addView(eqCircleBtn("\u2193",
+                t("Salin semua pengaturan equalizer",
+                        "Copy all equalizer settings"),
+                v -> {
             try {
                 android.content.ClipboardManager cm =
                         (android.content.ClipboardManager)
                                 getSystemService(CLIPBOARD_SERVICE);
+                if (cm == null) throw new Exception("no clip");
                 cm.setPrimaryClip(android.content.ClipData
                         .newPlainText("WaveBeat EQ",
                                 eqExportJson(bands, preset[0])));
-                Toast.makeText(this, t("Pengaturan equalizer "
-                                + "disalin",
-                        "Equalizer settings copied"),
+                Toast.makeText(this, t("Semua pengaturan "
+                                + "equalizer disalin",
+                        "All equalizer settings copied"),
                         Toast.LENGTH_SHORT).show();
-            } catch (Throwable ignored) {}
+            } catch (Throwable ignored) {
+                Toast.makeText(this, t("Salin gagal",
+                        "Copy failed"), Toast.LENGTH_SHORT).show();
+            }
         }));
-        eqHead.addView(eqCircleBtn("\u2191", v -> {
+        eqHead.addView(eqCircleBtn("\u2191",
+                t("Tempel pengaturan equalizer",
+                        "Paste equalizer settings"),
+                v -> {
             try {
                 android.content.ClipboardManager cm =
                         (android.content.ClipboardManager)
@@ -2031,8 +2436,47 @@ public class SettingsActivity extends Activity {
                 for (int i = 0; i < AudioFx.BAND9_COUNT; i++) {
                     sliders[i].setLevel(bands[i]);
                 }
-                preset[0] = "custom";
+                // Preset hasil ekspor diimpor sebagai preset
+                // itu, bukan selalu Kustom.
+                String importedPreset = o.optString("preset",
+                        "custom");
+                boolean presetKnown = "custom".equals(
+                        importedPreset);
+                for (String k : AudioFx.PRESET9_KEYS) {
+                    if (k.equals(importedPreset)) {
+                        presetKnown = true;
+                    }
+                }
+                preset[0] = presetKnown ? importedPreset
+                        : "custom";
+                // Pengaturan fx lengkap bila ada (format
+                // lama bands-saja tetap diterima).
+                JSONObject fx = o.optJSONObject("fx");
+                if (fx != null) {
+                    SharedPreferences.Editor ed = prefs.edit();
+                    java.util.Iterator<String> fxKeys =
+                            fx.keys();
+                    while (fxKeys.hasNext()) {
+                        String k = fxKeys.next();
+                        Object fv = fx.opt(k);
+                        String type = fv instanceof Boolean
+                                ? "bool" : fv instanceof Number
+                                        ? "int" : "";
+                        if (!type.isEmpty()
+                                && backupValueValid(k, type, fv)) {
+                            if (fv instanceof Boolean) {
+                                ed.putBoolean(k, (Boolean) fv);
+                            } else {
+                                ed.putInt(k,
+                                        ((Number) fv).intValue());
+                            }
+                        }
+                    }
+                    ed.apply();
+                    enabled[0] = AudioFx.eqEnabled(this);
+                }
                 saveEq.run();
+                if (fx != null) showEqualizerPage();
                 Toast.makeText(this, t("Pengaturan equalizer "
                                 + "ditempel",
                         "Equalizer settings pasted"),
@@ -2055,6 +2499,13 @@ public class SettingsActivity extends Activity {
                         "Adds punch to the low end."),
                 "fxBassBoost", 100, 0, 100,
                 v -> v + "%"));
+        soundBody.addView(fxNote(t(
+                "Crossfeed, head shadow, mono, dan bass "
+                        + "tengah berpengaruh saat Lebar stereo "
+                        + "di atas 0.",
+                "Crossfeed, head shadow, mono, and centred "
+                        + "bass apply while stereo Width is "
+                        + "above 0.")));
         soundBody.addView(fxSubLabel(t("SPASIAL", "SPATIAL")));
         soundBody.addView(fxSliderRow(0xFF0D9488, "\u25CE",
                 t("Crossfeed", "Crossfeed"),
@@ -2133,7 +2584,17 @@ public class SettingsActivity extends Activity {
                 chip.setGravity(Gravity.CENTER);
                 chip.setPadding(Ui.dp(this, 6), Ui.dp(this, 13),
                         Ui.dp(this, 6), Ui.dp(this, 13));
+                Ui.rippleNeutral(chip, 14, dark);
                 chip.setOnClickListener(v -> {
+                    if (which == 0) {
+                        // Kustom = nilai slider saat ini,
+                        // bukan reset ke 100/0.
+                        prefs.edit()
+                                .putInt("fxTempoPreset", 0)
+                                .apply();
+                        refreshTempoChips.run();
+                        return;
+                    }
                     prefs.edit()
                             .putInt("fxTempoPreset", which)
                             .putInt("fxTempo", tempoValues[which][0])
@@ -2148,8 +2609,8 @@ public class SettingsActivity extends Activity {
                     if (tempoSliders[1] != null) {
                         tempoSliders[1].setFraction(
                                 (tempoValues[which][1] + 6) / 12f);
-                        tempoValueLabels[1].setText(String.valueOf(
-                                tempoValues[which][1]));
+                        tempoValueLabels[1].setText(
+                                pitchLabel(tempoValues[which][1]));
                     }
                     refreshTempoChips.run();
                     PlayerService.refreshAudioFx();
@@ -2179,7 +2640,7 @@ public class SettingsActivity extends Activity {
                 t("Lebih tinggi/rendah, kecepatan tetap sama.",
                         "Higher or lower, the speed stays the same."),
                 "fxPitch", 0, -6, 6,
-                v -> String.valueOf(v), tempoSliders,
+                v -> pitchLabel(v), tempoSliders,
                 tempoValueLabels, 1, () -> {
                     prefs.edit().putInt("fxTempoPreset", 0).apply();
                     refreshTempoChips.run();
@@ -2212,9 +2673,13 @@ public class SettingsActivity extends Activity {
                 "fxStereoOffset", 30, 0, 100,
                 v -> (v / 10) + "," + (v % 10) + " ms"));
         stereoBody.addView(fxSwitchRow(0xFFF59E0B, "\u21C4",
-                t("Tunda sisi kiri", "Delay the left side"),
-                t("Pendekatan level, bukan tunda asli.",
-                        "Level approximation, not a true delay."),
+                t("Lemahkan sisi kiri", "Weaken the left side"),
+                t("Mati berarti sisi kanan yang dilemahkan. "
+                                + "Pendekatan level, bukan tunda "
+                                + "asli.",
+                        "Off means the right side is weakened. "
+                                + "Level approximation, not a "
+                                + "true delay."),
                 "fxDelayLeft", false));
         stereoBody.addView(fxSwitchRow(0xFFF43F5E, "\u2248",
                 t("Bass tetap di tengah",
@@ -2235,6 +2700,11 @@ public class SettingsActivity extends Activity {
         // Reverb
         LinearLayout reverbBody = new LinearLayout(this);
         reverbBody.setOrientation(LinearLayout.VERTICAL);
+        reverbBody.addView(fxNote(t(
+                "Ukuran ruangan, damping, dan lebar stereo "
+                        + "berpengaruh saat Jumlah di atas 0.",
+                "Room size, damping, and stereo width apply "
+                        + "while Amount is above 0.")));
         reverbBody.addView(fxSliderRow(0xFF3B82F6, "\u25CE",
                 t("Jumlah", "Amount"),
                 t("Seberapa banyak reverb yang terdengar.",
@@ -2273,6 +2743,7 @@ public class SettingsActivity extends Activity {
         diagram.setMode(prefs.getInt("fx8dMode", 2));
         diagram.setSpeedSec(prefs.getInt("fx8dSpeed", 13));
         diagram.setDepth(prefs.getInt("fx8dDepth", 85));
+        diagrams.add(diagram);
         d8Body.addView(diagram, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 Ui.dp(this, 190)));
@@ -2314,13 +2785,34 @@ public class SettingsActivity extends Activity {
             Fx8dView mini = new Fx8dView(false);
             mini.setMode(mode);
             mini.setSpeedSec(prefs.getInt("fx8dSpeed", 13));
+            mini.setDepth(prefs.getInt("fx8dDepth", 85));
             miniDiagrams.add(mini);
+            diagrams.add(mini);
             row.addView(mini, new LinearLayout.LayoutParams(
                     Ui.dp(this, 74), Ui.dp(this, 44)));
+            row.setContentDescription(modes[i][0] + ", "
+                    + t(modes[i][1], modes[i][2]));
+            row.setFocusable(true);
+            Ui.ripple(row, 12, dark);
             row.setOnClickListener(v -> {
                 prefs.edit().putInt("fx8dMode", mode).apply();
                 diagram.setMode(mode);
                 style8dRadios(radioDots, mode);
+                for (int j = 0; j < radioDots.length; j++) {
+                    View parent = (View) radioDots[j]
+                            .getParent();
+                    if (parent != null) {
+                        parent.setSelected(j == mode);
+                        if (Build.VERSION.SDK_INT >= 30) {
+                            parent.setStateDescription(
+                                    j == mode
+                                            ? t("Terpilih",
+                                                    "Selected")
+                                            : t("Tidak terpilih",
+                                                    "Not selected"));
+                        }
+                    }
+                }
                 PlayerService.refreshAudioFx();
             });
             d8Body.addView(row);
@@ -2346,7 +2838,12 @@ public class SettingsActivity extends Activity {
                                 + "mati.",
                         "How far it goes to the sides."),
                 "fx8dDepth", 85, 0, 100, v -> v + "%",
-                v -> diagram.setDepth(v)));
+                v -> {
+                    diagram.setDepth(v);
+                    for (Fx8dView mini : miniDiagrams) {
+                        mini.setDepth(v);
+                    }
+                }));
         LinearLayout d8Card = fxSectionCard(
                 t("Audio 8D", "8D audio"),
                 t("Suara mengelilingi kepalamu. Pakai headphone.",
@@ -2360,7 +2857,9 @@ public class SettingsActivity extends Activity {
         // aktif berwarna penuh).
         applyDim[0] = () -> {
             masterLabel.setText(enabled[0]
-                    ? t("Aktif", "On") : t("Mati", "Off"));
+                    ? t("Aktif", "On")
+                    : t("Mati (Tempo & nada tetap aktif)",
+                            "Off (Tempo & pitch stay on)"));
             masterLabel.setTextColor(enabled[0] ? p.text : p.muted);
             for (View card : dimCards) {
                 card.setAlpha(enabled[0] ? 1f : 0.45f);
@@ -2373,11 +2872,20 @@ public class SettingsActivity extends Activity {
                 mini.setRunning(enabled[0]);
             }
         };
-        masterRow.addView(coloredSwitch(enabled[0], on -> {
-            enabled[0] = on;
-            saveEq.run();
-            applyDim[0].run();
-        }));
+        final Switch masterSwitch = coloredSwitch(enabled[0],
+                on -> {
+                    enabled[0] = on;
+                    saveEq.run();
+                    applyDim[0].run();
+                });
+        masterSwitch.setContentDescription(
+                t("Equalizer dan efek suara",
+                        "Equalizer and sound effects"));
+        masterRow.addView(masterSwitch);
+        Ui.ripple(masterRow, 0, dark);
+        masterRow.setOnClickListener(v ->
+                masterSwitch.setChecked(
+                        !masterSwitch.isChecked()));
         presetLabel.setText(t(AudioFx.eq9PresetLabel(this), AudioFx.eq9PresetLabel(this)));
         for (int i = 0; i < chips.length; i++) {
             styleEqChip(chips[i],
@@ -2386,26 +2894,59 @@ public class SettingsActivity extends Activity {
         applyDim[0].run();
     }
 
+    private String pitchLabel(int semitones) {
+        return (semitones > 0 ? "+" : "") + semitones + " "
+                + t("semitone", semitones == 1 || semitones == -1
+                        ? "semitone" : "semitones");
+    }
+
     private String tempoLabel(int pct) {
         return (pct / 100) + "," + String.format(
                 java.util.Locale.US, "%02d", pct % 100) + "\u00D7";
     }
 
+    /** Ekspor SEMUA pengaturan EQ: master, band, preset,
+     *  section efek, tempo/nada, 8D. */
     private String eqExportJson(int[] bands, String preset) {
         try {
             JSONObject o = new JSONObject();
             o.put("app", "WaveBeat");
+            o.put("kind", "eq-full");
             o.put("preset", preset);
             JSONArray arr = new JSONArray();
             for (int b : bands) arr.put(b);
             o.put("bands", arr);
+            JSONObject fx = new JSONObject();
+            String[] boolKeys = {"eqEnabled", "fxSoundOn",
+                    "fxTempoOn", "fxStereoOn", "fxReverbOn",
+                    "fx8dOn", "fxNormalize", "fxReplayGain",
+                    "fxMono", "fxDelayLeft", "fxBassCentre"};
+            for (String k : boolKeys) {
+                if (prefs.contains(k)) {
+                    fx.put(k, prefs.getBoolean(k, false));
+                }
+            }
+            String[] intKeys = {"fxBassBoost", "fxCrossfeed",
+                    "fxHeadShadow", "fxVolumeBoost",
+                    "fxCompression", "fxTempo", "fxPitch",
+                    "fxTempoPreset", "fxStereoWidth",
+                    "fxStereoOffset", "fxReverbAmount",
+                    "fxReverbRoom", "fxReverbDamping",
+                    "fxReverbWidth", "fx8dMode", "fx8dSpeed",
+                    "fx8dDepth"};
+            for (String k : intKeys) {
+                if (prefs.contains(k)) {
+                    fx.put(k, prefs.getInt(k, 0));
+                }
+            }
+            o.put("fx", fx);
             return o.toString();
         } catch (Throwable t) {
             return "{}";
         }
     }
 
-    private FrameLayout eqCircleBtn(String glyph,
+    private FrameLayout eqCircleBtn(String glyph, String label,
                                     View.OnClickListener click) {
         FrameLayout b = new FrameLayout(this);
         GradientDrawable bg = new GradientDrawable();
@@ -2419,12 +2960,23 @@ public class SettingsActivity extends Activity {
                 Ui.dp(this, 42), Ui.dp(this, 42));
         lp.leftMargin = Ui.dp(this, 8);
         b.setLayoutParams(lp);
+        b.setContentDescription(label);
+        b.setFocusable(true);
+        Ui.ripple(b, 999, dark);
+        Ui.expandTouch(b);
         b.setOnClickListener(click);
         return b;
     }
 
     /** Chip preset EQ/tempo: terpilih aksen pink seperti mock. */
     private void styleEqChip(TextView chip, boolean selected) {
+        chip.setSelected(selected);
+        chip.setFocusable(true);
+        if (Build.VERSION.SDK_INT >= 30) {
+            chip.setStateDescription(selected
+                    ? t("Terpilih", "Selected")
+                    : t("Tidak terpilih", "Not selected"));
+        }
         GradientDrawable bg = new GradientDrawable();
         bg.setCornerRadius(Ui.dp(this, 14));
         if (selected) {
@@ -2454,6 +3006,13 @@ public class SettingsActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 Math.max(1, Ui.dp(this, 1))));
         return v;
+    }
+
+    private TextView fxNote(String s) {
+        TextView tv = Ui.text(this, s, 12.5f, false, p.muted);
+        LinearLayout.LayoutParams lp = topLp(10);
+        tv.setLayoutParams(lp);
+        return tv;
     }
 
     private TextView fxSubLabel(String s) {
@@ -2489,18 +3048,41 @@ public class SettingsActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         boolean on = prefs.getBoolean(key, def);
         body.setVisibility(on ? View.VISIBLE : View.GONE);
-        head.addView(coloredSwitch(on, checked -> {
-            prefs.edit().putBoolean(key, checked).apply();
-            animateFxBody(body, checked);
-            PlayerService.refreshAudioFx();
-        }));
+        final Switch sectionSwitch = coloredSwitch(on,
+                checked -> {
+                    prefs.edit().putBoolean(key, checked).apply();
+                    animateFxBody(body, checked);
+                    PlayerService.refreshAudioFx();
+                });
+        sectionSwitch.setContentDescription(title);
+        head.addView(sectionSwitch);
+        Ui.ripple(head, 12, dark);
+        head.setOnClickListener(v -> sectionSwitch
+                .setChecked(!sectionSwitch.isChecked()));
         inner.addView(head);
         inner.addView(body);
         return card;
     }
 
+    private final java.util.Map<View,
+            android.animation.ValueAnimator> fxAnims =
+            new java.util.HashMap<>();
+
     private void animateFxBody(final LinearLayout body,
                                boolean open) {
+        // Toggle cepat: animasi lama dibatalkan, keadaan
+        // akhir selalu mengikuti switch terakhir (badan
+        // tidak tertinggal GONE saat switch ON).
+        android.animation.ValueAnimator prev = fxAnims.remove(body);
+        if (prev != null) prev.cancel();
+        if (Ui.reduceAnimations(this)) {
+            body.setVisibility(open ? View.VISIBLE : View.GONE);
+            body.getLayoutParams().height =
+                    ViewGroup.LayoutParams.WRAP_CONTENT;
+            body.setAlpha(1f);
+            body.requestLayout();
+            return;
+        }
         if (open) {
             body.setVisibility(View.VISIBLE);
             body.measure(
@@ -2519,7 +3101,7 @@ public class SettingsActivity extends Activity {
             body.requestLayout();
             android.animation.ValueAnimator anim =
                     android.animation.ValueAnimator.ofInt(0, target);
-            anim.setDuration(320);
+            anim.setDuration(Ui.animMs(this, 320));
             anim.setInterpolator(
                     new android.view.animation.DecelerateInterpolator());
             anim.addUpdateListener(a -> {
@@ -2534,6 +3116,8 @@ public class SettingsActivity extends Activity {
                         @Override
                         public void onAnimationEnd(
                                 android.animation.Animator a) {
+                            fxAnims.remove(body);
+                            body.setVisibility(View.VISIBLE);
                             body.getLayoutParams().height =
                                     ViewGroup.LayoutParams
                                             .WRAP_CONTENT;
@@ -2541,12 +3125,13 @@ public class SettingsActivity extends Activity {
                             body.requestLayout();
                         }
                     });
+            fxAnims.put(body, anim);
             anim.start();
         } else {
             final int start = body.getHeight();
             android.animation.ValueAnimator anim =
                     android.animation.ValueAnimator.ofInt(start, 0);
-            anim.setDuration(260);
+            anim.setDuration(Ui.animMs(this, 260));
             anim.setInterpolator(
                     new android.view.animation.DecelerateInterpolator());
             anim.addUpdateListener(a -> {
@@ -2560,6 +3145,7 @@ public class SettingsActivity extends Activity {
                         @Override
                         public void onAnimationEnd(
                                 android.animation.Animator a) {
+                            fxAnims.remove(body);
                             body.setVisibility(View.GONE);
                             body.getLayoutParams().height =
                                     ViewGroup.LayoutParams
@@ -2568,6 +3154,7 @@ public class SettingsActivity extends Activity {
                             body.requestLayout();
                         }
                     });
+            fxAnims.put(body, anim);
             anim.start();
         }
     }
@@ -2592,6 +3179,8 @@ public class SettingsActivity extends Activity {
         g.setGravity(Gravity.CENTER);
         circle.addView(g, Ui.centered(Ui.dp(this, 40),
                 Ui.dp(this, 40)));
+        circle.setImportantForAccessibility(
+                View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         row.addView(circle, new LinearLayout.LayoutParams(
                 Ui.dp(this, 40), Ui.dp(this, 40)));
         LinearLayout meta = new LinearLayout(this);
@@ -2639,14 +3228,25 @@ public class SettingsActivity extends Activity {
         int cur = Math.max(min, Math.min(max,
                 prefs.getInt(key, def)));
         val[0].setText(label.of(cur));
+        final long[] lastWrite = {0};
         FxSliderView slider = new FxSliderView(
                 (cur - min) / (float) (max - min), fraction -> {
                     int v = Math.round(min + fraction * (max - min));
-                    prefs.edit().putInt(key, v).apply();
                     val[0].setText(label.of(v));
                     if (extra != null) extra.of(v);
-                    PlayerService.refreshAudioFx();
+                    // Tulis pref + refresh efek di-throttle,
+                    // bukan tiap pixel gerakan.
+                    long now = System.currentTimeMillis();
+                    if (now - lastWrite[0] >= 120
+                            || fraction <= 0f || fraction >= 1f) {
+                        lastWrite[0] = now;
+                        prefs.edit().putInt(key, v).apply();
+                        PlayerService.refreshAudioFx();
+                    }
                 });
+        slider.setContentDescription(title);
+        slider.setA11yRange(min, max, cur,
+                v -> label.of(v));
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 30));
         slp.leftMargin = Ui.dp(this, 54);
@@ -2668,14 +3268,22 @@ public class SettingsActivity extends Activity {
                 prefs.getInt(key, def)));
         val[0].setText(label.of(cur));
         labelsOut[idx] = val[0];
+        final long[] lastWriteRaw = {0};
         FxSliderView slider = new FxSliderView(
                 (cur - min) / (float) (max - min), fraction -> {
                     int v = Math.round(min + fraction * (max - min));
-                    prefs.edit().putInt(key, v).apply();
                     val[0].setText(label.of(v));
                     if (extra != null) extra.run();
-                    PlayerService.refreshAudioFx();
+                    long now = System.currentTimeMillis();
+                    if (now - lastWriteRaw[0] >= 120
+                            || fraction <= 0f || fraction >= 1f) {
+                        lastWriteRaw[0] = now;
+                        prefs.edit().putInt(key, v).apply();
+                        PlayerService.refreshAudioFx();
+                    }
                 });
+        slider.setContentDescription(title);
+        slider.setA11yRange(min, max, cur, v -> label.of(v));
         slidersOut[idx] = slider;
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 30));
@@ -2689,11 +3297,16 @@ public class SettingsActivity extends Activity {
                              String sub, String key, boolean def) {
         LinearLayout wrap = fxRowBase(color, glyph, title, sub, null);
         LinearLayout row = (LinearLayout) wrap.getChildAt(0);
-        row.addView(coloredSwitch(prefs.getBoolean(key, def),
-                on -> {
+        final Switch sw = coloredSwitch(
+                prefs.getBoolean(key, def), on -> {
                     prefs.edit().putBoolean(key, on).apply();
                     PlayerService.refreshAudioFx();
-                }));
+                });
+        sw.setContentDescription(title);
+        row.addView(sw);
+        Ui.ripple(row, 12, dark);
+        row.setOnClickListener(v ->
+                sw.setChecked(!sw.isChecked()));
         return wrap;
     }
 
@@ -2726,6 +3339,8 @@ public class SettingsActivity extends Activity {
     private class FxSliderView extends View {
         private float fraction;
         private final java.util.function.Consumer<Float> onChange;
+        private int a11yMin = 0, a11yMax = 100;
+        private FxLabel a11yLabel;
         private final android.graphics.Paint paint =
                 new android.graphics.Paint(
                         android.graphics.Paint.ANTI_ALIAS_FLAG);
@@ -2742,6 +3357,66 @@ public class SettingsActivity extends Activity {
             invalidate();
         }
 
+        void setA11yRange(int min, int max, int cur,
+                          FxLabel label) {
+            a11yMin = min;
+            a11yMax = max;
+            a11yLabel = label;
+            setFocusable(true);
+        }
+
+        private int a11yValue() {
+            return Math.round(a11yMin
+                    + fraction * (a11yMax - a11yMin));
+        }
+
+        @Override
+        public void onInitializeAccessibilityNodeInfo(
+                android.view.accessibility
+                        .AccessibilityNodeInfo info) {
+            super.onInitializeAccessibilityNodeInfo(info);
+            info.setClassName("android.widget.SeekBar");
+            if (a11yLabel != null) {
+                info.setRangeInfo(android.view.accessibility
+                        .AccessibilityNodeInfo.RangeInfo.obtain(
+                        android.view.accessibility
+                                .AccessibilityNodeInfo.RangeInfo
+                                .RANGE_TYPE_INT,
+                        a11yMin, a11yMax, a11yValue()));
+                CharSequence desc = getContentDescription();
+                info.setContentDescription(
+                        (desc == null ? "" : desc + ", ")
+                                + a11yLabel.of(a11yValue()));
+            }
+            info.addAction(android.view.accessibility
+                    .AccessibilityNodeInfo.AccessibilityAction
+                    .ACTION_SCROLL_FORWARD);
+            info.addAction(android.view.accessibility
+                    .AccessibilityNodeInfo.AccessibilityAction
+                    .ACTION_SCROLL_BACKWARD);
+        }
+
+        @Override
+        public boolean performAccessibilityAction(int action,
+                android.os.Bundle args) {
+            float step = 1f / Math.max(1, a11yMax - a11yMin);
+            if (action == android.view.accessibility
+                    .AccessibilityNodeInfo
+                    .ACTION_SCROLL_FORWARD) {
+                setFraction(Math.min(1f, fraction + step));
+                onChange.accept(fraction);
+                return true;
+            }
+            if (action == android.view.accessibility
+                    .AccessibilityNodeInfo
+                    .ACTION_SCROLL_BACKWARD) {
+                setFraction(Math.max(0f, fraction - step));
+                onChange.accept(fraction);
+                return true;
+            }
+            return super.performAccessibilityAction(action, args);
+        }
+
         @Override
         protected void onDraw(android.graphics.Canvas canvas) {
             super.onDraw(canvas);
@@ -2750,7 +3425,7 @@ public class SettingsActivity extends Activity {
             float right = getWidth() - Ui.dp(getContext(), 8);
             float x = left + fraction * (right - left);
             paint.setStyle(android.graphics.Paint.Style.FILL);
-            paint.setColor(dark ? 0xFF3A3A3C : 0xFFE3E3E8);
+            paint.setColor(dark ? 0xFF636366 : 0xFFC7C7CC);
             canvas.drawRoundRect(new android.graphics.RectF(
                     left, cy - Ui.dp(getContext(), 2.5f), right,
                     cy + Ui.dp(getContext(), 2.5f)),
@@ -2793,6 +3468,8 @@ public class SettingsActivity extends Activity {
                         getParent().requestDisallowInterceptTouchEvent(
                                 false);
                     }
+                    // Nilai akhir selalu ditulis.
+                    onChange.accept(fraction);
                     performClick();
                     return true;
                 default:
@@ -2886,7 +3563,9 @@ public class SettingsActivity extends Activity {
                     y = s * c / den * 1.5;
                     break;
             }
-            double amp = 0.35 + 0.65 * (depth / 100.0);
+            // Kedalaman 0% = titik di tengah (audio tanpa
+            // pan), bukan tetap bergerak jauh.
+            double amp = depth / 100.0;
             return new float[]{(float) (cx + x * rx * amp),
                     (float) (cy + y * ry)};
         }
@@ -2936,7 +3615,10 @@ public class SettingsActivity extends Activity {
             canvas.drawPath(nose, paint);
             // Titik ungu bergerak mengikuti garisnya
             // (diagram besar dan mini-diagram pilihan).
-            if (running) {
+            // Kurangi animasi: diagram diam.
+            boolean animate = running
+                    && !Ui.reduceAnimations(getContext());
+            if (animate) {
                 long now = System.currentTimeMillis();
                 if (lastMs > 0 && isShown()) {
                     phase += (now - lastMs) / 1000.0 / speedSec
@@ -2952,7 +3634,7 @@ public class SettingsActivity extends Activity {
             paint.setColor(0xFF8B5CF6);
             canvas.drawCircle(dot[0], dot[1],
                     Ui.dp(getContext(), big ? 8 : 5), paint);
-            if (running && isShown()) {
+            if (animate && isShown()) {
                 postInvalidateDelayed(33);
             }
         }
@@ -2965,6 +3647,58 @@ public class SettingsActivity extends Activity {
     private class EqSliderView extends View {
         private int level;
         private final java.util.function.IntConsumer onLevel;
+        private String bandLabel = "";
+
+        void setBandLabel(String label) {
+            bandLabel = label;
+            setFocusable(true);
+        }
+
+        @Override
+        public void onInitializeAccessibilityNodeInfo(
+                android.view.accessibility
+                        .AccessibilityNodeInfo info) {
+            super.onInitializeAccessibilityNodeInfo(info);
+            info.setClassName("android.widget.SeekBar");
+            info.setRangeInfo(android.view.accessibility
+                    .AccessibilityNodeInfo.RangeInfo.obtain(
+                    android.view.accessibility
+                            .AccessibilityNodeInfo.RangeInfo
+                            .RANGE_TYPE_INT,
+                    AudioFx.BAND_MIN_MB, AudioFx.BAND_MAX_MB,
+                    level));
+            info.setContentDescription(bandLabel + ", "
+                    + String.format(java.util.Locale.US,
+                            "%+.1f dB", level / 100.0));
+            info.addAction(android.view.accessibility
+                    .AccessibilityNodeInfo.AccessibilityAction
+                    .ACTION_SCROLL_FORWARD);
+            info.addAction(android.view.accessibility
+                    .AccessibilityNodeInfo.AccessibilityAction
+                    .ACTION_SCROLL_BACKWARD);
+        }
+
+        @Override
+        public boolean performAccessibilityAction(int action,
+                android.os.Bundle args) {
+            if (action == android.view.accessibility
+                    .AccessibilityNodeInfo
+                    .ACTION_SCROLL_FORWARD) {
+                level = AudioFx.clampBand(level + 100);
+                invalidate();
+                onLevel.accept(level);
+                return true;
+            }
+            if (action == android.view.accessibility
+                    .AccessibilityNodeInfo
+                    .ACTION_SCROLL_BACKWARD) {
+                level = AudioFx.clampBand(level - 100);
+                invalidate();
+                onLevel.accept(level);
+                return true;
+            }
+            return super.performAccessibilityAction(action, args);
+        }
         private final android.graphics.Paint paint =
                 new android.graphics.Paint(
                         android.graphics.Paint.ANTI_ALIAS_FLAG);
@@ -3040,6 +3774,7 @@ public class SettingsActivity extends Activity {
                         getParent().requestDisallowInterceptTouchEvent(
                                 false);
                     }
+                    onLevel.accept(level);
                     performClick();
                     return true;
                 default:
@@ -3053,20 +3788,67 @@ public class SettingsActivity extends Activity {
         }
     }
 
+    private int downloadsGen = 0;
+
     private void showDownloadsPage() {
         page = PAGE_DOWNLOADS;
-        final java.util.List<InnerTube.Song> songs =
-                Downloads.list(this);
-        java.util.Collections.reverse(songs); // terbaru di atas
         LinearLayout col = subPage(
                 t("Unduhan offline", "Offline downloads"));
+        TextView loading = Ui.text(this,
+                t("Memuat unduhan\u2026", "Loading downloads\u2026"),
+                14, false, p.muted);
+        loading.setGravity(Gravity.CENTER);
+        col.addView(loading, topLp(20));
+        final int myGen = ++downloadsGen;
+        // Pindai file/metadata di latar belakang.
+        Ui.io(() -> {
+            java.util.List<InnerTube.Song> list =
+                    Downloads.list(this);
+            // Urutan unduh dipertahankan: unduhan album/
+            // playlist tidak terbalik di daftar dan
+            // Putar semua.
+            long total = Downloads.totalBytes(this);
+            java.util.List<InnerTube.Song> missing =
+                    Downloads.missingDownloads(this);
+            java.util.Map<String, Long> sizes =
+                    new java.util.HashMap<>();
+            for (InnerTube.Song song : list) {
+                java.io.File f = Downloads.fileFor(
+                        this, song.videoId);
+                sizes.put(song.videoId,
+                        f == null ? -1L : f.length());
+            }
+            Ui.main(() -> {
+                if (myGen != downloadsGen
+                        || page != PAGE_DOWNLOADS
+                        || isFinishing() || isDestroyed()) {
+                    return;
+                }
+                renderDownloads(col, list, total, missing,
+                        sizes);
+            });
+        });
+    }
+
+    private void renderDownloads(LinearLayout col,
+            final java.util.List<InnerTube.Song> songs,
+            long totalBytes,
+            java.util.List<InnerTube.Song> missing,
+            java.util.Map<String, Long> sizes) {
+        // Buang indikator loading, isi ulang isi halaman
+        // sesudah header (indeks 0).
+        while (col.getChildCount() > 1) {
+            col.removeViewAt(1);
+        }
 
         TextView summary = Ui.text(this, songs.isEmpty()
                 ? t("Belum ada lagu tersimpan di perangkat ini",
                         "No songs saved on this device yet")
-                : songs.size() + " " + t("lagu", "songs")
+                : songs.size() + " "
+                        + t("lagu", songs.size() == 1
+                                ? "song" : "songs")
                         + " \u2022 " + Downloads.formatBytes(
-                                Downloads.totalBytes(this))
+                                totalBytes)
                         + (AudioFx.isOfflineMode(this)
                                 ? " \u2022 " + t("mode offline aktif",
                                         "offline mode on")
@@ -3135,6 +3917,7 @@ public class SettingsActivity extends Activity {
                 "  " + t("Putar semua", "Play all"), 16, true,
                 dark ? 0xFF111111 : 0xFFFFFFFF);
         playAll.addView(playAllText);
+        Ui.rippleNeutral(playAll, 999, !dark);
         playAll.setOnClickListener(v -> playDownloads(songs, 0));
         col.addView(playAll, topLp(14));
 
@@ -3170,16 +3953,17 @@ public class SettingsActivity extends Activity {
                             ? t("Tanpa judul", "Untitled")
                             : song.title,
                     16, true, p.text)));
-            java.io.File file = Downloads.fileFor(this, song.videoId);
+            Long size = sizes.get(song.videoId);
             String sub = (song.artist == null ? "" : song.artist)
                     + (song.durationSec > 0
                             ? " \u2022 " + durationLabel(
                                     song.durationSec)
                             : "")
-                    + (file != null
+                    + (size != null && size >= 0
                             ? " \u2022 " + Downloads.formatBytes(
-                                    file.length())
-                            : "");
+                                    size)
+                            : " \u2022 " + t("file hilang",
+                                    "file missing"));
             TextView subTv = Ui.oneLine(Ui.text(this, sub,
                     13.5f, false, p.muted));
             LinearLayout.LayoutParams subLp =
@@ -3196,10 +3980,21 @@ public class SettingsActivity extends Activity {
             trashBtn.addView(trash,
                     Ui.centered(Ui.dp(this, 21), Ui.dp(this, 21)));
             trashBtn.setContentDescription(
-                    t("Hapus unduhan", "Delete download"));
+                    t("Hapus unduhan", "Delete download") + " "
+                            + (song.title == null ? ""
+                                    : song.title));
+            trashBtn.setFocusable(true);
+            Ui.ripple(trashBtn, 999, dark);
+            Ui.expandTouch(trashBtn);
             trashBtn.setOnClickListener(v -> confirmDeleteDownload(song));
             row.addView(trashBtn, new LinearLayout.LayoutParams(
                     Ui.dp(this, 42), Ui.dp(this, 42)));
+            row.setContentDescription(
+                    (song.title == null ? "" : song.title)
+                            + ", " + sub + ". "
+                            + t("Ketuk untuk memutar",
+                                    "Tap to play"));
+            Ui.ripple(row, 0, dark);
             row.setOnClickListener(v -> playDownloads(songs, index));
             listCard.addView(row);
         }
@@ -3218,12 +4013,32 @@ public class SettingsActivity extends Activity {
         noteLp.leftMargin = Ui.dp(this, 12);
         noteLp.rightMargin = Ui.dp(this, 12);
         col.addView(note, noteLp);
+        if (missing != null && !missing.isEmpty()) {
+            TextView miss = Ui.text(this,
+                    missing.size() + " " + t(
+                            "unduhan tercatat tapi filenya "
+                                    + "hilang; unduh lagi dari "
+                                    + "menu lagu",
+                            "downloads are recorded but their "
+                                    + "files are missing; download "
+                                    + "again from the song menu"),
+                    13.5f, false, p.muted);
+            miss.setGravity(Gravity.CENTER);
+            LinearLayout.LayoutParams missLp = topLp(10);
+            missLp.leftMargin = Ui.dp(this, 12);
+            missLp.rightMargin = Ui.dp(this, 12);
+            col.addView(miss, missLp);
+        }
     }
 
     private static String durationLabel(int durationSec) {
-        int m = durationSec / 60;
+        int h = durationSec / 3600;
+        int m = (durationSec % 3600) / 60;
         int s = durationSec % 60;
-        return m + ":" + (s < 10 ? "0" : "") + s;
+        return h > 0
+                ? h + ":" + (m < 10 ? "0" : "") + m
+                        + ":" + (s < 10 ? "0" : "") + s
+                : m + ":" + (s < 10 ? "0" : "") + s;
     }
 
     /** Putar antrean unduhan offline mulai dari indeks ini. */
@@ -3255,8 +4070,7 @@ public class SettingsActivity extends Activity {
     private void confirmDeleteDownload(final InnerTube.Song song) {
         InnerTube.Song current = PlayerService.currentSong();
         boolean playingThis = current != null
-                && song.videoId.equals(current.videoId)
-                && PlayerService.playing;
+                && song.videoId.equals(current.videoId);
         confirm(t("Hapus unduhan?", "Delete download?"),
                 (song.title == null ? "" : song.title)
                         + t(" dihapus dari perangkat. Lagu tetap "
@@ -3266,12 +4080,19 @@ public class SettingsActivity extends Activity {
                                         + "It can still stream and be "
                                         + "downloaded again later.")
                         + (playingThis
-                                ? t(" Lagu ini sedang diputar.",
-                                        " This song is now playing.")
+                                ? t(" Lagu ini sedang diputar "
+                                                + "atau dijeda.",
+                                        " This song is playing "
+                                                + "or paused.")
                                 : ""),
                 t("Hapus", "Delete"), () -> {
                     Downloads.delete(this, song.videoId);
-                    toast(t("Unduhan dihapus", "Download deleted"));
+                    toast(Downloads.isDownloaded(
+                            this, song.videoId)
+                            ? t("Unduhan gagal dihapus",
+                                    "Could not delete download")
+                            : t("Unduhan dihapus",
+                                    "Download deleted"));
                     showDownloadsPage();
                 });
     }
@@ -3288,8 +4109,8 @@ public class SettingsActivity extends Activity {
     }
 
     private String cacheSizeLabel() {
-        long mb = dirSize(getCacheDir()) / (1024 * 1024);
-        return mb + " MB " + t("tersimpan", "stored");
+        return Downloads.formatBytes(dirSize(getCacheDir()))
+                + " " + t("tersimpan", "stored");
     }
 
     private void deleteRec(File f) {
@@ -3318,6 +4139,10 @@ public class SettingsActivity extends Activity {
         TextView cancel = Ui.text(this, t("Batal", "Cancel"),
                 16, true, p.muted);
         cancel.setGravity(Gravity.CENTER);
+        cancel.setMinHeight(Ui.dp(this, 48));
+        cancel.setContentDescription(t("Batal", "Cancel"));
+        cancel.setFocusable(true);
+        Ui.ripple(cancel, 999, dark);
         cancel.setPadding(0, Ui.dp(this, 13), 0, Ui.dp(this, 13));
         cancel.setOnClickListener(v -> {
             if (dlg[0] != null) dlg[0].dismiss();
@@ -3326,6 +4151,10 @@ public class SettingsActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         TextView ok = Ui.text(this, positive, 16, true, 0xFFFF453A);
         ok.setGravity(Gravity.CENTER);
+        ok.setMinHeight(Ui.dp(this, 48));
+        ok.setContentDescription(positive);
+        ok.setFocusable(true);
+        Ui.ripple(ok, 999, dark);
         ok.setPadding(0, Ui.dp(this, 13), 0, Ui.dp(this, 13));
         ok.setOnClickListener(v -> {
             if (dlg[0] != null) dlg[0].dismiss();
@@ -3348,24 +4177,46 @@ public class SettingsActivity extends Activity {
                         Downloads.ClearResult r =
                                 Downloads.clearCache(this);
                         Ui.main(() -> {
+                            if (isFinishing()
+                                    || isDestroyed()) return;
+                            // Cache memori gambar/konten ikut
+                            // dibersihkan.
+                            try { Img.clearMemoryCache(); }
+                            catch (Throwable ignored) {}
+                            try {
+                                Api.clearContentCaches(this);
+                            } catch (Throwable ignored) {}
+                            String filesWord = r.deletedFiles == 1
+                                    ? "file" : "files";
                             toast(r.failedFiles > 0
+                                    || r.protectedFiles > 0
                                     ? t("Cache dihapus sebagian: "
                                             + r.deletedFiles
                                             + " berkas, "
-                                            + r.failedFiles
-                                            + " gagal",
+                                            + (r.failedFiles
+                                                    + r.protectedFiles)
+                                            + " berkas terproteksi/"
+                                            + "gagal",
                                             "Cache partly cleared: "
                                             + r.deletedFiles
                                             + " files, "
-                                            + r.failedFiles
-                                            + " failed")
+                                            + (r.failedFiles
+                                                    + r.protectedFiles)
+                                            + " protected/failed")
                                     : t("Cache dihapus ("
                                             + r.deletedFiles
                                             + " berkas)",
                                             "Cache cleared ("
-                                            + r.deletedFiles
-                                            + " files)"));
-                            recreate();
+                                            + r.deletedFiles + " "
+                                            + filesWord + ")"));
+                            int y = currentScroll == null ? 0
+                                    : currentScroll.getScrollY();
+                            build();
+                            if (currentScroll != null && y > 0) {
+                                final ScrollView sv =
+                                        currentScroll;
+                                sv.post(() -> sv.scrollTo(0, y));
+                            }
                         });
                     });
                 });
@@ -3377,12 +4228,25 @@ public class SettingsActivity extends Activity {
                                 + "di aplikasi ini.",
                         "You will sign out of YouTube Music in this app."),
                 t("Keluar", "Sign out"), () -> {
+                    try { PlayerService.stopForLogout(); }
+                    catch (Throwable ignored) {}
                     Auth.clear(this);
                     InnerTube.authCookie = "";
                     try {
                         CookieManager.getInstance().removeAllCookies(null);
                         CookieManager.getInstance().flush();
                     } catch (Throwable ignored) {}
+                    try {
+                        android.webkit.WebStorage.getInstance()
+                                .deleteAllData();
+                    } catch (Throwable ignored) {}
+                    // Cache konten akun lama dibuang; foto/
+                    // email lama tidak tertinggal.
+                    try { Api.clearContentCaches(this); }
+                    catch (Throwable ignored) {}
+                    try { Img.clearMemoryCache(); }
+                    catch (Throwable ignored) {}
+                    emailAttempted.clear();
                     NativeData.setRaw(this, NativeData.KEY_ACCOUNT, "null");
                     toast(t("Sudah keluar dari akun", "Signed out"));
                     Intent i = new Intent(this, MainActivity.class);
@@ -3410,7 +4274,11 @@ public class SettingsActivity extends Activity {
      * gradasi penutup. Versi dari versionName(), tidak
      * hardcode.
      */
+    private boolean aboutShowing = false;
+
     private void showAbout() {
+        if (aboutShowing) return;
+        aboutShowing = true;
         final AlertDialog[] dlg = new AlertDialog[1];
         // Bingkai luar tetap: gradasi + sudut bulat + clip
         // outline di sini, isi yang scroll di dalamnya --
@@ -3468,11 +4336,15 @@ public class SettingsActivity extends Activity {
         x.setIconColor(0xFF111111);
         x.setStrokeUnits(2.2f);
         close.addView(x, Ui.centered(Ui.dp(this, 16), Ui.dp(this, 16)));
+        close.setContentDescription(t("Tutup", "Close"));
+        close.setFocusable(true);
+        Ui.rippleColor(close, 999, 0x26000000);
+        Ui.expandTouch(close);
         close.setOnClickListener(v -> {
             if (dlg[0] != null) dlg[0].dismiss();
         });
         top.addView(close, new LinearLayout.LayoutParams(
-                Ui.dp(this, 34), Ui.dp(this, 34)));
+                Ui.dp(this, 42), Ui.dp(this, 42)));
         col.addView(top);
 
         // Logo garis-garis dari ikon aplikasi (Denny,
@@ -3493,7 +4365,7 @@ public class SettingsActivity extends Activity {
         TextView tagline = Ui.text(this,
                 t("MUSIK UNTUK SEMUA SUASANA",
                         "MUSIC FOR EVERY MOOD"),
-                12, true, 0xFFEC4899);
+                12, true, 0xFFBE185D);
         tagline.setGravity(Gravity.CENTER);
         tagline.setLetterSpacing(0.18f);
         col.addView(tagline);
@@ -3550,16 +4422,16 @@ public class SettingsActivity extends Activity {
         String[][] feats = {
             {"\uD83C\uDFA7", "0xFFEDE9FE",
              t("Musik Tanpa Batas", "Unlimited Music"),
-             t("Jutaan lagu siap menemani harimu",
-               "Millions of songs for your day")},
+             t("Katalog YouTube Music siap menemani harimu",
+               "The YouTube Music catalogue for your day")},
             {"\uD83D\uDD0A", "0xFFFCE7F3",
              t("Audio Jernih & Berkualitas", "Clear, Quality Audio"),
-             t("Suara jernih, beat terasa mantap",
-               "Clear sound, beats that hit")},
+             t("Kualitas mengikuti sumber dan koneksimu",
+               "Quality follows the source and your connection")},
             {"\u26A1", "0xFFE0F2FE",
-             t("Ringan & Super Cepat", "Light & Super Fast"),
-             t("Buka aplikasi langsung keluar, tanpa loading",
-               "Opens instantly, no loading")},
+             t("Ringan & Cepat", "Light & Fast"),
+             t("Buka aplikasi langsung siap dipakai",
+               "Opens ready to use")},
             {"\uD83C\uDFA8", "0xFFDCFCE7",
              t("Tampilan Kekinian", "Modern Look"),
              t("Warna-warni, animasi halus, lirik kata demi kata",
@@ -3606,8 +4478,20 @@ public class SettingsActivity extends Activity {
         cta.setBackground(ctaBg);
         cta.setPadding(Ui.dp(this, 18), Ui.dp(this, 14),
                 Ui.dp(this, 18), Ui.dp(this, 14));
+        cta.setContentDescription(t(
+                "Mulai dengarkan, kembali ke Beranda",
+                "Start listening, back to Home"));
+        cta.setFocusable(true);
+        Ui.rippleWhite(cta, 999);
         cta.setOnClickListener(v -> {
             if (dlg[0] != null) dlg[0].dismiss();
+            // CTA benar-benar menuju Beranda untuk mulai
+            // mendengarkan, bukan hanya menutup dialog.
+            Intent i = new Intent(this, MainActivity.class);
+            i.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            startActivity(i);
+            finish();
         });
         LinearLayout.LayoutParams ctaLp = topLp(24);
         cta.setLayoutParams(ctaLp);
@@ -3616,16 +4500,21 @@ public class SettingsActivity extends Activity {
         TextView foot = Ui.text(this,
                 t("Dibuat dengan \u2764\uFE0F di Indonesia",
                         "Made with \u2764\uFE0F in Indonesia")
-                        + "\n\u00A9 2026 WaveBeat \u2022 "
+                        + "\n\u00A9 "
+                        + java.util.Calendar.getInstance()
+                                .get(java.util.Calendar.YEAR)
+                        + " WaveBeat \u2022 "
                         + t("Versi", "Version") + " " + versionName()
                         + " \uD83C\uDF0A",
-                12.5f, false, 0xFF71717A);
+                12.5f, false, 0xFF52525B);
         foot.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams footLp = topLp(16);
         foot.setLayoutParams(footLp);
         col.addView(foot);
 
         dlg[0] = new AlertDialog.Builder(this).setView(frame).create();
+        activeDialog = dlg[0];
+        dlg[0].setOnDismissListener(d -> aboutShowing = false);
         if (dlg[0].getWindow() != null) {
             Window w = dlg[0].getWindow();
             w.setBackgroundDrawable(
@@ -3642,8 +4531,9 @@ public class SettingsActivity extends Activity {
         }
         dlg[0].show();
         if (dlg[0].getWindow() != null) {
-            int w = (int) (getResources().getDisplayMetrics().widthPixels
-                    * 0.92f);
+            int w = Math.min(Ui.dp(this, 560),
+                    (int) (getResources().getDisplayMetrics()
+                            .widthPixels * 0.92f));
             int h = (int) (getResources().getDisplayMetrics().heightPixels
                     * 0.88f);
             dlg[0].getWindow().setLayout(w, h);
@@ -3676,10 +4566,14 @@ public class SettingsActivity extends Activity {
         LinearLayout.LayoutParams metaLp = new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         metaLp.leftMargin = Ui.dp(this, 12);
-        meta.addView(Ui.oneLine(Ui.text(this, title, 15.5f, true,
-                0xFF111111)));
-        meta.addView(Ui.oneLine(Ui.text(this, sub, 13, false,
-                0xFF52525B)));
+        TextView titleTv = Ui.text(this, title, 15.5f, true,
+                0xFF111111);
+        titleTv.setMaxLines(2);
+        meta.addView(titleTv);
+        TextView subTv = Ui.text(this, sub, 13, false,
+                0xFF52525B);
+        subTv.setMaxLines(3);
+        meta.addView(subTv);
         row.addView(meta, metaLp);
         return row;
     }
@@ -3715,26 +4609,39 @@ public class SettingsActivity extends Activity {
         copy.setStrokeUnits(1.9f);
         FrameLayout copyBtn = new FrameLayout(this);
         copyBtn.addView(copy, Ui.centered(Ui.dp(this, 20), Ui.dp(this, 20)));
+        copyBtn.setContentDescription(
+                t("Salin", "Copy") + " " + name + " " + handle);
+        copyBtn.setFocusable(true);
+        Ui.ripple(copyBtn, 999, false);
+        Ui.expandTouch(copyBtn);
         copyBtn.setOnClickListener(v -> {
             try {
                 android.content.ClipboardManager cm =
                         (android.content.ClipboardManager)
                                 getSystemService(CLIPBOARD_SERVICE);
+                if (cm == null) throw new Exception("no clip");
                 cm.setPrimaryClip(android.content.ClipData
                         .newPlainText(name, handle));
                 toast(t("Disalin: ", "Copied: ") + handle);
-            } catch (Throwable ignored) {}
+            } catch (Throwable ignored) {
+                toast(t("Salin gagal", "Copy failed"));
+            }
         });
         row.addView(copyBtn, new LinearLayout.LayoutParams(
-                Ui.dp(this, 36), Ui.dp(this, 36)));
+                Ui.dp(this, 42), Ui.dp(this, 42)));
         TextView chev = Ui.text(this, "\u203A", 22, false, 0xFFA1A1AA);
         row.addView(chev);
+        row.setContentDescription(name + " " + handle);
+        row.setFocusable(true);
+        // Kartu Tentang selalu terang: ripple aksen terang.
+        Ui.ripple(row, 18, false);
         row.setOnClickListener(v -> {
             try {
                 startActivity(new Intent(Intent.ACTION_VIEW,
                         android.net.Uri.parse(url)));
             } catch (Throwable t) {
-                toast(url);
+                toast(t("Tautan tidak bisa dibuka: ",
+                        "Could not open link: ") + url);
             }
         });
         return row;
@@ -3743,36 +4650,55 @@ public class SettingsActivity extends Activity {
 
     // ---- Bahasa konten / wilayah / romanisasi ----
 
+    /** Nama bahasa aman untuk kode di luar Lang.CODES
+     *  (th/vi/de/fr/dll dari negara otomatis). */
+    private String langName(String code) {
+        int idx = Lang.indexOf(code);
+        if (idx >= 0) return Lang.NAMES[idx];
+        try {
+            String name = new java.util.Locale(code)
+                    .getDisplayLanguage(
+                            new java.util.Locale(langCode));
+            return name == null || name.isEmpty() ? code : name;
+        } catch (Throwable t) {
+            return code;
+        }
+    }
+
     private String contentLanguageLabel() {
         String choice = ContentLocale.languageChoice(this);
+        String fallbackNote = ContentLocale
+                .contentHlFallsBack(this)
+                ? " (" + t("konten Bahasa Indonesia",
+                        "Indonesian content") + ")" : "";
         if (ContentLocale.AUTO.equals(choice)) {
             // Izin ditolak/belum ada: jujur tampilkan fallback
             // yang benar-benar dipakai (bahasa aplikasi).
             if (!ContentLocale.hasLocationPermission(this)) {
                 return t("Otomatis (izin lokasi mati)",
                         "Automatic (location off)") + ": "
-                        + Lang.NAMES[Lang.indexOf(langCode)];
+                        + langName(langCode) + fallbackNote;
             }
             String country = ContentLocale.autoCountry(this);
             if (country.isEmpty()) {
                 return t("Otomatis dari lokasi",
                         "Automatic from location") + ": "
-                        + Lang.NAMES[Lang.indexOf(langCode)];
+                        + langName(langCode) + fallbackNote;
             }
+            // Bahasa yang benar-benar dipakai hl(), termasuk
+            // negara yang jatuh ke bahasa lain.
             String label = t("Otomatis dari lokasi",
                     "Automatic from location") + " ("
-                    + Lang.NAMES[Lang.indexOf(
-                            ContentLocale.languageForCountry(
-                                    country))] + ")";
+                    + langName(ContentLocale.hl()) + ")";
             return ContentLocale.autoCountryStale(this)
                     ? label + " \u2022 " + t("data lama",
                             "old data") : label;
         }
         if (ContentLocale.FOLLOW.equals(choice)) {
             return t("Ikuti bahasa aplikasi",
-                    "Follow app language");
+                    "Follow app language") + fallbackNote;
         }
-        return Lang.NAMES[Lang.indexOf(choice)];
+        return langName(choice) + fallbackNote;
     }
 
     private void pickContentLanguage() {
@@ -3828,18 +4754,19 @@ public class SettingsActivity extends Activity {
     }
 
     private void pickContentRegion() {
-        String[] labels =
-                new String[ContentLocale.COUNTRIES.length + 1];
-        for (int i = 0; i < ContentLocale.COUNTRIES.length; i++) {
+        final String[] countries =
+                ContentLocale.countriesSorted(this);
+        String[] labels = new String[countries.length + 1];
+        for (int i = 0; i < countries.length; i++) {
             labels[i] = ContentLocale.countryName(
-                    this, ContentLocale.COUNTRIES[i]);
+                    this, countries[i]);
         }
         labels[labels.length - 1] = t("Otomatis dari lokasi",
                 "Automatic from location");
         String choice = ContentLocale.regionChoice(this);
         int checked = labels.length - 1;
-        for (int i = 0; i < ContentLocale.COUNTRIES.length; i++) {
-            if (ContentLocale.COUNTRIES[i].equals(choice)) {
+        for (int i = 0; i < countries.length; i++) {
+            if (countries[i].equals(choice)) {
                 checked = i;
                 break;
             }
@@ -3848,7 +4775,7 @@ public class SettingsActivity extends Activity {
                 checked, which -> {
                     String value = which == labels.length - 1
                             ? ContentLocale.AUTO
-                            : ContentLocale.COUNTRIES[which];
+                            : countries[which];
                     prefs.edit().putString("contentRegion", value)
                             .apply();
                     contentLocaleChanged(
@@ -3870,20 +4797,27 @@ public class SettingsActivity extends Activity {
         if (autoChosen
                 && !ContentLocale.hasLocationPermission(this)) {
             toast(t("Izin lokasi perkiraan hanya untuk "
-                            + "bahasa dan negara konten",
+                            + "bahasa dan negara konten. Bahasa "
+                            + "aplikasi tidak berubah karena lokasi",
                     "Approximate location is only for content "
-                            + "language and country"));
+                            + "language and country. The app "
+                            + "language never changes from "
+                            + "location"));
             if (Build.VERSION.SDK_INT >= 23) {
+                // Jangan recreate sebelum hasil izin jelas:
+                // recreate membatalkan permintaan izin.
                 requestPermissions(new String[]{
                         android.Manifest.permission
                                 .ACCESS_COARSE_LOCATION}, 77);
+                return;
             }
-        } else {
-            ContentLocale.refreshFromLocation(this, () -> {
-                if (!isFinishing() && !isDestroyed()) recreate();
-            });
         }
-        recreate();
+        if (autoChosen) {
+            ContentLocale.refreshFromLocation(this, () ->
+                    safeRecreate());
+        } else {
+            safeRecreate();
+        }
     }
 
     @Override
@@ -3897,17 +4831,16 @@ public class SettingsActivity extends Activity {
                             == android.content.pm.PackageManager
                                     .PERMISSION_GRANTED;
             if (granted) {
-                ContentLocale.refreshFromLocation(this, () -> {
-                    if (!isFinishing() && !isDestroyed()) {
-                        recreate();
-                    }
-                });
+                ContentLocale.refreshFromLocation(this, () ->
+                        safeRecreate());
             } else {
-                toast(t("Tanpa izin lokasi, bahasa dan negara "
-                                + "konten tetap pilihan manual",
-                        "Without location permission, content "
-                                + "language and country stay manual"));
-                recreate();
+                toast(t("Tanpa izin lokasi, dipakai fallback "
+                                + "yang tampil di baris bahasa/"
+                                + "wilayah konten",
+                        "Without location permission, the "
+                                + "fallback shown on the content "
+                                + "language/region rows is used"));
+                safeRecreate();
             }
         }
     }
@@ -3987,18 +4920,20 @@ public class SettingsActivity extends Activity {
                     int minutes = options[which];
                     prefs.edit().putInt("sleepDefault", minutes)
                             .apply();
-                    // Berlaku juga untuk lagu yang sedang
-                    // jalan; memilih Mati tidak membatalkan
-                    // timer manual dari popup pemutar.
-                    if (minutes > 0) {
-                        try {
-                            startService(new Intent(this,
-                                    PlayerService.class)
-                                    .setAction(PlayerService
-                                            .ACTION_SLEEP_TIMER)
-                                    .putExtra("minutes", minutes));
-                        } catch (Throwable ignored) {}
-                    }
+                    // Timer bawaan mulai menghitung saat
+                    // mulai memutar berikutnya, bukan sejak
+                    // dipilih (jeda/belum ada lagu tidak
+                    // menghabiskan waktunya). Memilih Mati
+                    // tidak membatalkan timer manual.
+                    toast(minutes > 0
+                            ? t("Timer tidur bawaan berlaku "
+                                            + "saat mulai memutar "
+                                            + "berikutnya",
+                                    "Default sleep timer applies "
+                                            + "when playback next "
+                                            + "starts")
+                            : t("Timer tidur bawaan mati",
+                                    "Default sleep timer off"));
                     recreate();
                 });
     }
@@ -4044,36 +4979,50 @@ public class SettingsActivity extends Activity {
 
     private void showPrivacy() {
         String body =
-                t("WaveBeat memakai akun YouTube Music yang kamu hubungkan untuk Beranda, playlist, suka, dan riwayatmu.",
-                        "WaveBeat uses the YouTube Music account you connect for your Home, playlists, likes, and history.")
-                + "\n\n" + t("Sesi login tersimpan di HP ini dan hanya dikirim ke YouTube Music.",
-                        "Your sign-in session stays on this phone and is only sent to YouTube Music.")
-                + "\n\n" + t("Izin lokasi perkiraan hanya diminta bila bahasa atau wilayah konten diatur Otomatis dari lokasi, hanya untuk menentukan negara konten.",
-                        "Approximate location is only requested when content language or region is set to Automatic from location, only to work out the content country.")
-                + "\n\n" + t("WaveBeat tidak melacak lokasimu terus-menerus di latar belakang dan tidak menyimpan koordinatmu.",
-                        "WaveBeat does not track your location continuously in the background and does not store your coordinates.")
-                + "\n\n" + t("Unduhan, cache, favorit, dan pengaturan tersimpan di HP ini.",
-                        "Downloads, cache, favourites, and settings are stored on this phone.")
-                + "\n\n" + t("Laporan diagnostik yang kamu salin tidak berisi email, lokasi, token, atau data akun.",
-                        "The diagnostics report you copy contains no email, location, tokens, or account data.")
-                + "\n\n" + t("Lirik diambil dari layanan lirik pihak ketiga; cover bergerak dari Apple Music.",
-                        "Lyrics come from third-party lyric services; animated covers come from Apple Music.");
+                t("Akun dan sesi",
+                        "Account and session")
+                + "\n" + t("WaveBeat memakai akun YouTube Music yang kamu hubungkan untuk Beranda, playlist, suka, riwayat, dan perubahan playlist. Sesi login (cookie/token) tersimpan di HP ini dan dikirim ke layanan Google/YouTube Music saat memuat konten, serta ke host stream yang diberikan server (mis. googlevideo) saat lagu diputar atau diunduh. Login bisa lewat halaman login Google di aplikasi (WebView) atau kode perangkat Google (OAuth).",
+                        "WaveBeat uses the YouTube Music account you connect for Home, playlists, likes, history, and playlist changes. Your sign-in session (cookies/tokens) is stored on this phone and sent to Google/YouTube Music services when loading content, and to the stream hosts the server provides (e.g. googlevideo) when songs play or download. Sign-in uses Google's sign-in page in the app (WebView) or a Google device code (OAuth).")
+                + "\n\n" + t("Pencarian dan pemutaran",
+                        "Search and playback")
+                + "\n" + t("Kata pencarianmu dikirim ke YouTube Music. Judul, artis, album, durasi, dan ID lagu dikirim ke layanan yang dibutuhkan untuk memutar lagu, mengambil cover, dan mencari lirik.",
+                        "Your search words are sent to YouTube Music. Song title, artist, album, duration, and ID are sent to the services needed to play the song, fetch covers, and find lyrics.")
+                + "\n\n" + t("Lirik dan cover",
+                        "Lyrics and covers")
+                + "\n" + t("Lirik diambil dari layanan pihak ketiga: lrc.red, Better Lyrics, LRCLIB, LyricsPlus, UNISON, dan YouTube Music. Layanan itu menerima metadata lagu (judul/artis/album/durasi/ID, dan ISRC bila tersedia) untuk mencocokkan lirik. Cover dan cover bergerak bisa dicari dari Apple Music/Apple dengan judul, artis, dan album lagu.",
+                        "Lyrics come from third-party services: lrc.red, Better Lyrics, LRCLIB, LyricsPlus, UNISON, and YouTube Music. Those services receive song metadata (title/artist/album/duration/ID, and ISRC when available) to match lyrics. Covers and animated covers may be looked up from Apple Music/Apple using the song title, artist, and album.")
+                + "\n\n" + t("Pembaruan aplikasi",
+                        "App updates")
+                + "\n" + t("Cek pembaruan dan unduhan APK baru memakai GitHub (repositori WaveBeat).",
+                        "Update checks and new APK downloads use GitHub (the WaveBeat repository).")
+                + "\n\n" + t("Lokasi",
+                        "Location")
+                + "\n" + t("Izin lokasi perkiraan hanya diminta bila bahasa atau wilayah konten diatur Otomatis dari lokasi, hanya untuk menentukan negara konten. Layanan lokasi/geocoder sistem bisa menerima koordinat perkiraan untuk menentukan negara itu. WaveBeat menyimpan negara hasil dan waktu penentuannya, bukan koordinatmu, dan tidak melacak lokasi terus-menerus di latar belakang. Bahasa aplikasi tidak pernah berubah karena lokasi.",
+                        "Approximate location is only requested when content language or region is set to Automatic from location, only to work out the content country. The system location/geocoder service may receive approximate coordinates to determine that country. WaveBeat stores the resulting country and when it was determined, not your coordinates, and does not track location continuously in the background. The app language never changes from location.")
+                + "\n\n" + t("Data di perangkat",
+                        "Data on this device")
+                + "\n" + t("Favorit di HP ini, riwayat, statistik dengar, terbaru dibuka, unduhan, cache, dan pengaturan tersimpan di HP ini. Playlist dan suka akun tetap berada di akun Google/YouTube Music kamu. Cadangan otomatis Android (bila aktif) dapat menyertakan pengaturan WaveBeat, tetapi sesi login, akun, unduhan, dan catatan crash dikecualikan dari cadangan itu. File cadangan pengaturan yang kamu ekspor adalah file pilihanmu dan bisa kamu bagikan ke aplikasi lain; isinya pengaturan saja, tanpa token, email, atau lokasi.",
+                        "Favourites on this phone, history, listening statistics, recently opened, downloads, cache, and settings are stored on this phone. Account playlists and likes stay in your Google/YouTube Music account. Android Auto Backup (when on) may include WaveBeat settings, but sign-in session, account, downloads, and crash logs are excluded from it. A settings backup file you export is a file you choose and can share to other apps; it contains settings only, no tokens, email, or location.")
+                + "\n\n" + t("Diagnostik",
+                        "Diagnostics")
+                + "\n" + t("Laporan diagnostik yang kamu salin berisi versi aplikasi, model perangkat, versi Android, status layanan, serta judul/artis dan hasil layanan lirik lagu terakhir. Token, cookie, kata sandi, email, dan lokasi disamarkan sebelum disalin. Laporan hanya terkirim bila kamu sendiri menempelkannya ke aplikasi lain.",
+                        "The diagnostics report you copy contains the app version, device model, Android version, service status, and the last song's title/artist and lyric service results. Tokens, cookies, passwords, email, and location are redacted before copying. The report is only sent if you paste it into another app yourself.");
         showTextPanel(t("Kebijakan privasi", "Privacy policy"),
                 body);
     }
 
     private void showLicences() {
         String body =
-                t("WaveBeat tidak membundel pustaka kode pihak ketiga; aplikasi dibangun dengan API Android bawaan.",
+                t("WaveBeat dibuat oleh Denny Damara dan bukan aplikasi resmi YouTube, Google, atau Apple. Nama dan merek layanan di bawah milik pemiliknya masing-masing.",
+                        "WaveBeat is made by Denny Damara and is not an official YouTube, Google, or Apple app. The service names and brands below belong to their respective owners.")
+                + "\n\n" + t("WaveBeat tidak membundel pustaka kode pihak ketiga; aplikasi dibangun dengan API Android bawaan.",
                         "WaveBeat bundles no third-party code libraries; it is built with built-in Android APIs.")
-                + "\n\n" + t("Font yang dipakai berlisensi SIL Open Font License 1.1:",
-                        "Fonts used are under the SIL Open Font License 1.1:")
+                + "\n\n" + t("Font yang dipakai berlisensi SIL Open Font License 1.1 (teks lisensi lengkap tersedia dari penerbit font masing-masing):",
+                        "Fonts used are under the SIL Open Font License 1.1 (full licence texts are available from each font publisher):")
                 + "\nPlus Jakarta Sans, Poppins, Inter, Montserrat, Nunito, Quicksand, Oswald, Lora, Playfair Display, Caveat, Pacifico, JetBrains Mono."
-                + "\n\n" + t("Layanan konten dan lirik:",
-                        "Content and lyric services:")
-                + "\nYouTube Music, Apple Music, lrc.red, Better Lyrics, LRCLIB, LyricsPlus, UNISON."
-                + "\n\n" + t("Nama dan merek layanan di atas milik pemiliknya masing-masing.",
-                        "The service names and brands above belong to their respective owners.");
+                + "\n\n" + t("Layanan konten, lirik, cover, dan pembaruan yang dipakai:",
+                        "Content, lyric, cover, and update services used:")
+                + "\nYouTube Music / Google, Apple Music / Apple, lrc.red, Better Lyrics, LRCLIB, LyricsPlus, UNISON, GitHub.";
         showTextPanel(t("Lisensi sumber terbuka",
                 "Open-source licences"), body);
     }
@@ -4110,15 +5059,27 @@ public class SettingsActivity extends Activity {
                             i.addCategory(
                                     Intent.CATEGORY_OPENABLE);
                             i.setType("application/json");
+                            String date = new java.text
+                                    .SimpleDateFormat("yyyy-MM-dd",
+                                            java.util.Locale.US)
+                                    .format(new java.util.Date());
                             i.putExtra(Intent.EXTRA_TITLE,
-                                    "wavebeat-pengaturan.json");
+                                    "wavebeat-pengaturan-" + date
+                                            + ".json");
                             startActivityForResult(i, 71);
                         } else {
                             Intent i = new Intent(
                                     Intent.ACTION_OPEN_DOCUMENT);
                             i.addCategory(
                                     Intent.CATEGORY_OPENABLE);
-                            i.setType("application/json");
+                            // File dari WhatsApp/Drive sering
+                            // ber-MIME lain; terima umum.
+                            i.setType("*/*");
+                            i.putExtra(Intent.EXTRA_MIME_TYPES,
+                                    new String[]{
+                                            "application/json",
+                                            "text/plain",
+                                            "application/octet-stream"});
                             startActivityForResult(i, 72);
                         }
                     } catch (Throwable ignored) {
@@ -4222,8 +5183,13 @@ public class SettingsActivity extends Activity {
                 return stringOneOf(type, value,
                         new String[]{"low", "medium", "high"});
             case "lyricSource":
+                if (!"string".equals(type)
+                        || !(value instanceof String)) return false;
+                if (NativeData.isAutomaticLabel((String) value)) {
+                    return true;
+                }
                 return stringOneOf(type, value, new String[]{
-                        "Otomatis", "lrc.red", "Better Lyrics",
+                        "lrc.red", "Better Lyrics",
                         "LRCLIB", "LyricsPlus", "UNISON",
                         "YouTube Music"});
             case "lyricSize":
@@ -4295,53 +5261,150 @@ public class SettingsActivity extends Activity {
                                       int count) {
         if (!"string".equals(type)
                 || !(value instanceof String)) return false;
-        String[] parts = ((String) value).split(",", -1);
+        String raw = (String) value;
+        // Bentuk kanonis saja: digit ASCII, tanda minus,
+        // koma; tanpa spasi/plus/digit non-ASCII, panjang
+        // dibatasi.
+        if (raw.length() > count * 7) return false;
+        String[] parts = raw.split(",", -1);
         if (parts.length != count) return false;
         for (String part : parts) {
-            try {
-                int v = Integer.parseInt(part.trim());
-                if (v < AudioFx.BAND_MIN_MB
-                        || v > AudioFx.BAND_MAX_MB) return false;
-            } catch (Throwable t) {
+            if (!part.matches("-?(0|[1-9][0-9]{0,4})")) {
                 return false;
             }
+            int v = Integer.parseInt(part);
+            if (v < AudioFx.BAND_MIN_MB
+                    || v > AudioFx.BAND_MAX_MB) return false;
         }
         return true;
     }
 
+    /** Kunci yang dikelola cadangan beserta nilai bawaan:
+     *  restore menghapus/mengembalikan kunci yang absen,
+     *  bukan hanya merge. */
+    private static final Object[][] BACKUP_DEFAULTS = {
+            {"coverMotion", true}, {"reduceAnimations", false},
+            {"wifiOnlyDownloads", false}, {"dataSaver", false},
+            {"keepScreen", true}, {"autoplay", true},
+            {"offlineMode", false}, {"eqEnabled", false},
+            {"fxSoundOn", true}, {"fxTempoOn", true},
+            {"fxStereoOn", true}, {"fxReverbOn", true},
+            {"fx8dOn", true}, {"fxNormalize", true},
+            {"fxReplayGain", false}, {"fxMono", false},
+            {"fxDelayLeft", false}, {"fxBassCentre", true},
+            {"accent", 0}, {"startTab", 0},
+            {"sleepDefault", 0}, {"crossfadeSec", 0},
+            {"cacheLimitMb", 0}, {"fxBassBoost", 100},
+            {"fxCrossfeed", 100}, {"fxVolumeBoost", 0},
+            {"fxCompression", 0}, {"fxStereoOffset", 30},
+            {"fxReverbAmount", 0}, {"fxReverbRoom", 50},
+            {"fxReverbDamping", 50}, {"fxReverbWidth", 100},
+            {"fx8dDepth", 85}, {"fxHeadShadow", 700},
+            {"fxTempo", 100}, {"fxPitch", 0},
+            {"fxTempoPreset", 0}, {"fxStereoWidth", 50},
+            {"fx8dMode", 2}, {"fx8dSpeed", 13},
+            {"language", "id"}, {"contentLanguage", "follow"},
+            {"contentRegion", "ID"}, {"romanisation", "auto"},
+            {"quality", "high"}, {"downloadQuality", "high"},
+            {"lyricSource", "Otomatis"},
+            {"lyricSize", "medium"},
+            {"lyric_font", "Plus Jakarta Sans"},
+    };
+
     private String backupJson() throws Exception {
         JSONObject settings = new JSONObject();
+        // Semua kunci terkelola ditulis eksplisit (nilai
+        // saat ini atau bawaan) supaya restore benar-benar
+        // memulihkan keadaan, bukan merge.
+        for (Object[] def : BACKUP_DEFAULTS) {
+            String key = (String) def[0];
+            Object v = prefs.getAll().containsKey(key)
+                    ? prefs.getAll().get(key) : def[1];
+            String type = v instanceof Boolean ? "bool"
+                    : v instanceof Integer ? "int" : "string";
+            if ("lyricSource".equals(key)
+                    && NativeData.isAutomaticLabel(
+                            String.valueOf(v))) {
+                v = "Otomatis";
+            }
+            if (!backupValueValid(key, type, v)) v = def[1];
+            settings.put(key, new JSONObject()
+                    .put("type", type).put("value", v));
+        }
         for (java.util.Map.Entry<String, ?> e
                 : prefs.getAll().entrySet()) {
+            if (settings.has(e.getKey())) continue;
             Object v = e.getValue();
             String type = v instanceof Boolean ? "bool"
                     : v instanceof Integer ? "int"
                     : v instanceof String ? "string" : "";
-            // Hanya kunci eksplisit dengan nilai sah yang
-            // ditulis; yang lain tidak ikut sama sekali.
             if (type.isEmpty() || !backupValueValid(
                     e.getKey(), type, v)) continue;
             settings.put(e.getKey(), new JSONObject()
                     .put("type", type).put("value", v));
         }
+        // Preset + bands yang mustahil di UI dinormalisasi
+        // ke Kustom, tidak ditampilkan sebagai preset lain.
+        normalizePresetBands(settings, "eq9Preset", "eq9Bands",
+                AudioFx.PRESET9_KEYS, AudioFx.PRESET9_BANDS);
         JSONObject root = new JSONObject();
         root.put("app", "WaveBeat");
         root.put("version", 1);
         root.put("theme", dark ? "dark" : "light");
         root.put("settings", settings);
+        root.put("exportedAt", System.currentTimeMillis());
+        root.put("appVersion", versionName());
         return root.toString(2);
+    }
+
+    private static void normalizePresetBands(
+            JSONObject settings, String presetKey,
+            String bandsKey, String[] presetKeys,
+            int[][] presetBands) {
+        try {
+            JSONObject preset = settings.optJSONObject(presetKey);
+            JSONObject bands = settings.optJSONObject(bandsKey);
+            if (preset == null || bands == null) return;
+            String name = preset.optString("value");
+            if ("custom".equals(name)) return;
+            int idx = -1;
+            for (int i = 0; i < presetKeys.length; i++) {
+                if (presetKeys[i].equals(name)) idx = i;
+            }
+            if (idx < 0 || idx >= presetBands.length) return;
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < presetBands[idx].length; i++) {
+                if (i > 0) sb.append(",");
+                sb.append(presetBands[idx][i]);
+            }
+            if (!sb.toString().equals(
+                    bands.optString("value"))) {
+                preset.put("value", "custom");
+            }
+        } catch (Throwable ignored) {}
     }
 
     private void writeBackup(android.net.Uri uri) {
         Ui.io(() -> {
             boolean ok = false;
-            try (java.io.OutputStream out = getContentResolver()
-                    .openOutputStream(uri, "wt")) {
-                if (out != null) {
-                    out.write(backupJson().getBytes(
-                            java.nio.charset.StandardCharsets.UTF_8));
-                    out.flush();
-                    ok = true;
+            try {
+                // JSON dibuat utuh dulu sebelum berkas tujuan
+                // dipotong.
+                byte[] bytes = backupJson().getBytes(
+                        java.nio.charset.StandardCharsets.UTF_8);
+                try (java.io.OutputStream out =
+                        getContentResolver()
+                                .openOutputStream(uri, "wt")) {
+                    if (out != null) {
+                        out.write(bytes);
+                        out.flush();
+                        if (out instanceof java.io
+                                .FileOutputStream) {
+                            ((java.io.FileOutputStream) out)
+                                    .getFD().sync();
+                        }
+                        ok = true;
+                    }
                 }
             } catch (Throwable ignored) {
                 ok = false;
@@ -4354,10 +5417,93 @@ public class SettingsActivity extends Activity {
         });
     }
 
+    /** Pemeriksaan teks JSON ketat: kunci duplikat,
+     *  sampah sesudah objek akar, komentar, dan kutip
+     *  tunggal ditolak (org.json terlalu longgar). */
+    private static boolean strictJsonText(String text) {
+        if (text == null) return false;
+        String t = text.trim();
+        if (!t.startsWith("{") || !t.endsWith("}")) return false;
+        java.util.Deque<java.util.Set<String>> stack =
+                new java.util.ArrayDeque<>();
+        boolean inString = false;
+        boolean escaped = false;
+        int depth = 0;
+        String lastString = null;
+        boolean expectKey = false;
+        for (int i = 0; i < t.length(); i++) {
+            char c = t.charAt(i);
+            if (inString) {
+                if (escaped) {
+                    escaped = false;
+                } else if (c == '\\') {
+                    escaped = true;
+                } else if (c == '"') {
+                    inString = false;
+                }
+                continue;
+            }
+            if (c == '\'') return false;
+            if (c == '/' && i + 1 < t.length()
+                    && (t.charAt(i + 1) == '/'
+                            || t.charAt(i + 1) == '*')) {
+                return false;
+            }
+            if (c == '"') {
+                int j = i + 1;
+                StringBuilder sb = new StringBuilder();
+                boolean esc = false;
+                while (j < t.length()) {
+                    char d = t.charAt(j);
+                    if (esc) {
+                        sb.append(d);
+                        esc = false;
+                    } else if (d == '\\') {
+                        esc = true;
+                    } else if (d == '"') {
+                        break;
+                    } else {
+                        sb.append(d);
+                    }
+                    j++;
+                }
+                lastString = sb.toString();
+                inString = true;
+                i = j - 1;
+                continue;
+            }
+            if (c == '{') {
+                depth++;
+                stack.push(new java.util.HashSet<>());
+                expectKey = true;
+            } else if (c == '}') {
+                depth--;
+                if (depth < 0) return false;
+                if (!stack.isEmpty()) stack.pop();
+                if (depth == 0 && i != t.length() - 1) {
+                    return false; // sampah sesudah akar
+                }
+            } else if (c == ':' && expectKey) {
+                if (lastString == null || stack.isEmpty()) {
+                    return false;
+                }
+                if (!stack.peek().add(lastString)) {
+                    return false; // kunci duplikat
+                }
+                expectKey = false;
+            } else if (c == ',') {
+                expectKey = depth > 0;
+            }
+        }
+        return depth == 0 && !inString;
+    }
+
     private void readBackup(android.net.Uri uri) {
         Ui.io(() -> {
-            boolean ok = false;
             String theme = null;
+            java.util.Map<String, Object> parsed = null;
+            long exportedAt = 0;
+            String exportedVersion = "";
             try {
                 java.io.ByteArrayOutputStream bos =
                         new java.io.ByteArrayOutputStream();
@@ -4373,16 +5519,53 @@ public class SettingsActivity extends Activity {
                         }
                     }
                 }
-                JSONObject root = new JSONObject(new String(
-                        bos.toByteArray(),
-                        java.nio.charset.StandardCharsets.UTF_8));
-                // Struktur persis: app/version/theme/settings,
-                // tanpa kunci asing.
-                if (root.length() != 4
-                        || !"WaveBeat".equals(root.get("app"))
-                        || !(root.get("version") instanceof Number)
-                        || ((Number) root.get("version"))
-                                .doubleValue() != 1.0) {
+                byte[] raw = bos.toByteArray();
+                String text;
+                if (raw.length >= 2
+                        && (raw[0] & 0xFF) == 0xFF
+                        && (raw[1] & 0xFF) == 0xFE) {
+                    text = new String(raw,
+                            java.nio.charset.StandardCharsets
+                                    .UTF_16LE);
+                } else if (raw.length >= 2
+                        && (raw[0] & 0xFF) == 0xFE
+                        && (raw[1] & 0xFF) == 0xFF) {
+                    text = new String(raw,
+                            java.nio.charset.StandardCharsets
+                                    .UTF_16BE);
+                } else {
+                    text = new String(raw,
+                            java.nio.charset.StandardCharsets.UTF_8);
+                }
+                if (text.startsWith("\uFEFF")) {
+                    text = text.substring(1);
+                }
+                if (!strictJsonText(text)) {
+                    throw new Exception("not strict json");
+                }
+                JSONObject root = new JSONObject(text);
+                // Struktur: app/version/theme/settings, plus
+                // metadata ekspor opsional. Kunci asing lain
+                // ditolak dengan pesan yang bisa ditindaklanjuti.
+                java.util.Set<String> allowedRoot =
+                        new java.util.HashSet<>(
+                                java.util.Arrays.asList("app",
+                                        "version", "theme",
+                                        "settings", "exportedAt",
+                                        "appVersion"));
+                java.util.Iterator<String> rootKeys = root.keys();
+                while (rootKeys.hasNext()) {
+                    if (!allowedRoot.contains(rootKeys.next())) {
+                        throw new Exception("unknown root key");
+                    }
+                }
+                Object versionObj = root.get("version");
+                if (!"WaveBeat".equals(root.get("app"))
+                        || !(versionObj instanceof Number)
+                        || ((Number) versionObj).doubleValue()
+                                != Math.floor(((Number) versionObj)
+                                        .doubleValue())
+                        || ((Number) versionObj).intValue() != 1) {
                     throw new Exception("bad file");
                 }
                 Object themeObj = root.get("theme");
@@ -4391,14 +5574,14 @@ public class SettingsActivity extends Activity {
                     throw new Exception("bad theme");
                 }
                 theme = (String) themeObj;
+                exportedAt = root.optLong("exportedAt", 0);
+                exportedVersion = root.optString("appVersion",
+                        "");
                 JSONObject settings =
                         root.optJSONObject("settings");
                 if (settings == null) throw new Exception("bad");
-                // Validasi SEMUA dulu sebelum menulis apa pun:
-                // satu kunci/tipe/rentang salah = tolak utuh,
-                // pengaturan lama tidak berubah sama sekali.
-                java.util.Map<String, Object> parsed =
-                        new java.util.LinkedHashMap<>();
+                // Validasi SEMUA dulu sebelum menulis apa pun.
+                parsed = new java.util.LinkedHashMap<>();
                 java.util.Iterator<String> keys = settings.keys();
                 while (keys.hasNext()) {
                     String key = keys.next();
@@ -4413,82 +5596,168 @@ public class SettingsActivity extends Activity {
                     if (!(typeObj instanceof String)
                             || !backupValueValid(key,
                                     (String) typeObj, value)) {
-                        throw new Exception("bad value");
+                        throw new Exception("bad value " + key);
+                    }
+                    if ("lyricSource".equals(key)
+                            && NativeData.isAutomaticLabel(
+                                    String.valueOf(value))) {
+                        value = "Otomatis";
                     }
                     parsed.put(key, value);
                 }
-                SharedPreferences.Editor ed = prefs.edit();
-                for (java.util.Map.Entry<String, Object> e
-                        : parsed.entrySet()) {
-                    Object v = e.getValue();
-                    if (v instanceof Boolean) {
-                        ed.putBoolean(e.getKey(), (Boolean) v);
-                    } else if (v instanceof Number) {
-                        ed.putInt(e.getKey(),
-                                ((Number) v).intValue());
-                    } else {
-                        ed.putString(e.getKey(), (String) v);
-                    }
-                }
-                if (!ed.commit()) throw new Exception("commit");
-                ok = true;
+                // Preset+bands mustahil UI ditolak.
+                checkPresetBands(parsed, "eq9Preset", "eq9Bands",
+                        AudioFx.PRESET9_KEYS,
+                        AudioFx.PRESET9_BANDS);
             } catch (Throwable t) {
-                ok = false;
+                parsed = null;
             }
-            final boolean done = ok;
+            final java.util.Map<String, Object> ready = parsed;
             final String restoredTheme = theme;
+            final long exportedAtFinal = exportedAt;
+            final String exportedVersionFinal = exportedVersion;
             Ui.main(() -> {
-                if (!done) {
-                    toast(t("File cadangan tidak valid",
-                            "Invalid backup file"));
+                if (isFinishing() || isDestroyed()) return;
+                if (ready == null) {
+                    toast(t("File cadangan tidak valid. "
+                                    + "Pengaturan tidak berubah",
+                            "Invalid backup file. Settings "
+                                    + "were not changed"));
                     return;
                 }
-                boolean applied = true;
-                // Tema: terapkan lalu verifikasi terbaca.
-                NativeData.setRaw(this, NativeData.KEY_THEME,
-                        JSONObject.quote(restoredTheme));
-                if (!restoredTheme.equals(
-                        NativeData.theme(this))) {
-                    applied = false;
-                }
-                // Ikon launcher benar-benar diganti.
-                if (!AppIcons.apply(this, AppIcons.find(
-                        AppIcons.currentKey(this)))) {
-                    applied = false;
-                }
-                // Bahasa/wilayah: cache konten dibuang; mode
-                // otomatis dicek lokasinya bila izin ada,
-                // bila tidak label menunjukkan fallback.
-                Api.clearContentCaches(this);
-                prefs.edit().putInt("contentVersion",
-                        prefs.getInt("contentVersion", 0) + 1)
-                        .apply();
-                if (ContentLocale.usesAuto(this)
-                        && ContentLocale
-                                .hasLocationPermission(this)) {
-                    ContentLocale.refreshFromLocation(this,
-                            () -> {
-                                if (!isFinishing()
-                                        && !isDestroyed()) {
-                                    recreate();
-                                }
-                            });
-                }
-                // Romanisasi, autoplay, equalizer/efek.
-                romanisationMode(this);
-                PlayerService.autoplay = savedAutoplay(this);
-                PlayerService.refreshAudioFx();
-                langCode = Lang.code(this);
-                toast(applied
-                        ? t("Pengaturan dipulihkan",
-                                "Settings restored")
-                        : t("Pengaturan dipulihkan sebagian, "
-                                        + "ada yang gagal diterapkan",
-                                "Settings partly restored, "
-                                        + "some could not be applied"));
-                recreate();
+                // Pratinjau umur/versi sebelum menimpa.
+                String when = exportedAtFinal > 0
+                        ? new java.text.SimpleDateFormat(
+                                "d MMM yyyy HH:mm",
+                                new java.util.Locale(langCode))
+                                .format(new java.util.Date(
+                                        exportedAtFinal))
+                        : t("tanggal tidak tercatat",
+                                "date not recorded");
+                String ver = exportedVersionFinal.isEmpty()
+                        ? "" : " \u00b7 WaveBeat v"
+                                + exportedVersionFinal;
+                confirm(t("Pulihkan pengaturan?",
+                                "Restore settings?"),
+                        t("Cadangan dari ", "Backup from ")
+                                + when + ver + ". "
+                                + t("Pengaturan sekarang akan "
+                                                + "diganti isi "
+                                                + "cadangan ini.",
+                                        "Current settings will be "
+                                                + "replaced by this "
+                                                + "backup."),
+                        t("Pulihkan", "Restore"),
+                        () -> applyBackup(ready, restoredTheme));
             });
         });
+    }
+
+    private static void checkPresetBands(
+            java.util.Map<String, Object> parsed,
+            String presetKey, String bandsKey,
+            String[] presetKeys, int[][] presetBands)
+            throws Exception {
+        Object preset = parsed.get(presetKey);
+        Object bands = parsed.get(bandsKey);
+        if (!(preset instanceof String)
+                || !(bands instanceof String)) return;
+        if ("custom".equals(preset)) return;
+        int idx = -1;
+        for (int i = 0; i < presetKeys.length; i++) {
+            if (presetKeys[i].equals(preset)) idx = i;
+        }
+        if (idx < 0 || idx >= presetBands.length) return;
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < presetBands[idx].length; i++) {
+            if (i > 0) sb.append(",");
+            sb.append(presetBands[idx][i]);
+        }
+        if (!sb.toString().equals(bands)) {
+            throw new Exception("preset/bands mismatch");
+        }
+    }
+
+    private void applyBackup(
+            java.util.Map<String, Object> parsed,
+            String restoredTheme) {
+        String oldContentLanguage =
+                ContentLocale.languageChoice(this);
+        String oldContentRegion =
+                ContentLocale.regionChoice(this);
+        SharedPreferences.Editor ed = prefs.edit();
+        // Kunci terkelola yang absen di cadangan kembali
+        // ke bawaan (restore penuh, bukan merge).
+        for (Object[] def : BACKUP_DEFAULTS) {
+            String key = (String) def[0];
+            if (!parsed.containsKey(key)) {
+                Object v = def[1];
+                if (v instanceof Boolean) {
+                    ed.putBoolean(key, (Boolean) v);
+                } else if (v instanceof Integer) {
+                    ed.putInt(key, (Integer) v);
+                } else {
+                    ed.putString(key, String.valueOf(v));
+                }
+            }
+        }
+        for (java.util.Map.Entry<String, Object> e
+                : parsed.entrySet()) {
+            Object v = e.getValue();
+            if (v instanceof Boolean) {
+                ed.putBoolean(e.getKey(), (Boolean) v);
+            } else if (v instanceof Number) {
+                ed.putInt(e.getKey(),
+                        ((Number) v).intValue());
+            } else {
+                ed.putString(e.getKey(), (String) v);
+            }
+        }
+        if (!ed.commit()) {
+            toast(t("Pengaturan gagal dipulihkan",
+                    "Settings could not be restored"));
+            return;
+        }
+        boolean applied = true;
+        NativeData.setRaw(this, NativeData.KEY_THEME,
+                JSONObject.quote(restoredTheme));
+        if (!restoredTheme.equals(NativeData.theme(this))) {
+            applied = false;
+        }
+        if (!AppIcons.apply(this, AppIcons.find(
+                AppIcons.currentKey(this)))) {
+            applied = false;
+        }
+        // Cache konten hanya dibuang bila bahasa/wilayah
+        // benar-benar berubah.
+        boolean localeChanged = !oldContentLanguage.equals(
+                ContentLocale.languageChoice(this))
+                || !oldContentRegion.equals(
+                        ContentLocale.regionChoice(this));
+        if (localeChanged) {
+            Api.clearContentCaches(this);
+            prefs.edit().putInt("contentVersion",
+                    prefs.getInt("contentVersion", 0) + 1)
+                    .apply();
+            if (ContentLocale.usesAuto(this)
+                    && ContentLocale.hasLocationPermission(this)) {
+                ContentLocale.refreshFromLocation(this, () ->
+                        safeRecreate());
+            }
+        }
+        romanisationMode(this);
+        PlayerService.setModes(PlayerService.shuffle,
+                PlayerService.repeat, savedAutoplay(this));
+        PlayerService.refreshAudioFx();
+        langCode = Lang.code(this);
+        toast(applied
+                ? t("Pengaturan dipulihkan",
+                        "Settings restored")
+                : t("Pengaturan dipulihkan sebagian, "
+                                + "ada yang gagal diterapkan",
+                        "Settings partly restored, "
+                                + "some could not be applied"));
+        safeRecreate();
     }
 
     /**
@@ -4502,20 +5771,49 @@ public class SettingsActivity extends Activity {
     private String sanitizeDiagnostics(String raw) {
         if (raw == null) return "";
         String out = raw;
+        // Header cookie/authorization utuh (semua cookie,
+        // bukan hanya yang pertama).
+        out = out.replaceAll(
+                "(?im)^(cookie|set-cookie|authorization)\\s*:.*$",
+                "$1: <redacted>");
         out = out.replaceAll(
                 "(?i)(bearer\\s+)[A-Za-z0-9._~+/=-]+",
                 "$1<redacted>");
         out = out.replaceAll(
                 "(?i)\\b(SAPISID|SAPISIDHASH|SID|HSID|SSID|"
                         + "APISID|__Secure-[A-Za-z0-9_-]+|"
-                        + "poToken|pot|token|cookie|authorization|"
-                        + "auth)\\b\\s*[:=]\\s*[^\\s,;|]+",
+                        + "poToken|pot|token|access_token|"
+                        + "refresh_token|id_token|client_secret|"
+                        + "api[_-]?key|password|passwd|secret|"
+                        + "cookie|authorization|auth)\\b"
+                        + "\\s*[:=]\\s*[^\\s,;|&]+",
+                "$1=<redacted>");
+        // Fragment URL berisi token.
+        out = out.replaceAll(
+                "(?i)#([^\\s]*?(access_token|id_token|token)"
+                        + "[^\\s]*)",
+                "#<redacted>");
+        // JWT, termasuk segmen pendek.
+        out = out.replaceAll(
+                "eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+"
+                        + "\\.[A-Za-z0-9_-]+",
+                "<redacted>");
+        // ID video yang berlabel disamarkan.
+        out = out.replaceAll(
+                "(?i)\\b(videoId|video_id)\\b\\s*[:=]\\s*"
+                        + "[A-Za-z0-9_-]+",
+                "$1=<redacted>");
+        // Koordinat lokasi.
+        out = out.replaceAll(
+                "(?i)\\b(lat|latitude|lng|lon|longitude)\\b"
+                        + "\\s*[:=]\\s*-?[0-9]+(\\.[0-9]+)?",
                 "$1=<redacted>");
         out = out.replaceAll(
-                "[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}",
+                "[^@\\s]+@[^@\\s]+\\.[^@\\s]{2,}",
                 "<redacted>");
-        out = out.replaceAll("(https?://[^\\s?]+)\\?[^\\s]*",
-                "$1?<redacted>");
+        out = out.replaceAll("(https?://[^\\s?#]+)"
+                        + "(\\?[^\\s#]*)?(#[^\\s]*)?",
+                "$1");
         // Fragmen token: rangkaian base64/hex panjang.
         out = out.replaceAll("[A-Za-z0-9_+/=-]{32,}",
                 "<redacted>");
@@ -4574,12 +5872,18 @@ public class SettingsActivity extends Activity {
     }
 
     private void copyDiagnosticsReport() {
+        String madeAt = new java.text.SimpleDateFormat(
+                "d MMM yyyy HH:mm z",
+                new java.util.Locale(langCode))
+                .format(new java.util.Date());
         String report = "WaveBeat v" + versionName()
+                + "\n" + t("Dibuat", "Created") + ": " + madeAt
                 + "\n" + t("Perangkat", "Device") + ": "
                 + Build.MANUFACTURER + " " + Build.MODEL
                 + " (Android " + Build.VERSION.RELEASE + ")"
                 + "\n\n" + t("Diagnostik pemutaran lagu",
                         "Song playback diagnostics") + ":\n"
+                + dataSourcesText() + "\n\n"
                 + InnerTube.diagSummary()
                 + "\n\n" + t("Diagnostik aplikasi",
                         "App diagnostics") + ":\n"
@@ -4592,10 +5896,9 @@ public class SettingsActivity extends Activity {
             android.content.ClipboardManager cm =
                     (android.content.ClipboardManager)
                             getSystemService(CLIPBOARD_SERVICE);
-            if (cm != null) {
-                cm.setPrimaryClip(android.content.ClipData
-                        .newPlainText("WaveBeat", report));
-            }
+            if (cm == null) throw new Exception("no clip");
+            cm.setPrimaryClip(android.content.ClipData
+                    .newPlainText("WaveBeat", report));
             toast(t("Laporan diagnostik disalin",
                     "Diagnostics report copied"));
         } catch (Throwable ignored) {
@@ -4603,10 +5906,47 @@ public class SettingsActivity extends Activity {
         }
     }
 
+    /** Sumber data saat ini untuk diagnostik: tanpa
+     *  email/token/cookie/lokasi persis. */
+    private String dataSourcesText() {
+        StringBuilder b = new StringBuilder();
+        b.append(t("Konten", "Content"))
+                .append(": YouTube Music (InnerTube) hl=")
+                .append(ContentLocale.hl())
+                .append(" gl=").append(ContentLocale.gl())
+                .append("\n");
+        b.append(t("Akun", "Account")).append(": ")
+                .append(Auth.isLoggedIn(this)
+                        ? t("masuk", "signed in")
+                        : t("belum masuk", "not signed in"))
+                .append("\n");
+        b.append(t("Sumber lirik utama",
+                        "Main lyrics source"))
+                .append(": ").append(lyricSourceLabel())
+                .append("\n");
+        b.append(t("Mode offline", "Offline mode"))
+                .append(": ")
+                .append(AudioFx.isOfflineMode(this)
+                        ? t("aktif", "on") : t("mati", "off"))
+                .append(" | ")
+                .append(t("Hemat data", "Data saver"))
+                .append(": ")
+                .append(dataSaverEnabled(this)
+                        ? t("aktif", "on") : t("mati", "off"))
+                .append("\n");
+        String err = PlayerService.lastError == null
+                ? "" : PlayerService.lastError;
+        b.append(t("Eror pemutaran terakhir",
+                        "Last playback error"))
+                .append(": ")
+                .append(err.isEmpty()
+                        ? t("tidak ada", "none") : err);
+        return sanitizeDiagnostics(b.toString());
+    }
+
     private void showDiagnostics() {
         TextView tv = Ui.text(this,
-                t("Diagnostik pemutaran lagu:\n",
-                        "Song playback diagnostics:\n")
+                dataSourcesText() + "\n\n"
                         + sanitizeDiagnostics(
                                 InnerTube.diagSummary()),
                 12.5f, false, p.text);
@@ -4639,7 +5979,11 @@ public class SettingsActivity extends Activity {
     }
 
     private void toast(String msg) {
-        Toast.makeText(this, Lang.t(this, msg), Toast.LENGTH_SHORT).show();
+        String text = Lang.t(this, msg);
+        int duration = text != null
+                && (text.length() > 60 || text.contains("\n"))
+                ? Toast.LENGTH_LONG : Toast.LENGTH_SHORT;
+        Toast.makeText(this, text, duration).show();
     }
 
     @Override
@@ -4662,7 +6006,7 @@ public class SettingsActivity extends Activity {
                 toast(t("Berhasil masuk ke YouTube Music",
                         "Signed in to YouTube Music"));
             }
-            recreate();
+            safeRecreate();
         }
     }
 

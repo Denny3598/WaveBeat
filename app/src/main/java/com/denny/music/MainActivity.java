@@ -58,6 +58,7 @@ public class MainActivity extends Activity implements Host {
     private String builtLang = "id";
     private int builtContentVersion = 0;
     private int insetTop = 0, insetBottom = 0;
+    private int insetLeft = 0, insetRight = 0;
 
     private FrameLayout root;
     private FrameLayout tabContainer;
@@ -97,21 +98,36 @@ public class MainActivity extends Activity implements Host {
     private Runnable compactSnap;
     private boolean hasSong = false;
     private String miniForVid = "";
+    private String miniForThumb = "";
+    private String miniLabel = "";
+    private FrameLayout dockHolderView;
+    private LinearLayout homeCol;
+    private Toast lastToast;
+    private ValueAnimator pillAnim;
+    private int lastHoverTab = -1;
+    private int pollTick = 0;
+    private long playItemGen = 0;
+    private long lastNavAt = 0;
+    private String lastNavKey = "";
 
     private JSONObject account;
     private int accountGen = 0;
     private String lastAccountSig = null;
     private ExplorePages explorePages;
     private WebView exportWeb;
-    private View splashOverlay;
-    private android.media.MediaPlayer splashPlayer;
 
     private final Runnable poll = new Runnable() {
         @Override
         public void run() {
             try { refreshMini(); } catch (Throwable ignored) {}
-            try { updateOfflineOverlay(); } catch (Throwable ignored) {}
-            try { checkAccountChanged(); } catch (Throwable ignored) {}
+            // Cek akun (hash cookie) + overlay offline
+            // cukup 2 detik sekali, bukan tiap 500ms.
+            if ((pollTick++ & 3) == 0) {
+                try { updateOfflineOverlay(); }
+                catch (Throwable ignored) {}
+                try { checkAccountChanged(); }
+                catch (Throwable ignored) {}
+            }
             main.postDelayed(this, 500);
         }
     };
@@ -127,12 +143,24 @@ public class MainActivity extends Activity implements Host {
     public void playSongs(List<InnerTube.Song> songs, int index) {
         if (songs == null || songs.isEmpty()) return;
         try {
+            // Antrean raksasa lewat Intent bisa kena
+            // TransactionTooLarge dan seluruh playlist
+            // gagal putar: kirim jendela di sekitar lagu
+            // terpilih (maks 400) dengan indeks disesuaikan.
+            int idx = Math.max(0, Math.min(index, songs.size() - 1));
+            List<InnerTube.Song> window = songs;
+            if (songs.size() > 400) {
+                int from = Math.max(0, Math.min(idx - 100,
+                        songs.size() - 400));
+                window = songs.subList(from, from + 400);
+                idx -= from;
+            }
             JSONArray arr = new JSONArray();
-            for (InnerTube.Song s : songs) arr.put(s.toJson());
+            for (InnerTube.Song s : window) arr.put(s.toJson());
             Intent i = new Intent(this, PlayerService.class);
             i.setAction(PlayerService.ACTION_PLAY_QUEUE);
             i.putExtra("queue", arr.toString());
-            i.putExtra("index", Math.max(0, Math.min(index, songs.size() - 1)));
+            i.putExtra("index", idx);
             startServiceCompat(i);
         } catch (Throwable t) {
             toast("Lagu gagal diputar");
@@ -142,9 +170,11 @@ public class MainActivity extends Activity implements Host {
     @Override
     public void playItem(Api.Item item, List<Api.Item> context) {
         if (item == null) return;
+        // Pilihan terbaru menang untuk muatan async di bawah.
+        final long gen = ++playItemGen;
         if ("song".equals(item.kind)) {
             List<InnerTube.Song> songs = new ArrayList<>();
-            int index = 0;
+            int index = -1;
             if (context != null && !context.isEmpty()) {
                 int firstMatch = -1;
                 for (Api.Item c : context) {
@@ -157,20 +187,19 @@ public class MainActivity extends Activity implements Host {
                         songs.add(c.toSong());
                     }
                 }
-                if (index == 0 && firstMatch > 0
-                        && (context.isEmpty()
-                                || context.get(0) != item)) {
-                    // Ketukan duplikat: identitas objek menang;
-                    // tanpa identitas, kemunculan pertama.
-                    boolean identityFound = false;
-                    for (Api.Item c : context) {
-                        if (c == item) identityFound = true;
-                    }
-                    if (!identityFound) index = firstMatch;
-                }
+                if (index < 0) index = firstMatch;
             }
-            if (songs.isEmpty()) songs.add(item.toSong());
-            playSongs(songs, index);
+            if (index < 0) {
+                // Item di luar konteks: putar lagu itu saja,
+                // bukan lagu pertama konteks (dulu index
+                // bawaan 0 memutar lagu yang salah).
+                songs.clear();
+                if (item.videoId != null && !item.videoId.isEmpty()) {
+                    songs.add(item.toSong());
+                }
+                index = 0;
+            }
+            if (!songs.isEmpty()) playSongs(songs, index);
             return;
         }
         toast("Memuat lagu…");
@@ -183,15 +212,31 @@ public class MainActivity extends Activity implements Host {
                 }
             }
             Ui.main(() -> {
+                // Ketukan yang lebih baru sudah menang.
+                if (gen != playItemGen || isFinishing()) return;
                 if (songs.isEmpty()) toast("Tidak ada lagu yang bisa diputar");
                 else playSongs(songs, 0);
             });
         });
     }
 
+    /** Ketuk dobel tidak menumpuk Activity yang sama. */
+    private boolean navDebounced(String key) {
+        long now = System.currentTimeMillis();
+        if (key.equals(lastNavKey) && now - lastNavAt < 700) {
+            return true;
+        }
+        lastNavKey = key;
+        lastNavAt = now;
+        return false;
+    }
+
     @Override
     public void openItem(Api.Item item) {
         if (item == null) return;
+        if (!"song".equals(item.kind) && navDebounced("open:"
+                + item.kind + ":" + item.browseId + ":"
+                + item.playlistId + ":" + item.videoId)) return;
         if ("song".equals(item.kind)) {
             playItem(item, null);
             return;
@@ -235,7 +280,12 @@ public class MainActivity extends Activity implements Host {
     public void toast(String msg) {
         main.post(() -> {
             try {
-                Toast.makeText(this, Lang.t(this, msg), Toast.LENGTH_SHORT).show();
+                // Toast baru membatalkan toast basi yang
+                // masih antre, tidak menunggu giliran.
+                if (lastToast != null) lastToast.cancel();
+                lastToast = Toast.makeText(this, Lang.t(this, msg),
+                        Toast.LENGTH_SHORT);
+                lastToast.show();
             } catch (Throwable ignored) {}
         });
     }
@@ -258,9 +308,13 @@ public class MainActivity extends Activity implements Host {
     private String accountSig() {
         try {
             if (!Auth.isLoggedIn(this)) return "";
-            String cookie = Auth.cookie(this);
-            return "akun:" + (cookie == null ? 0 : cookie.hashCode())
-                    + ":" + accountName();
+            // Identitas akun, bukan hash cookie utuh:
+            // rotasi cookie akun yang sama tidak lagi
+            // dianggap ganti akun (buang cache+rebuild).
+            String handle = account == null ? ""
+                    : account.optString("handle");
+            return "akun:" + accountName() + "|" + handle
+                    + "|" + accountPhoto();
         } catch (Throwable t) {
             return "";
         }
@@ -294,6 +348,7 @@ public class MainActivity extends Activity implements Host {
 
     @Override
     public void avatarClicked() {
+        if (navDebounced("settings")) return;
         // v1.5.7 (Denny): klik avatar di Beranda / di mana pun
         // langsung masuk menu Pengaturan (tema, keluar akun,
         // diagnostik ada di dalam sana).
@@ -318,7 +373,7 @@ public class MainActivity extends Activity implements Host {
                 return;
             }
             if (y <= Ui.dp(this, 8)) {
-                setCompact(false);
+                if (compactProgress != 0f) setCompact(false);
                 return;
             }
             // Accumulate every small delta: ~140dp of scrolling in
@@ -329,12 +384,14 @@ public class MainActivity extends Activity implements Host {
             float next = compactProgress + dy / (float) Ui.dp(this, 140);
             next = Math.max(0f, Math.min(1f, next));
             if (next != compactProgress) applyCompactProgress(next);
-            if (compactSnap != null) main.removeCallbacks(compactSnap);
-            compactSnap = () -> {
-                if (compactProgress > 0f && compactProgress < 1f) {
-                    setCompact(compactProgress >= 0.5f);
-                }
-            };
+            if (compactSnap == null) {
+                compactSnap = () -> {
+                    if (compactProgress > 0f && compactProgress < 1f) {
+                        setCompact(compactProgress >= 0.5f);
+                    }
+                };
+            }
+            main.removeCallbacks(compactSnap);
             main.postDelayed(compactSnap, 160);
         });
     }
@@ -353,6 +410,7 @@ public class MainActivity extends Activity implements Host {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        Ui.refreshAccent(this);
         InnerTube.appContext = getApplicationContext();
         InnerTube.authCookie = Auth.cookie(this);
         PlayerService.autoplay = SettingsActivity.savedAutoplay(this);
@@ -366,17 +424,47 @@ public class MainActivity extends Activity implements Host {
         setupWindow();
         buildShell();
         // Tab awal dari Pengaturan; extra intent (dari
-        // halaman detail dll) tetap menang.
+        // halaman detail dll) menang; keadaan tersimpan
+        // (recreate/rotasi/proses mati) memulihkan tab +
+        // riwayat + morph terakhir.
         int startTab = getSharedPreferences(
                 SettingsActivity.PREFS, MODE_PRIVATE)
                 .getInt("startTab", TAB_HOME);
+        if (savedInstanceState != null
+                && !getIntent().hasExtra("tab")) {
+            startTab = savedInstanceState.getInt("activeTab",
+                    startTab);
+            int[] hist = savedInstanceState
+                    .getIntArray("tabHistory");
+            if (hist != null) {
+                for (int i = hist.length - 1; i >= 0; i--) {
+                    tabHistory.push(hist[i]);
+                }
+            }
+            compactProgress = Math.max(0f, Math.min(1f,
+                    savedInstanceState.getFloat(
+                            "compactProgress", 0f)));
+        }
         selectTab(Math.max(0, Math.min(4,
                 getIntent().getIntExtra("tab", startTab))), false);
         tabHistoryReady = true;
+        if (compactProgress > 0f) {
+            root.post(() -> applyCompactProgress(compactProgress));
+        }
         // Bahasa/wilayah konten Otomatis dari lokasi:
         // dicek sekali saat aplikasi dibuka (tanpa
         // pelacakan latar belakang terus-menerus).
-        ContentLocale.refreshFromLocation(this, null);
+        final String countryBefore =
+                ContentLocale.autoCountry(this);
+        ContentLocale.refreshFromLocation(this, () -> {
+            // Negara otomatis berubah saat aplikasi dibuka:
+            // isi tab dimuat ulang, bukan menunggu refresh
+            // manual/buka lagi.
+            if (!isFinishing() && !ContentLocale.autoCountry(this)
+                    .equals(countryBefore)) {
+                refreshAllTabs();
+            }
+        });
         // Animasi pembuka/splash dihapus (Denny: kadang
         // keluar). Cold start langsung Beranda; cek update
         // cold-start tetap jalan seperti sebelumnya.
@@ -387,9 +475,15 @@ public class MainActivity extends Activity implements Host {
         if (Auth.isLoggedIn(this)) fetchAccount();
         String crash = MusicApp.consumeLastCrashSummary(this);
         if (crash != null) toast("Catatan crash terakhir: " + crash);
+        // Izin notifikasi diminta sekali saja; penolakan
+        // tidak diminta ulang tiap cold start/recreate.
+        android.content.SharedPreferences uiPrefs =
+                getSharedPreferences("native_ui", MODE_PRIVATE);
         if (Build.VERSION.SDK_INT >= 33
                 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
-                != PackageManager.PERMISSION_GRANTED) {
+                != PackageManager.PERMISSION_GRANTED
+                && !uiPrefs.getBoolean("notifAsked", false)) {
+            uiPrefs.edit().putBoolean("notifAsked", true).apply();
             requestPermissions(
                     new String[]{Manifest.permission.POST_NOTIFICATIONS}, 7);
         }
@@ -428,6 +522,9 @@ public class MainActivity extends Activity implements Host {
     private void prefetch(Runnable work) {
         if (isFinishing() || isDestroyed()) return;
         if (AudioFx.isOfflineMode(this)) return;
+        // Hemat data di seluler: prefetch tab lain tidak
+        // membakar kuota sebelum diminta.
+        if (AudioFx.dataSaverOnMobile(this)) return;
         Ui.io(work);
     }
 
@@ -450,6 +547,27 @@ public class MainActivity extends Activity implements Host {
     private void applyBarColors() {
         // Tema gelap: ikon status bar putih; terang: hitam.
         Ui.applySystemBars(getWindow(), dark);
+    }
+
+    @Override
+    public void onConfigurationChanged(
+            android.content.res.Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        // Resize/split/fold tanpa recreate: oval + morph
+        // + backdrop mengikuti ukuran jendela baru.
+        if (root != null) {
+            root.post(() -> {
+                applyDockInsets();
+                movePill(activeTab, false);
+                Ui.refreshFrosted(mini);
+                if (dockHolderView instanceof ViewGroup
+                        && ((ViewGroup) dockHolderView)
+                                .getChildCount() > 0) {
+                    Ui.refreshFrosted(((ViewGroup) dockHolderView)
+                            .getChildAt(0));
+                }
+            });
+        }
     }
 
     @Override
@@ -502,9 +620,56 @@ public class MainActivity extends Activity implements Host {
     }
 
     @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        outState.putInt("activeTab", activeTab);
+        int[] hist = new int[tabHistory.size()];
+        int i = 0;
+        for (Integer t : tabHistory) hist[i++] = t;
+        outState.putIntArray("tabHistory", hist);
+        outState.putFloat("compactProgress", compactProgress);
+    }
+
+    @Override
+    protected void onDestroy() {
+        main.removeCallbacks(poll);
+        if (compactSnap != null) main.removeCallbacks(compactSnap);
+        if (compactAnim != null) compactAnim.cancel();
+        if (pillAnim != null) pillAnim.cancel();
+        destroyExportWeb();
+        super.onDestroy();
+    }
+
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level >= TRIM_MEMORY_RUNNING_LOW) {
+            Ui.trimFrosted();
+        }
+    }
+
+    @Override
     public void onBackPressed() {
         if (activeTab == TAB_HOME && explorePages != null
                 && explorePages.handleBack()) return;
+        // Overlay/subhalaman di dalam tab aktif dulu
+        // (mis. overlay Perpus), baru riwayat tab.
+        Host.TabPage page = pages[activeTab];
+        if (page != null) {
+            try {
+                if (page.handleBack()) return;
+            } catch (Throwable ignored) {}
+        }
+        if (offlineOverlay != null
+                && offlineOverlay.getVisibility() == View.VISIBLE
+                && activeTab != TAB_LIBRARY) {
+            selectTab(TAB_LIBRARY, true);
+            return;
+        }
+        if (compactProgress >= 0.5f) {
+            setCompact(false);
+            return;
+        }
         // Kembali mengikuti riwayat tab satu langkah.
         while (!tabHistory.isEmpty()) {
             int prev = tabHistory.pop();
@@ -530,8 +695,12 @@ public class MainActivity extends Activity implements Host {
                 rebuildShellForTheme();
                 refreshAllTabs();
                 toast("Berhasil masuk ke YouTube Music");
+            } else if (resultCode == RESULT_CANCELED
+                    && Auth.isLoggedIn(this)) {
+                // Batal login opsional saat sudah masuk:
+                // bukan kegagalan, tidak perlu toast.
             } else {
-                toast("Login belum berhasil. Coba lagi ya, Denny");
+                toast("Login belum berhasil. Coba lagi ya");
             }
         }
     }
@@ -608,17 +777,17 @@ public class MainActivity extends Activity implements Host {
                 if (head == null) return;
                 if (gen != accountGen
                         || !sigAtStart.equals(accountSig())) return;
-                JSONObject photo = head.optJSONObject("accountPhoto");
+                JSONObject photoObj = head.optJSONObject("accountPhoto");
                 String url = "";
-                if (photo != null) {
-                    JSONArray thumbs = photo.optJSONArray("thumbnails");
+                if (photoObj != null) {
+                    JSONArray thumbs = photoObj.optJSONArray("thumbnails");
                     if (thumbs != null && thumbs.length() > 0) {
                         JSONObject last = thumbs.optJSONObject(thumbs.length() - 1);
                         if (last != null) url = last.optString("url");
                     }
                 }
-                JSONObject acc = new JSONObject();
-                acc.put("name", runsText(head.optJSONObject("accountName")));
+                String name = runsText(
+                        head.optJSONObject("accountName"));
                 String handle = runsText(head.optJSONObject("email"));
                 if (handle.isEmpty()) {
                     handle = runsText(head.optJSONObject("channelHandle"));
@@ -626,8 +795,27 @@ public class MainActivity extends Activity implements Host {
                 if (handle.isEmpty()) {
                     handle = runsText(head.optJSONObject("accountByline"));
                 }
+                String photo = Img.thumb(url, 160);
+                // Respons kosong tidak menimpa cache akun
+                // yang baik; handle lama dipertahankan bila
+                // respons baru tidak membawanya.
+                if (name.isEmpty() && photo.isEmpty()
+                        && handle.isEmpty()) return;
+                if (account != null) {
+                    if (name.isEmpty()) {
+                        name = account.optString("name");
+                    }
+                    if (handle.isEmpty()) {
+                        handle = account.optString("handle");
+                    }
+                    if (photo.isEmpty()) {
+                        photo = account.optString("photo");
+                    }
+                }
+                JSONObject acc = new JSONObject();
+                acc.put("name", name);
                 acc.put("handle", handle);
-                acc.put("photo", Img.thumb(url, 160));
+                acc.put("photo", photo);
                 if (gen != accountGen
                         || !sigAtStart.equals(accountSig())) return;
                 NativeData.setRaw(this, NativeData.KEY_ACCOUNT, acc.toString());
@@ -637,6 +825,8 @@ public class MainActivity extends Activity implements Host {
                     boolean changed = account == null
                             || !acc.optString("name").equals(
                                     account.optString("name"))
+                            || !acc.optString("handle").equals(
+                                    account.optString("handle"))
                             || !acc.optString("photo").equals(
                                     account.optString("photo"));
                     account = acc;
@@ -648,19 +838,25 @@ public class MainActivity extends Activity implements Host {
     }
 
     private static JSONObject findObject(Object node, String key) {
+        return findObject(node, key, 0);
+    }
+
+    private static JSONObject findObject(Object node, String key,
+                                         int depth) {
+        if (depth > 40) return null;
         try {
             if (node instanceof JSONObject) {
                 JSONObject o = (JSONObject) node;
                 if (o.optJSONObject(key) != null) return o.optJSONObject(key);
                 java.util.Iterator<String> it = o.keys();
                 while (it.hasNext()) {
-                    JSONObject found = findObject(o.opt(it.next()), key);
+                    JSONObject found = findObject(o.opt(it.next()), key, depth + 1);
                     if (found != null) return found;
                 }
             } else if (node instanceof JSONArray) {
                 JSONArray a = (JSONArray) node;
                 for (int i = 0; i < a.length(); i++) {
-                    JSONObject found = findObject(a.opt(i), key);
+                    JSONObject found = findObject(a.opt(i), key, depth + 1);
                     if (found != null) return found;
                 }
             }
@@ -695,19 +891,32 @@ public class MainActivity extends Activity implements Host {
         LinearLayout head = new LinearLayout(this);
         head.setOrientation(LinearLayout.HORIZONTAL);
         head.setGravity(Gravity.CENTER_VERTICAL);
+        FrameLayout avatarWrap = new FrameLayout(this);
         Ui.RoundImage avatar = new Ui.RoundImage(this, 999);
         avatar.setBackgroundColor(p.surface2);
-        if (!accountPhoto().isEmpty()) Img.load(avatar, accountPhoto(), 128);
-        head.addView(avatar, new LinearLayout.LayoutParams(
+        avatarWrap.addView(avatar, Ui.matchParent());
+        if (!accountPhoto().isEmpty()) {
+            Img.load(avatar, accountPhoto(), 128);
+        } else if (loggedIn && !accountName().isEmpty()) {
+            // Tanpa foto: inisial nama, bukan lingkaran kosong.
+            TextView initial = Ui.text(this,
+                    accountName().substring(0, 1).toUpperCase(),
+                    22, true, p.muted);
+            initial.setGravity(Gravity.CENTER);
+            avatarWrap.addView(initial, Ui.matchParent());
+        }
+        head.addView(avatarWrap, new LinearLayout.LayoutParams(
                 Ui.dp(this, 52), Ui.dp(this, 52)));
         LinearLayout meta = new LinearLayout(this);
         meta.setOrientation(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams metaLp = new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        metaLp.leftMargin = Ui.dp(this, 14);
+        metaLp.setMarginStart(Ui.dp(this, 14));
         meta.addView(Ui.oneLine(Ui.text(this,
-                loggedIn && account != null && !accountName().isEmpty()
-                        ? accountName() : "Belum masuk",
+                !loggedIn ? "Belum masuk"
+                        : accountName().isEmpty()
+                                ? "Akun YouTube Music"
+                                : accountName(),
                 18, true, p.text)));
         String handle = account == null ? "" : account.optString("handle");
         meta.addView(Ui.oneLine(Ui.text(this,
@@ -728,6 +937,9 @@ public class MainActivity extends Activity implements Host {
                     Ui.dp(this, 4), Ui.dp(this, 15));
             b.setMinHeight(Ui.dp(this, 48));
             Ui.a11y(b, label, null);
+            // Ripple baris popup akun di foreground; latar
+            // frosted panel tidak disentuh.
+            Ui.ripple(b, 12, dark);
             b.setOnClickListener(v -> {
                 if (dialogBox[0] != null) dialogBox[0].dismiss();
                 fn.run();
@@ -835,6 +1047,7 @@ public class MainActivity extends Activity implements Host {
                 public void exportData(String json) {
                     main.post(() -> {
                         try {
+                            if (json == null || json.isEmpty()) return;
                             NativeData.importExportJson(MainActivity.this, json);
                             flag.edit().putBoolean("exported_v109", true).apply();
                             dark = "dark".equals(
@@ -848,17 +1061,29 @@ public class MainActivity extends Activity implements Host {
                     });
                 }
             }, "AndroidExport");
+            exportWeb.getSettings().setAllowFileAccess(false);
+            exportWeb.getSettings().setAllowContentAccess(false);
             exportWeb.setWebViewClient(new WebViewClient() {
                 @Override
+                public boolean onRenderProcessGone(WebView view,
+                        android.webkit.RenderProcessGoneDetail detail) {
+                    // Renderer mati tidak membunuh proses
+                    // aplikasi/pemutaran; ekspor dicoba lagi
+                    // pembukaan berikutnya (flag belum ditulis).
+                    destroyExportWeb();
+                    return true;
+                }
+                @Override
                 public void onPageFinished(WebView view, String url) {
+                    // Semua kunci music-* ikut (dulu hanya 6,
+                    // mood-cover/home-cache/antrean tertinggal).
                     view.evaluateJavascript(
                             "(function(){var o={};"
-                                    + "['music-favorites','music-history',"
-                                    + "'music-recent-searches','music-theme',"
-                                    + "'music-account','music-session']"
-                                    + ".forEach(function(k){var v=null;"
-                                    + "try{v=localStorage.getItem(k)}catch(e){}"
-                                    + "if(v!=null)o[k]=v});"
+                                    + "for(var i=0;i<localStorage.length;i++){"
+                                    + "var k=localStorage.key(i);"
+                                    + "if(k&&k.indexOf('music-')===0){"
+                                    + "try{o[k]=localStorage.getItem(k)}"
+                                    + "catch(e){}}}"
                                     + "AndroidExport.exportData(JSON.stringify(o))})()",
                             null);
                 }
@@ -887,154 +1112,24 @@ public class MainActivity extends Activity implements Host {
         refreshMini();
     }
 
-    /**
-     * Animasi video pembuka (Denny, 2026-12-18): pakai video
-     * splash HD yang dibikin kemarin (assets/splash.mp4).
-     * Ketuk untuk lewati. Gagal putar -> SplashView lama.
-     */
-    private void showSplash() {
-        try {
-            FrameLayout overlay = new FrameLayout(this);
-            overlay.setBackgroundColor(0xFF7C3AED);
-            android.view.SurfaceView surface =
-                    new android.view.SurfaceView(this);
-            FrameLayout.LayoutParams slp = new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT);
-            slp.gravity = Gravity.CENTER;
-            overlay.addView(surface, slp);
-            splashOverlay = overlay;
-            root.addView(overlay, Ui.matchParent());
-
-            tabContainer.setAlpha(0f);
-            tabContainer.setScaleX(0.965f);
-            tabContainer.setScaleY(0.965f);
-            dockWrap.setAlpha(0f);
-            dockWrap.setTranslationY(Ui.dp(this, 26));
-            // v1.6.1 (Denny): video splash sendiri berakhir
-            // dengan Beranda putih palsu (~detik ke-2 ke atas)
-            // -- itu "bagian putih-putih" sebelum Beranda asli.
-            // Sekarang video dipotong sebelum bagian itu dan
-            // crossfade langsung ke Beranda asli (di onPrepared).
-
-            overlay.setOnClickListener(v -> finishSplash());
-            surface.getHolder().addCallback(
-                    new android.view.SurfaceHolder.Callback() {
-                @Override public void surfaceCreated(
-                        android.view.SurfaceHolder holder) {
-                    try {
-                        android.media.MediaPlayer mp =
-                                new android.media.MediaPlayer();
-                        splashPlayer = mp;
-                        android.content.res.AssetFileDescriptor afd =
-                                getAssets().openFd("splash.mp4");
-                        mp.setDataSource(afd.getFileDescriptor(),
-                                afd.getStartOffset(), afd.getLength());
-                        afd.close();
-                        mp.setSurface(holder.getSurface());
-                        mp.setOnVideoSizeChangedListener((m, vw, vh) -> {
-                            // Centre-crop: scale surface to fill.
-                            try {
-                                int sw = overlay.getWidth();
-                                int sh = overlay.getHeight();
-                                if (sw <= 0 || sh <= 0 || vw <= 0) return;
-                                float scale = Math.max(
-                                        sw / (float) vw, sh / (float) vh);
-                                FrameLayout.LayoutParams lp =
-                                        (FrameLayout.LayoutParams)
-                                                surface.getLayoutParams();
-                                lp.width = Math.round(vw * scale);
-                                lp.height = Math.round(vh * scale);
-                                lp.gravity = Gravity.CENTER;
-                                surface.setLayoutParams(lp);
-                            } catch (Throwable ignored) {}
-                        });
-                        mp.setOnCompletionListener(m -> finishSplash());
-                        mp.setOnErrorListener((m, what, extra) -> {
-                            finishSplash();
-                            return true;
-                        });
-                        mp.prepareAsync();
-                        mp.setOnPreparedListener(m -> {
-                            try {
-                                m.start();
-                                main.postDelayed(() -> {
-                                    if (splashOverlay == null) return;
-                                    tabContainer.animate().alpha(1f)
-                                            .scaleX(1f).scaleY(1f)
-                                            .setDuration(560)
-                                            .setInterpolator(
-                                                    new DecelerateInterpolator(1.6f))
-                                            .start();
-                                    dockWrap.animate().alpha(1f)
-                                            .translationY(0f)
-                                            .setDuration(560)
-                                            .setInterpolator(
-                                                    new DecelerateInterpolator(1.6f))
-                                            .start();
-                                }, 1600);
-                                main.postDelayed(
-                                        MainActivity.this::finishSplash,
-                                        2000);
-                            } catch (Throwable t) {
-                                finishSplash();
-                            }
-                        });
-                    } catch (Throwable t) {
-                        finishSplash();
-                    }
-                }
-                @Override public void surfaceChanged(
-                        android.view.SurfaceHolder h, int f, int w, int ht) {}
-                @Override public void surfaceDestroyed(
-                        android.view.SurfaceHolder h) {}
-            });
-            // Safety: never trap Denny on the splash.
-            main.postDelayed(this::finishSplash, 5200);
-        } catch (Throwable ignored) {
-            finishSplash();
-        }
-    }
-
-    private void finishSplash() {
-        if (splashOverlay == null) return;
-        View overlay = splashOverlay;
-        splashOverlay = null;
-        try {
-            if (splashPlayer != null) {
-                splashPlayer.release();
-                splashPlayer = null;
-            }
-        } catch (Throwable ignored) {}
-        tabContainer.animate().alpha(1f).scaleX(1f).scaleY(1f)
-                .setDuration(480)
-                .setInterpolator(new DecelerateInterpolator(1.6f))
-                .start();
-        dockWrap.animate().alpha(1f).translationY(0f)
-                .setDuration(480)
-                .setInterpolator(new DecelerateInterpolator(1.6f))
-                .start();
-        overlay.animate().alpha(0f).setDuration(480)
-                .withEndAction(() -> {
-                    try {
-                        if (overlay.getParent() != null) {
-                            ((ViewGroup) overlay.getParent())
-                                    .removeView(overlay);
-                        }
-                    } catch (Throwable ignored) {}
-                }).start();
-        Updater.checkColdStart(MainActivity.this);
-    }
-
     private void buildShell() {
         // v1.5.7 (Denny): mini bar kosong setelah tutup recent
         // app & buka lagi -- shell dibangun ulang (fetchAccount)
         // dengan mini view baru yang kosong, tapi miniForVid
         // masih lagu lama sehingga refreshMini tidak mengisi.
         miniForVid = "";
+        miniForThumb = "";
+        miniLabel = "";
+        lastHoverTab = -1;
         Ui.P p = Ui.palette(dark);
         root = new FrameLayout(this);
         root.setBackgroundColor(p.bg);
+        // Bahasa Arab = RTL sungguhan mengikuti bahasa
+        // aplikasi (bukan bahasa sistem): baris, rak, dan
+        // bottom bar dicerminkan; geometri bar tetap.
+        root.setLayoutDirection("ar".equals(Lang.code(this))
+                ? View.LAYOUT_DIRECTION_RTL
+                : View.LAYOUT_DIRECTION_LTR);
         tabContainer = new FrameLayout(this);
         root.addView(tabContainer, Ui.matchParent());
         offlineOverlay = buildOfflineOverlay(p);
@@ -1049,8 +1144,8 @@ public class MainActivity extends Activity implements Host {
         FrameLayout.LayoutParams miniLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 58));
         miniLp.gravity = Gravity.BOTTOM;
-        miniLp.leftMargin = Ui.dp(this, 16);
-        miniLp.rightMargin = Ui.dp(this, 16);
+        miniLp.setMarginStart(Ui.dp(this, 16));
+        miniLp.setMarginEnd(Ui.dp(this, 16));
         miniLp.bottomMargin = Ui.dp(this, 82);
         dockWrap.addView(mini, miniLp);
 
@@ -1059,12 +1154,14 @@ public class MainActivity extends Activity implements Host {
         compactActiveIcon = (Ui.IconView) compactActiveCircle.getChildAt(0);
         compactActiveIcon.setIconColor(Ui.tabColor(activeTab));
         Ui.a11y(compactActiveCircle,
-                "Tab aktif, ketuk untuk membuka bottom bar", null);
+                TAB_LABELS[activeTab]
+                        + ", tab aktif, ketuk untuk membuka bottom bar",
+                null);
         compactActiveCircle.setOnClickListener(v -> setCompact(false));
         FrameLayout.LayoutParams cacLp = new FrameLayout.LayoutParams(
                 Ui.dp(this, 58), Ui.dp(this, 58));
         cacLp.gravity = Gravity.BOTTOM | Gravity.START;
-        cacLp.leftMargin = Ui.dp(this, 16);
+        cacLp.setMarginStart(Ui.dp(this, 16));
         cacLp.bottomMargin = Ui.dp(this, 14);
         compactActiveCircle.setVisibility(View.GONE);
         dockWrap.addView(compactActiveCircle, cacLp);
@@ -1080,7 +1177,7 @@ public class MainActivity extends Activity implements Host {
         FrameLayout.LayoutParams cscLp = new FrameLayout.LayoutParams(
                 Ui.dp(this, 58), Ui.dp(this, 58));
         cscLp.gravity = Gravity.BOTTOM | Gravity.END;
-        cscLp.rightMargin = Ui.dp(this, 16);
+        cscLp.setMarginEnd(Ui.dp(this, 16));
         cscLp.bottomMargin = Ui.dp(this, 14);
         compactSearchCircle.setVisibility(View.GONE);
         dockWrap.addView(compactSearchCircle, cscLp);
@@ -1126,11 +1223,24 @@ public class MainActivity extends Activity implements Host {
                     Ui.dp(this, 24), Ui.dp(this, 24)));
             // v1.3.8: long label (Perpustakaan) slightly
             // smaller so it fits its column/oval.
+            // Ukuran dari panjang label TERJEMAHAN, bukan
+            // Indonesia (Perpustakaan ms/jv/su terpotong).
+            String shownLabel = Lang.t(this, TAB_LABELS[i]);
             TextView label = Ui.oneLine(Ui.text(this, TAB_LABELS[i],
-                    TAB_LABELS[i].length() > 9 ? 9.5f : 10.5f,
+                    shownLabel.length() > 9 ? 9.5f : 10.5f,
                     false, dark ? 0xFFD1D1D6 : 0xFF3A3A3C));
             label.setGravity(Gravity.CENTER);
+            if (Build.VERSION.SDK_INT >= 26) {
+                label.setAutoSizeTextTypeUniformWithConfiguration(
+                        8, 11, 1,
+                        android.util.TypedValue.COMPLEX_UNIT_SP);
+            }
             item.addView(label);
+            // Ripple oval tab mengikuti warna ikon tabnya,
+            // terpotong bentuk slot oval; digerakkan manual
+            // di attachPillDrag karena sentuhan ditelan
+            // holder. Bentuk/warna oval aktif tidak berubah.
+            Ui.rippleTint(item, 999, Ui.tabColor(i), dark);
             // v1.7.4: tap+seret oval ditangani dockHolder.
             Ui.a11y(item, TAB_LABELS[i], i == activeTab);
             item.setAccessibilityDelegate(
@@ -1159,19 +1269,36 @@ public class MainActivity extends Activity implements Host {
         FrameLayout.LayoutParams dockLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 64));
         dockLp.gravity = Gravity.BOTTOM;
-        dockLp.leftMargin = Ui.dp(this, 16);
-        dockLp.rightMargin = Ui.dp(this, 16);
+        dockLp.setMarginStart(Ui.dp(this, 16));
+        dockLp.setMarginEnd(Ui.dp(this, 16));
         dockLp.bottomMargin = Ui.dp(this, 10);
         dockHolder.setLayoutParams(dockLp);
         dockHolder.setElevation(Ui.dp(this, 10));
         dockHolder.setTag("dockHolder");
+        dockHolderView = dockHolder;
         dockWrap.addView(dockHolder);
+        if (Build.VERSION.SDK_INT >= 29) {
+            // Seret oval di tepi tidak bersaing dengan
+            // gesture Back sistem.
+            dockHolder.addOnLayoutChangeListener(
+                    (v, l, t, r, b, ol, ot, orr, ob) -> {
+                        try {
+                            v.setSystemGestureExclusionRects(
+                                    java.util.Collections.singletonList(
+                                            new android.graphics.Rect(
+                                                    0, 0, v.getWidth(),
+                                                    v.getHeight())));
+                        } catch (Throwable ignored) {}
+                    });
+        }
         // v1.7.4 (Denny): oval bisa diseret kiri-kanan seperti
         // BitChord, tap biasa tetap jalan.
         Ui.attachPillDrag(this, dockHolder, dockPill, dockItems,
                 Ui.palette(dark), new Ui.PillDrag() {
             @Override public int currentTab() { return activeTab; }
             @Override public void onHover(int tab) {
+                if (tab == lastHoverTab) return;
+                lastHoverTab = tab;
                 Ui.P pp = Ui.palette(dark);
                 int inactive = dark ? 0xFFD1D1D6 : 0xFF3A3A3C;
                 for (int i = 0; i < 5; i++) {
@@ -1193,27 +1320,41 @@ public class MainActivity extends Activity implements Host {
         // Kaca frosted sungguhan (mock): backdrop konten
         // diburamkan + lapisan susu + tepi terang di dalam
         // mini/bottom/lingkaran menyusut. Geometri tetap.
-        Ui.installFrosted(mini, dark, tabContainer);
-        Ui.installFrosted(dockBgView, dark, tabContainer);
-        Ui.installFrosted(compactActiveCircle, dark, tabContainer);
-        Ui.installFrosted(compactSearchCircle, dark, tabContainer);
+        // Sumber snapshot = latar sebenarnya di belakang
+        // bar: isi tab + overlay offline opaque di atasnya.
+        Ui.installFrosted(mini, dark, tabContainer, offlineOverlay);
+        Ui.installFrosted(dockBgView, dark, tabContainer,
+                offlineOverlay);
+        Ui.installFrosted(compactActiveCircle, dark, tabContainer,
+                offlineOverlay);
+        Ui.installFrosted(compactSearchCircle, dark, tabContainer,
+                offlineOverlay);
 
         root.setOnApplyWindowInsetsListener((v, insets) -> {
-            insetTop = insets.getSystemWindowInsetTop();
-            insetBottom = insets.getSystemWindowInsetBottom();
+            if (Build.VERSION.SDK_INT >= 30) {
+                // Inset navigasi saja: keyboard (IME) tidak
+                // mengangkat dock/mini melayang menutupi hasil.
+                android.graphics.Insets nav = insets.getInsets(
+                        android.view.WindowInsets.Type
+                                .navigationBars()
+                                | android.view.WindowInsets.Type
+                                        .displayCutout());
+                android.graphics.Insets status = insets.getInsets(
+                        android.view.WindowInsets.Type.statusBars());
+                insetTop = status.top;
+                insetBottom = nav.bottom;
+                insetLeft = nav.left;
+                insetRight = nav.right;
+            } else {
+                insetTop = insets.getSystemWindowInsetTop();
+                insetBottom = insets.getSystemWindowInsetBottom();
+                insetLeft = insets.getSystemWindowInsetLeft();
+                insetRight = insets.getSystemWindowInsetRight();
+            }
             applyDockInsets();
             return insets;
         });
         setContentView(root);
-        if (splashOverlay != null) {
-            // v1.5.7: rebuild shell (akun termuat) jangan membuang
-            // animasi pembuka yang sedang jalan.
-            if (splashOverlay.getParent() != null) {
-                ((ViewGroup) splashOverlay.getParent())
-                        .removeView(splashOverlay);
-            }
-            root.addView(splashOverlay, Ui.matchParent());
-        }
         root.post(() -> {
             applyDockInsets();
             movePill(activeTab, false);
@@ -1228,16 +1369,29 @@ public class MainActivity extends Activity implements Host {
         icon.setIconColor(p.text); // v1.7.3 ikon hitam
         icon.setStrokeUnits(1.9f);
         circle.addView(icon, Ui.centered(Ui.dp(this, 25), Ui.dp(this, 25)));
+        // Ripple lingkaran menyusut di foreground; kaca
+        // frosted (background + lapisan backdrop) tetap.
+        Ui.ripple(circle, 999, p.dark);
         return circle;
     }
 
     private void applyDockInsets() {
+        if (homeCol != null) {
+            int want = Ui.dp(this, 170) + insetBottom;
+            if (homeCol.getPaddingBottom() != want) {
+                homeCol.setPadding(homeCol.getPaddingLeft(),
+                        homeCol.getPaddingTop(),
+                        homeCol.getPaddingRight(), want);
+            }
+        }
         if (dockWrap == null) return;
-        View dockHolder = dockWrap.findViewWithTag("dockHolder");
+        View dockHolder = dockHolderView;
         if (dockHolder != null) {
             FrameLayout.LayoutParams lp =
                     (FrameLayout.LayoutParams) dockHolder.getLayoutParams();
             lp.bottomMargin = insetBottom + Ui.dp(this, 10);
+            lp.leftMargin = Ui.dp(this, 16) + insetLeft;
+            lp.rightMargin = Ui.dp(this, 16) + insetRight;
             dockHolder.setLayoutParams(lp);
         }
         for (FrameLayout circle : new FrameLayout[]{
@@ -1275,7 +1429,7 @@ public class MainActivity extends Activity implements Host {
         meta.setOrientation(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams metaLp = new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        metaLp.leftMargin = Ui.dp(this, 11);
+        metaLp.setMarginStart(Ui.dp(this, 11));
         miniTitle = Ui.oneLine(Ui.text(this, "", 15, true, p.text));
         // Denny: penyanyi mini bar jelas terbaca di atas kaca
         // (bukan muted pudar), ukuran/letak tetap.
@@ -1293,6 +1447,7 @@ public class MainActivity extends Activity implements Host {
         miniSpinner.setVisibility(View.GONE);
         playBtn.addView(miniSpinner, Ui.centered(Ui.dp(this, 22), Ui.dp(this, 22)));
         Ui.a11y(playBtn, "Putar atau jeda", null);
+        Ui.ripple(playBtn, 999, p.dark);
         Ui.expandTouch(playBtn);
         playBtn.setOnClickListener(v -> sendService(PlayerService.ACTION_TOGGLE));
         row.addView(playBtn, new LinearLayout.LayoutParams(
@@ -1304,6 +1459,7 @@ public class MainActivity extends Activity implements Host {
         nextIcon.setIconColor(p.text);
         nextBtn.addView(nextIcon, Ui.centered(Ui.dp(this, 25), Ui.dp(this, 25)));
         Ui.a11y(nextBtn, "Lagu berikutnya", null);
+        Ui.ripple(nextBtn, 999, p.dark);
         Ui.expandTouch(nextBtn);
         nextBtn.setOnClickListener(v -> sendService(PlayerService.ACTION_NEXT));
         row.addView(nextBtn, new LinearLayout.LayoutParams(
@@ -1313,36 +1469,85 @@ public class MainActivity extends Activity implements Host {
         bar.setVisibility(View.GONE);
 
         // Tap opens player; swipe down dismisses + clears queue.
+        // ACTION_CLICK TalkBack membuka pemutar juga
+        // (dulu mini hanya touch, tidak bisa dioperasikan).
+        bar.setClickable(true);
+        // Ripple minibar terpotong bentuk pill-nya di
+        // foreground; kaca frosted tidak disentuh. Listener
+        // sentuh di bawah menelan event, jadi pressed/
+        // hotspot digerakkan manual di sana.
+        Ui.ripple(bar, 999, p.dark);
+        bar.setOnClickListener(v -> openPlayer());
         final float[] downY = {0f};
+        final float[] downX = {0f};
         final boolean[] swiped = {false};
+        final int[] activePointer = {-1};
         bar.setOnTouchListener((v, e) -> {
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
+                    activePointer[0] = e.getPointerId(0);
                     downY[0] = e.getRawY();
+                    downX[0] = e.getRawX();
                     swiped[0] = false;
+                    Ui.pressRipple(bar, e.getX(), e.getY());
+                    return true;
+                case MotionEvent.ACTION_POINTER_DOWN:
                     return true;
                 case MotionEvent.ACTION_MOVE: {
+                    if (e.findPointerIndex(activePointer[0]) < 0) {
+                        return true;
+                    }
                     float dy = e.getRawY() - downY[0];
                     if (dy > 0) {
                         bar.setTranslationY(dy * 0.7f);
                         if (dy > Ui.dp(this, 44)) swiped[0] = true;
+                        // Geser-tutup dimulai: ripple memudar,
+                        // gerakan bar yang mengambil alih.
+                        if (dy > Ui.dp(this, 14)) {
+                            Ui.releaseRipple(bar);
+                        }
                     }
                     return true;
                 }
-                case MotionEvent.ACTION_UP:
-                case MotionEvent.ACTION_CANCEL: {
+                case MotionEvent.ACTION_POINTER_UP:
+                    if (e.getPointerId(e.getActionIndex())
+                            == activePointer[0]) {
+                        activePointer[0] = -1;
+                        swiped[0] = false;
+                        Ui.releaseRipple(bar);
+                        bar.animate().translationY(0)
+                                .setDuration(Ui.animMs(this, 180))
+                                .start();
+                    }
+                    return true;
+                case MotionEvent.ACTION_CANCEL:
+                    // Batal bukan swipe-tutup: pulang saja,
+                    // antrean tidak dibersihkan.
+                    activePointer[0] = -1;
+                    swiped[0] = false;
+                    Ui.releaseRipple(bar);
+                    bar.animate().translationY(0)
+                            .setDuration(Ui.animMs(this, 180)).start();
+                    return true;
+                case MotionEvent.ACTION_UP: {
+                    if (activePointer[0] < 0) return true;
+                    activePointer[0] = -1;
+                    Ui.releaseRipple(bar);
                     float dy = e.getRawY() - downY[0];
+                    float dx = e.getRawX() - downX[0];
                     if (swiped[0] || dy > Ui.dp(this, 64)) {
                         bar.animate().translationY(Ui.dp(this, 120)).alpha(0f)
-                                .setDuration(220).withEndAction(() -> {
+                                .setDuration(Ui.animMs(this, 220))
+                                .withEndAction(() -> {
                                     bar.setTranslationY(0);
                                     bar.setAlpha(1f);
                                     sendService(PlayerService.ACTION_STOP);
                                 }).start();
                     } else {
-                        bar.animate().translationY(0).setDuration(180).start();
-                        if (e.getActionMasked() == MotionEvent.ACTION_UP
-                                && Math.abs(dy) < Ui.dp(this, 14)) {
+                        bar.animate().translationY(0)
+                                .setDuration(Ui.animMs(this, 180)).start();
+                        if (Math.abs(dy) < Ui.dp(this, 14)
+                                && Math.abs(dx) < Ui.dp(this, 14)) {
                             openPlayer();
                         }
                     }
@@ -1366,8 +1571,10 @@ public class MainActivity extends Activity implements Host {
 
     private void openPlayer() {
         if (PlayerService.currentSong() == null) return;
+        if (navDebounced("player")) return;
         try {
             Intent intent = new Intent(this, PlayerActivity.class);
+            intent.putExtra("tab", activeTab);
             // Koordinat asli mini bar (compact/expanded +
             // insetBottom apa adanya) untuk morph player.
             if (mini != null && mini.getWidth() > 0) {
@@ -1413,42 +1620,94 @@ public class MainActivity extends Activity implements Host {
         } catch (Throwable ignored) {}
         hasSong = song != null;
         if (!hasSong) {
-            mini.setVisibility(View.GONE);
+            if (mini != null
+                    && mini.getVisibility() != View.GONE) {
+                mini.setVisibility(View.GONE);
+            }
             if (compact) setCompact(false);
             miniForVid = "";
+            miniForThumb = "";
+            miniLabel = "";
             return;
         }
-        mini.setVisibility(View.VISIBLE);
-        if (!song.videoId.equals(miniForVid)) {
-            miniForVid = song.videoId;
-            miniTitle.setText(song.title == null ? "" : song.title);
-            miniArtist.setText(song.artist == null ? "" : song.artist);
-            Ui.a11y(mini, "Sedang diputar: "
-                    + (song.title == null ? "" : song.title)
-                    + (song.artist == null || song.artist.isEmpty()
-                            ? "" : ", " + song.artist)
-                    + ". Ketuk untuk membuka pemutar", null);
-            Img.load(miniCover, song.thumbnail, 120);
+        if (mini.getVisibility() != View.VISIBLE) {
+            mini.setVisibility(View.VISIBLE);
         }
+        String title = song.title == null ? "" : song.title;
+        String artist = song.artist == null ? "" : song.artist;
         boolean buffering = PlayerService.isBuffering()
                 && !PlayerService.isPlaying();
-        miniSpinner.setVisibility(buffering ? View.VISIBLE : View.GONE);
-        miniPlayIcon.setVisibility(buffering ? View.GONE : View.VISIBLE);
-        miniPlayIcon.setType(PlayerService.isPlaying()
+        boolean playing = PlayerService.isPlaying();
+        if (!song.videoId.equals(miniForVid)) {
+            boolean first = miniForVid.isEmpty();
+            miniForVid = song.videoId;
+            miniForThumb = "";
+            if (!first && mini != null) {
+                mini.announceForAccessibility(
+                        Lang.t(this, "Sedang diputar: ") + title
+                                + (artist.isEmpty()
+                                        ? "" : ", " + artist));
+            }
+        }
+        // Metadata videoId sama bisa berubah: judul/artis/
+        // cover mengikuti, tidak basi sampai lagu berganti.
+        if (!title.equals(miniTitle.getText().toString())) {
+            miniTitle.setText(title);
+        }
+        if (!artist.equals(miniArtist.getText().toString())) {
+            miniArtist.setText(artist);
+        }
+        String thumb = song.thumbnail == null ? "" : song.thumbnail;
+        if (!thumb.equals(miniForThumb)) {
+            miniForThumb = thumb;
+            Img.load(miniCover, thumb, 120);
+        }
+        String label = (buffering ? "Memuat: "
+                : playing ? "Sedang diputar: " : "Jeda: ")
+                + title
+                + (artist.isEmpty() ? "" : ", " + artist)
+                + ". Ketuk untuk membuka pemutar";
+        if (!label.equals(miniLabel)) {
+            miniLabel = label;
+            Ui.a11y(mini, label, null);
+        }
+        int spinnerVis = buffering ? View.VISIBLE : View.GONE;
+        if (miniSpinner.getVisibility() != spinnerVis) {
+            miniSpinner.setVisibility(spinnerVis);
+        }
+        int playVis = buffering ? View.GONE : View.VISIBLE;
+        if (miniPlayIcon.getVisibility() != playVis) {
+            miniPlayIcon.setVisibility(playVis);
+        }
+        miniPlayIcon.setType(playing
                 ? Ui.IconView.PAUSE : Ui.IconView.PLAY);
-        if (mini != null && mini.getChildCount() > 2) {
-            // Baris isi mini sesudah lapisan frosted.
-            View row = mini.getChildAt(mini.getChildCount() - 1);
-            if (row instanceof ViewGroup
-                    && ((ViewGroup) row).getChildCount() > 2) {
-                Ui.a11y(((ViewGroup) row).getChildAt(2),
-                        PlayerService.isPlaying()
-                                ? "Jeda" : "Putar", null);
+        // Label tombol putar/jeda mengikuti keadaan,
+        // disimpan referensinya dari baris isi mini.
+        View playBtn = miniPlayIcon.getParent() instanceof View
+                ? (View) miniPlayIcon.getParent() : null;
+        if (playBtn != null) {
+            String want = buffering ? "Memuat"
+                    : playing ? "Jeda" : "Putar";
+            CharSequence cur = playBtn.getContentDescription();
+            if (cur == null || !want.equals(cur.toString())) {
+                Ui.a11y(playBtn, want, null);
             }
         }
     }
 
     // ---- dock animation ---------------------------------------------------------
+
+    private ScrollView findScroll(View v) {
+        if (v instanceof ScrollView) return (ScrollView) v;
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                ScrollView found = findScroll(g.getChildAt(i));
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
 
     private void selectTab(int tab, boolean animate) {
         selectTab(tab, animate, true);
@@ -1464,6 +1723,18 @@ public class MainActivity extends Activity implements Host {
             while (tabHistory.size() > 30) tabHistory.removeLast();
         }
         activeTab = tab;
+        if (tab != TAB_SEARCH && root != null) {
+            try {
+                android.view.inputmethod.InputMethodManager imm =
+                        (android.view.inputmethod.InputMethodManager)
+                                getSystemService(
+                                        Context.INPUT_METHOD_SERVICE);
+                if (imm != null) {
+                    imm.hideSoftInputFromWindow(
+                            root.getWindowToken(), 0);
+                }
+            } catch (Throwable ignored) {}
+        }
         // Mode offline: Beranda/Jelajahi/Radio/Cari tidak
         // dibuat/dimuat (onShow = muat jaringan); overlay
         // sederhana menutupinya dan mengarah ke unduhan/
@@ -1474,8 +1745,33 @@ public class MainActivity extends Activity implements Host {
             pages[tab] = createPage(tab);
         }
         View oldView = tabContainer.getChildCount() > 0
-                ? tabContainer.getChildAt(0) : null;
+                ? tabContainer.getChildAt(
+                        tabContainer.getChildCount() - 1) : null;
         View newView = pages[tab] == null ? null : pages[tab].view();
+        // Ganti tab cepat: halaman lama yang masih animasi
+        // keluar dibuang sekarang juga, tidak menumpuk
+        // permanen di bawah halaman baru.
+        for (int i = tabContainer.getChildCount() - 1; i >= 0; i--) {
+            View child = tabContainer.getChildAt(i);
+            if (child != newView && child != oldView) {
+                child.animate().cancel();
+                tabContainer.removeView(child);
+                child.setAlpha(1f);
+                child.setTranslationX(0f);
+            }
+        }
+        if (newView != null && newView == oldView && animate
+                && prevTab == tab && recordHistory) {
+            // Ketuk tab aktif: gulir ke atas; sudah di atas
+            // = segarkan halaman.
+            ScrollView scroll = findScroll(newView);
+            if (scroll != null && scroll.getScrollY() > 0) {
+                scroll.smoothScrollTo(0, 0);
+            } else if (!offlineBlock) {
+                try { pages[tab].refresh(false); }
+                catch (Throwable ignored) {}
+            }
+        }
         if (newView != null && newView != oldView) {
             if (newView.getParent() != null) {
                 ((ViewGroup) newView.getParent()).removeView(newView);
@@ -1486,7 +1782,10 @@ public class MainActivity extends Activity implements Host {
                 oldView.animate().cancel();
                 // Native tab transition: incoming page fades/slides
                 // in from the direction of travel, outgoing fades.
-                float dir = tab > prevTab ? 1f : -1f;
+                float dir = (tab > prevTab ? 1f : -1f)
+                        * (root != null && root.getLayoutDirection()
+                                == View.LAYOUT_DIRECTION_RTL
+                                ? -1f : 1f);
                 newView.setAlpha(0f);
                 newView.setTranslationX(dir * Ui.dp(this, 26));
                 newView.animate().alpha(1f).translationX(0f)
@@ -1494,6 +1793,10 @@ public class MainActivity extends Activity implements Host {
                         .setInterpolator(new DecelerateInterpolator(1.6f))
                         .start();
                 final View out = oldView;
+                // Halaman yang animasi keluar tidak menelan
+                // ketukan / fokus TalkBack halaman baru.
+                out.setImportantForAccessibility(
+                        View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
                 out.animate().alpha(0f)
                         .translationX(-dir * Ui.dp(this, 18))
                         .setDuration(Ui.animMs(this, 240))
@@ -1501,6 +1804,8 @@ public class MainActivity extends Activity implements Host {
                             tabContainer.removeView(out);
                             out.setAlpha(1f);
                             out.setTranslationX(0f);
+                            out.setImportantForAccessibility(
+                                    View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
                         }).start();
             } else if (oldView != null) {
                 tabContainer.removeView(oldView);
@@ -1523,8 +1828,7 @@ public class MainActivity extends Activity implements Host {
             }
         }
         Ui.refreshFrosted(mini);
-        View dockHolderView = dockWrap == null ? null
-                : dockWrap.findViewWithTag("dockHolder");
+        View dockHolderView = this.dockHolderView;
         if (dockHolderView instanceof ViewGroup
                 && ((ViewGroup) dockHolderView).getChildCount() > 0) {
             Ui.refreshFrosted(
@@ -1534,6 +1838,13 @@ public class MainActivity extends Activity implements Host {
             compactActiveIcon.setType(TAB_ICONS[tab]);
             compactActiveIcon.setIconColor(Ui.tabColor(tab));
         }
+        if (compactActiveCircle != null) {
+            Ui.a11y(compactActiveCircle,
+                    TAB_LABELS[tab]
+                            + ", tab aktif, ketuk untuk membuka bottom bar",
+                    null);
+        }
+        lastHoverTab = tab;
         if (animate && dockIcons[tab] != null) {
             dockIcons[tab].setScaleX(0.82f);
             dockIcons[tab].setScaleY(0.82f);
@@ -1551,6 +1862,9 @@ public class MainActivity extends Activity implements Host {
         FrameLayout overlay = new FrameLayout(this);
         overlay.setBackgroundColor(p.bg);
         overlay.setClickable(true);
+        overlay.setFocusable(false);
+        overlay.setContentDescription(
+                Lang.t(this, "Mode offline aktif"));
         overlay.setVisibility(View.GONE);
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
@@ -1585,6 +1899,7 @@ public class MainActivity extends Activity implements Host {
         openDownloads.setPadding(Ui.dp(this, 26), Ui.dp(this, 14),
                 Ui.dp(this, 26), Ui.dp(this, 14));
         openDownloads.setBackground(Ui.rounded(p.text, Ui.dp(this, 999)));
+        Ui.rippleNeutral(openDownloads, 999, !p.dark); // latar tombol terbalik dari tema
         openDownloads.setOnClickListener(v -> {
             try {
                 startActivity(new Intent(this, SettingsActivity.class)
@@ -1604,6 +1919,7 @@ public class MainActivity extends Activity implements Host {
         toLibrary.setGravity(Gravity.CENTER);
         toLibrary.setPadding(Ui.dp(this, 26), Ui.dp(this, 14),
                 Ui.dp(this, 26), Ui.dp(this, 14));
+        Ui.ripple(toLibrary, 999, p.dark);
         toLibrary.setOnClickListener(v -> selectTab(TAB_LIBRARY, true));
         col.addView(toLibrary);
         FrameLayout.LayoutParams colLp = new FrameLayout.LayoutParams(
@@ -1703,15 +2019,17 @@ public class MainActivity extends Activity implements Host {
                 dockPill.setLayoutParams(lp);
                 float targetX = item.getLeft()
                         + (itemW - pillW) / 2f;
+                if (pillAnim != null) pillAnim.cancel();
                 if (animate) {
-                    ValueAnimator anim = ValueAnimator.ofFloat(
+                    pillAnim = ValueAnimator.ofFloat(
                             dockPill.getTranslationX(), targetX);
-                    anim.setDuration(Ui.animMs(this, 340));
-                    anim.setInterpolator(new DecelerateInterpolator(1.6f));
-                    anim.addUpdateListener(a ->
+                    pillAnim.setDuration(Ui.animMs(this, 340));
+                    pillAnim.setInterpolator(
+                            new DecelerateInterpolator(1.6f));
+                    pillAnim.addUpdateListener(a ->
                             dockPill.setTranslationX(
                                     (Float) a.getAnimatedValue()));
-                    anim.start();
+                    pillAnim.start();
                 } else {
                     dockPill.setTranslationX(targetX);
                 }
@@ -1747,7 +2065,7 @@ public class MainActivity extends Activity implements Host {
         compactProgress = Math.max(0f, Math.min(1f, f));
         compact = compactProgress >= 0.5f;
         if (dockWrap == null) return;
-        View dockHolder = dockWrap.findViewWithTag("dockHolder");
+        View dockHolder = dockHolderView;
         if (dockHolder != null) {
             dockHolder.setVisibility(compactProgress >= 1f
                     ? View.GONE : View.VISIBLE);
@@ -1781,8 +2099,10 @@ public class MainActivity extends Activity implements Host {
             miniCover.setRadiusDp(8f + 8f * compactProgress);
             android.view.ViewGroup.LayoutParams cl =
                     miniCover.getLayoutParams();
-            cl.width = cover; cl.height = cover;
-            miniCover.setLayoutParams(cl);
+            if (cl.width != cover || cl.height != cover) {
+                cl.width = cover; cl.height = cover;
+                miniCover.setLayoutParams(cl);
+            }
         }
         if (miniTitle != null) miniTitle.setTextSize(
                 15f + (13.5f - 15f) * compactProgress);
@@ -1812,25 +2132,42 @@ public class MainActivity extends Activity implements Host {
             c.setScaleY(scale);
             FrameLayout.LayoutParams clp =
                     (FrameLayout.LayoutParams) c.getLayoutParams();
-            clp.width = slimH;
-            clp.height = slimH;
-            clp.bottomMargin = insetBottom + Ui.dp(this, 14);
-            c.setLayoutParams(clp);
+            int circleBottom = insetBottom + Ui.dp(this, 14);
+            if (clp.width != slimH || clp.height != slimH
+                    || clp.bottomMargin != circleBottom) {
+                clp.width = slimH;
+                clp.height = slimH;
+                clp.bottomMargin = circleBottom;
+                c.setLayoutParams(clp);
+            }
         }
         if (mini != null) {
-            int screenW = getResources().getDisplayMetrics().widthPixels;
+            // Lebar jendela sekarang (split-screen), bukan
+            // lebar layar fisik.
+            int screenW = Ui.windowWidth(this);
             FrameLayout.LayoutParams lp =
                     (FrameLayout.LayoutParams) mini.getLayoutParams();
             int fullW = screenW - Ui.dp(this, 32);
-            int pillW = screenW - Ui.dp(this, 168); // v1.2.9 longer
-            lp.width = Math.round(fullW + (pillW - fullW) * compactProgress);
-            lp.height = slimH;
-            lp.leftMargin = Math.round(Ui.dp(this, 16)
-                    + (Ui.dp(this, 84) - Ui.dp(this, 16)) * compactProgress);
-            lp.rightMargin = Ui.dp(this, 16);
-            lp.bottomMargin = insetBottom + Math.round(Ui.dp(this, 82)
-                    + (Ui.dp(this, 14) - Ui.dp(this, 82)) * compactProgress);
-            mini.setLayoutParams(lp);
+            int pillW = Math.max(Ui.dp(this, 120),
+                    screenW - Ui.dp(this, 168)); // v1.2.9 longer
+            int newW = Math.round(
+                    fullW + (pillW - fullW) * compactProgress);
+            int newStart = Math.round(Ui.dp(this, 16)
+                    + (Ui.dp(this, 84) - Ui.dp(this, 16))
+                    * compactProgress);
+            int newBottom = insetBottom + Math.round(Ui.dp(this, 82)
+                    + (Ui.dp(this, 14) - Ui.dp(this, 82))
+                    * compactProgress);
+            if (lp.width != newW || lp.height != slimH
+                    || lp.getMarginStart() != newStart
+                    || lp.bottomMargin != newBottom) {
+                lp.width = newW;
+                lp.height = slimH;
+                lp.setMarginStart(newStart);
+                lp.setMarginEnd(Ui.dp(this, 16));
+                lp.bottomMargin = newBottom;
+                mini.setLayoutParams(lp);
+            }
             if (mini.getChildCount() > 0) {
                 View row = mini.getChildAt(0);
                 // v1.2.8: no row scaleY (would squash the
@@ -1881,7 +2218,7 @@ public class MainActivity extends Activity implements Host {
                 if (t instanceof String
                         && map.containsKey(t)) {
                     int x = map.get(t);
-                    if (x > 0) {
+                    if (x != 0) {
                         ((android.widget.HorizontalScrollView) v)
                                 .scrollTo(x, 0);
                     }
@@ -1907,7 +2244,10 @@ public class MainActivity extends Activity implements Host {
         scroll.setVerticalScrollBarEnabled(false);
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
-        col.setPadding(0, 0, 0, Ui.dp(this, 170));
+        // Padding bawah ikut inset navigasi, isi terakhir
+        // tidak tertutup mini/bottom bar di HP gesture.
+        col.setPadding(0, 0, 0, Ui.dp(this, 170) + insetBottom);
+        homeCol = col;
         scroll.addView(col, new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -1937,7 +2277,32 @@ public class MainActivity extends Activity implements Host {
         // v1.5.7 (Denny): buka app jangan loading, langsung
         // keluar semuanya -- render cache Beranda seketika,
         // segarkan diam-diam di belakang.
+        final String[] lastRenderSig = {""};
         java.util.function.Consumer<List<Api.Section>> render = sections -> {
+            // Suplemen progresif dengan isi sama tidak
+            // membangun ulang semua rak (jank + scroll
+            // rak hilang).
+            StringBuilder sigB = new StringBuilder();
+            sigB.append(homeIncomplete[0]).append('|');
+            for (Api.Section sec : sections) {
+                if (sec == null) continue;
+                sigB.append(sec.title).append(':')
+                        .append(sec.items == null
+                                ? 0 : sec.items.size()).append(':');
+                if (sec.items != null) {
+                    for (Api.Item it : sec.items) {
+                        sigB.append(it == null ? ""
+                                : it.videoId).append(',')
+                                .append(it == null ? ""
+                                        : it.browseId).append(';');
+                    }
+                }
+                sigB.append('|');
+            }
+            String sig = sigB.toString();
+            if (sig.equals(lastRenderSig[0])
+                    && col.getChildCount() > 0) return;
+            lastRenderSig[0] = sig;
             int keepY = scroll.getScrollY();
             java.util.Map<String, Integer> shelfX =
                     captureShelfScroll.get();
@@ -1977,7 +2342,7 @@ public class MainActivity extends Activity implements Host {
                         songShelf || !hasMore ? null
                                 : () -> explorePages.openSectionAll(sec),
                         1);
-                sectionView.setTag("shelf:" + section.title);
+                sectionView.setTag("shelf:" + i + ":" + section.title);
                 col.addView(sectionView);
                 i++;
             }

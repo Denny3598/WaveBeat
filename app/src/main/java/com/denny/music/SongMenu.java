@@ -70,12 +70,17 @@ public final class SongMenu {
                     false, () -> append(host, song)));
             panel.addView(divider(ctx, p));
             panel.addView(menuRow(host, Ui.IconView.STAR,
-                    fav ? "Hapus dari Favorit" : "Tambah ke Favorit", fav,
+                    fav ? "Hapus dari Favorit di HP ini"
+                            : "Tambah ke Favorit di HP ini", fav,
                     () -> {
                         NativeData.setFavorite(ctx,
                                 song.toJson().toString(), !fav);
-                        host.toast(!fav ? "Ditambah ke favorit"
-                                : "Dihapus dari favorit");
+                        boolean nowFav = NativeData.isFavorite(
+                                ctx, song.videoId);
+                        host.toast(nowFav == !fav
+                                ? (!fav ? "Ditambah ke favorit"
+                                        : "Dihapus dari favorit")
+                                : "Favorit gagal diubah, coba lagi");
                     }));
             panel.addView(divider(ctx, p));
             panel.addView(menuRow(host, Ui.IconView.PLUS, "Tambah ke playlist",
@@ -102,9 +107,19 @@ public final class SongMenu {
                                     ? "Sedang diunduh…"
                                     : "Unduh untuk offline",
                     downloaded, () -> {
-                        if (Downloads.isDownloaded(ctx, song.videoId)) {
-                            Downloads.delete(ctx, song.videoId);
-                            host.toast("Unduhan dihapus");
+                        if (Downloads.isDownloading(song.videoId)) {
+                            host.toast("Sedang diunduh…");
+                        } else if (Downloads.isDownloaded(
+                                ctx, song.videoId)) {
+                            confirmDeleteDownload(host, song, center);
+                        } else if (AudioFx.isOfflineMode(ctx)) {
+                            host.toast("Mode offline aktif: "
+                                    + "unduhan butuh internet");
+                        } else if (SettingsActivity
+                                .wifiOnlyDownloads(ctx)
+                                && !Downloads.onWifi(ctx)) {
+                            host.toast("Unduh hanya lewat Wi-Fi "
+                                    + "aktif: sambungkan Wi-Fi dulu");
                         } else {
                             host.toast("Mengunduh "
                                     + nz(song.title) + "…");
@@ -120,14 +135,63 @@ public final class SongMenu {
                 panel.addView(menuRow(host, Ui.IconView.PERSON, "Lihat Artis",
                         false, () -> openArtist(host, song)));
             }
-            panel.addView(divider(ctx, p));
-            panel.addView(menuRow(host, Ui.IconView.DISC, "Lihat Album",
-                    false, () -> openAlbum(host, song)));
+            // Lihat Album hanya bila album memang diketahui;
+            // tebakan album yang tidak ada jangan dijanjikan.
+            if (albumIdSane(song.albumId)
+                    || !nz(song.album).trim().isEmpty()) {
+                panel.addView(divider(ctx, p));
+                panel.addView(menuRow(host, Ui.IconView.DISC,
+                        "Lihat Album", false,
+                        () -> openAlbum(host, song)));
+            }
 
             showSheet(host, panel, center);
         } catch (Throwable t) {
             host.toast("Menu lagu tidak tersedia");
         }
+    }
+
+    /** Konfirmasi hapus unduhan (konsisten halaman Unduhan). */
+    private static void confirmDeleteDownload(final Host host,
+            final InnerTube.Song song, boolean center) {
+        Context ctx = host.ctx();
+        Ui.P p = Ui.palette(host.dark());
+        LinearLayout panel = newPanel(ctx, p);
+        TextView head = Ui.text(ctx, "Hapus unduhan?", 17, true,
+                p.text);
+        head.setGravity(Gravity.CENTER);
+        head.setPadding(Ui.dp(ctx, 16), Ui.dp(ctx, 14),
+                Ui.dp(ctx, 16), Ui.dp(ctx, 4));
+        panel.addView(head);
+        TextView msg = Ui.text(ctx,
+                nz(song.title) + " dihapus dari perangkat. "
+                        + "Lagu tetap bisa diputar lewat streaming.",
+                14.5f, false, p.muted);
+        msg.setGravity(Gravity.CENTER);
+        msg.setPadding(Ui.dp(ctx, 20), Ui.dp(ctx, 4),
+                Ui.dp(ctx, 20), Ui.dp(ctx, 10));
+        panel.addView(msg);
+        panel.addView(menuRow(host, Ui.IconView.TRASH,
+                "Hapus unduhan", false, () -> {
+                    Downloads.delete(ctx, song.videoId);
+                    host.toast(Downloads.isDownloaded(
+                            ctx, song.videoId)
+                            ? "Unduhan gagal dihapus"
+                            : "Unduhan dihapus");
+                }));
+        panel.addView(divider(ctx, p));
+        panel.addView(menuRow(host, Ui.IconView.X, "Batal",
+                false, () -> {}));
+        showSheet(host, panel, center);
+    }
+
+    private static boolean hostAlive(Host host) {
+        Context ctx = host == null ? null : host.ctx();
+        if (ctx instanceof android.app.Activity) {
+            android.app.Activity a = (android.app.Activity) ctx;
+            return !a.isFinishing() && !a.isDestroyed();
+        }
+        return ctx != null;
     }
 
     // ---- actions -----------------------------------------------------------
@@ -142,8 +206,23 @@ public final class SongMenu {
                     + "diputar berikutnya");
             return;
         }
+        InnerTube.Song cur = PlayerService.currentSong();
+        if (cur != null && nz(song.videoId).equals(nz(cur.videoId))) {
+            host.toast("Lagu ini sedang diputar");
+            return;
+        }
+        synchronized (PlayerService.queue) {
+            int idx = PlayerService.index;
+            if (idx + 1 < PlayerService.queue.size()
+                    && nz(song.videoId).equals(nz(
+                            PlayerService.queue.get(idx + 1)
+                                    .videoId))) {
+                host.toast("Sudah jadi lagu berikutnya");
+                return;
+            }
+        }
         if (sendQueueAction(host, PlayerService.ACTION_PLAY_NEXT, song)) {
-            host.toast("Diputar berikutnya");
+            host.toast("Akan diputar berikutnya");
         } else {
             host.toast("Gagal menambah ke antrean");
         }
@@ -156,6 +235,15 @@ public final class SongMenu {
                     + "ditambah ke antrean");
             return;
         }
+        synchronized (PlayerService.queue) {
+            for (InnerTube.Song q : PlayerService.queue) {
+                if (q != null && nz(song.videoId)
+                        .equals(nz(q.videoId))) {
+                    host.toast("Sudah ada di antrean");
+                    return;
+                }
+            }
+        }
         if (sendQueueAction(host, PlayerService.ACTION_APPEND, song)) {
             host.toast("Ditambah ke antrean");
         } else {
@@ -167,9 +255,19 @@ public final class SongMenu {
     // setVideoId dari konteks halaman playlist dipakai
     // supaya instance yang tepat terhapus bila duplikat.
 
+    private static final java.util.Set<String> REMOVING =
+            java.util.Collections.synchronizedSet(
+                    new java.util.HashSet<>());
+
     private static void removeFromPlaylist(final Host host,
             final InnerTube.Song song, final String playlistId,
             final String playlistTitle) {
+        String key = playlistId + "|" + nz(song.videoId) + "|"
+                + nz(host.setVideoIdFor(song));
+        if (!REMOVING.add(key)) {
+            host.toast("Sedang menghapus dari playlist\u2026");
+            return;
+        }
         host.toast("Menghapus dari playlist\u2026");
         Ui.io(() -> {
             Api.MutationResult r;
@@ -180,6 +278,7 @@ public final class SongMenu {
                 r = new Api.MutationResult();
             }
             final Api.MutationResult result = r;
+            REMOVING.remove(key);
             Ui.main(() -> host.toast(result.ok
                     ? "Dihapus dari "
                             + (nz(playlistTitle).isEmpty()
@@ -215,15 +314,32 @@ public final class SongMenu {
         }
     }
 
+    /** Metadata server dibersihkan sebelum masuk teks
+     *  bagikan: newline/kontrol tidak bisa menyusupkan
+     *  baris atau tautan palsu. */
+    private static String cleanShareText(String s) {
+        return nz(s).replaceAll("[\\r\\n\\t\\p{Cc}]+", " ")
+                .replaceAll(" {2,}", " ").trim();
+    }
+
     private static void share(Host host, InnerTube.Song song) {
         try {
-            String text = nz(song.title)
-                    + (nz(song.artist).isEmpty() ? "" : " — " + song.artist)
-                    + "\nhttps://music.youtube.com/watch?v=" + nz(song.videoId);
+            String videoId = nz(song.videoId).trim();
+            if (!videoId.matches("[A-Za-z0-9_-]+")) {
+                host.toast("Tautan lagu tidak tersedia");
+                return;
+            }
+            String title = cleanShareText(song.title);
+            String artist = cleanShareText(song.artist);
+            String text = title
+                    + (artist.isEmpty() ? "" : " — " + artist)
+                    + "\nhttps://music.youtube.com/watch?v="
+                    + android.net.Uri.encode(videoId);
             Intent send = new Intent(Intent.ACTION_SEND)
                     .setType("text/plain")
                     .putExtra(Intent.EXTRA_TEXT, text);
-            Intent chooser = Intent.createChooser(send, "Bagikan");
+            Intent chooser = Intent.createChooser(send,
+                    Lang.t(host.ctx(), "Bagikan"));
             if (!(host.ctx() instanceof android.app.Activity)) {
                 chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             }
@@ -267,6 +383,7 @@ public final class SongMenu {
             try { found = Api.resolveArtist(copyWithoutBadIds(song)); } catch (Throwable ignored) {}
             final Api.Item result = found;
             Ui.main(() -> {
+                if (!hostAlive(host)) return;
                 if (result != null) host.openItem(result);
                 else host.toast("Halaman artis tidak ditemukan");
             });
@@ -291,6 +408,7 @@ public final class SongMenu {
             try { found = Api.resolveAlbum(copyWithoutBadIds(song)); } catch (Throwable ignored) {}
             final Api.Item result = found;
             Ui.main(() -> {
+                if (!hostAlive(host)) return;
                 if (result != null) host.openItem(result);
                 else host.toast("Halaman album tidak ditemukan");
             });
@@ -312,6 +430,14 @@ public final class SongMenu {
                                   final InnerTube.Song song) {
         if (host == null || song == null
                 || nz(song.videoId).isEmpty()) return;
+        // Offline dicek SEBELUM token dinaikkan: menolak
+        // radio offline tidak membatalkan radio sebelumnya
+        // yang sedang dimuat.
+        if (AudioFx.isOfflineMode(host.ctx())) {
+            host.toast("Mode offline aktif: radio tidak tersedia, "
+                    + "putar lagu unduhan");
+            return;
+        }
         // Token pembatalan: permintaan radio terbaru menang;
         // hasil radio lama yang tiba belakangan dibuang dan
         // tidak menimpa pilihan terbaru pengguna.
@@ -319,11 +445,6 @@ public final class SongMenu {
         InnerTube.Song beforeSong = PlayerService.currentSong();
         final String beforeId = beforeSong == null
                 ? "" : nz(beforeSong.videoId);
-        if (AudioFx.isOfflineMode(host.ctx())) {
-            host.toast("Mode offline aktif: radio tidak tersedia, "
-                    + "putar lagu unduhan");
-            return;
-        }
         host.toast("Memulai radio\u2026");
         Ui.io(() -> {
             List<InnerTube.Song> radio = new ArrayList<>();
@@ -342,7 +463,11 @@ public final class SongMenu {
                 String chosenId = chosen == null
                         ? "" : nz(chosen.videoId);
                 if (!chosenId.equals(beforeId)
-                        && !chosenId.equals(nz(song.videoId))) return;
+                        && !chosenId.equals(nz(song.videoId))) {
+                    host.toast("Radio dibatalkan karena lagu "
+                            + "lain dipilih");
+                    return;
+                }
                 if (result.isEmpty()) {
                     host.toast("Radio tidak tersedia untuk lagu ini");
                     return;
@@ -350,7 +475,12 @@ public final class SongMenu {
                 InnerTube.Song cur = PlayerService.currentSong();
                 if (cur != null && song.videoId.equals(cur.videoId)
                         && PlayerService.instance != null) {
-                    PlayerService.truncateQueueAfterCurrent();
+                    // Antrean lama hanya dipotong bila radio
+                    // pengganti benar-benar punya lagu baru;
+                    // hasil semua duplikat tidak mengosongkan
+                    // antrean yang sedang jalan.
+                    java.util.List<InnerTube.Song> fresh =
+                            new ArrayList<>();
                     synchronized (PlayerService.queue) {
                         java.util.Set<String> seen =
                                 new java.util.HashSet<>();
@@ -360,6 +490,24 @@ public final class SongMenu {
                         for (InnerTube.Song r : result) {
                             if (r != null && !nz(r.videoId).isEmpty()
                                     && seen.add(r.videoId)) {
+                                fresh.add(r);
+                            }
+                        }
+                    }
+                    if (fresh.isEmpty()) {
+                        host.toast("Radio tidak menambah lagu "
+                                + "baru untuk lagu ini");
+                        return;
+                    }
+                    PlayerService.truncateQueueAfterCurrent();
+                    synchronized (PlayerService.queue) {
+                        java.util.Set<String> seen =
+                                new java.util.HashSet<>();
+                        for (InnerTube.Song q : PlayerService.queue) {
+                            seen.add(q.videoId);
+                        }
+                        for (InnerTube.Song r : fresh) {
+                            if (seen.add(r.videoId)) {
                                 PlayerService.queue.add(r);
                             }
                         }
@@ -397,16 +545,20 @@ public final class SongMenu {
         panel.addView(head);
 
         final boolean fav = NativeData.isFavorite(ctx, song.videoId);
-        panel.addView(menuRow(host, Ui.IconView.STAR, "Favorit di HP Ini", fav,
+        panel.addView(menuRow(host, Ui.IconView.STAR,
+                "Favorit di HP Ini", fav,
                 () -> {
                     if (fav) {
                         host.toast("Sudah ada di favorit");
                     } else {
                         NativeData.setFavorite(ctx,
                                 song.toJson().toString(), true);
-                        host.toast("Ditambah ke favorit");
+                        host.toast(NativeData.isFavorite(
+                                ctx, song.videoId)
+                                ? "Ditambah ke favorit"
+                                : "Favorit gagal diubah, coba lagi");
                     }
-                }));
+                }, fav)); // sudah favorit: sheet tetap terbuka
 
         // Baris loading, diganti daftar playlist akun setelah fetch.
         final LinearLayout loadingRow = new LinearLayout(ctx);
@@ -441,7 +593,7 @@ public final class SongMenu {
             panel.addView(login);
             panel.addView(menuRow(host, Ui.IconView.PERSON,
                     "Masuk ke YouTube Music", false,
-                    () -> host.avatarClicked()));
+                    () -> openLogin(host)));
             return;
         }
         if (AudioFx.isOfflineMode(ctx)) {
@@ -475,14 +627,20 @@ public final class SongMenu {
                 // Semua playlist yang dikembalikan tampil
                 // (sheet bisa digeser), tidak dipotong 30.
                 int shown = 0;
+                final boolean[] pickerBusy = {false};
+                java.util.Set<String> seenPlaylists =
+                        new java.util.HashSet<>();
                 for (final Api.Item pl : result) {
                     if (pl == null) continue;
                     final String playlistId = playlistIdOf(pl);
-                    if (playlistId.isEmpty()) continue;
+                    if (playlistId.isEmpty()
+                            || !seenPlaylists.add(playlistId)) {
+                        continue;
+                    }
                     shown++;
                     panel.addView(divider(ctx, p));
                     panel.addView(playlistRow(host, song, pl,
-                            playlistId, dialog));
+                            playlistId, dialog, pickerBusy));
                 }
                 if (shown == 0) {
                     // Kosong bisa berarti memang belum ada
@@ -501,9 +659,17 @@ public final class SongMenu {
                             Ui.dp(ctx, 16), Ui.dp(ctx, 6));
                     panel.addView(empty);
                     panel.addView(menuRow(host, Ui.IconView.REFRESH,
-                            "Coba lagi", false, () -> {
-                                Api.invalidatePageCache("library|");
-                                showPlaylists(host, song, center);
+                            authExpired
+                                    ? "Masuk lagi" : "Coba lagi",
+                            false, () -> {
+                                if (authExpired) {
+                                    openLogin(host);
+                                } else {
+                                    Api.invalidatePageCache(
+                                            "library|");
+                                    showPlaylists(host, song,
+                                            center);
+                                }
                             }));
                 } else if (incomplete) {
                     TextView note = Ui.text(ctx,
@@ -513,9 +679,29 @@ public final class SongMenu {
                     note.setPadding(Ui.dp(ctx, 16), Ui.dp(ctx, 10),
                             Ui.dp(ctx, 16), Ui.dp(ctx, 10));
                     panel.addView(note);
+                    panel.addView(menuRow(host, Ui.IconView.REFRESH,
+                            "Muat ulang playlist", false, () -> {
+                                Api.invalidatePageCache("library|");
+                                showPlaylists(host, song, center);
+                            }));
                 }
             });
         });
+    }
+
+    /** Masuk langsung ke halaman login, bukan mendarat
+     *  di Pengaturan tanpa penjelasan. */
+    static void openLogin(Host host) {
+        try {
+            Intent i = new Intent(host.ctx(),
+                    WebLoginActivity.class);
+            if (!(host.ctx() instanceof android.app.Activity)) {
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            }
+            host.ctx().startActivity(i);
+        } catch (Throwable t) {
+            host.avatarClicked();
+        }
     }
 
     private static String playlistIdOf(Api.Item pl) {
@@ -530,7 +716,8 @@ public final class SongMenu {
      *  lain, berhasil = sheet tertutup. */
     private static View playlistRow(final Host host,
             final InnerTube.Song song, final Api.Item pl,
-            final String playlistId, final Dialog dialog) {
+            final String playlistId, final Dialog dialog,
+            final boolean[] pickerBusy) {
         Context ctx = host.ctx();
         Ui.P p = Ui.palette(host.dark());
         LinearLayout row = new LinearLayout(ctx);
@@ -552,10 +739,12 @@ public final class SongMenu {
         tvLp.leftMargin = Ui.dp(ctx, 14);
         row.addView(tv, tvLp);
         Ui.a11y(row, "Tambah ke playlist " + nz(pl.title), null);
-        final boolean[] busy = {false};
+        Ui.ripple(row, 18, host.dark());
         row.setOnClickListener(v -> {
-            if (busy[0]) return;
-            busy[0] = true;
+            // Satu mutasi per sheet: ketuk cepat dua
+            // playlist tidak menambah ke keduanya.
+            if (pickerBusy[0]) return;
+            pickerBusy[0] = true;
             row.setAlpha(0.55f);
             tv.setText("Menambah ke " + nz(pl.title) + "\u2026");
             Ui.io(() -> {
@@ -574,7 +763,7 @@ public final class SongMenu {
                         }
                         host.toast("Ditambah ke " + nz(pl.title));
                     } else {
-                        busy[0] = false;
+                        pickerBusy[0] = false;
                         row.setAlpha(1f);
                         tv.setText(nz(pl.title).isEmpty()
                                 ? "Playlist" : pl.title);
@@ -683,6 +872,12 @@ public final class SongMenu {
      */
     static View menuRow(final Host host, int iconType, String label,
                         boolean check, final Runnable action) {
+        return menuRow(host, iconType, label, check, action, false);
+    }
+
+    static View menuRow(final Host host, int iconType, String label,
+                        boolean check, final Runnable action,
+                        boolean keepOpen) {
         Context ctx = host.ctx();
         Ui.P p = Ui.palette(host.dark());
         LinearLayout row = new LinearLayout(ctx);
@@ -691,14 +886,20 @@ public final class SongMenu {
         row.setPadding(Ui.dp(ctx, 16), Ui.dp(ctx, 14),
                 Ui.dp(ctx, 16), Ui.dp(ctx, 14));
         row.setMinimumHeight(Ui.dp(ctx, 48));
-        Ui.a11y(row, label, check ? Boolean.TRUE : null);
+        // Centang = keadaan saat ini (sudah favorit/sudah
+        // terunduh), bukan "aksi ini terpilih": label
+        // TalkBack menyebut keadaannya, tanpa state
+        // terpilih yang menempel pada aksi kebalikan.
+        Ui.a11y(row, check ? label + ", aktif" : label, null);
         Ui.IconView icon = new Ui.IconView(ctx, iconType);
         icon.setIconColor(iconColor(iconType));
         icon.setStrokeUnits(1.8f);
         if (iconType == Ui.IconView.STAR) icon.setFilled(check);
         row.addView(icon,
                 new LinearLayout.LayoutParams(Ui.dp(ctx, 22), Ui.dp(ctx, 22)));
-        TextView tv = Ui.oneLine(Ui.text(ctx, label, 16.5f, false, p.text));
+        TextView tv = Ui.text(ctx, label, 16.5f, false, p.text);
+        tv.setMaxLines(2);
+        tv.setEllipsize(android.text.TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams tvLp = new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         tvLp.leftMargin = Ui.dp(ctx, 14);
@@ -710,10 +911,17 @@ public final class SongMenu {
             row.addView(mark, new LinearLayout.LayoutParams(
                     Ui.dp(ctx, 20), Ui.dp(ctx, 20)));
         }
+        // Ripple baris popup lagu di foreground; latar
+        // frosted panel (padding 8, radius 26) tetap.
+        Ui.ripple(row, 18, host.dark());
         row.setOnClickListener(v -> {
-            dismissSheetOf(v);
+            if (!keepOpen) dismissSheetOf(v);
             if (action != null) {
-                try { action.run(); } catch (Throwable ignored) {}
+                try {
+                    action.run();
+                } catch (Throwable t) {
+                    host.toast("Aksi gagal, coba lagi");
+                }
             }
         });
         return row;
@@ -748,12 +956,25 @@ public final class SongMenu {
         return showPopup(host.ctx(), host.insetBottom(), panel, center);
     }
 
+    private static Dialog activePopup = null;
+
     public static Dialog showPopup(final Context ctx, int insetBottom,
                                    final LinearLayout panel,
                                    boolean center) {
         try {
+            // Ketuk ganda tidak menumpuk dua popup dengan
+            // keadaan lama: popup aktif diganti, bukan
+            // ditumpuk.
+            if (activePopup != null && activePopup.isShowing()) {
+                try { activePopup.dismiss(); }
+                catch (Throwable ignored) {}
+            }
             final Dialog dialog = new Dialog(ctx,
                     android.R.style.Theme_Translucent_NoTitleBar);
+            activePopup = dialog;
+            dialog.setOnDismissListener(d -> {
+                if (activePopup == dialog) activePopup = null;
+            });
             int screenH = ctx.getResources().getDisplayMetrics().heightPixels;
             MaxScroll scroll = new MaxScroll(ctx, (int) (screenH * 0.82f));
             scroll.addView(panel, new ScrollView.LayoutParams(
@@ -765,17 +986,26 @@ public final class SongMenu {
             FrameLayout.LayoutParams wrapLp = new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT);
+            // Lebar maksimum di layar lebar: popup tidak
+            // meregang selebar tablet/foldable.
+            int screenW = ctx.getResources()
+                    .getDisplayMetrics().widthPixels;
+            int sideMargin = center ? Ui.dp(ctx, 22) : Ui.dp(ctx, 12);
+            int maxW = Ui.dp(ctx, center ? 560 : 640);
+            if (screenW - sideMargin * 2 > maxW) {
+                sideMargin = (screenW - maxW) / 2;
+            }
             if (center) {
                 wrapLp.gravity = Gravity.CENTER;
-                wrapLp.leftMargin = Ui.dp(ctx, 22);
-                wrapLp.rightMargin = Ui.dp(ctx, 22);
             } else {
                 wrapLp.gravity = Gravity.BOTTOM;
-                wrapLp.leftMargin = Ui.dp(ctx, 12);
-                wrapLp.rightMargin = Ui.dp(ctx, 12);
                 wrapLp.bottomMargin = insetBottom + Ui.dp(ctx, 12);
             }
+            wrapLp.leftMargin = sideMargin;
+            wrapLp.rightMargin = sideMargin;
             wrap.addView(scroll, wrapLp);
+            wrap.setContentDescription(
+                    Lang.t(ctx, "Tutup"));
             wrap.setOnClickListener(v -> dialog.dismiss());
             scroll.setOnClickListener(v -> { /* telan klik panel */ });
 
@@ -801,6 +1031,8 @@ public final class SongMenu {
                 w.setNavigationBarColor(Color.TRANSPARENT);
                 Ui.applySystemBars(w,
                         "dark".equals(NativeData.theme(ctx)));
+                w.setSoftInputMode(WindowManager.LayoutParams
+                        .SOFT_INPUT_ADJUST_RESIZE);
                 w.addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS);
                 if (Build.VERSION.SDK_INT >= 30) {
                     w.setDecorFitsSystemWindows(false);
@@ -813,14 +1045,15 @@ public final class SongMenu {
                 scroll.setScaleY(0.92f);
                 scroll.setTranslationY(Ui.dp(ctx, 14));
                 scroll.animate().alpha(1f).scaleX(1f).scaleY(1f)
-                        .translationY(0).setDuration(300)
+                        .translationY(0)
+                        .setDuration(Ui.animMs(ctx, 300))
                         .setInterpolator(new PathInterpolator(
                                 0.32f, 0.72f, 0.24f, 1f)).start();
             } else {
                 scroll.setTranslationY(Ui.dp(ctx, 46));
                 scroll.setAlpha(0f);
                 scroll.animate().translationY(0).alpha(1f)
-                        .setDuration(320)
+                        .setDuration(Ui.animMs(ctx, 320))
                         .setInterpolator(new PathInterpolator(
                                 0.32f, 0.72f, 0.24f, 1f)).start();
             }

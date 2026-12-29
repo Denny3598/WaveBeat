@@ -32,6 +32,7 @@ public class MusicApp extends Application {
     public void onCreate() {
         super.onCreate();
         InnerTube.appContext = getApplicationContext();
+        Img.init(this);
         InnerTube.prefetchVisitorData();
         final Thread.UncaughtExceptionHandler previous =
                 Thread.getDefaultUncaughtExceptionHandler();
@@ -84,6 +85,17 @@ public class MusicApp extends Application {
         // Token panjang base64/hex tanpa spasi.
         out = out.replaceAll(
                 "[A-Za-z0-9_\\-]{40,}", "[token diredaksi]");
+        out = out.replaceAll(
+                "eyJ[A-Za-z0-9_\\-]{4,}\\.[A-Za-z0-9_\\-]{4,}"
+                        + "(\\.[A-Za-z0-9_\\-]*)?",
+                "[token diredaksi]");
+        out = out.replaceAll(
+                "(?i)(access_token|refresh_token|id_token|token|"
+                        + "code|key|sig|signature)=[^\\s&#]+",
+                "$1=[diredaksi]");
+        out = out.replaceAll(
+                "(?i)(SAPISID|APISID|HSID|SSID|SID|LOGIN_INFO)"
+                        + "=[^;\\s]+", "$1=[diredaksi]");
         return out;
     }
 
@@ -148,9 +160,10 @@ public class MusicApp extends Application {
             catch (Throwable ignored) {}
             sb.append("Crash terakhir");
             if (at > 0) {
-                sb.append(": ").append(new SimpleDateFormat(
-                        "dd MMM yyyy HH:mm:ss", Locale.getDefault())
-                        .format(new Date(at)));
+                SimpleDateFormat fmt = new SimpleDateFormat(
+                    "dd MMM yyyy HH:mm:ss z",
+                    new Locale(Lang.code(ctx)));
+            sb.append(": ").append(fmt.format(new Date(at)));
             }
             if (lines.length > 1 && !lines[1].trim().isEmpty()) {
                 sb.append("\nThread: ").append(lines[1].trim());

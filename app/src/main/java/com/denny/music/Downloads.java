@@ -6,6 +6,12 @@ import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.os.Build;
 import android.media.MediaMetadataRetriever;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.Service;
+import android.content.Intent;
+import android.os.IBinder;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -52,13 +58,78 @@ public final class Downloads {
     private static final Set<String> ACTIVE_TMP =
             Collections.synchronizedSet(new HashSet<String>());
     /** Generasi pembatalan unduhan offline (cancelDownloads). */
-    private static volatile int cancelGeneration = 0;
+    private static final java.util.concurrent.atomic.AtomicInteger
+            CANCEL_GEN = new java.util.concurrent.atomic.AtomicInteger();
     private static volatile long lastTmpCleanupMs = 0;
+    private static final Set<HttpURLConnection> ACTIVE_CONNS =
+            Collections.synchronizedSet(new HashSet<HttpURLConnection>());
+    private static final java.util.concurrent.atomic.AtomicBoolean
+            BATCH_RUNNING = new java.util.concurrent.atomic.AtomicBoolean();
+    private static final java.util.concurrent.atomic.AtomicInteger
+            ACTIVE_JOBS = new java.util.concurrent.atomic.AtomicInteger();
 
-    /** Batalkan unduhan offline yang antre/sedang jalan.
-     *  File unduhan yang sudah selesai TIDAK dihapus. */
+    /** Batalkan unduhan offline yang antre/sedang jalan:
+     *  generasi naik + koneksi aktif diputus, bukan hanya
+     *  flag yang dicek sesudah segmen selesai. File yang
+     *  sudah selesai TIDAK dihapus. */
     public static void cancelDownloads() {
-        cancelGeneration++;
+        CANCEL_GEN.incrementAndGet();
+        synchronized (ACTIVE_CONNS) {
+            for (HttpURLConnection c : ACTIVE_CONNS) {
+                try { c.disconnect(); } catch (Throwable ignored) {}
+            }
+        }
+    }
+    private static int cancelGeneration() { return CANCEL_GEN.get(); }
+
+    /** FGS unduhan (mega3): proses tidak dibunuh diam-diam
+     *  selagi unduhan jalan tanpa pemutaran. */
+    public static class DownloadService extends Service {
+        @Override public IBinder onBind(Intent i) { return null; }
+        @Override public int onStartCommand(Intent i, int f, int id) {
+            try {
+                NotificationManager nm = (NotificationManager)
+                        getSystemService(NOTIFICATION_SERVICE);
+                if (Build.VERSION.SDK_INT >= 26 && nm != null) {
+                    nm.createNotificationChannel(new NotificationChannel(
+                            "downloads", "Unduhan",
+                            NotificationManager.IMPORTANCE_LOW));
+                }
+                Notification.Builder b = Build.VERSION.SDK_INT >= 26
+                        ? new Notification.Builder(this, "downloads")
+                        : new Notification.Builder(this);
+                Notification n = b.setContentTitle("WaveBeat")
+                        .setContentText("Mengunduh lagu untuk offline…")
+                        .setSmallIcon(R.drawable.ic_stat_music)
+                        .setOngoing(true).build();
+                if (Build.VERSION.SDK_INT >= 34) {
+                    startForeground(4711, n,
+                            android.content.pm.ServiceInfo
+                                    .FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+                } else {
+                    startForeground(4711, n);
+                }
+            } catch (Throwable ignored) {}
+            return START_NOT_STICKY;
+        }
+    }
+    private static void jobStarted(Context ctx) {
+        if (ACTIVE_JOBS.incrementAndGet() == 1) {
+            try {
+                Intent i = new Intent(ctx, DownloadService.class);
+                if (Build.VERSION.SDK_INT >= 26)
+                    ctx.startForegroundService(i);
+                else ctx.startService(i);
+            } catch (Throwable ignored) {}
+        }
+    }
+    private static void jobFinished(Context ctx) {
+        if (ACTIVE_JOBS.decrementAndGet() <= 0) {
+            ACTIVE_JOBS.set(0);
+            try { ctx.stopService(new Intent(ctx,
+                    DownloadService.class)); }
+            catch (Throwable ignored) {}
+        }
     }
 
     private Downloads() {}
@@ -71,6 +142,25 @@ public final class Downloads {
     }
 
     private static String safe(String videoId) {
+        if (videoId == null) return "";
+        String cleaned = videoId.replaceAll("[^A-Za-z0-9_-]", "_");
+        // H30/D3: a/b, a_b, a:b tidak lagi bertabrakan dan
+        // nama tidak pernah ENAMETOOLONG: sufiks hash id asli
+        // + potong 80 char. File lama tetap dicari fileFor.
+        String hash;
+        try {
+            byte[] d = java.security.MessageDigest
+                    .getInstance("SHA-256")
+                    .digest(videoId.getBytes("UTF-8"));
+            hash = String.format(java.util.Locale.US,
+                    "%02x%02x%02x%02x", d[0], d[1], d[2], d[3]);
+        } catch (Throwable t) {
+            hash = Integer.toHexString(videoId.hashCode());
+        }
+        if (cleaned.length() > 80) cleaned = cleaned.substring(0, 80);
+        return cleaned + "-" + hash;
+    }
+    private static String legacySafe(String videoId) {
         return videoId == null ? ""
                 : videoId.replaceAll("[^A-Za-z0-9_-]", "_");
     }
@@ -80,10 +170,15 @@ public final class Downloads {
         if (ctx == null || videoId == null || videoId.isEmpty()) {
             return null;
         }
-        File aac = new File(dir(ctx), safe(videoId) + ".aac");
-        if (aac.isFile() && aac.length() > 200000) return aac;
-        File prog = new File(dir(ctx), safe(videoId) + ".prog");
-        if (prog.isFile() && prog.length() > 200000) return prog;
+        for (String baseName : new String[]{safe(videoId),
+                legacySafe(videoId)}) {
+            for (String ext : new String[]{".aac", ".prog"}) {
+                File f = new File(dir(ctx), baseName + ext);
+                // File final hanya lahir sesudah validFile:
+                // interlude pendek sah tidak ditolak ukuran.
+                if (f.isFile() && f.length() > 8192) return f;
+            }
+        }
         return null;
     }
 
@@ -107,13 +202,18 @@ public final class Downloads {
 
     /** "3,2 MB" / "512 KB" / "1,1 GB" (koma desimal Indonesia). */
     public static String formatBytes(long bytes) {
+        if (bytes < 0) bytes = 0;
+        if (bytes < 1024L) return bytes + " B";
         if (bytes < 1024L * 1024L) {
-            return Math.max(0, bytes / 1024L) + " KB";
+            return trim1(bytes / 1024f) + " KB";
         }
         if (bytes < 1024L * 1024L * 1024L) {
             return trim1(bytes / (1024f * 1024f)) + " MB";
         }
-        return trim1(bytes / (1024f * 1024f * 1024f)) + " GB";
+        if (bytes < 1024L * 1024L * 1024L * 1024L) {
+            return trim1(bytes / (1024f * 1024f * 1024f)) + " GB";
+        }
+        return trim1(bytes / (1024f * 1024f * 1024f * 1024f)) + " TB";
     }
 
     private static String trim1(float v) {
@@ -180,9 +280,14 @@ public final class Downloads {
                 }
                 keptSongs++;
                 if (limit <= 0) {
-                    if (keptSongs > 12 && !protectedFile
-                            && f.delete()) {
+                    total += f.length();
+                    // F58: otomatis juga dibatasi byte, bukan
+                    // hanya 12 lagu (episode panjang = GB).
+                    if ((keptSongs > 12
+                            || total > 1536L * 1024 * 1024)
+                            && !protectedFile && f.delete()) {
                         deleted++;
+                        total -= f.length();
                     }
                 } else {
                     total += f.length();
@@ -237,6 +342,14 @@ public final class Downloads {
         // Cache konten persisten + hook memori permukaan lain.
         try { NativeData.setHomeCacheJson(app, null); }
         catch (Throwable ignored) {}
+        try { Img.clearMemoryCache(); } catch (Throwable ignored) {}
+        try { AppleArt.clearCaches(app); } catch (Throwable ignored) {}
+        try { LyricsEngine.clearCaches(app); } catch (Throwable ignored) {}
+        try { Api.clearContentCaches(app); } catch (Throwable ignored) {}
+        // APK update lama (F39): hanya pending terbaru yang
+        // dilindungi deleteCacheRec, sisanya dibersihkan di
+        // Updater.pruneOldApks.
+        try { Updater.pruneOldApks(app); } catch (Throwable ignored) {}
         synchronized (MEMORY_CLEARERS) {
             for (Runnable r : MEMORY_CLEARERS) {
                 try { r.run(); } catch (Throwable ignored) {}
@@ -331,6 +444,7 @@ public final class Downloads {
     public static List<InnerTube.Song> list(Context ctx) {
         cleanupStaleDownloadTmp(ctx, false);
         List<InnerTube.Song> out = new ArrayList<>();
+        Set<String> seenIds = new HashSet<>();
         try {
             JSONArray a = new JSONArray(
                     NativeData.getRaw(ctx, "__downloads__", "[]"));
@@ -338,7 +452,9 @@ public final class Downloads {
                 InnerTube.Song s = InnerTube.Song.fromJson(
                         a.optJSONObject(i));
                 if (!s.videoId.isEmpty()
-                        && fileFor(ctx, s.videoId) != null) {
+                        && fileFor(ctx, s.videoId) != null
+                        && !seenIds.contains(s.videoId)) {
+                    seenIds.add(s.videoId);
                     out.add(s);
                 }
             }
@@ -369,7 +485,7 @@ public final class Downloads {
         return out;
     }
 
-    private static void remember(Context ctx, InnerTube.Song song) {
+    private static boolean remember(Context ctx, InnerTube.Song song) {
         try {
             JSONArray a = new JSONArray(
                     NativeData.getRaw(ctx, "__downloads__", "[]"));
@@ -382,14 +498,22 @@ public final class Downloads {
                 }
             }
             keep.put(song.toJson());
-            NativeData.setRaw(ctx, "__downloads__", keep.toString());
-        } catch (Throwable ignored) {}
+            return NativeData.setRaw(ctx, "__downloads__",
+                    keep.toString());
+        } catch (Throwable ignored) { return false; }
     }
 
-    public static void delete(Context ctx, String videoId) {
+    public static boolean delete(Context ctx, String videoId) {
         try {
-            File f = fileFor(ctx, videoId);
-            if (f != null) f.delete();
+            // Kedua format + tmp/bak, bukan hanya fileFor (D4).
+            for (String baseName : new String[]{safe(videoId),
+                    legacySafe(videoId)}) {
+                for (String ext : new String[]{".aac", ".prog",
+                        ".tmp", ".bak"}) {
+                    File f = new File(dir(ctx), baseName + ext);
+                    if (f.exists()) f.delete();
+                }
+            }
             JSONArray a = new JSONArray(
                     NativeData.getRaw(ctx, "__downloads__", "[]"));
             JSONArray keep = new JSONArray();
@@ -400,8 +524,9 @@ public final class Downloads {
                     keep.put(o);
                 }
             }
-            NativeData.setRaw(ctx, "__downloads__", keep.toString());
-        } catch (Throwable ignored) {}
+            return NativeData.setRaw(ctx, "__downloads__",
+                    keep.toString());
+        } catch (Throwable ignored) { return false; }
     }
 
     /**
@@ -417,8 +542,15 @@ public final class Downloads {
         }
         final Context app = ctx.getApplicationContext();
         if (isDownloaded(app, song.videoId)) {
-            remember(app, song);
-            if (cb != null) cb.onDone(true, "Sudah terunduh");
+            boolean remembered = remember(app, song);
+            if (cb != null) cb.onDone(remembered, remembered
+                    ? "Sudah terunduh"
+                    : "File ada tapi metadata gagal disimpan");
+            return;
+        }
+        if (!hasFreeSpace(app, song)) {
+            if (cb != null) cb.onDone(false,
+                    "Ruang penyimpanan tidak cukup untuk unduhan");
             return;
         }
         // Mode offline: hanya lagu unduhan, tidak ada unduhan
@@ -444,13 +576,22 @@ public final class Downloads {
             if (cb != null) cb.onDone(false, "Sedang diunduh…");
             return;
         }
-        final int gen = cancelGeneration;
+        final int gen = cancelGeneration();
+        jobStarted(app);
         IO.execute(() -> {
             boolean ok = false;
             try {
-                ok = downloadBlocking(app, song, gen);
+                // Antrean dicek ulang (mega): lagu yang
+                // keburu terunduh jalur lain tidak diunduh
+                // ulang penuh.
+                if (isDownloaded(app, song.videoId)) {
+                    ok = remember(app, song);
+                } else {
+                    ok = downloadBlocking(app, song, gen);
+                }
             } catch (Throwable ignored) {}
             IN_PROGRESS.remove(song.videoId);
+            jobFinished(app);
             final boolean done = ok;
             Ui.main(() -> {
                 if (cb != null) {
@@ -479,36 +620,59 @@ public final class Downloads {
             }
             return;
         }
-        final int gen = cancelGeneration;
+        if (!BATCH_RUNNING.compareAndSet(false, true)) {
+            if (cb != null) cb.onDone(false, "Sedang diunduh…");
+            return;
+        }
+        // Dedupe + buang tidak valid sebelum hitung (F57).
+        List<InnerTube.Song> unique = new ArrayList<>();
+        Set<String> seenBatch = new HashSet<>();
+        for (InnerTube.Song s : songs) {
+            if (s == null || s.videoId.isEmpty()) continue;
+            if (seenBatch.add(s.videoId)) unique.add(s);
+        }
+        final int gen = cancelGeneration();
+        jobStarted(app);
         IO.execute(() -> {
             int okCount = 0;
-            for (InnerTube.Song s : songs) {
-                if (s == null || s.videoId.isEmpty()) continue;
+            int skipped = 0;
+            for (InnerTube.Song s : unique) {
                 if (isDownloaded(app, s.videoId)) {
-                    remember(app, s);
-                    okCount++;
+                    if (remember(app, s)) okCount++; else skipped++;
                     continue;
                 }
                 // P11: cek ULANG tiap lagu, bukan hanya di
                 // awal batch: Wi-Fi bisa putus / mode offline
                 // bisa dinyalakan di tengah unduhan album.
-                if (gen != cancelGeneration) break;
-                if (AudioFx.isOfflineMode(app)) continue;
-                if (SettingsActivity.wifiOnlyDownloads(app)
-                        && !onWifi(app)) continue;
-                if (!IN_PROGRESS.add(s.videoId)) continue;
+                if (gen != cancelGeneration()) { skipped++; break; }
+                if (AudioFx.isOfflineMode(app)
+                        || !hasFreeSpace(app, s)
+                        || (SettingsActivity.wifiOnlyDownloads(app)
+                                && !onWifi(app))) {
+                    skipped++; continue;
+                }
+                if (!IN_PROGRESS.add(s.videoId)) { skipped++; continue; }
                 try {
-                    if (downloadBlocking(app, s, gen)) okCount++;
-                } catch (Throwable ignored) {}
+                    if (isDownloaded(app, s.videoId)) {
+                        if (remember(app, s)) okCount++;
+                        else skipped++;
+                    } else if (downloadBlocking(app, s, gen)) okCount++;
+                    else skipped++;
+                } catch (Throwable ignored) { skipped++; }
                 IN_PROGRESS.remove(s.videoId);
             }
+            BATCH_RUNNING.set(false);
+            jobFinished(app);
             final int done = okCount;
-            final int total = songs.size();
+            final int total = unique.size();
+            final int skip = skipped;
             Ui.main(() -> {
                 if (cb != null) {
-                    cb.onDone(done > 0,
+                    cb.onDone(done > 0 && skip == 0,
                             done + " dari " + total
-                                    + " lagu terunduh offline");
+                                    + " lagu terunduh offline"
+                                    + (skip > 0 ? " (" + skip
+                                            + " dilewati/gagal)" : ""));
                 }
             });
         });
@@ -519,9 +683,20 @@ public final class Downloads {
      *  di tengah transfer (P11): Wi-Fi putus ke seluler atau
      *  mode offline dinyalakan = berhenti, .tmp dibuang,
      *  unduhan lama yang utuh tidak disentuh. */
+    private static boolean hasFreeSpace(Context ctx,
+                                        InnerTube.Song song) {
+        try {
+            long usable = dir(ctx).getUsableSpace();
+            long need = song != null && song.durationSec > 0
+                    ? Math.max(8L * 1024 * 1024,
+                            song.durationSec * 40L * 1024)
+                    : 32L * 1024 * 1024;
+            return usable <= 0 || usable > need;
+        } catch (Throwable t) { return true; }
+    }
     private static String downloadBlockedReason(Context ctx,
                                                 int gen) {
-        if (gen != cancelGeneration) return "dibatalkan";
+        if (gen != cancelGeneration()) return "dibatalkan";
         if (AudioFx.isOfflineMode(ctx)) return "mode offline";
         if (SettingsActivity.wifiOnlyDownloads(ctx)
                 && !onWifi(ctx)) {
@@ -541,12 +716,45 @@ public final class Downloads {
             cands = InnerTube.resolveStreamCandidates(
                     song.videoId, false, false);
         }
-        if (cands == null) return false;
+        if (cands == null) cands = Collections.emptyList();
+        boolean ok = tryCandidates(ctx, song, gen, cands);
+        if (ok) return true;
+        // Mega: kandidat auth gagal fetch -> coba anonim,
+        // bukan langsung menyerah.
+        if (downloadBlockedReason(ctx, gen) != null) return false;
+        String savedCookie = InnerTube.authCookie;
+        try {
+            InnerTube.authCookie = null;
+            List<InnerTube.Stream> anon = InnerTube
+                    .resolveStreamCandidates(song.videoId, false, false);
+            if (anon != null && !anon.isEmpty()) {
+                return tryCandidates(ctx, song, gen, anon);
+            }
+            return false;
+        } finally {
+            InnerTube.authCookie = savedCookie;
+        }
+    }
+    private static boolean tryCandidates(Context ctx,
+            InnerTube.Song song, int gen,
+            List<InnerTube.Stream> candsIn) {
+        List<InnerTube.Stream> cands = candsIn;
         // Kualitas unduhan (terpisah dari streaming):
         // urutan kandidat digeser sesuai pilihan, semua
         // kandidat tetap dicoba sebagai cadangan supaya
         // unduhan tidak gagal hanya karena kualitas.
         cands = orderForDownloadQuality(ctx, cands);
+        // H38: Rendah/Sedang tidak diam-diam memakai HLS
+        // penuh bila kandidat kualitas itu ada.
+        String dlQ = SettingsActivity.downloadQuality(ctx);
+        if ("low".equals(dlQ) || "medium".equals(dlQ)) {
+            List<InnerTube.Stream> filtered = new ArrayList<>();
+            for (InnerTube.Stream st : cands) {
+                if (st != null && !st.isHls
+                        && downloadRank(dlQ, st) <= 1) filtered.add(st);
+            }
+            if (!filtered.isEmpty()) cands = filtered;
+        }
         // Tinggi: HLS dulu (terbukti utuh), lalu
         // progressive -- perilaku lama. Sedang/Rendah:
         // satu putaran mengikuti urutan kualitas di atas.
@@ -591,8 +799,8 @@ public final class Downloads {
                     }
                     if (tmp.renameTo(out)) {
                         if (bak.exists()) bak.delete();
-                        remember(ctx, song);
-                        return true;
+                        // Metadata gagal = tidak mengaku sukses.
+                        return remember(ctx, song);
                     }
                     if (hadOld && bak.exists()) bak.renameTo(out);
                 }
@@ -614,10 +822,19 @@ public final class Downloads {
                 if (net == null) return false;
                 NetworkCapabilities caps =
                         cm.getNetworkCapabilities(net);
-                return caps != null && (caps.hasTransport(
-                        NetworkCapabilities.TRANSPORT_WIFI)
-                        || caps.hasTransport(
-                                NetworkCapabilities.TRANSPORT_ETHERNET));
+                if (caps == null) return false;
+                if (caps.hasTransport(
+                        NetworkCapabilities.TRANSPORT_ETHERNET)) {
+                    return true;
+                }
+                // F59: hotspot/metered/captive bukan Wi-Fi
+                // bebas untuk "Unduh hanya lewat Wi-Fi".
+                return caps.hasTransport(
+                                NetworkCapabilities.TRANSPORT_WIFI)
+                        && caps.hasCapability(NetworkCapabilities
+                                .NET_CAPABILITY_NOT_METERED)
+                        && !caps.hasCapability(NetworkCapabilities
+                                .NET_CAPABILITY_CAPTIVE_PORTAL);
             }
             android.net.NetworkInfo info = cm.getActiveNetworkInfo();
             return info != null && info.isConnected()
@@ -696,9 +913,14 @@ public final class Downloads {
 
     private static boolean validFile(File f, int durationSec) {
         try {
-            if (f == null || !f.isFile() || f.length() <= 200000) {
+            if (f == null || !f.isFile() || f.length() <= 8192) {
                 return false;
             }
+            try (java.io.FileInputStream in =
+                    new java.io.FileInputStream(f)) {
+                int first = in.read();
+                if (first == '<' || first == '#') return false;
+            } catch (Throwable ignored) {}
             MediaMetadataRetriever r = new MediaMetadataRetriever();
             try {
                 r.setDataSource(f.getAbsolutePath());
@@ -711,6 +933,11 @@ public final class Downloads {
                 // durasi file tidak boleh jauh lebih pendek.
                 if (durationSec > 20
                         && durMs < (durationSec - 8) * 1000L) {
+                    return false;
+                }
+                if (durationSec > 0 && durationSec <= 20
+                        && durMs < Math.max(1000,
+                                (durationSec - 3) * 1000L)) {
                     return false;
                 }
                 return true;
@@ -733,29 +960,81 @@ public final class Downloads {
                 ? "Mozilla/5.0" : st.userAgent;
         c.setRequestProperty("User-Agent", ua);
         String cookie = InnerTube.authCookie;
+        // G28: cookie sesi hanya ke host Google https.
         if (st.authenticatedMusic && cookie != null
-                && !cookie.isEmpty()) {
+                && !cookie.isEmpty() && isGoogleHost(url)) {
             c.setRequestProperty("Cookie", cookie);
         }
+        ACTIVE_CONNS.add(c);
         return c;
+    }
+    private static boolean isGoogleHost(String url) {
+        try {
+            URL u = new URL(url);
+            if (!"https".equals(u.getProtocol())) return false;
+            String h = u.getHost().toLowerCase(java.util.Locale.US);
+            return h.endsWith(".googlevideo.com")
+                    || h.endsWith(".youtube.com")
+                    || h.endsWith(".google.com")
+                    || h.equals("googlevideo.com")
+                    || h.equals("youtube.com");
+        } catch (Throwable t) { return false; }
     }
 
     private static byte[] fetch(String url, InnerTube.Stream st,
                                 String range) throws Exception {
+        long cap = range != null ? 1024L * 1024 : 32L * 1024 * 1024;
+        long rangeStart = -1, rangeEnd = -1;
+        if (range != null) {
+            java.util.regex.Matcher m = java.util.regex.Pattern
+                    .compile("bytes=(\\d+)-(\\d+)").matcher(range);
+            if (m.find()) {
+                rangeStart = Long.parseLong(m.group(1));
+                rangeEnd = Long.parseLong(m.group(2));
+                cap = rangeEnd - rangeStart + 1;
+            }
+        }
         HttpURLConnection c = open(url, st);
         if (range != null) c.setRequestProperty("Range", range);
         try {
             int code = c.getResponseCode();
             if (code != 200 && code != 206) return null;
+            if (range != null && code == 206) {
+                String cr = c.getHeaderField("Content-Range");
+                if (cr == null || !cr.contains(
+                        "bytes " + rangeStart + "-")) return null;
+            }
+            long deadline = System.currentTimeMillis() + 60000;
             try (InputStream in = c.getInputStream();
                  ByteArrayOutputStream out =
                          new ByteArrayOutputStream()) {
                 byte[] buf = new byte[65536];
-                int n;
-                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                int n; long total = 0;
+                while ((n = in.read(buf)) > 0) {
+                    if (System.currentTimeMillis() > deadline)
+                        return null;
+                    total += n;
+                    if (range != null && code == 200) {
+                        // Server abaikan Range (F55): hanya
+                        // jendela yang diminta yang disimpan,
+                        // bukan body utuh ditempel berulang.
+                        long pos = total - n;
+                        long from = Math.max(pos, rangeStart);
+                        long to = Math.min(total - 1, rangeEnd);
+                        if (to >= from) {
+                            out.write(buf, (int) (from - pos),
+                                    (int) (to - from + 1));
+                        }
+                        if (total > rangeEnd) break;
+                    } else {
+                        if (total > cap) return null;
+                        out.write(buf, 0, n);
+                    }
+                }
                 return out.toByteArray();
             }
         } finally {
+            ACTIVE_CONNS.remove(c);
             c.disconnect();
         }
     }
@@ -777,6 +1056,7 @@ public final class Downloads {
                 byte[] part = fetch(st.url, st,
                         "bytes=" + got + "-" + end);
                 if (part == null || part.length == 0) return false;
+                if (part.length > end - got + 1) return false;
                 out.write(part);
                 got += part.length;
                 if (total <= 0 && part.length < chunk) break;
@@ -788,6 +1068,7 @@ public final class Downloads {
                 }
             }
             out.flush();
+            try { out.getFD().sync(); } catch (Throwable ignored) {}
             return total <= 0 || got >= total;
         } catch (Throwable t) {
             return false;
@@ -800,6 +1081,8 @@ public final class Downloads {
         try {
             List<String> segments = hlsSegments(st);
             if (segments.isEmpty()) return false;
+            if (segments.size() > 2000) return false;
+            long hlsTotal = 0;
             try (FileOutputStream out = new FileOutputStream(tmp)) {
                 for (String seg : segments) {
                     if (downloadBlockedReason(ctx, gen) != null) {
@@ -818,9 +1101,12 @@ public final class Downloads {
                     // Strip ID3 per segmen (akar v1.2.8: Android
                     // berhenti di ID3 segmen kedua).
                     int skip = id3Length(data);
+                    hlsTotal += data.length - skip;
+                    if (hlsTotal > 500L * 1024 * 1024) return false;
                     out.write(data, skip, data.length - skip);
                 }
                 out.flush();
+                try { out.getFD().sync(); } catch (Throwable ignored) {}
             }
             return true;
         } catch (Throwable t) {
@@ -839,11 +1125,17 @@ public final class Downloads {
             String bestVariant = "";
             long bestBandwidth = -1;
             long pendingBandwidth = -1;
+            boolean pendingVariant = false;
+            if (text.contains("#EXT-X-KEY")
+                    && !text.contains("METHOD=NONE")) {
+                return Collections.emptyList(); // terenkripsi
+            }
             for (String raw : text.split("\n")) {
                 String line = raw.trim();
                 if (line.isEmpty()) continue;
                 if (line.startsWith("#EXT-X-STREAM-INF")) {
-                    pendingBandwidth = -1;
+                    pendingVariant = true;
+                    pendingBandwidth = 0;
                     int at = line.indexOf("BANDWIDTH=");
                     if (at >= 0) {
                         String rest = line.substring(at + 10);
@@ -856,17 +1148,29 @@ public final class Downloads {
                     }
                     continue;
                 }
+                if (line.startsWith("#EXT-X-MAP")) {
+                    int u0 = line.indexOf("URI=\"");
+                    if (u0 >= 0) {
+                        int u1 = line.indexOf('"', u0 + 5);
+                        if (u1 > u0) {
+                            String uri = line.substring(u0 + 5, u1);
+                            segments.add(uri.startsWith("http") ? uri
+                                    : new URL(new URL(url), uri)
+                                            .toString());
+                        }
+                    }
+                    continue;
+                }
                 if (line.startsWith("#")) continue;
                 String abs = line.startsWith("http")
                         ? line
                         : new URL(new URL(url), line).toString();
-                if (pendingBandwidth >= 0 || bestVariant.isEmpty()
-                        && segments.isEmpty()
-                        && text.contains("#EXT-X-STREAM-INF")) {
+                if (pendingVariant) {
                     if (pendingBandwidth > bestBandwidth) {
                         bestBandwidth = pendingBandwidth;
                         bestVariant = abs;
                     }
+                    pendingVariant = false;
                     pendingBandwidth = -1;
                 } else {
                     segments.add(abs);

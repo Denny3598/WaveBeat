@@ -48,6 +48,7 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Collections;
 import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.Callable;
@@ -66,6 +67,8 @@ public class PlayerService extends Service {
 
     public static final String ACTION_PLAY_QUEUE = "com.denny.music.PLAY_QUEUE";
     public static final String ACTION_TOGGLE = "com.denny.music.TOGGLE";
+    public static final String ACTION_PLAY = "com.denny.music.PLAY";
+    public static final String ACTION_PAUSE = "com.denny.music.PAUSE";
     public static final String ACTION_NEXT = "com.denny.music.NEXT";
     public static final String ACTION_PREV = "com.denny.music.PREV";
     public static final String ACTION_STOP = "com.denny.music.STOP";
@@ -98,7 +101,7 @@ public class PlayerService extends Service {
     public static volatile Listener listener;
 
     private MediaPlayer player;
-    private ChunkedDataSource currentDataSource;
+    private volatile ChunkedDataSource currentDataSource;
     private MediaSession session;
     private AudioManager audioManager;
     private AudioFocusRequest focusRequest;
@@ -112,7 +115,7 @@ public class PlayerService extends Service {
     private final ExecutorService resolveIo = Executors.newFixedThreadPool(6);
     private final ExecutorService preloadIo = Executors.newSingleThreadExecutor();
     // v1.2.5: HLS segment downloads (current song + next prefetch).
-    private final ExecutorService hlsIo = Executors.newCachedThreadPool(r -> {
+    private final ExecutorService hlsIo = Executors.newFixedThreadPool(4, r -> {
         Thread th = new Thread(r, "hls-download");
         th.setDaemon(true);
         return th;
@@ -212,7 +215,42 @@ public class PlayerService extends Service {
     private String alternateChainKey = "";
     private int alternateChain = 0;
     private final ArrayDeque<Integer> history = new ArrayDeque<>();
+    // v1.21: forward-history (Prev lalu Next kembali),
+    // kantong acak adil (tanpa pengulangan sampai habis),
+    // semua diakses di bawah lock queue yang sama.
+    private final ArrayDeque<Integer> forwardHistory =
+            new ArrayDeque<>();
+    private final List<Integer> shuffleBag = new ArrayList<>();
     private final Random random = new Random();
+    private int consecutiveFailures = 0;
+    private boolean everStartedForLoad = false;
+    private boolean endedAtQueueEnd = false;
+    private String lastAuthSig = null;
+    private boolean radioRetryPending = false;
+    private String radioSeedInFlight = "";
+    // Statistik: play baru dicatat sesudah benar-benar
+    // didengar >=8 detik; skip cepat tidak dihitung play.
+    private long statsDueAtMs = 0;
+    private long statsRecordedSession = -1;
+    private Runnable statsRunnable;
+    private final ExecutorService stateIo =
+            Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "player-state");
+                t.setDaemon(true);
+                return t;
+            });
+    private Runnable stateSaveQueued;
+    private final Map<String, Boolean> cacheValidMemo =
+            new LinkedHashMap<>(64, 0.75f, true);
+    private boolean manualFadeFromHistory = false;
+    private int manualFadeFrom = -1;
+    private InnerTube.Song manualFadeSong = null;
+    private boolean sleepTimerFiring = false;
+    // Lagu "Putar berikutnya" eksplisit: menang atas
+    // Acak/Ulangi lagu sekali (sapuan8 C1).
+    private final ArrayDeque<InnerTube.Song> playNextSongs =
+            new ArrayDeque<>();
+    private long sleepTimerPendingMs = 0;
     private int pendingSeekMs = 0;
     private boolean prepared = false;
     // Subset B: crossfade volume sekuensial (fade-out ujung
@@ -228,7 +266,7 @@ public class PlayerService extends Service {
     private boolean manualFadePending = false;
     private int manualFadeTarget = -1;
     private boolean fadingOut = false;
-    private String currentVideoId = "";
+    private volatile String currentVideoId = "";
     private Bitmap artwork;
     private String artworkFor = "";
     private boolean radioFetchInFlight = false;
@@ -366,6 +404,9 @@ public class PlayerService extends Service {
             }
             history.clear();
             for (Integer h : keep) history.addLast(h);
+            remapDeque(forwardHistory, -1, -1, 0, queue.size());
+            shuffleBag.removeIf(v -> v == null || v < 0
+                    || v >= queue.size() || v == index);
         }
     }
 
@@ -380,36 +421,175 @@ public class PlayerService extends Service {
         }
     }
 
+    /** Remap satu deque indeks sesudah mutasi antrean.
+     *  Caller memegang lock queue. dropAt = indeks yang
+     *  dihapus (-1 = tidak ada), shiftFrom/shiftBy untuk
+     *  sisipan, keepBelow untuk potong ekor. */
+    private static void remapDeque(ArrayDeque<Integer> dq,
+            int dropAt, int shiftFrom, int shiftBy,
+            int keepBelow) {
+        List<Integer> out = new ArrayList<>();
+        for (Integer h : dq) {
+            if (h == null || h == dropAt) continue;
+            int v = h;
+            if (shiftFrom >= 0 && v >= shiftFrom) v += shiftBy;
+            if (dropAt >= 0 && v > dropAt) v--;
+            if (keepBelow >= 0 && v >= keepBelow) continue;
+            if (v < 0) continue;
+            if (!out.isEmpty() && out.get(out.size() - 1) == v) {
+                continue;
+            }
+            out.add(v);
+            if (out.size() >= 100) break;
+        }
+        dq.clear();
+        for (Integer v : out) dq.addLast(v);
+    }
+
+    private void remapAllDeques(int dropAt, int shiftFrom,
+            int shiftBy, int keepBelow) {
+        remapDeque(history, dropAt, shiftFrom, shiftBy, keepBelow);
+        remapDeque(forwardHistory, dropAt, shiftFrom, shiftBy,
+                keepBelow);
+        List<Integer> bag = new ArrayList<>();
+        for (Integer h : shuffleBag) {
+            if (h == null || h == dropAt) continue;
+            int v = h;
+            if (shiftFrom >= 0 && v >= shiftFrom) v += shiftBy;
+            if (dropAt >= 0 && v > dropAt) v--;
+            if (keepBelow >= 0 && v >= keepBelow) continue;
+            if (v >= 0 && v != index && !bag.contains(v)) {
+                bag.add(v);
+            }
+        }
+        shuffleBag.clear();
+        shuffleBag.addAll(bag);
+        if (manualFadeTarget >= 0) {
+            if (manualFadeTarget == dropAt) {
+                manualFadeTarget = -1;
+                manualFadeSong = null;
+            } else {
+                if (shiftFrom >= 0
+                        && manualFadeTarget >= shiftFrom) {
+                    manualFadeTarget += shiftBy;
+                }
+                if (dropAt >= 0 && manualFadeTarget > dropAt) {
+                    manualFadeTarget--;
+                }
+            }
+        }
+    }
+
+    /** Bangun kantong acak: permutasi semua indeks selain
+     *  lagu sekarang. Caller memegang lock queue. */
+    private void refillShuffleBagLocked() {
+        shuffleBag.clear();
+        for (int i = 0; i < queue.size(); i++) {
+            if (i != index) shuffleBag.add(i);
+        }
+        Collections.shuffle(shuffleBag, random);
+        // Hindari lagu yang baru saja bunyi (history head)
+        // langsung terpilih lagi sesudah kantong diisi ulang.
+        if (shuffleBag.size() > 1 && !history.isEmpty()
+                && shuffleBag.get(0).equals(history.peek())) {
+            Collections.swap(shuffleBag, 0,
+                    shuffleBag.size() - 1);
+        }
+    }
+
+    /** Target acak berikutnya (adil, tanpa ulang sampai
+     *  kantong habis), atau -1. Caller memegang lock queue;
+     *  consume=false hanya mengintip untuk preload. */
+    private int shuffleTargetLocked(boolean consume) {
+        if (queue.size() <= 1) return -1;
+        shuffleBag.removeIf(v -> v == null || v < 0
+                || v >= queue.size() || v == index);
+        if (shuffleBag.isEmpty()) refillShuffleBagLocked();
+        if (shuffleBag.isEmpty()) return -1;
+        return consume ? shuffleBag.remove(0)
+                : shuffleBag.get(0);
+    }
+
+    /** Pangkas lagu yang sudah jauh lewat supaya antrean
+     *  radio/autoplay tidak tumbuh tanpa batas dan
+     *  serialisasi state tetap ringan. Indeks/history/
+     *  forward/bag di-remap; lagu sekarang tidak berubah. */
+    private void pruneQueueBehind() {
+        synchronized (queue) {
+            if (queue.size() <= 600 || index <= 300) return;
+            int drop = index - 100;
+            queue.subList(0, drop).clear();
+            index -= drop;
+            remapDeque(history, -1, 0, -drop, -1);
+            remapDeque(forwardHistory, -1, 0, -drop, -1);
+            List<Integer> bag = new ArrayList<>();
+            for (Integer h : shuffleBag) {
+                int v = h - drop;
+                if (v >= 0 && v != index && !bag.contains(v)) {
+                    bag.add(v);
+                }
+            }
+            shuffleBag.clear();
+            shuffleBag.addAll(bag);
+            if (manualFadeTarget >= 0) {
+                manualFadeTarget -= drop;
+                if (manualFadeTarget < 0) {
+                    manualFadeTarget = -1;
+                    manualFadeSong = null;
+                }
+            }
+            queueVersion++;
+        }
+        emit("queue");
+    }
+
     /**
      * Hapus satu item antrean dengan remap index+history
      * (Audit15). UI antrean WAJIB memakai ini / moveQueueItem,
      * bukan queue.remove langsung. Menghapus lagu sekarang
-     * tidak menghentikan bunyi; index menunjuk lagu berikut
-     * (atau terakhir) untuk next/prev berikutnya.
+     * melanjutkan ke lagu berikut di indeks yang sama
+     * (v1.21 B2), bukan membiarkan audio lama bunyi dengan
+     * metadata lagu lain.
      */
     public static boolean removeQueueItem(int at) {
+        boolean removedCurrent = false;
+        boolean nowEmpty = false;
+        int newIndex = -1;
         synchronized (queue) {
             if (at < 0 || at >= queue.size()) return false;
+            removedCurrent = at == index;
             queue.remove(at);
             if (queue.isEmpty()) {
                 index = -1;
+                nowEmpty = true;
             } else if (at < index) {
                 index--;
             } else if (at == index && index >= queue.size()) {
                 index = queue.size() - 1;
             }
+            newIndex = index;
             PlayerService s = instance;
-            if (s != null) {
-                List<Integer> remapped = new ArrayList<>();
-                for (Integer h : s.history) {
-                    if (h == at) continue;
-                    remapped.add(h > at ? h - 1 : h);
-                }
-                s.history.clear();
-                for (Integer h : remapped) s.history.addLast(h);
-            }
+            if (s != null) s.remapAllDeques(at, -1, 0, -1);
         }
         notifyQueueChanged();
+        // v1.21 (B2): menghapus lagu yang sedang bunyi tidak
+        // boleh memisahkan audio dari metadata/notifikasi:
+        // lanjut ke lagu yang kini di indeks itu (atau
+        // berhenti bersih bila antrean habis), niat
+        // putar/jeda pengguna dipertahankan.
+        PlayerService s = instance;
+        if (s != null && removedCurrent) {
+            final boolean emptyF = nowEmpty;
+            final int indexF = newIndex;
+            s.main.post(() -> {
+                if (emptyF) {
+                    s.stopAndClear();
+                } else if (indexF >= 0) {
+                    s.pendingSeekMs = 0;
+                    s.loadAndPlay(indexF);
+                }
+            });
+        }
         return true;
     }
 
@@ -423,10 +603,7 @@ public class PlayerService extends Service {
                 queue.remove(queue.size() - 1);
             }
             PlayerService s = instance;
-            if (s != null) {
-                final int keepFinal = keep;
-                s.history.removeIf(h -> h >= keepFinal);
-            }
+            if (s != null) s.remapAllDeques(-1, -1, 0, keep);
         }
         notifyQueueChanged();
     }
@@ -445,19 +622,36 @@ public class PlayerService extends Service {
             queue.add(to, moved);
             index = adjustIndexAfterMove(index, from, to);
             PlayerService s = instance;
-            if (s != null && !s.history.isEmpty()) {
-                List<Integer> remapped = new ArrayList<>();
-                for (Integer h : s.history) {
-                    remapped.add(adjustIndexAfterMove(h, from, to));
+            if (s != null) {
+                remapMoveDeque(s.history, from, to);
+                remapMoveDeque(s.forwardHistory, from, to);
+                for (int i = 0; i < s.shuffleBag.size(); i++) {
+                    s.shuffleBag.set(i, adjustIndexAfterMove(
+                            s.shuffleBag.get(i), from, to));
                 }
-                s.history.clear();
-                // ArrayDeque head is the most recent; addLast in the
-                // original iteration order preserves that.
-                for (Integer h : remapped) s.history.addLast(h);
+                s.shuffleBag.removeIf(v -> v == index);
+                if (s.manualFadeTarget >= 0) {
+                    s.manualFadeTarget = adjustIndexAfterMove(
+                            s.manualFadeTarget, from, to);
+                }
             }
         }
         notifyQueueChanged();
         return true;
+    }
+
+    private static void remapMoveDeque(ArrayDeque<Integer> dq,
+            int from, int to) {
+        List<Integer> out = new ArrayList<>();
+        for (Integer h : dq) {
+            int v = adjustIndexAfterMove(h, from, to);
+            if (!out.isEmpty() && out.get(out.size() - 1) == v) {
+                continue;
+            }
+            out.add(v);
+        }
+        dq.clear();
+        for (Integer v : out) dq.addLast(v);
     }
 
     /** Pure index remap for a queue move (unit-testable). */
@@ -476,9 +670,20 @@ public class PlayerService extends Service {
      */
     public static void setModes(boolean shuffleMode, int repeatMode,
                                 boolean autoplayMode) {
-        shuffle = shuffleMode;
-        repeat = Math.max(0, Math.min(2, repeatMode));
-        autoplay = autoplayMode;
+        synchronized (queue) {
+            if (shuffleMode != shuffle) {
+                shuffle = shuffleMode;
+                PlayerService svc0 = instance;
+                if (svc0 != null) {
+                    svc0.shuffleBag.clear();
+                    if (shuffleMode) {
+                        svc0.refillShuffleBagLocked();
+                    }
+                }
+            }
+            repeat = Math.max(0, Math.min(2, repeatMode));
+            autoplay = autoplayMode;
+        }
         // Audit17: toggle Autoplay di pemutar persisten,
         // sama seperti toggle di Pengaturan.
         PlayerService svc = instance;
@@ -500,10 +705,48 @@ public class PlayerService extends Service {
         PlayerService s = instance;
         if (s != null) {
             s.main.post(() -> {
+                // Autoplay dinyalakan sesudah antrean habis:
+                // lanjutkan radio, bukan diam (B7). Hanya
+                // bila niat putar masih hidup.
+                if (autoplayMode && s.wantPlay && !s.playing
+                        && !s.buffering && !s.stopped
+                        && s.currentSong() != null
+                        && !s.hasNext() && repeat == 0
+                        && !shuffle) {
+                    s.waitingForRadio = true;
+                    s.waitingRadioGeneration = s.queueGeneration;
+                    s.cancelFadeRestore();
+                }
                 s.maybeExtendRadio();
                 s.preloadNext();
+                s.updateSessionAndNotification();
             });
         }
+    }
+
+    /** Toggle atomik dari keadaan service sendiri (G13):
+     *  ketuk cepat tidak kehilangan perubahan karena UI
+     *  membaca statis basi lalu mengirim intent async.
+     *  Return nilai baru. UI sebaiknya memakai ini. */
+    public static boolean toggleShuffle() {
+        boolean v;
+        synchronized (queue) { v = !shuffle; }
+        setModes(v, repeat, autoplay);
+        return v;
+    }
+
+    public static int cycleRepeat() {
+        int v;
+        synchronized (queue) { v = (repeat + 1) % 3; }
+        setModes(shuffle, v, autoplay);
+        return v;
+    }
+
+    public static boolean toggleAutoplay() {
+        boolean v;
+        synchronized (queue) { v = !autoplay; }
+        setModes(shuffle, repeat, v);
+        return v;
     }
 
     /**
@@ -523,10 +766,21 @@ public class PlayerService extends Service {
     }
 
     private void jumpToInternal(int target) {
-        if (finishManualFadeIfPending()) return;
         synchronized (queue) {
             if (target < 0 || target >= queue.size()) return;
+        }
+        if (manualFadePending) {
+            // Ketukan eksplisit selagi fade manual: ganti
+            // target fade yang berjalan, jangan buang (B9).
+            synchronized (queue) {
+                manualFadeTarget = target;
+                manualFadeSong = queue.get(target);
+            }
+            return;
+        }
+        synchronized (queue) {
             if (index >= 0 && index != target) pushHistory(index);
+            forwardHistory.clear();
         }
         transitionTo(target, true);
     }
@@ -569,10 +823,53 @@ public class PlayerService extends Service {
             @Override public void onSkipToPrevious() { prev(); }
             @Override public void onSeekTo(long pos) { seekTo((int) pos); }
             @Override public void onStop() { stopAndClear(); }
+            @Override public void onFastForward() {
+                seekTo(positionMs() + 10000);
+            }
+            @Override public void onRewind() {
+                seekTo(Math.max(0, positionMs() - 10000));
+            }
+            @Override public void onSkipToQueueItem(long id) {
+                jumpToInternal((int) id);
+            }
+            // Framework MediaSession tidak punya repeat/
+            // shuffle mode (itu AndroidX): mode diterbitkan
+            // lewat extras sesi + custom action di bawah.
+            @Override public void onCustomAction(String action,
+                    android.os.Bundle extras) {
+                if ("com.denny.music.REPEAT".equals(action)) {
+                    cycleRepeat();
+                } else if ("com.denny.music.SHUFFLE"
+                        .equals(action)) {
+                    toggleShuffle();
+                }
+            }
         });
         session.setFlags(MediaSession.FLAG_HANDLES_MEDIA_BUTTONS
                 | MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS);
         session.setActive(true);
+        try {
+            Intent mb = new Intent(this,
+                    MediaButtonReceiver.class);
+            mb.setAction(Intent.ACTION_MEDIA_BUTTON);
+            session.setMediaButtonReceiver(
+                    android.app.PendingIntent.getBroadcast(
+                            this, 0, mb,
+                            android.app.PendingIntent
+                                    .FLAG_UPDATE_CURRENT
+                                    | android.app.PendingIntent
+                                            .FLAG_IMMUTABLE));
+        } catch (Throwable ignored) {}
+        try {
+            Intent open = new Intent(this, MainActivity.class)
+                    .setFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP
+                            | Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    .putExtra("openPlayer", true);
+            session.setSessionActivity(PendingIntent.getActivity(
+                    this, 0, open,
+                    PendingIntent.FLAG_UPDATE_CURRENT
+                            | PendingIntent.FLAG_IMMUTABLE));
+        } catch (Throwable ignored) {}
 
         noisyReceiver = new BroadcastReceiver() {
             @Override public void onReceive(Context c, Intent i) { pause(); }
@@ -587,29 +884,77 @@ public class PlayerService extends Service {
     }
 
     private void savePlayerState(boolean commit) {
-        try {
-            JSONObject o = new JSONObject();
-            JSONArray a = new JSONArray();
-            synchronized (queue) {
-                for (InnerTube.Song song : queue) {
+        // Snapshot murah di thread pemanggil; serialisasi
+        // JSON antrean besar + tulis prefs di thread state
+        // (mega3#1: tiap 5 detik di main thread = jank).
+        // commit=true (jeda/stop/timer) tetap sinkron.
+        final List<InnerTube.Song> snap;
+        final List<Integer> histSnap;
+        final int idxSnap;
+        synchronized (queue) {
+            snap = new ArrayList<>(queue);
+            histSnap = new ArrayList<>(history);
+            idxSnap = index;
+        }
+        final int posSnap = Math.max(0, lastKnownPosMs);
+        final boolean shSnap = shuffle;
+        final int repSnap = repeat;
+        final boolean autoSnap = autoplay;
+        final long sleepSnap = sleepTimerEndMs;
+        Runnable write = () -> {
+            try {
+                if (snap.isEmpty()) {
+                    NativeData.savePlayerState(
+                            PlayerService.this, null, commit);
+                    return;
+                }
+                JSONObject o = new JSONObject();
+                JSONArray a = new JSONArray();
+                for (InnerTube.Song song : snap) {
                     a.put(song.toJson());
                 }
-                o.put("index", index);
-            }
-            if (a.length() == 0) {
-                NativeData.savePlayerState(this, null, commit);
-                return;
-            }
-            o.put("queue", a);
-            o.put("positionMs", Math.max(0, lastKnownPosMs));
-            o.put("shuffle", shuffle);
-            o.put("repeat", repeat);
-            o.put("autoplay", autoplay);
-            o.put("sleepTimerEndMs", sleepTimerEndMs);
-            o.put("sleepTimerUserCancelled",
-                    sleepTimerUserCancelled);
-            NativeData.savePlayerState(this, o.toString(), commit);
-        } catch (Throwable ignored) {}
+                o.put("queue", a);
+                o.put("index", idxSnap);
+                JSONArray h = new JSONArray();
+                for (Integer v : histSnap) h.put(v.intValue());
+                o.put("history", h);
+                o.put("positionMs", posSnap);
+                o.put("shuffle", shSnap);
+                o.put("repeat", repSnap);
+                o.put("autoplay", autoSnap);
+                o.put("sleepTimerEndMs", sleepSnap);
+                // sleepTimerUserCancelled SENGAJA tidak
+                // disimpan: maksudnya sesi ini saja (B9).
+                NativeData.savePlayerState(PlayerService.this,
+                        o.toString(), commit);
+            } catch (Throwable ignored) {}
+        };
+        if (commit) {
+            write.run();
+            return;
+        }
+        // Coalesce: snapshot terbaru selalu menang,
+        // tidak ada simpan terakhir yang hilang.
+        synchronized (stateIo) {
+            boolean alreadyQueued = stateSaveQueued != null;
+            stateSaveQueued = write;
+            if (alreadyQueued) return;
+        }
+        try {
+            stateIo.execute(() -> {
+                while (true) {
+                    Runnable w;
+                    synchronized (stateIo) {
+                        w = stateSaveQueued;
+                        stateSaveQueued = null;
+                    }
+                    if (w == null) return;
+                    w.run();
+                }
+            });
+        } catch (Throwable t) {
+            synchronized (stateIo) { stateSaveQueued = null; }
+        }
     }
 
     private void restorePlayerState() {
@@ -619,19 +964,40 @@ public class PlayerService extends Service {
             JSONObject o = new JSONObject(raw);
             JSONArray a = o.optJSONArray("queue");
             if (a == null || a.length() == 0) return;
+            int savedIndex = o.optInt("index", 0);
             synchronized (queue) {
                 queue.clear();
+                int validBefore = 0;
                 for (int i = 0; i < a.length(); i++) {
                     InnerTube.Song song = InnerTube.Song.fromJson(
                             a.optJSONObject(i));
-                    if (!song.videoId.isEmpty()) queue.add(song);
+                    if (!song.videoId.isEmpty()) {
+                        if (i < savedIndex) validBefore++;
+                        queue.add(song);
+                    }
                 }
                 if (queue.isEmpty()) {
                     index = -1;
                     return;
                 }
-                index = Math.max(0, Math.min(
-                        o.optInt("index", 0), queue.size() - 1));
+                // Entri kosong yang dibuang tidak menggeser
+                // lagu pulihan ke lagu lain (F24).
+                index = Math.max(0, Math.min(validBefore,
+                        queue.size() - 1));
+                history.clear();
+                JSONArray h = o.optJSONArray("history");
+                if (h != null) {
+                    for (int i = 0; i < h.length()
+                            && history.size() < 100; i++) {
+                        int v = h.optInt(i, -1);
+                        if (v >= 0 && v < queue.size()
+                                && v != index) {
+                            history.addLast(v);
+                        }
+                    }
+                }
+                forwardHistory.clear();
+                shuffleBag.clear();
                 queueVersion++;
             }
             pendingSeekMs = Math.max(0, o.optInt("positionMs", 0));
@@ -639,21 +1005,27 @@ public class PlayerService extends Service {
             shuffle = o.optBoolean("shuffle", shuffle);
             repeat = Math.max(0, Math.min(2,
                     o.optInt("repeat", repeat)));
-            autoplay = o.optBoolean("autoplay", autoplay);
+            // autoplay TIDAK dipulihkan dari state lama:
+            // toggle Pengaturan selagi proses mati menang
+            // (F24). Nilai prefs dibaca di onCreate.
             currentVideoId = currentSong() == null ? ""
                     : currentSong().videoId;
             playing = false;
             buffering = false;
             wantPlay = false;
-            sleepTimerUserCancelled = o.optBoolean(
-                    "sleepTimerUserCancelled", false);
+            sleepTimerUserCancelled = false;
             long sleepEnd = o.optLong("sleepTimerEndMs", 0);
             long remain = sleepEnd - System.currentTimeMillis();
-            if (remain > 0) {
-                setSleepTimerMs(remain);
+            // Jam dinding berubah tidak boleh membuat timer
+            // berjam-jam (F28): batasi sisa pulihan.
+            if (remain > 0 && remain <= 12L * 3600 * 1000) {
+                sleepTimerPendingMs = remain;
             }
             emit("queue");
             emit("state");
+            // Sesi/metadata/notifikasi langsung jujur
+            // sesudah pulih, bukan kosong sampai play (F24).
+            updateSessionAndNotification();
         } catch (Throwable ignored) {}
     }
 
@@ -685,6 +1057,7 @@ public class PlayerService extends Service {
             switch (intent.getAction()) {
                 case ACTION_PLAY_QUEUE: {
                     stopped = false;
+                    wantPlay = true;
                     waitingForRadio = false;
                     String q = intent.getStringExtra("queue");
                     int idx = intent.getIntExtra("index", 0);
@@ -722,6 +1095,8 @@ public class PlayerService extends Service {
                     break;
                 }
                 case ACTION_TOGGLE: toggle(); break;
+                case ACTION_PLAY: play(); break;
+                case ACTION_PAUSE: pause(); break;
                 case ACTION_NEXT: next(true); break;
                 case ACTION_PREV: prev(); break;
                 case ACTION_STOP: stopAndClear(); break;
@@ -770,103 +1145,140 @@ public class PlayerService extends Service {
     private int setQueueFromJson(String json, int idx,
                                  String tappedVideoId,
                                  int occurrence) {
+        // Parse ke daftar sementara dulu: JSON rusak di
+        // tengah tidak meninggalkan antrean parsial
+        // (mega7#10); antrean lama hanya diganti utuh.
+        List<InnerTube.Song> parsed = new ArrayList<>();
         int effective = -1;
+        int validBefore = 0;
+        int seenTapped = 0;
+        try {
+            JSONArray a = new JSONArray(json == null ? "[]" : json);
+            for (int i = 0; i < a.length(); i++) {
+                InnerTube.Song song = InnerTube.Song.fromJson(
+                        a.optJSONObject(i));
+                if (!song.videoId.isEmpty()) {
+                    if (i < idx) validBefore++;
+                    if (tappedVideoId != null
+                            && occurrence >= 0
+                            && tappedVideoId.equals(song.videoId)) {
+                        if (seenTapped == occurrence) {
+                            effective = parsed.size();
+                        }
+                        seenTapped++;
+                    }
+                    parsed.add(song);
+                }
+            }
+        } catch (Exception e) {
+            return -1;
+        }
+        if (effective < 0) {
+            effective = parsed.isEmpty() ? -1
+                    : Math.max(0, Math.min(validBefore,
+                            parsed.size() - 1));
+        }
         synchronized (queue) {
             queue.clear();
-            int validBefore = 0;
-            int pos = 0;
-            int seenTapped = 0;
-            try {
-                JSONArray a = new JSONArray(json == null ? "[]" : json);
-                for (int i = 0; i < a.length(); i++) {
-                    InnerTube.Song song = InnerTube.Song.fromJson(
-                            a.optJSONObject(i));
-                    if (!song.videoId.isEmpty()) {
-                        if (pos < idx) validBefore++;
-                        if (tappedVideoId != null
-                                && occurrence >= 0
-                                && tappedVideoId.equals(song.videoId)) {
-                            if (seenTapped == occurrence) {
-                                effective = queue.size();
-                            }
-                            seenTapped++;
-                        }
-                        queue.add(song);
-                    }
-                    pos++;
-                }
-            } catch (Exception ignored) {}
-            if (effective < 0) {
-                effective = queue.isEmpty() ? -1
-                        : Math.max(0, Math.min(validBefore,
-                                queue.size() - 1));
-            }
+            queue.addAll(parsed);
             index = effective;
             queueVersion++;
             queueGeneration++;
+            history.clear();
+            forwardHistory.clear();
+            shuffleBag.clear();
+            playNextSongs.clear();
+            if (shuffle) refillShuffleBagLocked();
         }
-        history.clear();
         waitingForRadio = false;
+        endedAtQueueEnd = false;
+        consecutiveFailures = 0;
+        lastKnownPosMs = 0;
         emit("queue");
         savePlayerState(false);
         return effective;
     }
 
     private void appendFromJson(String json) {
+        List<InnerTube.Song> parsed = new ArrayList<>();
+        try {
+            JSONArray a = new JSONArray(json == null ? "[]" : json);
+            for (int i = 0; i < a.length(); i++) {
+                InnerTube.Song song = InnerTube.Song.fromJson(
+                        a.optJSONObject(i));
+                if (!song.videoId.isEmpty()) parsed.add(song);
+            }
+        } catch (Exception e) {
+            return;
+        }
+        if (parsed.isEmpty()) return;
+        boolean wasEmpty;
         synchronized (queue) {
-            Set<String> seen = new HashSet<>();
-            for (InnerTube.Song s : queue) seen.add(s.videoId);
-            try {
-                JSONArray a = new JSONArray(json == null ? "[]" : json);
-                for (int i = 0; i < a.length(); i++) {
-                    InnerTube.Song s = InnerTube.Song.fromJson(a.optJSONObject(i));
-                    if (!s.videoId.isEmpty() && seen.add(s.videoId)) queue.add(s);
-                }
-            } catch (Exception ignored) {}
+            wasEmpty = index < 0 || queue.isEmpty();
+            // Duplikat disengaja pengguna tetap ditambah
+            // (B8); dedupe hanya untuk radio otomatis.
+            queue.addAll(parsed);
             if (index < 0 && !queue.isEmpty()) index = 0;
             queueVersion++;
+        }
+        if (wasEmpty) {
+            // Stop -> Append: posisi lagu lama tidak
+            // menyeberang ke lagu baru (mega PSFX#9).
+            pendingSeekMs = 0;
+            lastKnownPosMs = 0;
+            endedAtQueueEnd = false;
         }
         emit("queue");
         savePlayerState(false);
         updateSessionAndNotification();
         preloadNext();
+        maybeExtendRadio();
     }
 
     /** "Putar berikutnya": insert right after the current song. */
     private void insertNextFromJson(String json) {
+        List<InnerTube.Song> parsed = new ArrayList<>();
+        try {
+            JSONArray a = new JSONArray(json == null ? "[]" : json);
+            for (int i = 0; i < a.length(); i++) {
+                InnerTube.Song song = InnerTube.Song.fromJson(
+                        a.optJSONObject(i));
+                if (!song.videoId.isEmpty()) parsed.add(song);
+            }
+        } catch (Exception e) {
+            return;
+        }
+        if (parsed.isEmpty()) return;
         synchronized (queue) {
-            try {
-                JSONArray a = new JSONArray(json == null ? "[]" : json);
-                int at = Math.min(index + 1, queue.size());
-                for (int i = 0; i < a.length(); i++) {
-                    InnerTube.Song s = InnerTube.Song.fromJson(a.optJSONObject(i));
-                    if (s.videoId.isEmpty()) continue;
-                    if (index >= 0 && index < queue.size()
-                            && queue.get(index).videoId.equals(s.videoId)) continue;
-                    // Move, don't duplicate, if it is already queued later.
-                    for (int j = queue.size() - 1; j > index; j--) {
-                        if (queue.get(j).videoId.equals(s.videoId)) {
-                            queue.remove(j);
-                            // History sesudah j bergeser satu.
-                            List<Integer> remapped =
-                                    new ArrayList<>();
-                            for (Integer h : history) {
-                                if (h == j) continue;
-                                remapped.add(h > j ? h - 1 : h);
-                            }
-                            history.clear();
-                            for (Integer h : remapped) {
-                                history.addLast(h);
-                            }
-                            if (at > j) at--;
-                        }
+            playNextSongs.addAll(parsed);
+            int at = Math.min(index + 1, queue.size());
+            int inserted = 0;
+            for (InnerTube.Song song : parsed) {
+                // Pindah, bukan duplikat, bila sudah antre
+                // lebih jauh; lagu yang sedang bunyi BOLEH
+                // diantrekan lagi sebagai berikutnya (B8).
+                for (int j = queue.size() - 1; j > index; j--) {
+                    if (queue.get(j).videoId.equals(song.videoId)
+                            && j >= at) {
+                        queue.remove(j);
+                        remapAllDeques(j, -1, 0, -1);
                     }
-                    queue.add(Math.min(at, queue.size()), s);
-                    at++;
                 }
-                if (index < 0 && !queue.isEmpty()) index = 0;
-                queueVersion++;
-            } catch (Exception ignored) {}
+                queue.add(Math.min(at, queue.size()), song);
+                at++;
+                inserted++;
+            }
+            // Indeks history/forward/bag sesudah titik
+            // sisip bergeser (sapuan8 perluasan).
+            if (inserted > 0 && index >= 0) {
+                remapAllDeques(-1, index + 1, inserted, -1);
+            }
+            if (index < 0 && !queue.isEmpty()) {
+                index = 0;
+                pendingSeekMs = 0;
+                lastKnownPosMs = 0;
+            }
+            queueVersion++;
         }
         emit("queue");
         savePlayerState(false);
@@ -893,8 +1305,39 @@ public class PlayerService extends Service {
             fadeInPending = fadeInMs > 0;
         }
         currentVideoId = song.videoId;
+        // Posisi episode podcast terakhir dipulihkan
+        // (F48); satu entri saja, tidak tumbuh.
+        // Posisi server (playbackPositionSec) dipakai bila
+        // posisi lokal belum ada; dekat ujung = sudah
+        // selesai, mulai dari awal. Hanya pendingSeek,
+        // kandidat playback tidak diubah.
+        if (pendingSeekMs <= 0 && song.playbackPositionSec > 0
+                && (song.durationSec <= 0
+                    || song.playbackPositionSec
+                            < song.durationSec - 10)) {
+            pendingSeekMs = song.playbackPositionSec * 1000;
+        }
+        if (pendingSeekMs <= 0 && song.musicVideoType != null
+                && song.musicVideoType.contains("PODCAST")) {
+            try {
+                android.content.SharedPreferences pr =
+                        getSharedPreferences(
+                                SettingsActivity.PREFS,
+                                Context.MODE_PRIVATE);
+                if (song.videoId.equals(pr.getString(
+                        "episodePosId", ""))) {
+                    pendingSeekMs = Math.max(0,
+                            pr.getInt("episodePosMs", 0));
+                }
+            } catch (Throwable ignored) {}
+        }
         stopped = false;
         waitingForRadio = false;
+        endedAtQueueEnd = false;
+        everStartedForLoad = false;
+        stallRearms = 0;
+        cancelPendingStats();
+        pruneQueueBehind();
         // Sesi putar baru untuk statistik, kecuali pergantian
         // versi alternatif lagu yang sama (satu play).
         if (preservePlaySession) {
@@ -903,7 +1346,11 @@ public class PlayerService extends Service {
             playSessionSeq++;
         }
         buffering = true;
-        wantPlay = true;
+        // Niat jeda pengguna dipertahankan melewati
+        // load/failSkip/alternate (mega PSFX#1): hanya
+        // play()/toggle/ACTION_PLAY_QUEUE yang menyalakan
+        // wantPlay. Next/Prev/jump saat jeda memuat lagu
+        // dalam keadaan jeda.
         lastError = "";
         triedUnauthForCurrent = false;
         triedAuthFreshForCurrent = false;
@@ -920,6 +1367,17 @@ public class PlayerService extends Service {
         // rotate after login, and a stale cookie captured at service
         // start made every player client refuse (v1.0.6 album bug).
         InnerTube.authCookie = Auth.cookie(this);
+        // Cache stream terikat identitas sesi (G16):
+        // logout/ganti akun/rotasi cookie membuang pool
+        // lama; kandidat & params tidak diubah.
+        String authSig = InnerTube.authCookie == null
+                || InnerTube.authCookie.isEmpty() ? ""
+                : Integer.toHexString(
+                        InnerTube.authCookie.hashCode());
+        if (lastAuthSig != null && !lastAuthSig.equals(authSig)) {
+            synchronized (cacheLock) { streamCache.clear(); }
+        }
+        lastAuthSig = authSig;
         updateSessionAndNotification();
         emit("track");
         emit("state");
@@ -951,7 +1409,6 @@ public class PlayerService extends Service {
             // atas tetap jalan seperti biasa.
             buffering = false;
             playing = false;
-            wantPlay = false;
             lastError = "Mode offline aktif: lagu ini belum "
                     + "diunduh";
             releasePlayer();
@@ -996,6 +1453,12 @@ public class PlayerService extends Service {
         }
         InnerTube.Stream first = cands.get(0);
         if (first == null || first.isHls) return cands;
+        // Kandidat pertama sudah kelas terendah: jangan
+        // tukar dengan sesama rank-0 (tidak hemat, hanya
+        // mengganti rute yang terbukti) (B5).
+        if (first.itag == 139 || first.itag == 249) {
+            return cands;
+        }
         int bestIdx = -1;
         int bestRank = Integer.MAX_VALUE;
         for (int i = 1; i < cands.size(); i++) {
@@ -1036,7 +1499,6 @@ public class PlayerService extends Service {
                 && Downloads.fileFor(this, song.videoId) == null) {
             buffering = false;
             playing = false;
-            wantPlay = false;
             lastError = "Mode offline aktif: lagu ini belum "
                     + "diunduh";
             updateSessionAndNotification();
@@ -1111,6 +1573,9 @@ public class PlayerService extends Service {
         candidatesUsedAuth = resolved.fromAuth;
         currentCandidates = orderForDataSaver(resolved.candidates);
         candidateIdx = 0;
+        // Fase resolve selesai: watchdog resolve tidak
+        // boleh meletus di tengah prepare (mega3#3).
+        cancelResolveWatchdog();
         startPlayer(song, currentCandidates.get(0));
     }
 
@@ -1131,10 +1596,25 @@ public class PlayerService extends Service {
                     allowCrossAuthCache)) {
                 List<InnerTube.Stream> hit = streamCache.get(key);
                 if (hit == null || hit.isEmpty()) continue;
-                if (hit.get(0).expiresAtMs
-                        < System.currentTimeMillis() + STREAM_CACHE_MARGIN_MS) {
+                // Expiry semua kandidat, bukan hanya pertama
+                // (mega2): kandidat kedaluwarsa dibuang,
+                // sisanya yang masih sah tetap dipakai.
+                long horizon = System.currentTimeMillis()
+                        + STREAM_CACHE_MARGIN_MS;
+                List<InnerTube.Stream> fresh = new ArrayList<>();
+                for (InnerTube.Stream st : hit) {
+                    if (st != null && (st.expiresAtMs <= 0
+                            || st.expiresAtMs >= horizon)) {
+                        fresh.add(st);
+                    }
+                }
+                if (fresh.isEmpty()) {
                     streamCache.remove(key);
                     continue;
+                }
+                if (fresh.size() != hit.size()) {
+                    streamCache.put(key, fresh);
+                    hit = fresh;
                 }
                 boolean realAuth = InnerTube.hasAuthenticatedMusic(hit);
                 if (key.endsWith("|a") && !realAuth) {
@@ -1224,8 +1704,29 @@ public class PlayerService extends Service {
             final List<InnerTube.Stream> mergedFinal = merged;
             main.post(() -> {
                 if (videoId.equals(currentVideoId)) {
+                    // Remap candidateIdx ke kandidat yang
+                    // sama di daftar baru (mega4#4), jangan
+                    // lewati URL MUSIC segar di depan.
+                    InnerTube.Stream cur = candidateIdx >= 0
+                            && candidateIdx
+                                    < currentCandidates.size()
+                            ? currentCandidates.get(candidateIdx)
+                            : null;
                     currentCandidates = mergedFinal;
-                    candidatesUsedAuth = true;
+                    candidateIdx = 0;
+                    if (cur != null && cur.url != null) {
+                        for (int i = 0;
+                                i < mergedFinal.size(); i++) {
+                            if (cur.url.equals(
+                                    mergedFinal.get(i).url)) {
+                                candidateIdx = i;
+                                break;
+                            }
+                        }
+                    }
+                    candidatesUsedAuth =
+                            InnerTube.hasAuthenticatedMusic(
+                                    mergedFinal);
                 }
             });
         }
@@ -1250,11 +1751,22 @@ public class PlayerService extends Service {
         }
         Resolved cached = peekCache(videoId, useAuth, allowCrossAuthCache);
         if (cached != null) return cached;
-        String key = videoId + (useAuth ? "|a" : "|u");
+        // Resolve quick (preload, tanpa wave2/poToken)
+        // tidak boleh di-join foreground (G22); quick
+        // boleh join resolve penuh yang sedang jalan.
+        String key = videoId + (useAuth ? "|a" : "|u")
+                + (quick ? "|q" : "");
         ResolveTask task;
         boolean owner;
         synchronized (cacheLock) {
             task = resolveInFlight.get(key);
+            if (task == null && quick) {
+                task = resolveInFlight.get(
+                        videoId + (useAuth ? "|a" : "|u"));
+                if (task != null) {
+                    key = videoId + (useAuth ? "|a" : "|u");
+                }
+            }
             if (task == null) {
                 task = new ResolveTask();
                 resolveInFlight.put(key, task);
@@ -1264,8 +1776,17 @@ public class PlayerService extends Service {
             }
         }
         if (!owner) {
+            // Timeout join != pemilik menemukan kosong
+            // (mega4#1): tunggu berbatas lebih lama dari
+            // watchdog resolve foreground.
             try {
-                task.done.await(7, TimeUnit.SECONDS);
+                long deadline = System.currentTimeMillis()
+                        + 30000;
+                while (task.done.getCount() > 0
+                        && System.currentTimeMillis()
+                                < deadline) {
+                    task.done.await(5, TimeUnit.SECONDS);
+                }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
@@ -1301,7 +1822,11 @@ public class PlayerService extends Service {
      * Shuffle is skipped: the next song is random there.
      */
     private void preloadNext() {
-        if (shuffle) return;
+        if (stopped) return;
+        // Jeda/stop: jangan bakar jaringan preload
+        // (mega4#11 + perluasan mega5).
+        if (!playing && !buffering && !wantPlay) return;
+        if (repeat == 2) return; // lagu sama diulang
         // Mode offline: jangan resolve/unduh segmen lagu
         // berikutnya lewat jaringan.
         if (AudioFx.isOfflineMode(this)) return;
@@ -1311,8 +1836,25 @@ public class PlayerService extends Service {
         if (AudioFx.dataSaverOnMobile(this)) return;
         final InnerTube.Song nextSong;
         synchronized (queue) {
-            if (index < 0 || index + 1 >= queue.size()) return;
-            nextSong = queue.get(index + 1);
+            if (index < 0 || queue.isEmpty()) return;
+            int target;
+            if (!playNextSongs.isEmpty()) {
+                target = queue.indexOf(playNextSongs.peek());
+                if (target < 0) target = index + 1;
+            } else if (shuffle) {
+                // Kantong adil membuat lagu berikut bisa
+                // diprediksi & di-preload.
+                target = shuffleTargetLocked(false);
+            } else if (index + 1 < queue.size()) {
+                target = index + 1;
+            } else if (repeat == 1) {
+                target = 0;
+            } else {
+                return;
+            }
+            if (target < 0 || target >= queue.size()
+                    || target == index) return;
+            nextSong = queue.get(target);
         }
         if (nextSong == null || nextSong.videoId.isEmpty()
                 || nextSong.videoId.equals(currentVideoId)) return;
@@ -1342,9 +1884,14 @@ public class PlayerService extends Service {
             // network if it is still next (or already current, in which
             // case the foreground resolve joins this via dedupe).
             synchronized (queue) {
-                boolean stillNext = index >= 0 && index + 1 < queue.size()
-                        && queue.get(index + 1).videoId.equals(nextSong.videoId);
-                if (!stillNext && !nextSong.videoId.equals(currentVideoId)) {
+                boolean stillQueued = false;
+                for (InnerTube.Song q : queue) {
+                    if (q.videoId.equals(nextSong.videoId)) {
+                        stillQueued = true;
+                        break;
+                    }
+                }
+                if (!stillQueued && !nextSong.videoId.equals(currentVideoId)) {
                     return;
                 }
             }
@@ -1370,11 +1917,14 @@ public class PlayerService extends Service {
     private void handleStreamError(InnerTube.Song song) {
         if (!song.videoId.equals(currentVideoId)) return;
         cancelWatchdog();
+        cancelResolveWatchdog();
+        int posAtError = 0;
         if (prepared) {
-            int pos = positionMs();
-            if (pos <= 0) pos = lastKnownPosMs;
-            if (pos > 0) pendingSeekMs = pos;
+            posAtError = positionMs();
+            if (posAtError <= 0) posAtError = lastKnownPosMs;
+            if (posAtError > 0) pendingSeekMs = posAtError;
         }
+        prepared = false;
         buffering = true;
         emit("state");
         candidateIdx++;
@@ -1384,7 +1934,11 @@ public class PlayerService extends Service {
         // pool from the same position (long spinner, song jumping
         // around). Go straight to the fresh-URL refresh below.
         // Prepare failures try at most 3 candidates total.
-        boolean midSong = pendingSeekMs > 8000;
+        // Mati di tengah lagu hanya bila lagu ini memang
+        // pernah bunyi (mega4#3); resume di 1:00 yang gagal
+        // prepare tetap mencoba kandidat cadangan.
+        boolean midSong = everStartedForLoad
+                && posAtError > 8000;
         if (!midSong && candidateIdx < Math.min(3, currentCandidates.size())) {
             startPlayer(song, currentCandidates.get(candidateIdx));
         } else if (!triedHlsForCurrent && hlsCandidateIndex() >= 0) {
@@ -1443,6 +1997,7 @@ public class PlayerService extends Service {
      * the same song (max two swaps per song) instead of skipping it.
      */
     private void tryAlternateOrSkip(final InnerTube.Song song) {
+        cancelResolveWatchdog();
         if (AudioFx.isOfflineMode(this)) {
             failSkip();
             return;
@@ -1458,12 +2013,18 @@ public class PlayerService extends Service {
         }
         alternateChain++;
         alternateTriedFor.add(song.videoId);
+        if (alternateTriedFor.size() > 200) {
+            alternateTriedFor.clear();
+            alternateTriedFor.add(song.videoId);
+        }
         buffering = true;
         emit("state");
+        final int gen = loadGeneration;
         resolveIo.execute(() -> {
             InnerTube.Song alt = InnerTube.searchAlternate(
                     song.title, song.artist, song.videoId, song.durationSec);
             main.post(() -> {
+                if (gen != loadGeneration) return;
                 if (!song.videoId.equals(currentVideoId)) return;
                 if (alt == null || alt.videoId.isEmpty()) {
                     failSkip();
@@ -1497,14 +2058,39 @@ public class PlayerService extends Service {
 
     private void failSkip() {
         cancelResolveWatchdog();
+        loadGeneration++; // hasil alternate telat gugur
         buffering = false;
+        prepared = false;
         lastError = "Lagu ini tidak bisa diputar";
         emit("error");
+        consecutiveFailures++;
+        int qsize;
+        synchronized (queue) { qsize = queue.size(); }
+        // Semua lagu gagal beruntun satu putaran penuh:
+        // berhenti jujur, jangan loop selamanya.
+        if (qsize > 0 && consecutiveFailures >= qsize
+                && repeat != 2) {
+            playing = false;
+            endedAtQueueEnd = true;
+            cancelFadeRestore();
+            updateSessionAndNotification();
+            emit("state");
+            return;
+        }
+        // Ujung antrean menghormati Acak/Ulangi-semua
+        // sama seperti lagu habis normal (mega3#2).
+        synchronized (queue) {
+            if (shuffle && queue.size() > 1) {
+                next(false);
+                return;
+            }
+        }
         if (hasNext()) next(false);
-        else if (autoplay && !AudioFx.isOfflineMode(this)
-                && !stopped) {
-            // Ujung antrean: radio telat masih boleh
-            // melanjutkan (P20), kecuali pengguna berhenti.
+        else if (repeat == 1 && qsize > 0) {
+            synchronized (queue) { history.clear(); }
+            loadAndPlay(0);
+        } else if (autoplay && !AudioFx.isOfflineMode(this)
+                && !stopped && repeat == 0 && !shuffle) {
             waitingForRadio = true;
             waitingRadioGeneration = queueGeneration;
             playing = false;
@@ -1513,6 +2099,8 @@ public class PlayerService extends Service {
             maybeExtendRadio();
         } else {
             playing = false;
+            endedAtQueueEnd = true;
+            cancelFadeRestore();
             updateSessionAndNotification();
             emit("state");
         }
@@ -1544,11 +2132,14 @@ public class PlayerService extends Service {
             if (!song.videoId.equals(currentVideoId)) return;
             if (!stall && prepared) return;
             if (stall && !buffering) return;
+            // Stall saat jeda pengguna bukan alasan skip
+            // lagu yang dijeda (mega PSFX#3).
+            if (stall && !playing && !wantPlay) return;
             // v1.1.0: a buffering stall that is still making
             // progress (slow 4G chunk fetch) is not a dead stream;
             // re-arm a bounded number of times instead of tearing
             // the player down and restarting the song.
-            if (stall && stallRearms < 2
+            if (stall && stallRearms < 20
                     && positionMs() > stallStartPosMs + 1000) {
                 stallRearms++;
                 armWatchdog(song, mp, token, STALL_WATCHDOG_MS, true);
@@ -1557,6 +2148,29 @@ public class PlayerService extends Service {
             handleStreamError(song);
         };
         main.postDelayed(watchdog, budgetMs);
+    }
+
+    /** Cookie sesi hanya ke host Google yang dikenal
+     *  (G28): URL stream/HLS/segmen dari server tidak
+     *  boleh menerima cookie di host sembarang. */
+    static boolean cookieAllowedFor(String url) {
+        try {
+            URL u = new URL(url);
+            if (!"https".equalsIgnoreCase(u.getProtocol())) {
+                return false;
+            }
+            String host = u.getHost() == null ? ""
+                    : u.getHost().toLowerCase(java.util.Locale.US);
+            return host.endsWith(".googlevideo.com")
+                    || host.equals("googlevideo.com")
+                    || host.endsWith(".youtube.com")
+                    || host.equals("youtube.com")
+                    || host.endsWith(".googleusercontent.com")
+                    || host.endsWith(".ytimg.com")
+                    || host.endsWith(".google.com");
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     private void startPlayer(InnerTube.Song song, InnerTube.Stream stream) {
@@ -1574,9 +2188,15 @@ public class PlayerService extends Service {
                 return;
             }
             startPlayerInternal(song, stream, null);
-            hlsIo.execute(() ->
-                downloadProgressiveFile(song.videoId, stream,
-                        song.durationSec));
+            // Hemat data seluler/offline: tidak ada unduhan
+            // cache file penuh di latar (B4/B10). Pemutaran
+            // chunk langsung tidak diubah.
+            if (!AudioFx.dataSaverOnMobile(this)
+                    && !AudioFx.isOfflineMode(this)) {
+                hlsIo.execute(() ->
+                    downloadProgressiveFile(song.videoId, stream,
+                            song.durationSec));
+            }
             return;
         }
         startHlsDownload(song, stream);
@@ -1676,7 +2296,12 @@ public class PlayerService extends Service {
                 try (FileOutputStream fos =
                         new FileOutputStream(tmp)) {
                     while (true) {
-                        if (gen != cacheDownloadGeneration) {
+                        if (gen != cacheDownloadGeneration
+                                || AudioFx.isOfflineMode(this)
+                                || !videoId.equals(
+                                        currentVideoId)) {
+                            // Skip/stop/offline membatalkan
+                            // unduhan latar lagu lama (B4).
                             tmp.delete();
                             return null;
                         }
@@ -1692,6 +2317,12 @@ public class PlayerService extends Service {
                                     "bytes=" + pos + "-"
                                             + (pos + 524287));
                             int code = c.getResponseCode();
+                            if (code == 416 && pos > 0) {
+                                // EOF tepat di batas chunk:
+                                // file utuh, bukan gagal
+                                // (mega PSFX#15).
+                                break;
+                            }
                             if (code != 200 && code != 206) {
                                 if (chunkRetries < 3) {
                                     chunkRetries++;
@@ -1720,8 +2351,26 @@ public class PlayerService extends Service {
                             try (java.io.InputStream in =
                                     c.getInputStream()) {
                                 byte[] buf = new byte[65536];
+                                // Range diabaikan server
+                                // (200): lewati byte yang
+                                // sudah punya, jangan tempel
+                                // dari awal (F55).
+                                long skip = code == 200 ? pos : 0;
+                                while (skip > 0) {
+                                    int r = in.read(buf, 0,
+                                            (int) Math.min(
+                                                    buf.length,
+                                                    skip));
+                                    if (r <= 0) break;
+                                    skip -= r;
+                                }
                                 int r;
-                                while ((r = in.read(buf)) > 0) {
+                                while (n < 524288
+                                        && (r = in.read(buf, 0,
+                                                (int) Math.min(
+                                                        buf.length,
+                                                        524288 - n)))
+                                                > 0) {
                                     fos.write(buf, 0, r);
                                     n += r;
                                 }
@@ -1740,7 +2389,8 @@ public class PlayerService extends Service {
                         }
                     }
                 }
-                if (pos < 200000 || (stream.contentLength > 0
+                if (pos < minCacheBytes(durationSec)
+                        || (stream.contentLength > 0
                         && pos < stream.contentLength)) {
                     tmp.delete();
                     return null;
@@ -1784,12 +2434,20 @@ public class PlayerService extends Service {
             java.util.List<InnerTube.Stream> cands =
                 InnerTube.resolveStreamCandidates(vid,
                         hasAuthSession(), false);
+            // Hanya itag + panjang yang sama boleh
+            // menyambung file (mega3#4): byte container
+            // lain tidak ditempel ke file ini.
             InnerTube.Stream best = null;
             for (InnerTube.Stream st : cands) {
-                if (st.isHls) continue;
-                if (st.itag == cur.itag && st.hasPot) return st;
-                if (best == null && st.hasPot) best = st;
-                if (best == null && st.itag == cur.itag) best = st;
+                if (st.isHls || st.itag != cur.itag) continue;
+                if (cur.contentLength > 0
+                        && st.contentLength > 0
+                        && Math.abs(st.contentLength
+                                - cur.contentLength) > 8192) {
+                    continue;
+                }
+                if (st.hasPot) return st;
+                if (best == null) best = st;
             }
             return best;
         } catch (Exception e) { return null; }
@@ -1818,13 +2476,53 @@ public class PlayerService extends Service {
         return new File(cacheDirV4(), safe + "_v4.prog");
     }
 
+    /** Byte minimum cache sah: interlude pendek tidak
+     *  ditolak ambang 200KB (B11). */
+    static long minCacheBytes(int durationSec) {
+        if (durationSec > 0 && durationSec <= 60) {
+            return Math.max(16384L, durationSec * 4000L);
+        }
+        return 200000L;
+    }
+
     /** v1.3.6: a cache file is only reused after its container
      *  and duration check out against the song. */
     private boolean validCacheFile(File f, boolean adts,
                                    int durationSec) {
+        String memoKey = null;
         try {
-            if (f == null || !f.isFile() || f.length() <= 200000)
+            if (f == null || !f.isFile()
+                    || f.length() < minCacheBytes(durationSec))
                 return false;
+            // Hasil validasi di-memo per path+ukuran+mtime
+            // supaya retriever tidak jalan di main thread
+            // tiap putar (mega PSFX#16).
+            memoKey = f.getAbsolutePath() + "|" + f.length()
+                    + "|" + f.lastModified() + "|" + durationSec;
+            synchronized (cacheValidMemo) {
+                Boolean memo = cacheValidMemo.get(memoKey);
+                if (memo != null) return memo;
+            }
+            boolean ok = validCacheFileUncached(f, adts,
+                    durationSec);
+            synchronized (cacheValidMemo) {
+                cacheValidMemo.put(memoKey, ok);
+                while (cacheValidMemo.size() > 64) {
+                    Iterator<String> it =
+                            cacheValidMemo.keySet().iterator();
+                    it.next();
+                    it.remove();
+                }
+            }
+            return ok;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private boolean validCacheFileUncached(File f, boolean adts,
+                                   int durationSec) {
+        try {
             byte[] head = new byte[12];
             try (java.io.FileInputStream in =
                          new java.io.FileInputStream(f)) {
@@ -1859,14 +2557,23 @@ public class PlayerService extends Service {
                     String d = r.extractMetadata(
                             MediaMetadataRetriever
                                     .METADATA_KEY_DURATION);
-                    if (d == null) return true;
+                    if (d == null) {
+                        // Metadata gagal + file jauh lebih
+                        // kecil dari durasi lagu = tolak
+                        // (H32); file besar tetap diterima.
+                        return f.length()
+                                >= durationSec * 8000L;
+                    }
                     long fileSec = Long.parseLong(d) / 1000;
-                    if (fileSec <= 0) return true;
+                    if (fileSec <= 0) {
+                        return f.length()
+                                >= durationSec * 8000L;
+                    }
                     if (Math.abs(fileSec - durationSec) > 12
                             && Math.abs(fileSec - durationSec)
                                     > durationSec / 6) return false;
                 } catch (Exception ignored) {
-                    return true;
+                    return f.length() >= durationSec * 8000L;
                 } finally {
                     try { r.release(); } catch (Exception ignored) {}
                 }
@@ -1906,10 +2613,12 @@ public class PlayerService extends Service {
             // File yang sedang diputar tidak dihapus walau
             // validasi durasi sesaat tidak cocok (Audit27).
             if (out.equals(currentLocalFile)) return out;
-            out.delete();
+            // Cache lama hanya diganti sesudah pengganti
+            // terbukti utuh (mega4#7), seperti progressive.
             try {
                 List<String> segments = hlsSegments(stream);
-                if (segments.isEmpty()) {
+                if (segments.isEmpty()
+                        || segments.size() > 2000) {
                     if (reportDiag) InnerTube.noteHlsDownload(
                             "playlist kosong/gagal");
                     return null;
@@ -1934,6 +2643,11 @@ public class PlayerService extends Service {
                 try (FileOutputStream fos =
                              new FileOutputStream(tmp)) {
                     for (Future<byte[]> fu : futures) {
+                        if (gen != cacheDownloadGeneration) {
+                            pool.shutdownNow();
+                            tmp.delete();
+                            return null;
+                        }
                         byte[] part = fu.get(45, TimeUnit.SECONDS);
                         if (part == null || part.length == 0) {
                             throw new IOException("segmen kosong");
@@ -1964,7 +2678,7 @@ public class PlayerService extends Service {
                                     + total + ": " + e);
                     return null;
                 }
-                if (bytes < 200000) {
+                if (bytes < minCacheBytes(durationSec)) {
                     //noinspection ResultOfMethodCallIgnored
                     tmp.delete();
                     if (reportDiag) InnerTube.noteHlsDownload(
@@ -2046,6 +2760,11 @@ public class PlayerService extends Service {
             for (String raw : text.split("\n")) {
                 String line = raw.trim();
                 if (line.isEmpty()) continue;
+                if (line.startsWith("#EXT-X-MAP")) {
+                    // fMP4 bukan ADTS: concat segmen akan
+                    // rusak, jangan buat cache korup (H31).
+                    return new ArrayList<>();
+                }
                 if (line.contains("TYPE=AUDIO")
                         && line.contains("URI=\"")) {
                     int u = line.indexOf("URI=\"");
@@ -2117,6 +2836,9 @@ public class PlayerService extends Service {
                 String line;
                 while ((line = r.readLine()) != null) {
                     b.append(line).append('\n');
+                    if (b.length() > 2 * 1024 * 1024) {
+                        throw new IOException("playlist raksasa");
+                    }
                 }
             }
             return b.toString();
@@ -2144,6 +2866,10 @@ public class PlayerService extends Service {
                     int n;
                     while ((n = in.read(buf)) > 0) {
                         out.write(buf, 0, n);
+                        if (out.size() > 8 * 1024 * 1024) {
+                            throw new IOException(
+                                    "segmen raksasa");
+                        }
                     }
                     if (out.size() == 0) {
                         throw new IOException("kosong");
@@ -2182,7 +2908,8 @@ public class PlayerService extends Service {
         c.setRequestProperty("User-Agent", ua);
         String cookie = InnerTube.authCookie;
         if (stream.authenticatedMusic && cookie != null
-                && !cookie.isEmpty()) {
+                && !cookie.isEmpty()
+                && cookieAllowedFor(url)) {
             c.setRequestProperty("Cookie", cookie);
         }
         return c;
@@ -2228,7 +2955,8 @@ public class PlayerService extends Service {
             // pool started signed-out (v1.1.1).
             String cookie = InnerTube.authCookie;
             if (stream.authenticatedMusic && cookie != null
-                    && !cookie.isEmpty()) {
+                    && !cookie.isEmpty()
+                    && cookieAllowedFor(stream.url)) {
                 headers.put("Cookie", cookie);
             }
             InnerTube.notePlaybackStart(song.videoId, stream,
@@ -2299,9 +3027,15 @@ public class PlayerService extends Service {
                     }
                 }, 2000);
             } else if (wantPlay && requestFocus()) {
-                p.start();
-                playing = true;
-                onPlaybackStarted(p);
+                try {
+                    p.start();
+                    playing = true;
+                    onPlaybackStarted(p);
+                } catch (Exception e) {
+                    playing = false;
+                    handleStreamError(song);
+                    return;
+                }
             } else {
                 playing = false;
             }
@@ -2333,6 +3067,11 @@ public class PlayerService extends Service {
                 // dihapus di sini; lagu jatuh ke streaming
                 // (online) atau gagal jujur (offline).
                 triedCacheRedownload = true;
+                // Error file lokal tengah lagu lanjut dari
+                // posisi terakhir, bukan 0 (mega PSFX#6).
+                if (lastKnownPosMs > 0) {
+                    pendingSeekMs = lastKnownPosMs;
+                }
                 boolean wasDownload =
                         isDownloadFile(currentLocalFile);
                 if (!wasDownload) currentLocalFile.delete();
@@ -2360,7 +3099,10 @@ public class PlayerService extends Service {
                     cancelFadeRestore();
                 }
                 emit("state");
-                armWatchdog(song, mp, token, STALL_WATCHDOG_MS, true);
+                if (playing || wantPlay) {
+                    armWatchdog(song, mp, token,
+                            STALL_WATCHDOG_MS, true);
+                }
             } else if (what == MediaPlayer.MEDIA_INFO_BUFFERING_END) {
                 buffering = false;
                 stallRearms = 0;
@@ -2372,7 +3114,7 @@ public class PlayerService extends Service {
         mp.setOnBufferingUpdateListener((p, percent) -> {
             if (p != player || prepared) return;
             if (percent > lastBufferPercent
-                    && System.currentTimeMillis() - prepareStartedAt < 15000) {
+                    && System.currentTimeMillis() - prepareStartedAt < 45000) {
                 lastBufferPercent = percent;
                 armWatchdog(song, mp, token, PREPARE_WATCHDOG_NEXT_MS, false);
             }
@@ -2406,6 +3148,16 @@ public class PlayerService extends Service {
         // double, so a truly broken file cannot loop forever;
         // after that, one fresh re-download, then advance.
         InnerTube.Song cur = currentSong();
+        // Seek ke ujung saat jeda tidak boleh lanjut
+        // bunyi lagu berikut (keluarga mega PSFX#1).
+        if (!wantPlay && !playing) {
+            playing = false;
+            buffering = false;
+            endedAtQueueEnd = true;
+            updateSessionAndNotification();
+            emit("state");
+            return;
+        }
         int expected = expectedDurationMs();
         int known = lastKnownPosMs;
         int reported = 0;
@@ -2485,6 +3237,14 @@ public class PlayerService extends Service {
             resolveAndPlay(cur, hasAuthSession(), false);
             return;
         }
+        // "Putar berikutnya" eksplisit menang sekali atas
+        // Ulangi lagu (sapuan8 C1).
+        synchronized (queue) {
+            if (!playNextSongs.isEmpty()) {
+                next(false);
+                return;
+            }
+        }
         if (repeat == 2) {
             completionRetries = 0;
             lastCompletionRetryPosMs = -1;
@@ -2506,7 +3266,10 @@ public class PlayerService extends Service {
         if (hasNext()) {
             next(false);
         } else if (repeat == 1 && !queue.isEmpty()) {
-            history.clear();
+            synchronized (queue) {
+                history.clear();
+                forwardHistory.clear();
+            }
             fadeInMs = AudioFx.crossfadeMs(this);
             fadeInPending = fadeInMs > 0;
             loadAndPlay(0);
@@ -2517,6 +3280,7 @@ public class PlayerService extends Service {
             waitingForRadio = true;
             waitingRadioGeneration = queueGeneration;
             playing = false;
+            endedAtQueueEnd = true;
             updateSessionAndNotification();
             emit("state");
             maybeExtendRadio();
@@ -2544,6 +3308,7 @@ public class PlayerService extends Service {
         } else {
             cancelFadeRestore();
             playing = false;
+            endedAtQueueEnd = true;
             updateSessionAndNotification();
             emit("state");
         }
@@ -2557,20 +3322,59 @@ public class PlayerService extends Service {
         wantPlay = true;
         stopped = false;
         waitingForRadio = false;
+        // Timer tidur tertunda (dipilih saat jeda / sisa
+        // beku saat jeda / pulihan) mulai menghitung
+        // sejak benar-benar putar (B9/F28).
+        if (sleepTimerPendingMs > 0) {
+            long pending = sleepTimerPendingMs;
+            sleepTimerPendingMs = 0;
+            setSleepTimerMs(pending);
+        } else {
+            int sleepDefault = SettingsActivity
+                    .sleepDefaultMinutes(this);
+            if (sleepDefault > 0 && sleepTimerEndMs == 0
+                    && !sleepTimerUserCancelled
+                    && currentSong() != null) {
+                setSleepTimer(sleepDefault);
+            }
+        }
+        if (waitingSeekStart && player != null && prepared) {
+            // Seek resume belum mendarat: niat saja,
+            // seek-complete/fallback yang memulai
+            // (mega4#2, tanpa start dobel).
+            emit("state");
+            return;
+        }
         if (player != null && prepared) {
+            if (endedAtQueueEnd) {
+                // Putar lagi sesudah habis = play baru
+                // untuk statistik, dari awal (C8).
+                endedAtQueueEnd = false;
+                playSessionSeq++;
+                try { player.seekTo(0); }
+                catch (Exception ignored) {}
+                lastKnownPosMs = 0;
+            }
             if (requestFocus()) {
-                player.start();
-                playing = true;
-                onPlaybackStarted(player);
+                try {
+                    player.start();
+                    playing = true;
+                    onPlaybackStarted(player);
+                } catch (Exception e) {
+                    // Play sesudah error di ujung antrean
+                    // tidak crash (mega PSFX#2): muat ulang.
+                    prepared = false;
+                    playing = false;
+                    if (index >= 0) loadAndPlay(index);
+                    return;
+                }
             } else {
-                // Fokus ditunda/ditolak: niat putar disimpan,
-                // resume saat fokus datang (Audit32).
                 playing = false;
+                resumeOnFocusGain = true;
             }
             updateSessionAndNotification();
             emit("state");
         } else if (buffering) {
-            // Already loading: just record intent, do not restart.
             emit("state");
         } else if (index >= 0) {
             loadAndPlay(index);
@@ -2583,16 +3387,36 @@ public class PlayerService extends Service {
     /** minutes <= 0 mematikan timer. Berakhir = pause. */
     public void setSleepTimer(int minutes) {
         if (minutes <= 0) {
-            // Pembatalan manual: timer bawaan tidak dipasang
-            // lagi di sesi ini (P19).
             sleepTimerUserCancelled = true;
+            sleepTimerPendingMs = 0;
             cancelSleepTimer();
             savePlayerState(false);
             return;
         }
         sleepTimerUserCancelled = false;
-        setSleepTimerMs(minutes * 60000L);
+        if (playing) {
+            sleepTimerPendingMs = 0;
+            setSleepTimerMs(minutes * 60000L);
+        } else {
+            // Dipilih saat jeda: hitung sejak putar,
+            // bukan sejak dipilih (mega3 UI/B9).
+            cancelSleepTimer();
+            sleepTimerPendingMs = minutes * 60000L;
+            sleepTimerEndMs = System.currentTimeMillis()
+                    + sleepTimerPendingMs;
+        }
         savePlayerState(false);
+    }
+
+    /** Sisa timer tidur ms (0 = mati), untuk UI. */
+    public static long sleepTimerRemainingMs() {
+        PlayerService s = instance;
+        if (s != null && s.sleepTimerPendingMs > 0
+                && !playing) {
+            return s.sleepTimerPendingMs;
+        }
+        return Math.max(0,
+                sleepTimerEndMs - System.currentTimeMillis());
     }
 
     private void setSleepTimerMs(long delayMs) {
@@ -2601,13 +3425,13 @@ public class PlayerService extends Service {
         sleepTimerEndMs = System.currentTimeMillis() + delayMs;
         final long endAt = sleepTimerEndMs;
         sleepTimerRunnable = () -> {
-            // Hanya timer yang masih berlaku yang boleh
-            // menghentikan; callback basi sesudah batal/
-            // stop/destroy tidak melakukan apa-apa.
             if (sleepTimerEndMs != endAt || stopped) return;
             sleepTimerEndMs = 0;
             sleepTimerRunnable = null;
+            sleepTimerPendingMs = 0;
+            sleepTimerFiring = true;
             pause();
+            sleepTimerFiring = false;
             savePlayerState(true);
         };
         main.postDelayed(sleepTimerRunnable, delayMs);
@@ -2619,6 +3443,21 @@ public class PlayerService extends Service {
             sleepTimerRunnable = null;
         }
         sleepTimerEndMs = 0;
+    }
+
+    /** Bekukan sisa timer saat jeda; play() melanjutkannya. */
+    private void freezeSleepTimer() {
+        if (sleepTimerFiring) return;
+        if (sleepTimerEndMs > 0 && sleepTimerRunnable != null) {
+            long remain = sleepTimerEndMs
+                    - System.currentTimeMillis();
+            cancelSleepTimer();
+            sleepTimerPendingMs = Math.max(0, remain);
+            if (sleepTimerPendingMs > 0) {
+                sleepTimerEndMs = System.currentTimeMillis()
+                        + sleepTimerPendingMs;
+            }
+        }
     }
 
     /** Stream lagu sekarang (read-only, buat Audio Pipeline). */
@@ -2641,7 +3480,11 @@ public class PlayerService extends Service {
                 if (d != null) return outputLabel(d);
             }
         } catch (Throwable ignored) {}
-        return "";
+        // Kosong membuat label Bluetooth lama menetap di
+        // UI (mega4#12): bawaan jujur = speaker HP.
+        String model = Build.MODEL;
+        return model == null || model.trim().isEmpty()
+                ? "Speaker HP" : model.trim();
     }
 
     public int routedDeviceId() {
@@ -2695,6 +3538,13 @@ public class PlayerService extends Service {
                 return "USB audio";
             case android.media.AudioDeviceInfo.TYPE_HDMI:
                 return "HDMI";
+            case 10: // TYPE_HDMI_ARC
+            case 30: // TYPE_HDMI_EARC
+                return "HDMI ARC";
+            case 23: // TYPE_HEARING_AID
+                return "Alat bantu dengar";
+            case 29: // TYPE_BLE_BROADCAST
+                return "Bluetooth";
             default:
                 return "Output audio";
         }
@@ -2801,16 +3651,25 @@ public class PlayerService extends Service {
             if (saved == null || saved.isEmpty()) return;
             for (android.media.AudioDeviceInfo d
                     : availableOutputs()) {
-                // Bluetooth tersimpan sebagai A2DP bisa muncul
-                // lagi sebagai SCO/BLE: cocokkan nama juga.
-                String savedName = saved.contains("|")
-                        ? saved.substring(saved.indexOf('|') + 1)
-                        : saved;
-                if (outputKey(d).equals(saved)
-                        || outputLabel(d).equals(
-                                savedName.split("\\|")[0])) {
+                // Hanya kunci persis (tipe|nama|alamat):
+                // fallback nama saja bisa memilih perangkat
+                // generik yang salah (B6). Bluetooth yang
+                // sama tetap cocok lewat alamatnya di kunci
+                // bila tipenya berubah A2DP<->SCO/BLE.
+                if (outputKey(d).equals(saved)) {
                     mp.setPreferredDevice(d);
                     return;
+                }
+                String[] parts = saved.split("\\|", -1);
+                if (parts.length == 3 && !parts[2].isEmpty()) {
+                    String addr = "";
+                    try { addr = d.getAddress(); }
+                    catch (Throwable ignored) {}
+                    if (parts[2].equals(addr)
+                            && parts[1].equals(outputLabel(d))) {
+                        mp.setPreferredDevice(d);
+                        return;
+                    }
                 }
             }
             // Perangkat tidak ada: pilihan tetap tersimpan,
@@ -2867,11 +3726,21 @@ public class PlayerService extends Service {
     }
 
     private void pauseInternal() {
+        pauseInternal(true);
+    }
+
+    private void pauseInternal(boolean cancelTransition) {
         wantPlay = false;
         waitingForRadio = false;
-        // Pause membatalkan fade (termasuk transisi manual yang
-        // belum jalan) dan memulihkan volume penuh.
-        cancelFadeRestore();
+        freezeSleepTimer();
+        if (stallWatching) cancelWatchdog();
+        // Pause manual membatalkan fade; jeda fokus
+        // transient mempertahankan target transisi
+        // (mega PSFX#5) dan volume dipulihkan di sana.
+        if (cancelTransition) {
+            rollbackManualFadeHistory();
+            cancelFadeRestore();
+        }
         if (player != null && prepared) {
             try { if (player.isPlaying()) player.pause(); } catch (Exception ignored) {}
         }
@@ -2881,8 +3750,18 @@ public class PlayerService extends Service {
     }
 
     public void toggle() {
+        if (waitingSeekStart) {
+            // Jendela seek-resume: ketuk = batalkan mulai
+            // bila akan bunyi, atau niatkan bunyi bila
+            // jeda (mega4#2).
+            if (wantPlay) pause();
+            else play();
+            return;
+        }
         if (buffering && !prepared) {
             wantPlay = !wantPlay;
+            if (!wantPlay) freezeSleepTimer();
+            updateSessionAndNotification();
             emit("state");
         } else if (playing) pause();
         else play();
@@ -2893,23 +3772,61 @@ public class PlayerService extends Service {
         int target;
         synchronized (queue) {
             if (queue.isEmpty()) return;
-            if (shuffle && queue.size() > 1) {
-                do { target = random.nextInt(queue.size()); } while (target == index);
+            // "Putar berikutnya" eksplisit didahulukan.
+            InnerTube.Song pn = playNextSongs.peek();
+            int pnIdx = pn == null ? -1 : queue.indexOf(pn);
+            if (pn != null && pnIdx < 0) {
+                playNextSongs.poll();
+                pn = null;
+            }
+            if (pn != null && pnIdx != index) {
+                playNextSongs.poll();
+                target = pnIdx;
+            } else if (manual && !forwardHistory.isEmpty()) {
+                // Prev lalu Next kembali ke lagu sebelum
+                // Prev (mega PSFX#14).
+                Integer f = null;
+                while (!forwardHistory.isEmpty()) {
+                    Integer v = forwardHistory.poll();
+                    if (v != null && v >= 0
+                            && v < queue.size() && v != index) {
+                        f = v;
+                        break;
+                    }
+                }
+                if (f != null) {
+                    target = f;
+                } else if (shuffle && queue.size() > 1) {
+                    target = shuffleTargetLocked(true);
+                } else {
+                    target = index + 1;
+                    if (target >= queue.size()) {
+                        if (repeat == 1 || manual) target = 0;
+                        else return;
+                    }
+                }
+            } else if (shuffle && queue.size() > 1) {
+                target = shuffleTargetLocked(true);
+                if (target < 0) return;
+                if (!manual) forwardHistory.clear();
             } else {
                 target = index + 1;
                 if (target >= queue.size()) {
                     if (repeat == 1 || manual) target = 0;
                     else return;
                 }
+                if (!manual) forwardHistory.clear();
             }
-            if (index >= 0) pushHistory(index);
+            shuffleBag.remove(Integer.valueOf(target));
+            if (index >= 0 && target != index) {
+                pushHistory(index);
+            }
         }
         transitionTo(target, manual);
     }
 
     public void prev() {
         if (finishManualFadeIfPending()) return;
-        // Restart current song if well into it (Apple Music behaviour).
         if (positionMs() > 3000) { seekTo(0); return; }
         Integer target = null;
         synchronized (queue) {
@@ -2924,20 +3841,45 @@ public class PlayerService extends Service {
             if (target == null) {
                 target = Math.max(0, index - 1);
             }
+            if (target != index && index >= 0) {
+                forwardHistory.push(index);
+                while (forwardHistory.size() > 100) {
+                    forwardHistory.pollLast();
+                }
+            }
+        }
+        // Prev di lagu pertama = restart lagu sama, bukan
+        // play statistik baru (sapuan8 C4).
+        if (target == index) {
+            seekTo(0);
+            return;
         }
         transitionTo(target, true);
     }
 
     public void seekTo(int ms) {
+        int target = Math.max(0, ms);
+        if (waitingForRadio) {
+            // Seek mundur saat menunggu radio: lagu
+            // terakhir bisa diputar lagi dari posisi itu
+            // (mega5 perluasan), bukan menggantung.
+            waitingForRadio = false;
+            endedAtQueueEnd = false;
+        }
         if (player != null && prepared) {
-            // Seek membatalkan fade yang sedang jalan (mis.
-            // mundur dari ujung lagu) dan memulihkan volume.
             cancelFadeRestore();
-            try { player.seekTo(Math.max(0, ms)); } catch (Exception ignored) {}
+            try { player.seekTo(target); } catch (Exception ignored) {}
+            // Seek saat jeda persisten (B11/F24).
+            lastKnownPosMs = target;
+            pendingSeekMs = 0;
+            if (target > 0) endedAtQueueEnd = false;
+            savePlayerState(false);
             updateSessionAndNotification();
             emit("state");
         } else {
-            pendingSeekMs = Math.max(0, ms);
+            pendingSeekMs = target;
+            lastKnownPosMs = target;
+            savePlayerState(false);
         }
     }
 
@@ -2985,26 +3927,69 @@ public class PlayerService extends Service {
         return ok[0];
     }
 
+    private void cancelPendingStats() {
+        if (statsRunnable != null) {
+            main.removeCallbacks(statsRunnable);
+            statsRunnable = null;
+        }
+        statsDueAtMs = 0;
+    }
+
+    /** Catat play sesudah lagu benar-benar didengar
+     *  >=8 detik (atau separuh lagu pendek): skip cepat
+     *  tidak dihitung play/riwayat dari service. */
+    private void scheduleStatsRecord(MediaPlayer mp) {
+        if (statsRecordedSession == playSessionSeq) return;
+        if (statsRunnable != null) return;
+        final long session = playSessionSeq;
+        final String vid = currentVideoId;
+        int dur = durationMs();
+        long delay = dur > 0 && dur < 16000
+                ? Math.max(1000, dur / 2) : 8000;
+        int pos = 0;
+        try { pos = mp.getCurrentPosition(); }
+        catch (Throwable ignored) {}
+        if (pos >= delay) delay = 0;
+        else delay -= pos;
+        statsDueAtMs = System.currentTimeMillis() + delay;
+        statsRunnable = () -> {
+            statsRunnable = null;
+            if (session != playSessionSeq
+                    || !vid.equals(currentVideoId)
+                    || !playing) {
+                return;
+            }
+            statsRecordedSession = session;
+            try {
+                InnerTube.Song cur = currentSong();
+                int p2 = 0;
+                if (player != null) {
+                    try { p2 = player.getCurrentPosition(); }
+                    catch (Throwable ignored) {}
+                }
+                if (cur != null) {
+                    NativeData.notePlaybackStarted(this,
+                            cur.toJson().toString(), p2,
+                            Math.max(1, session));
+                }
+            } catch (Throwable ignored) {}
+        };
+        if (delay <= 0) {
+            Runnable r = statsRunnable;
+            statsRunnable = null;
+            r.run();
+        } else {
+            main.postDelayed(statsRunnable, delay);
+        }
+    }
+
     /** Lagu benar-benar mulai bunyi: fade-in + pantau ujung lagu. */
     private void onPlaybackStarted(MediaPlayer mp) {
         if (mp != player) return;
-        // Riwayat + statistik: catat saat lagu benar-benar
-        // mulai bunyi di sini (termasuk ganti lagu selagi
-        // hanya pemutar terbuka / layar terkunci). Dedupe
-        // dengan poll Main/Detail satu state di NativeData.
-        try {
-            InnerTube.Song cur = currentSong();
-            int pos = 0;
-            try { pos = mp.getCurrentPosition(); }
-            catch (Throwable ignored) {}
-            if (cur != null) {
-                NativeData.notePlaybackStarted(this,
-                        cur.toJson().toString(), pos,
-                        Math.max(1, playSessionSeq));
-            }
-        } catch (Throwable ignored) {}
-        // Sesi bisa baru valid setelah prepare di sebagian
-        // perangkat; attach idempoten untuk sesi yang sama.
+        everStartedForLoad = true;
+        consecutiveFailures = 0;
+        alternateTriedFor.remove(currentVideoId);
+        scheduleStatsRecord(mp);
         AudioFx.attach(this, mp);
         if (fadeInPending) {
             fadeInPending = false;
@@ -3028,11 +4013,23 @@ public class PlayerService extends Service {
                 && player != null) {
             manualFadePending = true;
             manualFadeTarget = target;
+            synchronized (queue) {
+                manualFadeSong = target >= 0
+                        && target < queue.size()
+                        ? queue.get(target) : null;
+                manualFadeFrom = index;
+                manualFadeFromHistory = !history.isEmpty()
+                        && history.peek() == index;
+            }
             startFade(currentVolume, 0f, Math.min(cfMs, 700), () -> {
                 manualFadePending = false;
+                int resolved = resolveFadeTarget();
                 manualFadeTarget = -1;
+                manualFadeSong = null;
+                manualFadeFromHistory = false;
                 pendingSeekMs = 0;
-                loadAndPlay(target);
+                if (resolved >= 0) loadAndPlay(resolved);
+                else cancelFadeRestore();
             });
         } else {
             pendingSeekMs = 0;
@@ -3046,9 +4043,48 @@ public class PlayerService extends Service {
      * (bukan menumpuk target/history ganda). Return true
      * bila ada transisi pending yang diselesaikan.
      */
+    /** Indeks target fade dari identitas lagu, bukan
+     *  indeks mentah yang bisa geser oleh mutasi antrean
+     *  dalam jendela fade (mega PSFX#4/sapuan8 C2). */
+    private int resolveFadeTarget() {
+        synchronized (queue) {
+            if (manualFadeSong != null) {
+                int byIdentity = queue.indexOf(manualFadeSong);
+                if (byIdentity >= 0) return byIdentity;
+                for (int i = 0; i < queue.size(); i++) {
+                    if (queue.get(i).videoId.equals(
+                            manualFadeSong.videoId)
+                            && i != index) {
+                        return i;
+                    }
+                }
+                return -1;
+            }
+            return manualFadeTarget >= 0
+                    && manualFadeTarget < queue.size()
+                    ? manualFadeTarget : -1;
+        }
+    }
+
+    /** Transisi manual batal (jeda): history yang sudah
+     *  didorong untuk transisi itu ditarik lagi supaya
+     *  Prev tidak melompat dua (mega PSFX#5). */
+    private void rollbackManualFadeHistory() {
+        if (!manualFadePending || !manualFadeFromHistory) {
+            return;
+        }
+        synchronized (queue) {
+            if (!history.isEmpty()
+                    && history.peek() == manualFadeFrom) {
+                history.poll();
+            }
+        }
+        manualFadeFromHistory = false;
+    }
+
     private boolean finishManualFadeIfPending() {
         if (!manualFadePending) return false;
-        int target = manualFadeTarget;
+        int target = resolveFadeTarget();
         cancelFade();
         pendingSeekMs = 0;
         if (target >= 0) loadAndPlay(target);
@@ -3128,7 +4164,7 @@ public class PlayerService extends Service {
         if (crossfadeTicker != null) return;
         crossfadeTicker = new Runnable() {
             @Override public void run() {
-                if (player == null || !prepared) {
+                if (player == null || !prepared || !playing) {
                     crossfadeTicker = null;
                     return;
                 }
@@ -3137,7 +4173,11 @@ public class PlayerService extends Service {
                     if (cfMs > 0 && playing && !buffering
                             && fadeRunnable == null
                             && !manualFadePending && repeat != 2
-                            && (hasNext() || repeat == 1 || autoplay)) {
+                            && (hasNext() || repeat == 1
+                                    || autoplay
+                                    || (shuffle
+                                            && queue.size() > 1)
+                                    || !playNextSongs.isEmpty())) {
                         int dur = durationMs();
                         int remaining = dur - positionMs();
                         if (dur > cfMs + 2000 && remaining > 300
@@ -3188,8 +4228,17 @@ public class PlayerService extends Service {
             queue.clear();
             index = -1;
             queueVersion++;
+            history.clear();
+            forwardHistory.clear();
+            shuffleBag.clear();
+            playNextSongs.clear();
         }
-        history.clear();
+        cancelPendingStats();
+        pendingSeekMs = 0;
+        lastKnownPosMs = 0;
+        endedAtQueueEnd = false;
+        consecutiveFailures = 0;
+        sleepTimerPendingMs = 0;
         currentVideoId = "";
         currentLocalFile = null;
         artwork = null;
@@ -3210,8 +4259,18 @@ public class PlayerService extends Service {
         synchronized (cacheLock) {
             streamCache.clear();
         }
+        synchronized (cacheValidMemo) {
+            cacheValidMemo.clear();
+        }
         artwork = null;
         artworkFor = "";
+    }
+
+    /** Keluar akun: hentikan playback/notifikasi/antrean
+     *  persisten (L6). Dipanggil jalur logout. */
+    public static void stopForLogout() {
+        PlayerService s = instance;
+        if (s != null) s.main.post(s::stopAndClear);
     }
 
     /** Keep lastKnownPosMs fresh even when no UI is polling
@@ -3231,21 +4290,68 @@ public class PlayerService extends Service {
                     if (player.isPlaying() && pos > 0) {
                         lastKnownPosMs = pos;
                     }
+                    // Mode offline dinyalakan selagi streaming
+                    // jalan: hentikan streaming + unduhan
+                    // cache, lagu unduhan tetap boleh (B10).
+                    if (AudioFx.isOfflineMode(
+                            PlayerService.this)
+                            && currentLocalFile == null
+                            && (playing || buffering)) {
+                        cacheDownloadGeneration++;
+                        for (HttpURLConnection c
+                                : new ArrayList<>(
+                                        activeCacheConns)) {
+                            try { c.disconnect(); }
+                            catch (Throwable ignored) {}
+                        }
+                        activeCacheConns.clear();
+                        lastError = "Mode offline aktif: "
+                                + "streaming dihentikan";
+                        pauseInternal();
+                        emit("state");
+                    }
                     // Detik dengar statistik diakumulasi dari
                     // service juga (pemutar saja/layar terkunci);
                     // state bersama NativeData mencegah dobel
                     // dengan poll Main/Detail.
                     InnerTube.Song cur = currentSong();
-                    NativeData.observePlayback(PlayerService.this,
-                            cur == null ? null
-                                    : cur.toJson().toString(),
-                            playing && player.isPlaying(), pos);
+                    // Detik dengar hanya sesudah play
+                    // tercatat (>=8 dtk) supaya skip cepat
+                    // tidak masuk statistik lewat ticker.
+                    if (statsRecordedSession == playSessionSeq) {
+                        NativeData.observePlayback(
+                                PlayerService.this,
+                                cur == null ? null
+                                        : cur.toJson().toString(),
+                                playing && player.isPlaying(),
+                                pos);
+                    }
                     if (++posSaveTicks >= 10) {
                         posSaveTicks = 0;
                         savePlayerState(false);
+                        InnerTube.Song cur2 = currentSong();
+                        if (cur2 != null
+                                && cur2.musicVideoType != null
+                                && cur2.musicVideoType
+                                        .contains("PODCAST")
+                                && pos > 0) {
+                            try {
+                                getSharedPreferences(
+                                        SettingsActivity.PREFS,
+                                        Context.MODE_PRIVATE)
+                                        .edit()
+                                        .putString("episodePosId",
+                                                cur2.videoId)
+                                        .putInt("episodePosMs",
+                                                pos)
+                                        .apply();
+                            } catch (Throwable ignored) {}
+                        }
                     }
                 } catch (Exception ignored) {}
-                main.postDelayed(this, 500);
+                // Jeda: ticker melambat, tidak membakar
+                // baterai tiap 500ms (B10/G49).
+                main.postDelayed(this, playing ? 500 : 2000);
             }
         }, 500);
     }
@@ -3279,68 +4385,107 @@ public class PlayerService extends Service {
 
     /** Autoplay: keep the queue topped up with radio songs. */
     private void maybeExtendRadio() {
-        if (!autoplay || radioFetchInFlight || stopped) return;
+        if (!autoplay || stopped) return;
         if (AudioFx.isOfflineMode(this)) return;
+        // Ulangi-semua/lagu dan Acak tidak mencapai ujung
+        // antrean berurutan: radio tidak ditempel (B3,
+        // mega3#1), kecuali benar-benar menunggu radio.
+        if ((repeat != 0 || shuffle) && !waitingForRadio) {
+            return;
+        }
         final InnerTube.Song cur = currentSong();
         if (cur == null) return;
+        // Episode podcast tidak dilanjutkan radio lagu
+        // (F51).
+        if (cur.musicVideoType != null
+                && cur.musicVideoType.contains("PODCAST")) {
+            if (waitingForRadio) {
+                waitingForRadio = false;
+                playing = false;
+                cancelFadeRestore();
+                updateSessionAndNotification();
+                emit("state");
+            }
+            return;
+        }
         int remaining;
-        synchronized (queue) { remaining = queue.size() - 1 - index; }
-        // Hemat data seluler: radio hanya saat benar-benar
-        // di ujung, bukan menimbun 3 lagu di muka.
+        int qsize;
+        synchronized (queue) {
+            remaining = queue.size() - 1 - index;
+            qsize = queue.size();
+        }
         int threshold = AudioFx.dataSaverOnMobile(this) ? 0 : 3;
         if (remaining > threshold && !waitingForRadio) return;
+        if (qsize >= 800 && !waitingForRadio) return;
+        if (radioFetchInFlight) {
+            // Seed/antrean berubah selagi fetch terbang:
+            // coba lagi sesudah yang lama selesai, jangan
+            // hilang selamanya (mega PSFX#8).
+            if (!cur.videoId.equals(radioSeedInFlight)) {
+                radioRetryPending = true;
+            }
+            return;
+        }
         final int gen = queueGeneration;
         final String seedId = cur.videoId;
         radioFetchInFlight = true;
+        radioSeedInFlight = seedId;
         io.execute(() -> {
             List<InnerTube.Song> radio = InnerTube.radioQueue(seedId);
             main.post(() -> {
                 radioFetchInFlight = false;
-                // Audit14: radio lama tidak menempel antrean
-                // baru / autoplay yang sudah dimatikan /
-                // sesudah stop.
+                radioSeedInFlight = "";
+                boolean retry = radioRetryPending;
+                radioRetryPending = false;
                 if (gen != queueGeneration || stopped
                         || !autoplay) {
-                    return;
-                }
-                if (radio == null || radio.isEmpty()) {
-                    if (waitingForRadio
-                            && waitingRadioGeneration == gen) {
-                        waitingForRadio = false;
-                        playing = false;
-                        updateSessionAndNotification();
-                        emit("state");
-                    }
+                    if (retry) maybeExtendRadio();
                     return;
                 }
                 boolean changed = false;
-                synchronized (queue) {
-                    Set<String> seen = new HashSet<>();
-                    for (InnerTube.Song q : queue) {
-                        seen.add(q.videoId);
-                    }
-                    for (InnerTube.Song r : radio) {
-                        if (r != null && !r.videoId.isEmpty()
-                                && seen.add(r.videoId)) {
-                            queue.add(r);
-                            changed = true;
+                if (radio != null && !radio.isEmpty()) {
+                    synchronized (queue) {
+                        Set<String> seen = new HashSet<>();
+                        for (InnerTube.Song q : queue) {
+                            seen.add(q.videoId);
                         }
+                        for (InnerTube.Song r : radio) {
+                            if (queue.size() >= 800) break;
+                            if (r != null
+                                    && !r.videoId.isEmpty()
+                                    && seen.add(r.videoId)) {
+                                queue.add(r);
+                                changed = true;
+                            }
+                        }
+                        if (changed) queueVersion++;
                     }
-                    if (changed) queueVersion++;
                 }
-                emit("queue");
-                savePlayerState(false);
-                // P20: lagu habis selagi radio terbang ->
-                // kedatangan radio melanjutkan putar, asal
-                // pengguna tidak jeda/stop/mematikan autoplay.
+                if (changed) {
+                    pruneQueueBehind();
+                    emit("queue");
+                    savePlayerState(false);
+                }
                 if (waitingForRadio
-                        && waitingRadioGeneration == gen
-                        && wantPlay && !playing && hasNext()) {
+                        && waitingRadioGeneration == gen) {
+                    if (wantPlay && !playing && hasNext()) {
+                        waitingForRadio = false;
+                        next(false);
+                        return;
+                    }
+                    // Radio kosong/semua duplikat: waiting
+                    // dibersihkan + volume dipulihkan,
+                    // tidak menggantung senyap (B7).
                     waitingForRadio = false;
-                    next(false);
+                    playing = false;
+                    endedAtQueueEnd = true;
+                    cancelFadeRestore();
+                    updateSessionAndNotification();
+                    emit("state");
                     return;
                 }
-                preloadNext();
+                if (retry) maybeExtendRadio();
+                else preloadNext();
             });
         });
     }
@@ -3355,6 +4500,7 @@ public class PlayerService extends Service {
                             .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                             .build())
                     .setWillPauseWhenDucked(false)
+                    .setAcceptsDelayedFocusGain(true)
                     .setOnAudioFocusChangeListener(change -> {
                         if (change == AudioManager.AUDIOFOCUS_LOSS) {
                             resumeOnFocusGain = false;
@@ -3367,7 +4513,9 @@ public class PlayerService extends Service {
                             // pause manual sesudah ini
                             // membatalkan resume (pause()).
                             boolean wasPlaying = playing || wantPlay;
-                            pauseInternal();
+                            // Transisi manual yang sedang fade
+                            // tidak kehilangan target (PSFX#5).
+                            pauseInternal(false);
                             resumeOnFocusGain = wasPlaying;
                             wantPlay = wasPlaying;
                         } else if (change == AudioManager
@@ -3390,12 +4538,18 @@ public class PlayerService extends Service {
         }
         int result = audioManager.requestAudioFocus(focusRequest);
         if (result == AudioManager.AUDIOFOCUS_REQUEST_DELAYED) {
-            // Fokus datang belakangan: resume saat GAIN,
-            // kecuali pengguna jeda manual di antaranya.
             resumeOnFocusGain = wantPlay;
             return false;
         }
-        return result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+        if (result != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+            // Ditolak (mis. telepon): niat putar disimpan,
+            // resume saat fokus kembali, tidak menggantung
+            // diam tanpa keadaan (F27).
+            resumeOnFocusGain = wantPlay;
+            lastError = "Audio sedang dipakai aplikasi lain";
+            return false;
+        }
+        return true;
     }
 
     private void abandonFocus() {
@@ -3431,25 +4585,31 @@ public class PlayerService extends Service {
     private Notification buildNotification() {
         InnerTube.Song song = currentSong();
         Intent open = new Intent(this, MainActivity.class)
-                .setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                .setFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP
+                        | Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                .putExtra("openPlayer", true);
         PendingIntent content = PendingIntent.getActivity(this, 0, open,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
 
+        // Ikon mencerminkan niat putar saat buffering
+        // (mega PSFX#10): buffering+wantPlay = Jeda.
+        boolean showPause = playing || (buffering && wantPlay);
         Notification.Builder b = new Notification.Builder(this, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_stat_music)
                 .setContentTitle(song == null ? "WaveBeat" : song.title)
                 .setContentText(song == null ? "" : song.artist)
                 .setContentIntent(content)
+                .setDeleteIntent(actionIntent(ACTION_STOP, 4))
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
-                .setOngoing(playing)
+                .setOngoing(showPause)
                 .setOnlyAlertOnce(true)
                 .addAction(new Notification.Action.Builder(
                         android.R.drawable.ic_media_previous, "Sebelumnya",
                         actionIntent(ACTION_PREV, 1)).build())
                 .addAction(new Notification.Action.Builder(
-                        playing ? android.R.drawable.ic_media_pause
+                        showPause ? android.R.drawable.ic_media_pause
                                 : android.R.drawable.ic_media_play,
-                        playing ? "Jeda" : "Putar",
+                        showPause ? "Jeda" : "Putar",
                         actionIntent(ACTION_TOGGLE, 2)).build())
                 .addAction(new Notification.Action.Builder(
                         android.R.drawable.ic_media_next, "Berikutnya",
@@ -3489,23 +4649,69 @@ public class PlayerService extends Service {
             long actions = PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE
                     | PlaybackState.ACTION_PLAY_PAUSE | PlaybackState.ACTION_SKIP_TO_NEXT
                     | PlaybackState.ACTION_SKIP_TO_PREVIOUS | PlaybackState.ACTION_SEEK_TO
-                    | PlaybackState.ACTION_STOP;
+                    | PlaybackState.ACTION_STOP
+                    | PlaybackState.ACTION_FAST_FORWARD
+                    | PlaybackState.ACTION_REWIND
+                    | PlaybackState.ACTION_SKIP_TO_QUEUE_ITEM;
             session.setPlaybackState(new PlaybackState.Builder()
                     .setActions(actions)
                     .setState(buffering ? PlaybackState.STATE_BUFFERING
                                     : playing ? PlaybackState.STATE_PLAYING
                                     : PlaybackState.STATE_PAUSED,
-                            positionMs(), playing ? 1f : 0f)
+                            positionMs(),
+                            playing ? AudioFx.currentSpeed(this)
+                                    : 0f)
                     .build());
+            android.os.Bundle extras = new android.os.Bundle();
+            extras.putInt("repeat", repeat);
+            extras.putBoolean("shuffle", shuffle);
+            extras.putBoolean("autoplay", autoplay);
+            session.setExtras(extras);
+            // Antrean sesi dibatasi jendela di sekitar lagu
+            // sekarang supaya antrean >300 tidak membebani
+            // binder/AVRCP; id item = indeks antrean.
+            List<MediaSession.QueueItem> items =
+                    new ArrayList<>();
+            synchronized (queue) {
+                int from = Math.max(0, index - 25);
+                int to = Math.min(queue.size(), index + 26);
+                for (int i = from; i < to; i++) {
+                    InnerTube.Song q = queue.get(i);
+                    items.add(new MediaSession.QueueItem(
+                            new MediaMetadata.Builder()
+                                    .putString(MediaMetadata
+                                            .METADATA_KEY_TITLE,
+                                            q.title)
+                                    .putString(MediaMetadata
+                                            .METADATA_KEY_ARTIST,
+                                            q.artist)
+                                    .putLong(MediaMetadata
+                                            .METADATA_KEY_DURATION,
+                                            q.durationSec * 1000L)
+                                    .build()
+                                    .getDescription(),
+                            i));
+                }
+            }
+            session.setQueue(items);
+            session.setQueueTitle("Antrean");
         }
         NotificationManager nm = getSystemService(NotificationManager.class);
         if (nm != null) nm.notify(NOTIF_ID, buildNotification());
         fetchArtwork(song);
     }
 
+    private String artworkFetchingFor = "";
+    private String artworkFailedFor = "";
+    private long artworkFailedAtMs = 0;
+
     private void fetchArtwork(InnerTube.Song song) {
         if (song == null || song.thumbnail == null || song.thumbnail.isEmpty()) return;
         if (song.videoId.equals(artworkFor)) return;
+        if (song.videoId.equals(artworkFetchingFor)) return;
+        if (song.videoId.equals(artworkFailedFor)
+                && System.currentTimeMillis()
+                        - artworkFailedAtMs < 60000) return;
         // Offline: tidak ada fetch jaringan sama sekali.
         if (AudioFx.isOfflineMode(this)) return;
         final String vid = song.videoId;
@@ -3513,7 +4719,9 @@ public class PlayerService extends Service {
                 ? "=w256-h256" : "=w512-h512";
         final String url = song.thumbnail.replaceAll(
                 "=w\\d+-h\\d+", size);
+        artworkFetchingFor = vid;
         io.execute(() -> {
+            boolean ok = false;
             try {
                 HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
                 c.setConnectTimeout(10000);
@@ -3521,6 +4729,7 @@ public class PlayerService extends Service {
                 try (InputStream in = c.getInputStream()) {
                     Bitmap bmp = BitmapFactory.decodeStream(in);
                     if (bmp != null) {
+                        ok = true;
                         main.post(() -> {
                             if (stopped
                                     || !vid.equals(currentVideoId)) {
@@ -3534,7 +4743,37 @@ public class PlayerService extends Service {
                 }
                 c.disconnect();
             } catch (Exception ignored) {}
+            final boolean okFinal = ok;
+            main.post(() -> {
+                if (vid.equals(artworkFetchingFor)) {
+                    artworkFetchingFor = "";
+                }
+                if (!okFinal) {
+                    artworkFailedFor = vid;
+                    artworkFailedAtMs =
+                            System.currentTimeMillis();
+                }
+            });
         });
+    }
+
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        // Aplikasi di-swipe saat jeda: jangan tinggalkan
+        // service+sesi+fokus zombie (F25). Saat bunyi,
+        // pemutaran latar diteruskan.
+        if (!playing && !buffering) {
+            stopAndClear();
+        }
+        super.onTaskRemoved(rootIntent);
+    }
+
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level >= TRIM_MEMORY_RUNNING_LOW) {
+            clearMemoryCaches();
+        }
     }
 
     @Override
@@ -3559,6 +4798,14 @@ public class PlayerService extends Service {
         resolveIo.shutdownNow();
         preloadIo.shutdownNow();
         hlsIo.shutdownNow();
+        stateIo.shutdownNow();
+        cancelPendingStats();
+        // Statis tidak basi sesudah service mati (F24):
+        // antrean persisten tetap untuk pemulihan,
+        // keadaan bunyi direset jujur.
+        playing = false;
+        buffering = false;
+        wantPlay = false;
         if (session != null) { session.setActive(false); session.release(); }
         if (noisyReceiver != null) {
             try { unregisterReceiver(noisyReceiver); } catch (Exception ignored) {}
@@ -3587,6 +4834,11 @@ public class PlayerService extends Service {
             o.put("repeat", repeat);
             o.put("autoplay", autoplay);
             o.put("error", lastError);
+            PlayerService svc = instance;
+            o.put("speed", svc == null ? 1.0
+                    : AudioFx.currentSpeed(svc));
+            o.put("sleepTimerRemainingMs",
+                    sleepTimerRemainingMs());
             o.put("song", s == null ? JSONObject.NULL : s.toJson());
             return o.toString();
         } catch (Exception e) { return "{}"; }
@@ -3598,6 +4850,33 @@ public class PlayerService extends Service {
             for (InnerTube.Song s : queue) a.put(s.toJson());
         }
         return a.toString();
+    }
+
+    /** Jendela antrean untuk UI antrean >300 baris:
+     *  {start,total,index,items[]} tanpa menyalin
+     *  seluruh antrean tiap refresh. */
+    public static String queueWindowJson(int center,
+                                         int radius) {
+        try {
+            JSONObject o = new JSONObject();
+            JSONArray a = new JSONArray();
+            synchronized (queue) {
+                int c = center >= 0 ? center : index;
+                int r = Math.max(10, radius);
+                int from = Math.max(0, c - r);
+                int to = Math.min(queue.size(), c + r + 1);
+                for (int i = from; i < to; i++) {
+                    a.put(queue.get(i).toJson());
+                }
+                o.put("start", from);
+                o.put("total", queue.size());
+                o.put("index", index);
+            }
+            o.put("items", a);
+            return o.toString();
+        } catch (Exception e) {
+            return "{}";
+        }
     }
 
     /**
@@ -3634,7 +4913,22 @@ public class PlayerService extends Service {
         }
 
         private final List<InnerTube.Stream> pool = new ArrayList<>();
-        private final Set<String> badUrls = new HashSet<>();
+        // URL buruk berumur: 403 dinding lama, gangguan
+        // transien sebentar; refresh URL sama boleh
+        // dicoba lagi (mega4#5).
+        private final Map<String, Long> badUntil =
+                new HashMap<>();
+        private volatile long lastReadChunk = -1;
+
+        private boolean isBad(String url) {
+            Long until = badUntil.get(url);
+            if (until == null) return false;
+            if (System.currentTimeMillis() >= until) {
+                badUntil.remove(url);
+                return false;
+            }
+            return true;
+        }
         private final String videoId;
         private final String cookie;
         private final boolean authAvailable;
@@ -3724,8 +5018,12 @@ public class PlayerService extends Service {
         boolean injectLate(InnerTube.Stream st) {
             synchronized (fetchLock) {
                 if (closed) return false;
-                if (!addToPool(st, true)) return false;
-                badUrls.remove(st.url);
+                badUntil.remove(st.url);
+                if (!addToPool(st, true)) {
+                    // URL sama sudah di pool: bad-nya
+                    // dibersihkan di atas, itu gunanya.
+                    return true;
+                }
                 goodIdx = 0;
                 return true;
             }
@@ -3734,7 +5032,7 @@ public class PlayerService extends Service {
         private boolean hasUntriedAuthMusic() {
             for (InnerTube.Stream st : pool) {
                 if (st.authenticatedMusic
-                        && !badUrls.contains(st.url)) return true;
+                        && !isBad(st.url)) return true;
             }
             return false;
         }
@@ -3748,8 +5046,10 @@ public class PlayerService extends Service {
             int done = 0;
             long lastChunk = -1;
             while (done < want) {
+                if (closed) throw new IOException("closed");
                 long pos = position + done;
                 long chunkIndex = pos / CHUNK;
+                lastReadChunk = chunkIndex;
                 byte[] chunk = chunk(chunkIndex);
                 lastChunk = chunkIndex;
                 int inChunk = (int) (pos - chunkIndex * CHUNK);
@@ -3783,6 +5083,14 @@ public class PlayerService extends Service {
             try {
                 prefetchIo.execute(() -> {
                     if (closed) return;
+                    // Prefetch basi jauh dari posisi baca
+                    // terbaru (seek) tidak mengantre di
+                    // depan fetch seek (G23).
+                    if (lastReadChunk >= 0
+                            && Math.abs(index - lastReadChunk)
+                                    > 3) {
+                        return;
+                    }
                     try { chunk(index); } catch (Throwable ignored) {}
                 });
             } catch (Throwable ignored) {}
@@ -3833,9 +5141,10 @@ public class PlayerService extends Service {
                 }
                 int tries = 0;
                 for (int idx : order) {
+                    if (closed) throw new IOException("closed");
                     if (tries >= MAX_URL_TRIES_PER_CHUNK) break;
                     InnerTube.Stream st = pool.get(idx);
-                    if (badUrls.contains(st.url)) continue;
+                    if (isBad(st.url)) continue;
                     boolean wallProne = wallZone
                             && !st.authenticatedMusic && !st.hasPot;
                     if (wallFail && wallProne) continue;
@@ -3860,9 +5169,13 @@ public class PlayerService extends Service {
                         return bytes;
                     } catch (IOException e) {
                         last = e;
-                        badUrls.add(st.url);
+                        if (closed) throw e;
                         boolean is403 = e.getMessage() != null
                                 && e.getMessage().startsWith("HTTP 403");
+                        badUntil.put(st.url,
+                                System.currentTimeMillis()
+                                        + (is403 ? 600000
+                                                : 30000));
                         boolean isTimeout = e instanceof
                                 java.net.SocketTimeoutException;
                         if (is403 || isTimeout) {
@@ -3893,12 +5206,20 @@ public class PlayerService extends Service {
                     List<InnerTube.Stream> fresh = null;
                     try { fresh = refresher.refresh(); }
                     catch (Throwable ignored) {}
-                    if (fresh != null && !fresh.isEmpty()) {
+                    if (fresh != null && !fresh.isEmpty()
+                            && !closed) {
                         int before = pool.size();
+                        boolean clearedBad = false;
                         for (InnerTube.Stream st : fresh) {
+                            if (st != null && st.url != null
+                                    && badUntil.remove(st.url)
+                                            != null) {
+                                clearedBad = true;
+                            }
                             addToPool(st, false);
                         }
-                        if (pool.size() > before) {
+                        if (pool.size() > before
+                                || clearedBad) {
                             // Fresh signed-out URLs wall at the
                             // same offset: only retry the chunk
                             // if MUSIC auth actually arrived.
@@ -3926,10 +5247,24 @@ public class PlayerService extends Service {
             ByteArrayOutputStream out = new ByteArrayOutputStream(want);
             long pos = start;
             int stalls = 0;
+            int subRequests = 0;
+            long deadline = System.currentTimeMillis() + 25000;
             while (pos <= end) {
+                if (closed) throw new IOException("closed");
+                // Progres 1 byte/respons tidak boleh jadi
+                // ratusan ribu request (mega4#6).
+                if (++subRequests > 64
+                        || System.currentTimeMillis()
+                                > deadline) {
+                    throw new IOException("sub-range berlebih");
+                }
                 byte[] part = fetchRange(st, pos, end, readTimeoutMs);
+                if (part.length < 1024 && pos + part.length <= end) {
+                    if (++stalls > 8) {
+                        throw new IOException("range terlalu kecil");
+                    }
+                }
                 if (part.length == 0) {
-                    if (++stalls > 2) throw new IOException("empty range");
                     continue;
                 }
                 int take = (int) Math.min(part.length, end - pos + 1);
@@ -3960,7 +5295,8 @@ public class PlayerService extends Service {
                 // clients reject it, v1.0.6 album bug).
                 if (cookie != null && !cookie.isEmpty()
                         && st.clientName != null
-                        && st.clientName.contains("MUSIC")) {
+                        && st.clientName.contains("MUSIC")
+                        && cookieAllowedFor(st.url)) {
                     c.setRequestProperty("Cookie", cookie);
                 }
                 c.setRequestProperty("Range", "bytes=" + start + "-" + end);

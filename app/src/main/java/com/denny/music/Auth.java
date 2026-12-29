@@ -5,6 +5,7 @@ import android.content.SharedPreferences;
 import android.os.Handler;
 import android.os.Looper;
 import android.webkit.CookieManager;
+import android.webkit.WebStorage;
 
 import org.json.JSONObject;
 
@@ -136,12 +137,45 @@ public class Auth {
         }
     }
 
-    /** ByteBeat's AppPrefs.isLoggedIn check, on the live cookie. */
+    /** Nilai cookie bernama persis (bukan substring, H29). */
+    static String cookieValue(String cookie, String name) {
+        if (cookie == null) return "";
+        for (String part : cookie.split(";")) {
+            String t = part.trim();
+            int eq = t.indexOf('=');
+            if (eq <= 0) continue;
+            if (t.substring(0, eq).trim().equals(name)) {
+                return t.substring(eq + 1).trim();
+            }
+        }
+        return "";
+    }
+
     public static boolean isCookieLoggedIn() {
         String cookies = liveCookie();
-        return cookies != null
-                && (cookies.contains("SAPISID")
-                        || cookies.contains("__Secure-3PAPISID"));
+        return !cookieValue(cookies, "SAPISID").isEmpty()
+                || !cookieValue(cookies, "__Secure-3PAPISID").isEmpty()
+                || !cookieValue(cookies, "__Secure-1PAPISID").isEmpty();
+    }
+
+    /** SAPISIDHASH/1PHASH/3PHASH masing-masing skema benar (mega#5). */
+    static String combinedHashAuth(String cookie) {
+        String[][] schemes = {{"SAPISID", "SAPISIDHASH"},
+                {"__Secure-1PAPISID", "SAPISID1PHASH"},
+                {"__Secure-3PAPISID", "SAPISID3PHASH"}};
+        StringBuilder b = new StringBuilder();
+        long ts = System.currentTimeMillis() / 1000;
+        for (String[] sc : schemes) {
+            String sid = cookieValue(cookie, sc[0]);
+            if (sid.isEmpty()) continue;
+            try {
+                String hash = sha1(ts + " " + sid + " " + ORIGIN);
+                if (b.length() > 0) b.append(' ');
+                b.append(sc[1]).append(' ').append(ts)
+                        .append('_').append(hash);
+            } catch (Exception ignored) {}
+        }
+        return b.toString();
     }
 
     /**
@@ -191,9 +225,13 @@ public class Auth {
 
     /** Saves a copy of the live cookie session in private app storage. */
     public static void saveCookieSession(Context ctx) {
-        if (cookieClearPending) return; // jangan simpan sisa lama
+        // Hanya dipanggil WebLogin sesudah cookie terbukti baru/
+        // kembali ke Music, jadi ini login sah walau clear lama
+        // belum terverifikasi; latch dibuka di sini supaya tidak
+        // macet selamanya (mega#6).
         String live = liveCookie();
         if (live != null && !sapisid(live).isEmpty()) {
+            cookieClearPending = false;
             String before = prefs(ctx).getString(KEY_COOKIE, "");
             prefs(ctx).edit().putString(KEY_COOKIE, live).apply();
             loggedOutLatch = false;
@@ -228,6 +266,8 @@ public class Auth {
         try { InnerTube.authCookie = ""; }
         catch (Throwable ignored) {}
         bumpGeneration();
+        try { WebStorage.getInstance().deleteAllData(); }
+        catch (Throwable ignored) {}
         clearCookiesVerified(null);
     }
 
@@ -242,7 +282,21 @@ public class Auth {
      */
     public static void clearCookiesVerified(ClearCallback cb) {
         cookieClearPending = true;
-        clearCookiesAttempt(cb, 0);
+        java.util.concurrent.atomic.AtomicBoolean done =
+                new java.util.concurrent.atomic.AtomicBoolean(false);
+        ClearCallback once = verified -> {
+            if (!done.compareAndSet(false, true)) return;
+            if (verified) cookieClearPending = false;
+            // Belum terverifikasi: pending tetap menyala supaya
+            // cookie lama tidak dipakai; login baru yang sah
+            // membukanya di saveCookieSession.
+            if (cb != null) cb.onCleared(verified);
+        };
+        // Watchdog: callback removeAllCookies yang tidak pernah
+        // datang tidak boleh memacetkan login selamanya.
+        new Handler(Looper.getMainLooper()).postDelayed(
+                () -> once.onCleared(!isCookieLoggedIn()), 4000);
+        clearCookiesAttempt(once, 0);
     }
 
     private static void clearCookiesAttempt(
@@ -254,22 +308,19 @@ public class Auth {
                 try { manager.flush(); } catch (Exception ignored) {}
                 main.post(() -> {
                     if (!isCookieLoggedIn()) {
-                        cookieClearPending = false;
-                        if (cb != null) cb.onCleared(true);
+                        cb.onCleared(true);
                     } else if (attempt < 4) {
                         main.postDelayed(() ->
                                 clearCookiesAttempt(cb, attempt + 1),
                                 300);
                     } else {
-                        cookieClearPending = false;
-                        if (cb != null) cb.onCleared(false);
+                        cb.onCleared(false);
                     }
                 });
             });
             manager.flush();
         } catch (Exception e) {
-            cookieClearPending = false;
-            if (cb != null) main.post(() -> cb.onCleared(false));
+            main.post(() -> cb.onCleared(false));
         }
     }
 
@@ -290,8 +341,10 @@ public class Auth {
         String refresh = token.optString("refresh_token");
         if (!refresh.isEmpty()) e.putString(KEY_REFRESH, refresh);
         long expiresIn = token.optLong("expires_in", 3600);
+        // Clamp: expires_in raksasa/negatif tidak overflow (H28).
+        expiresIn = Math.max(120, Math.min(86400, expiresIn));
         e.putLong(KEY_EXPIRES,
-                System.currentTimeMillis() + Math.max(60, expiresIn - 60) * 1000L);
+                System.currentTimeMillis() + (expiresIn - 60) * 1000L);
         e.apply();
     }
 
@@ -316,15 +369,32 @@ public class Auth {
             DeviceCode d = new DeviceCode();
             d.deviceCode = o.optString("device_code");
             d.userCode = o.optString("user_code");
-            String url = o.optString("verification_url_complete");
-            if (url.isEmpty()) url = o.optString("verification_url");
-            if (!url.isEmpty()) d.verificationUrl = url;
-            d.intervalSec = Math.max(3, o.optInt("interval", 5));
-            d.expiresInSec = o.optInt("expires_in", 1800);
+            // Hanya alamat resmi Google (mega3 perluasan:
+            // verification_url_complete membawa kode ke history;
+            // pakai verification_url polos bila ada).
+            String url = o.optString("verification_url");
+            if (url.isEmpty()) url = o.optString("verification_url_complete");
+            if (isOfficialDeviceUrl(url)) d.verificationUrl = url;
+            d.intervalSec = Math.max(3,
+                    Math.min(60, o.optInt("interval", 5)));
+            d.expiresInSec = Math.max(60,
+                    Math.min(3600, o.optInt("expires_in", 1800)));
             return d.deviceCode.isEmpty() || d.userCode.isEmpty() ? null : d;
         } catch (Exception e) {
             return null;
         }
+    }
+
+    /** https + host Google resmi saja untuk halaman kode. */
+    public static boolean isOfficialDeviceUrl(String url) {
+        try {
+            java.net.URL u = new java.net.URL(url);
+            String h = u.getHost().toLowerCase(java.util.Locale.ROOT);
+            return "https".equalsIgnoreCase(u.getProtocol())
+                    && (h.equals("google.com")
+                    || h.equals("www.google.com")
+                    || h.equals("accounts.google.com"));
+        } catch (Exception e) { return false; }
     }
 
     public enum PollResult { PENDING, SLOW_DOWN, SUCCESS, DENIED, EXPIRED, ERROR }
@@ -334,6 +404,13 @@ public class Auth {
      * Blocking; call off-main.
      */
     public static PollResult pollToken(Context ctx, String deviceCode) {
+        return pollToken(ctx, deviceCode, -1);
+    }
+
+    /** expectedGen >= 0: hasil basi sesudah layar ditutup/keluar
+     *  akun tidak boleh menyimpan sesi (tambahan D5). */
+    public static PollResult pollToken(Context ctx, String deviceCode,
+                                       long expectedGen) {
         try {
             String body = "client_id=" + enc(CLIENT_ID)
                     + "&client_secret=" + enc(CLIENT_SECRET)
@@ -342,6 +419,14 @@ public class Auth {
             HttpResult r = formPost(TOKEN_URL, body);
             JSONObject o = new JSONObject(r.body);
             if (r.status == 200 && !o.optString("access_token").isEmpty()) {
+                // Sukses tanpa refresh token = sesi palsu yang
+                // mati sejam lagi (mega2); jangan simpan.
+                if (o.optString("refresh_token").isEmpty()) {
+                    return PollResult.ERROR;
+                }
+                if (expectedGen >= 0 && generation() != expectedGen) {
+                    return PollResult.ERROR;
+                }
                 saveTokens(ctx, o);
                 loggedOutLatch = false;
                 bumpGeneration();
@@ -371,35 +456,80 @@ public class Auth {
      * it so the user is not logged out by a flaky connection.
      * Blocking; call off-main.
      */
-    public static synchronized boolean ensureFreshToken(Context ctx) {
-        SharedPreferences p = prefs(ctx);
-        String refresh = p.getString(KEY_REFRESH, "");
-        if (refresh == null || refresh.isEmpty()) return false;
-        String access = p.getString(KEY_ACCESS, "");
-        long expires = p.getLong(KEY_EXPIRES, 0);
-        if (access != null && !access.isEmpty()
-                && System.currentTimeMillis() < expires) {
-            return true;
+    private static volatile long lastRefreshFailAtMs = 0;
+    private static volatile boolean refreshInFlight = false;
+
+    public static boolean ensureFreshToken(Context ctx) {
+        String refresh;
+        synchronized (Auth.class) {
+            SharedPreferences p = prefs(ctx);
+            refresh = p.getString(KEY_REFRESH, "");
+            if (refresh == null || refresh.isEmpty()) return false;
+            String access = p.getString(KEY_ACCESS, "");
+            long expires = p.getLong(KEY_EXPIRES, 0);
+            if (access != null && !access.isEmpty()
+                    && System.currentTimeMillis() < expires) {
+                return true;
+            }
+            // Backoff: refresh gagal tidak diulang tiap request.
+            if (System.currentTimeMillis() - lastRefreshFailAtMs < 30000) {
+                return access != null && !access.isEmpty();
+            }
+            if (refreshInFlight) {
+                // Tunggu pemilik refresh, jangan HTTP dobel.
+                long waitUntil = System.currentTimeMillis() + 16000;
+                while (refreshInFlight
+                        && System.currentTimeMillis() < waitUntil) {
+                    try { Auth.class.wait(250); }
+                    catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
+                String a2 = prefs(ctx).getString(KEY_ACCESS, "");
+                return a2 != null && !a2.isEmpty()
+                        && System.currentTimeMillis()
+                                < prefs(ctx).getLong(KEY_EXPIRES, 0);
+            }
+            refreshInFlight = true;
         }
+        long genAtStart = generation();
         try {
             String body = "client_id=" + enc(CLIENT_ID)
                     + "&client_secret=" + enc(CLIENT_SECRET)
                     + "&refresh_token=" + enc(refresh)
                     + "&grant_type=refresh_token";
+            // HTTP di luar lock kelas (mega#7).
             HttpResult r = formPost(TOKEN_URL, body);
             JSONObject o = new JSONObject(r.body);
-            if (r.status == 200 && !o.optString("access_token").isEmpty()) {
-                saveTokens(ctx, o);
-                return true;
+            synchronized (Auth.class) {
+                // Logout/login ulang selama HTTP: hasil lama
+                // tidak boleh menghidupkan sesi (G15).
+                String nowRefresh = prefs(ctx).getString(KEY_REFRESH, "");
+                if (generation() != genAtStart
+                        || !refresh.equals(nowRefresh)) {
+                    return false;
+                }
+                if (r.status == 200
+                        && !o.optString("access_token").isEmpty()) {
+                    saveTokens(ctx, o);
+                    return true;
+                }
+                lastRefreshFailAtMs = System.currentTimeMillis();
+                if ("invalid_grant".equals(o.optString("error"))) {
+                    clearTokens(ctx);
+                }
+                return false;
             }
-            if ("invalid_grant".equals(o.optString("error"))) {
-                // Refresh token revoked/expired for good: drop the tokens
-                // (a cookie session, if any, stays signed in).
-                clearTokens(ctx);
-            }
-            return false;
         } catch (Exception e) {
+            lastRefreshFailAtMs = System.currentTimeMillis();
+            String access = prefs(ctx).getString(KEY_ACCESS, "");
             return access != null && !access.isEmpty();
+        } finally {
+            synchronized (Auth.class) {
+                refreshInFlight = false;
+                Auth.class.notifyAll();
+            }
         }
     }
 
@@ -445,11 +575,12 @@ public class Auth {
             JSONObject o = new JSONObject();
             String cookie = cookie(ctx);
             String sid = sapisid(cookie);
-            if (!sid.isEmpty()) {
-                long ts = System.currentTimeMillis() / 1000;
-                String hash = sha1(ts + " " + sid + " " + ORIGIN);
+            boolean cookieDead = false;
+            try { cookieDead = InnerTube.isSessionExpired() && hasBearer(ctx); }
+            catch (Throwable ignored) {}
+            if (!sid.isEmpty() && !cookieDead) {
                 o.put("Cookie", cookie);
-                o.put("Authorization", "SAPISIDHASH " + ts + "_" + hash);
+                o.put("Authorization", combinedHashAuth(cookie));
                 o.put("X-Goog-AuthUser", "0");
                 o.put("X-Origin", ORIGIN);
                 return o.toString();
@@ -512,6 +643,7 @@ public class Auth {
         HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
         try {
             c.setRequestMethod("POST");
+            c.setInstanceFollowRedirects(false);
             c.setConnectTimeout(10000);
             c.setReadTimeout(15000);
             c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded");
@@ -527,7 +659,14 @@ public class Auth {
                         new InputStreamReader(in, StandardCharsets.UTF_8))) {
                     char[] buf = new char[4096];
                     int n;
-                    while ((n = r.read(buf)) > 0) sb.append(buf, 0, n);
+                    long deadline = System.currentTimeMillis() + 20000;
+                    while ((n = r.read(buf)) > 0) {
+                        if (sb.length() + n > 65536
+                                || System.currentTimeMillis() > deadline) {
+                            throw new java.io.IOException("body");
+                        }
+                        sb.append(buf, 0, n);
+                    }
                 }
             }
             return new HttpResult(status, sb.toString());

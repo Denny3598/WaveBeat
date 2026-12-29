@@ -111,6 +111,11 @@ public class InnerTube {
      * sign-in headers when available. Returns parsed JSON or null.
      * Blocking; call off-main. Never throws.
      */
+    static int utcOffsetMinutes() {
+        return java.util.TimeZone.getDefault()
+                .getOffset(System.currentTimeMillis()) / 60000;
+    }
+
     public static JSONObject postYtm(String endpoint, JSONObject payload) {
         YtmResult r = postYtmResult(endpoint, payload);
         return r.ok ? r.json : null;
@@ -127,11 +132,12 @@ public class InnerTube {
                                           JSONObject payload) {
         YtmResult out = new YtmResult();
         boolean authSent = false;
+        long authGenAtStart = Auth.generation();
         try {
             JSONObject client = obj("clientName", "WEB_REMIX",
                     "clientVersion", "1.20250101.01.00",
                     "hl", ContentLocale.hl(), "gl", ContentLocale.gl(),
-                    "utcOffsetMinutes", 420);
+                    "utcOffsetMinutes", utcOffsetMinutes());
             JSONObject body = new JSONObject();
             body.put("context", obj("client", client));
             if (payload != null) {
@@ -196,7 +202,11 @@ public class InnerTube {
                 // Hanya sesi yang benar-benar terkirim yang bisa
                 // kedaluwarsa; anonim 401 bukan sesi mati.
                 out.authExpired = authSent;
-                if (authSent) noteSessionExpired();
+                // Respons basi akun lama tidak menandai sesi
+                // baru kedaluwarsa (tambahan D7).
+                if (authSent && Auth.generation() == authGenAtStart) {
+                    noteSessionExpired();
+                }
                 return out;
             }
             if (r.status == 200 && root != null
@@ -205,7 +215,10 @@ public class InnerTube {
                 out.json = root;
                 // Permintaan terautentikasi yang berhasil lagi
                 // berarti sesi pulih (mis. sesudah login ulang).
-                if (authSent && sessionExpired) clearSessionExpired();
+                if (authSent && sessionExpired
+                        && Auth.generation() == authGenAtStart) {
+                    clearSessionExpired();
+                }
                 return out;
             }
             if (r.status < 0) out.errorKind = "network";
@@ -239,11 +252,30 @@ public class InnerTube {
                                   String body, int connectMs, int readMs) {
         HttpURLConnection c = null;
         try {
-            c = (HttpURLConnection) new URL(url).openConnection();
+            boolean authHeaders = headers != null
+                    && (headers.has("Cookie")
+                    || headers.has("Authorization"));
+            java.net.URL parsed = new java.net.URL(url);
+            String host = parsed.getHost() == null ? ""
+                    : parsed.getHost().toLowerCase(java.util.Locale.ROOT);
+            boolean googleHost = host.equals("youtube.com")
+                    || host.endsWith(".youtube.com")
+                    || host.equals("google.com")
+                    || host.endsWith(".google.com")
+                    || host.endsWith(".googlevideo.com")
+                    || host.endsWith(".googleapis.com");
+            // Kredensial hanya ke https host Google/YouTube,
+            // dan redirect tidak diikuti supaya cookie/token
+            // tidak bocor ke host tujuan redirect (G28).
+            if (authHeaders && (!"https".equalsIgnoreCase(
+                    parsed.getProtocol()) || !googleHost)) {
+                return new HttpResult(-1, "host auth ditolak");
+            }
+            c = (HttpURLConnection) parsed.openConnection();
             c.setRequestMethod(method);
             c.setConnectTimeout(connectMs);
             c.setReadTimeout(readMs);
-            c.setInstanceFollowRedirects(true);
+            c.setInstanceFollowRedirects(!authHeaders);
             if (headers != null) {
                 Iterator<String> it = headers.keys();
                 while (it.hasNext()) {
@@ -258,14 +290,30 @@ public class InnerTube {
                 try (OutputStream os = c.getOutputStream()) { os.write(bytes); }
             }
             int status = c.getResponseCode();
+            long expected = c.getContentLengthLong();
             InputStream in = status >= 400 ? c.getErrorStream() : c.getInputStream();
             StringBuilder sb = new StringBuilder();
+            long deadline = System.currentTimeMillis()
+                    + connectMs + readMs + 5000L;
             if (in != null) {
                 try (BufferedReader r = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {
                     char[] buf = new char[8192];
                     int n;
-                    while ((n = r.read(buf)) > 0) sb.append(buf, 0, n);
+                    while ((n = r.read(buf)) > 0) {
+                        if (sb.length() + n > 20 * 1024 * 1024
+                                || System.currentTimeMillis() > deadline) {
+                            return new HttpResult(-1, "body/deadline");
+                        }
+                        sb.append(buf, 0, n);
+                    }
                 }
+            }
+            // Body terpotong bersih = jaringan, bukan invalid (F30).
+            if (expected > 0 && status < 400
+                    && sb.toString().getBytes(StandardCharsets.UTF_8).length
+                            < expected
+                    && c.getContentEncoding() == null) {
+                return new HttpResult(-1, "body terpotong");
             }
             return new HttpResult(status, sb.toString());
         } catch (Exception e) {
@@ -463,8 +511,21 @@ public class InnerTube {
     }
 
     private static boolean urlHasPot(String url) {
-        return url != null && (url.contains("pot=")
-                || url.contains("pot%3D"));
+        if (url == null) return false;
+        int frag = url.indexOf('#');
+        String u = frag >= 0 ? url.substring(0, frag) : url;
+        int q = u.indexOf('?');
+        if (q < 0) return false;
+        for (String part : u.substring(q + 1).split("&")) {
+            int eq = part.indexOf('=');
+            String k = eq >= 0 ? part.substring(0, eq) : part;
+            try {
+                k = java.net.URLDecoder.decode(k, "UTF-8");
+            } catch (Exception ignored) {}
+            if ("pot".equals(k) && eq >= 0
+                    && part.length() > eq + 1) return true;
+        }
+        return false;
     }
 
     // ---- v1.1.1 resolve diagnostics ------------------------------------
@@ -734,7 +795,9 @@ public class InnerTube {
 
     /** Cached visitorData without any network call ("" if none yet). */
     private static String cachedVisitorData() {
-        return System.currentTimeMillis() - visitorDataAtMs < 6 * 3600 * 1000L
+        return visitorData != null && !visitorData.isEmpty()
+                && !"null".equals(visitorData)
+                && System.currentTimeMillis() - visitorDataAtMs < 6 * 3600 * 1000L
                 ? visitorData : "";
     }
 
@@ -782,8 +845,11 @@ public class InnerTube {
                 JSONObject rc = new JSONObject(r.body)
                         .optJSONObject("responseContext");
                 if (rc != null) {
-                    visitorData = rc.optString("visitorData");
-                    if (!visitorData.isEmpty()) {
+                    String fresh = rc.optString("visitorData");
+                    // Nilai baik tidak ditimpa kosong/"null" (H16).
+                    if (fresh != null && fresh.length() >= 8
+                            && !"null".equals(fresh)) {
+                        visitorData = fresh;
                         visitorDataAtMs = System.currentTimeMillis();
                     }
                 }
@@ -853,7 +919,7 @@ public class InnerTube {
             "__Secure-1PSID","__Secure-3PSID"};
         StringBuilder b = new StringBuilder();
         for (String w : want) {
-            if (authCookie.contains(w + "=")) {
+            if (!Auth.cookieValue(authCookie, w).isEmpty()) {
                 if (b.length() > 0) b.append(',');
                 b.append(w);
             }
@@ -866,30 +932,25 @@ public class InnerTube {
     }
 
     private static String sapisidHashAuth(String origin) {
+        // Skema per cookie benar (mega#5); origin pemanggil
+        // tetap dihormati lewat combinedHashAuth di bawah.
         try {
             if (authCookie == null || authCookie.isEmpty()) return "";
-            String sapisid = "", secure3p = "", secure1p = "";
-            for (String part : authCookie.split(";")) {
-                String t = part.trim();
-                int eq = t.indexOf('=');
-                if (eq <= 0) continue;
-                String name = t.substring(0, eq).trim();
-                String value = t.substring(eq + 1).trim();
-                if (value.isEmpty()) continue;
-                if (name.equals("SAPISID")) sapisid = value;
-                else if (name.equals("__Secure-3PAPISID")) secure3p = value;
-                else if (name.equals("__Secure-1PAPISID")) secure1p = value;
+            if ("https://music.youtube.com".equals(origin)) {
+                return Auth.combinedHashAuth(authCookie);
             }
-            String sid = !sapisid.isEmpty() ? sapisid
-                    : !secure3p.isEmpty() ? secure3p : secure1p;
-            if (sid.isEmpty()) return "";
-            long ts = System.currentTimeMillis() / 1000;
-            MessageDigest md = MessageDigest.getInstance("SHA-1");
-            byte[] digest = md.digest((ts + " " + sid + " " + origin)
-                    .getBytes(StandardCharsets.UTF_8));
-            StringBuilder hex = new StringBuilder();
-            for (byte b : digest) hex.append(String.format("%02x", b));
-            return "SAPISIDHASH " + ts + "_" + hex;
+            StringBuilder b = new StringBuilder();
+            String[][] schemes = {{"SAPISID", "SAPISIDHASH"},
+                    {"__Secure-1PAPISID", "SAPISID1PHASH"},
+                    {"__Secure-3PAPISID", "SAPISID3PHASH"}};
+            for (String[] sc : schemes) {
+                String h = hashAuth(authCookie, sc[0], sc[1], origin);
+                if (!h.isEmpty()) {
+                    if (b.length() > 0) b.append(' ');
+                    b.append(h);
+                }
+            }
+            return b.toString();
         } catch (Exception e) { return ""; }
     }
 
@@ -1957,9 +2018,18 @@ public class InnerTube {
                     android.util.Base64.URL_SAFE
                             | android.util.Base64.NO_WRAP);
             if (raw.length > 2 && raw[0] == 0x0A) {
-                int len = raw[1] & 0xFF;
-                if (len > 0 && 2 + len <= raw.length) {
-                    return new String(raw, 2, len,
+                // Panjang protobuf = varint, bisa >127 (mega3#1).
+                long len = 0;
+                int shift = 0;
+                int idx = 1;
+                while (idx < raw.length && idx <= 5) {
+                    int b = raw[idx++] & 0xFF;
+                    len |= (long) (b & 0x7F) << shift;
+                    if ((b & 0x80) == 0) break;
+                    shift += 7;
+                }
+                if (len > 0 && len <= raw.length - idx) {
+                    return new String(raw, idx, (int) len,
                             StandardCharsets.UTF_8);
                 }
             }
@@ -1968,17 +2038,26 @@ public class InnerTube {
     }
 
     static String stripQueryParam(String url, String key) {
-        int q = url.indexOf('?');
+        if (url == null) return "";
+        int frag = url.indexOf('#');
+        String fragment = frag >= 0 ? url.substring(frag) : "";
+        String u = frag >= 0 ? url.substring(0, frag) : url;
+        int q = u.indexOf('?');
         if (q < 0) return url;
-        String base = url.substring(0, q);
-        StringBuilder out = new StringBuilder(base);
+        StringBuilder out = new StringBuilder(u.substring(0, q));
         boolean first = true;
-        for (String part : url.substring(q + 1).split("&")) {
-            if (part.startsWith(key + "=") || part.equals(key)) continue;
+        for (String part : u.substring(q + 1).split("&")) {
+            if (part.isEmpty()) continue;
+            int eq = part.indexOf('=');
+            String k = eq >= 0 ? part.substring(0, eq) : part;
+            try {
+                k = java.net.URLDecoder.decode(k, "UTF-8");
+            } catch (Exception ignored) {}
+            if (k.equals(key)) continue;
             out.append(first ? '?' : '&').append(part);
             first = false;
         }
-        return out.toString();
+        return out.toString() + fragment;
     }
 
     /** Highest audio-only playlist URI from an HLS master. */
@@ -2188,58 +2267,101 @@ public class InnerTube {
         return list.isEmpty() ? null : list.get(0);
     }
 
-    /** First musicVideoType anywhere in a renderer JSON. */
+    /** musicVideoType terdekat (BFS), menu/navigation diabaikan
+     *  supaya tipe menu bersarang tidak mengalahkan endpoint
+     *  lagu itu sendiri (sapuan8 E1). */
     static String musicVideoTypeOf(Object node) {
-        if (node instanceof JSONObject) {
-            JSONObject o = (JSONObject) node;
-            String t = o.optString("musicVideoType");
-            if (!t.isEmpty()) return t;
-            Iterator<String> it = o.keys();
-            while (it.hasNext()) {
-                String r = musicVideoTypeOf(o.opt(it.next()));
-                if (!r.isEmpty()) return r;
-            }
-        } else if (node instanceof JSONArray) {
-            JSONArray a = (JSONArray) node;
-            for (int i = 0; i < a.length(); i++) {
-                String r = musicVideoTypeOf(a.opt(i));
-                if (!r.isEmpty()) return r;
+        java.util.ArrayDeque<Object> queue = new java.util.ArrayDeque<>();
+        java.util.ArrayDeque<Integer> depths = new java.util.ArrayDeque<>();
+        if (node != null) { queue.add(node); depths.add(0); }
+        int visited = 0;
+        while (!queue.isEmpty() && visited++ < 4000) {
+            Object cur = queue.poll();
+            int depth = depths.poll();
+            if (depth > 12) continue;
+            if (cur instanceof JSONObject) {
+                JSONObject o = (JSONObject) cur;
+                String t = o.optString("musicVideoType");
+                if (!t.isEmpty()) return t;
+                Iterator<String> it = o.keys();
+                while (it.hasNext()) {
+                    String k = it.next();
+                    if (k.contains("menu") || k.contains("Menu")
+                            || "navigationEndpoint".equals(k)
+                            || "contextMenu".equals(k)) continue;
+                    Object v = o.opt(k);
+                    if (v instanceof JSONObject
+                            || v instanceof JSONArray) {
+                        queue.add(v); depths.add(depth + 1);
+                    }
+                }
+            } else if (cur instanceof JSONArray) {
+                JSONArray a = (JSONArray) cur;
+                for (int i = 0; i < a.length(); i++) {
+                    Object v = a.opt(i);
+                    if (v instanceof JSONObject
+                            || v instanceof JSONArray) {
+                        queue.add(v); depths.add(depth + 1);
+                    }
+                }
             }
         }
         return "";
     }
 
     // ---- audio-version swap (v1.1.2, Denny: audio saja) -----------------
-    private static final java.util.concurrent.ConcurrentHashMap<String, String>
+    private static class SwapEntry {
+        Song song; long atMs;
+        SwapEntry(Song s) { song = s; atMs = System.currentTimeMillis(); }
+    }
+    private static final java.util.concurrent.ConcurrentHashMap<String, SwapEntry>
             AUDIO_SWAP_CACHE = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.concurrent.ConcurrentHashMap<String, Object>
+            AUDIO_SWAP_LOCKS = new java.util.concurrent.ConcurrentHashMap<>();
+    private static volatile boolean lastSwapSearchOk = false;
 
-    /**
-     * Same recording's ATV audio version for a video track, via
-     * songs-filtered search with strict title+artist(+album)
-     * matching and '- Topic' preference (Music space approach).
-     * Null when no convincing ATV exists. Cached incl. negatives.
-     * Blocking; call off-main.
-     */
+    private static Song copySong(Song s) {
+        if (s == null) return null;
+        Song c = new Song();
+        c.videoId = s.videoId; c.title = s.title; c.artist = s.artist;
+        c.artistId = s.artistId; c.album = s.album; c.albumId = s.albumId;
+        c.thumbnail = s.thumbnail; c.durationSec = s.durationSec;
+        c.musicVideoType = s.musicVideoType;
+        return c;
+    }
+
     public static Song searchAudioVersion(String title, String artist,
                                           String album, String excludeVideoId,
                                           int durationSec) {
-        String key = norm(title) + "|" + norm(artist) + "|" + norm(album);
-        String cached = AUDIO_SWAP_CACHE.get(key);
-        if (cached != null) {
-            if (cached.isEmpty()) return null;
-            Song s = new Song();
-            s.videoId = cached;
-            s.title = title == null ? "" : title;
-            s.artist = artist == null ? "" : artist;
-            s.album = album == null ? "" : album;
-            s.musicVideoType = "MUSIC_VIDEO_TYPE_ATV";
-            return s;
+        // Kunci memuat exclude/durasi/bahasa-wilayah (mega#8/A6);
+        // metadata hasil cache utuh, bukan rekonstruksi asal.
+        String key = norm(title) + "|" + norm(artist) + "|" + norm(album)
+                + "|" + (excludeVideoId == null ? "" : excludeVideoId)
+                + "|" + (durationSec > 0 ? durationSec / 5 : 0)
+                + "|" + ContentLocale.hl() + "-" + ContentLocale.gl();
+        if (norm(title).isEmpty()) return null;
+        Object lock = AUDIO_SWAP_LOCKS.computeIfAbsent(key, k -> new Object());
+        synchronized (lock) {
+            SwapEntry cached = AUDIO_SWAP_CACHE.get(key);
+            if (cached != null) {
+                long age = System.currentTimeMillis() - cached.atMs;
+                if (cached.song != null && age < 6 * 3600 * 1000L) {
+                    return copySong(cached.song);
+                }
+                // Negatif hanya 10 menit (A6).
+                if (cached.song == null && age < 10 * 60 * 1000L) {
+                    return null;
+                }
+            }
+            if (AUDIO_SWAP_CACHE.size() > 500) AUDIO_SWAP_CACHE.clear();
+            Song found = searchAudioVersionUncached(title, artist, album,
+                    excludeVideoId, durationSec);
+            // Gagal jaringan/429 tidak di-cache sebagai kosong.
+            if (found != null || lastSwapSearchOk) {
+                AUDIO_SWAP_CACHE.put(key, new SwapEntry(copySong(found)));
+            }
+            return found;
         }
-        Song found = searchAudioVersionUncached(title, artist, album,
-                excludeVideoId, durationSec);
-        AUDIO_SWAP_CACHE.put(key,
-                found == null ? "" : found.videoId);
-        return found;
     }
 
     private static Song searchAudioVersionUncached(String title, String artist,
@@ -2251,10 +2373,12 @@ public class InnerTube {
             String cleanArtist = artist == null ? ""
                     : artist.replaceAll("(?i)\\s*-\\s*Topic$", "").trim();
             String query = (cleanArtist + " " + cleanTitle).trim();
-            if (query.isEmpty()) return null;
+            lastSwapSearchOk = false;
+            if (query.isEmpty() || norm(cleanTitle).isEmpty()) return null;
             JSONObject client = obj("clientName", "WEB_REMIX",
-                    "clientVersion", "1.20250101.01.00", "hl", "id", "gl", "ID",
-                    "utcOffsetMinutes", 420);
+                    "clientVersion", "1.20250101.01.00",
+                    "hl", ContentLocale.hl(), "gl", ContentLocale.gl(),
+                    "utcOffsetMinutes", utcOffsetMinutes());
             JSONObject payload = obj("context", obj("client", client),
                     "query", query,
                     "params", "EgWKAQIIAWoMEA4QChADEAQQCRAF"); // songs
@@ -2272,6 +2396,7 @@ public class InnerTube {
                     headers, payload.toString(), 4000, 7000);
             if (r.status != 200) return null;
             JSONObject root = new JSONObject(r.body);
+            lastSwapSearchOk = true;
             List<JSONObject> items = new ArrayList<>();
             findAll(root, "musicResponsiveListItemRenderer", items);
             String nt = norm(cleanTitle), na = norm(cleanArtist);
@@ -2293,13 +2418,15 @@ public class InnerTube {
                 }
                 String st2 = norm(s.title), sa = norm(s.artist);
                 int score = 0;
+                if (st2.isEmpty() || nt.isEmpty()) continue;
                 if (st2.equals(nt)) score += 100;
-                else if (st2.contains(nt) || nt.contains(st2)) score += 55;
+                else if (tokenSubset(st2, nt) || tokenSubset(nt, st2)) score += 55;
                 else continue;
                 String saClean = sa.replaceAll(" topic$", "").trim();
                 boolean artistOk = !na.isEmpty() && !saClean.isEmpty()
                         && (saClean.equals(na)
-                        || saClean.contains(na) || na.contains(saClean));
+                        || tokenSubset(saClean, na)
+                        || tokenSubset(na, saClean));
                 // v1.7.2 (Denny, DRIP): kandidat artis beda ditolak
                 // mutlak, bukan sekadar -50 (judul generik + durasi
                 // mirip dulu lolos 140). Artis kandidat kosong hanya
@@ -2320,7 +2447,8 @@ public class InnerTube {
                 if (!nal.isEmpty() && !s.album.isEmpty()) {
                     String sal = norm(s.album);
                     if (sal.equals(nal)) score += 40;
-                    else if (sal.contains(nal) || nal.contains(sal)) score += 20;
+                    else if (tokenSubset(sal, nal)
+                            || tokenSubset(nal, sal)) score += 20;
                 }
                 int diff = Integer.MAX_VALUE;
                 if (durationSec > 0 && s.durationSec > 0) {
@@ -2344,8 +2472,27 @@ public class InnerTube {
     }
 
     private static String norm(String s) {
-        return s == null ? "" : s.toLowerCase()
-                .replaceAll("[^a-z0-9]+", " ").trim();
+        if (s == null) return "";
+        // Unicode: judul non-Latin tidak kosong (H1/mega4);
+        // diakritik dilipat, aksara lain dipertahankan.
+        String n = java.text.Normalizer.normalize(s,
+                java.text.Normalizer.Form.NFD)
+                .replaceAll("\\p{Mn}+", "")
+                .toLowerCase(java.util.Locale.ROOT);
+        return n.replaceAll("[^\\p{L}\\p{N}]+", " ").trim();
+    }
+
+    /** Semua token a ada sebagai kata utuh di b (B4). */
+    private static boolean tokenSubset(String a, String b) {
+        if (a == null || b == null || a.isEmpty() || b.isEmpty()) {
+            return false;
+        }
+        java.util.Set<String> bt = new HashSet<>(
+                java.util.Arrays.asList(b.split(" ")));
+        for (String t : a.split(" ")) {
+            if (!t.isEmpty() && !bt.contains(t)) return false;
+        }
+        return true;
     }
 
     /**
@@ -2400,8 +2547,9 @@ public class InnerTube {
             String query = (cleanArtist + " " + cleanTitle).trim();
             if (query.isEmpty()) return new ArrayList<>();
             JSONObject client = obj("clientName", "WEB_REMIX",
-                    "clientVersion", "1.20250101.01.00", "hl", "id", "gl", "ID",
-                    "utcOffsetMinutes", 420);
+                    "clientVersion", "1.20250101.01.00",
+                    "hl", ContentLocale.hl(), "gl", ContentLocale.gl(),
+                    "utcOffsetMinutes", utcOffsetMinutes());
             JSONObject headers = obj("Content-Type", "application/json",
                     "User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                             + "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -2450,10 +2598,12 @@ public class InnerTube {
                     "remaster", "version", "edit", "tribute", "parody"};
             List<Song> scored = new ArrayList<>();
             List<Integer> scores = new ArrayList<>();
+            java.util.Set<String> seenAlt = new HashSet<>();
             for (JSONObject it : items) {
                 Song s = parseSearchSong(it);
                 if (s == null || s.videoId.isEmpty()
-                        || s.videoId.equals(excludeVideoId)) continue;
+                        || s.videoId.equals(excludeVideoId)
+                        || !seenAlt.add(s.videoId)) continue;
                 String st2 = norm(s.title.replaceAll(
                         "(?i)\\s*[\\(\\[][^\\)\\]]*(official|video|audio|lyric|visualizer|mv)[^\\)\\]]*[\\)\\]]",
                         ""));
@@ -2544,16 +2694,29 @@ public class InnerTube {
                             if (we != null) s.videoId = we.optString("videoId");
                         }
                     }
-                    for (String part : parts) {
-                        if (part.matches("\\d+[.:]\\d{2}([.:]\\d{2})?")) {
+                    for (int pi = 0; pi < parts.size(); pi++) {
+                        String part = parts.get(pi);
+                        boolean last = pi == parts.size() - 1;
+                        if (part.matches("\\d+:\\d{2}(:\\d{2})?")) {
                             s.durationSec = parseDuration(part);
-                        } else if (s.artist.isEmpty()
-                                && !part.matches("(?i)lagu|video|album|single|ep")
-                                && !part.matches("\\d{4}")) {
+                        } else if (pi == 0 && part.matches(
+                                "(?i)lagu|video|album|single|ep|song")) {
+                            // label tipe hanya di posisi pertama;
+                            // album bernama "1989"/"Album" sesudah
+                            // artis tidak dibuang (mega#10).
+                            continue;
+                        } else if ((part.equals("&") || part.equals(","))
+                                && !s.artist.isEmpty() && s.album.isEmpty()) {
+                            s.artist += " " + part;
+                        } else if (s.artist.isEmpty()) {
                             s.artist = part;
+                        } else if (!s.artist.isEmpty()
+                                && (s.artist.endsWith(" &")
+                                || s.artist.endsWith(" ,"))
+                                && s.album.isEmpty()) {
+                            s.artist += " " + part;
                         } else if (s.album.isEmpty()
-                                && !part.matches("(?i)lagu|video|single|ep")
-                                && !part.matches("\\d{4}")) {
+                                && !(part.matches("\\d{4}") && last)) {
                             s.album = part;
                         }
                     }
@@ -2571,11 +2734,21 @@ public class InnerTube {
                 album = "", albumId = "", thumbnail = "";
         public int durationSec = 0;
         public String musicVideoType = "";
+        // Tampilan/resume saja (F45/G36/F48): tidak ikut
+        // pencocokan lirik/cover/kandidat playback.
+        public boolean explicit = false;
+        public String displayArtist = "";
+        public int playbackPositionSec = 0;
         public JSONObject toJson() {
             return obj("videoId", videoId, "title", title, "artist", artist,
                     "artistId", artistId, "album", album, "albumId", albumId,
                     "thumbnail", thumbnail, "durationSec", durationSec,
-                    "musicVideoType", musicVideoType);
+                    "musicVideoType", musicVideoType,
+                    "explicit", explicit,
+                    "displayArtist", displayArtist == null
+                            ? "" : displayArtist,
+                    "playbackPositionSec",
+                    Math.max(0, playbackPositionSec));
         }
         public static Song fromJson(JSONObject o) {
             Song s = new Song();
@@ -2589,6 +2762,16 @@ public class InnerTube {
             s.thumbnail = o.optString("thumbnail");
             s.durationSec = o.optInt("durationSec");
             s.musicVideoType = o.optString("musicVideoType");
+            s.explicit = o.optBoolean("explicit");
+            s.displayArtist = o.optString("displayArtist");
+            s.playbackPositionSec = Math.max(0,
+                    o.optInt("playbackPositionSec"));
+            if (s.musicVideoType.isEmpty()) {
+                String sub = o.optString("subtitle");
+                if (sub.startsWith("Video")) {
+                    s.musicVideoType = "MUSIC_VIDEO_TYPE_OMV";
+                }
+            }
             return s;
         }
     }
@@ -2600,7 +2783,7 @@ public class InnerTube {
             JSONObject client = obj("clientName", "WEB_REMIX",
                     "clientVersion", "1.20241202.01.00",
                     "hl", ContentLocale.hl(), "gl", ContentLocale.gl(),
-                    "utcOffsetMinutes", 420);
+                    "utcOffsetMinutes", utcOffsetMinutes());
             JSONObject payload = obj(
                     "context", obj("client", client),
                     "videoId", videoId,
@@ -2613,6 +2796,17 @@ public class InnerTube {
                     "User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
                     "Origin", "https://music.youtube.com",
                     "Referer", "https://music.youtube.com/");
+            try {
+                if (appContext != null) {
+                    JSONObject auth = new JSONObject(
+                            Auth.authHeadersJson(appContext));
+                    Iterator<String> ait = auth.keys();
+                    while (ait.hasNext()) {
+                        String k = ait.next();
+                        headers.put(k, auth.get(k));
+                    }
+                }
+            } catch (Throwable ignored) {}
             HttpResult r = http("POST",
                     "https://music.youtube.com/youtubei/v1/next?prettyPrint=false",
                     headers, payload.toString(), 5000, 10000);
@@ -2620,14 +2814,17 @@ public class InnerTube {
             JSONObject root = new JSONObject(r.body);
             List<JSONObject> panels = new ArrayList<>();
             findAll(root, "playlistPanelVideoRenderer", panels);
+            java.util.Set<String> seenRadio = new HashSet<>();
             for (JSONObject p : panels) {
                 Song s = parsePanelVideo(p);
                 // Audio-only queue: known non-ATV videos never queue.
                 if (s != null && !s.videoId.isEmpty()
+                        && seenRadio.add(s.videoId)
                         && (s.musicVideoType.isEmpty()
                                 || "MUSIC_VIDEO_TYPE_ATV"
                                         .equals(s.musicVideoType))) {
                     out.add(s);
+                    if (out.size() >= 50) break;
                 }
             }
         } catch (Exception ignored) {}
@@ -2670,8 +2867,10 @@ public class InnerTube {
                             s.album = text; s.albumId = browseId;
                         }
                     }
-                    if (s.artist.isEmpty() && runs.length() > 0) {
-                        s.artist = runs.optJSONObject(0).optString("text").trim();
+                    if (s.artist.isEmpty() && runs.length() > 0
+                            && runs.optJSONObject(0) != null) {
+                        s.artist = runs.optJSONObject(0)
+                                .optString("text").trim();
                     }
                 }
             }
@@ -2706,31 +2905,54 @@ public class InnerTube {
         }
         if (thumbs == null) thumbs = thumbObj.optJSONArray("thumbnails");
         if (thumbs == null || thumbs.length() == 0) return "";
-        JSONObject last = thumbs.optJSONObject(thumbs.length() - 1);
-        return last == null ? "" : last.optString("url");
+        for (int i = thumbs.length() - 1; i >= 0; i--) {
+            JSONObject t = thumbs.optJSONObject(i);
+            String url = t == null ? "" : t.optString("url");
+            if (url.startsWith("https://")) return url;
+        }
+        return "";
     }
 
     public static int parseDuration(String s) {
         if (s == null) return 0;
-        String[] parts = s.trim().split("[.:]");
+        String t = s.trim();
+        if (!t.matches("\\d+:\\d{2}(:\\d{2})?")) return 0;
+        String[] parts = t.split(":");
         try {
-            if (parts.length == 2) return Integer.parseInt(parts[0]) * 60 + Integer.parseInt(parts[1]);
-            if (parts.length == 3) return Integer.parseInt(parts[0]) * 3600
-                    + Integer.parseInt(parts[1]) * 60 + Integer.parseInt(parts[2]);
-        } catch (Exception ignored) {}
-        return 0;
+            long total;
+            if (parts.length == 2) {
+                int sec = Integer.parseInt(parts[1]);
+                if (sec >= 60) return 0;
+                total = Long.parseLong(parts[0]) * 60 + sec;
+            } else {
+                int min = Integer.parseInt(parts[1]);
+                int sec = Integer.parseInt(parts[2]);
+                if (min >= 60 || sec >= 60) return 0;
+                total = Long.parseLong(parts[0]) * 3600
+                        + min * 60L + sec;
+            }
+            return total > 0 && total <= 12 * 3600 ? (int) total : 0;
+        } catch (Exception ignored) { return 0; }
     }
 
     static void findAll(Object node, String key, List<JSONObject> out) {
+        findAll(node, key, out, 0);
+    }
+
+    private static void findAll(Object node, String key,
+                                List<JSONObject> out, int depth) {
+        if (depth > 64 || out.size() > 2000) return;
         if (node instanceof JSONObject) {
             JSONObject o = (JSONObject) node;
             JSONObject hit = o.optJSONObject(key);
             if (hit != null) out.add(hit);
             Iterator<String> it = o.keys();
-            while (it.hasNext()) findAll(o.opt(it.next()), key, out);
+            while (it.hasNext()) findAll(o.opt(it.next()), key, out, depth + 1);
         } else if (node instanceof JSONArray) {
             JSONArray a = (JSONArray) node;
-            for (int i = 0; i < a.length(); i++) findAll(a.opt(i), key, out);
+            for (int i = 0; i < a.length(); i++) {
+                findAll(a.opt(i), key, out, depth + 1);
+            }
         }
     }
 }

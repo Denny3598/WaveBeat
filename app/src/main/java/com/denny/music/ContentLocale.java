@@ -56,6 +56,28 @@ public final class ContentLocale {
             "ES", "PT", "IT", "BR", "MX", "AR", "CL",
             "CO", "SA", "AE", "EG", "TR", "RU", "ZA"};
 
+    private static final java.util.concurrent.atomic.AtomicInteger
+            REFRESH_GEN = new java.util.concurrent.atomic.AtomicInteger();
+    private static final java.util.concurrent.ExecutorService
+            LOC_EXEC = Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "wavebeat-loc");
+                t.setDaemon(true); return t;
+            });
+    public static String[] countriesSorted(Context ctx) {
+        String[] out = COUNTRIES.clone();
+        java.text.Collator col = java.text.Collator.getInstance(
+                new Locale(Lang.code(ctx)));
+        java.util.Arrays.sort(out, (a, b) -> col.compare(
+                countryName(ctx, a), countryName(ctx, b)));
+        return out;
+    }
+    public static boolean contentHlFallsBack(Context ctx) {
+        String c = languageChoice(ctx);
+        String code = FOLLOW.equals(c) ? Lang.code(ctx)
+                : AUTO.equals(c) ? languageForCountry(autoCountry(ctx))
+                : c;
+        return "jv".equals(code) || "su".equals(code);
+    }
     private static SharedPreferences prefs(Context ctx) {
         return ctx.getSharedPreferences(
                 SettingsActivity.PREFS, Context.MODE_PRIVATE);
@@ -95,7 +117,7 @@ public final class ContentLocale {
         try {
             String v = prefs(ctx).getString(
                     "contentAutoCountry", "");
-            if (v == null || v.length() != 2) return "";
+            if (v == null || !v.matches("[A-Za-z]{2}")) return "";
             return v.toUpperCase(Locale.US);
         } catch (Throwable ignored) {
             return "";
@@ -134,6 +156,14 @@ public final class ContentLocale {
             case "CO": return "es";
             case "PT": case "BR": return "pt";
             case "SA": case "AE": case "EG": return "ar";
+            case "TH": return "th";
+            case "VN": return "vi";
+            case "DE": return "de";
+            case "FR": return "fr";
+            case "NL": return "nl";
+            case "IT": return "it";
+            case "TR": return "tr";
+            case "RU": return "ru";
             case "SG": case "AU": case "NZ": case "US":
             case "CA": case "GB": case "PH": case "ZA":
                 return "en";
@@ -218,12 +248,15 @@ public final class ContentLocale {
                 if (onChanged != null) Ui.main(onChanged);
                 return;
             }
+            final int gen = REFRESH_GEN.incrementAndGet();
             Ui.io(() -> {
                 String country = detectCountry(app);
+                if (gen != REFRESH_GEN.get() || !usesAuto(app)) return;
                 if (country == null || country.isEmpty()) {
                     if (onChanged != null) Ui.main(onChanged);
                     return;
                 }
+                if (gen != REFRESH_GEN.get() || !usesAuto(app)) return;
                 String before = autoCountry(app);
                 prefs(app).edit()
                         .putString("contentAutoCountry", country)
@@ -310,7 +343,7 @@ public final class ContentLocale {
             if (Build.VERSION.SDK_INT >= 30) {
                 CancellationSignal cancel = new CancellationSignal();
                 lm.getCurrentLocation(provider, cancel,
-                        Executors.newSingleThreadExecutor(),
+                        LOC_EXEC,
                         loc -> {
                             ref.set(loc);
                             latch.countDown();

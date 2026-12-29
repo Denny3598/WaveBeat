@@ -1,6 +1,5 @@
 # Signing keys & secrets — NEVER commit these
-keystore/*
-!keystore/release.jks.enc
+keystore/
 *.jks
 *.keystore
 *password*
@@ -17,5 +16,19 @@ app/src/main/res/mipmap-*/ic_launcher.png
 app/src/main/res/mipmap-*/ic_launcher_round.png
 app/src/main/res/drawable-xxhdpi/ic_stat_music.png
 app/src/main/assets/avatar.jpg
-app/src/main/res/mipmap-*/ic_launcher_foreground.png
-app/src/main/assets/fonts/*.ttf
+
+# Internal audit/criteria/mock/branding — never publish
+CRITERIA-*.md
+AUDIT-*.md
+mock/
+branding/
+public/
+build-v121-*.md
+*.pem
+*.key
+*.p12
+local.properties
+.env.*
+# Materialized binary assets (all icon variants)
+app/src/main/res/mipmap-*/ic_*.png
+app/src/main/res/drawable-xxhdpi/*.png

@@ -10,6 +10,8 @@ import android.view.ViewGroup;
 import android.webkit.CookieManager;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
 import android.webkit.WebViewClient;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -32,6 +34,8 @@ public class WebLoginActivity extends Activity {
                     + "&continue=https%3A%2F%2Fmusic.youtube.com%2F";
 
     private WebView web;
+    private LinearLayout rootView;
+    private TextView errorView;
     private boolean finished = false;
     // Audit v1.20-1: SAPISID yang sudah ada sebelum login
     // dimulai (akun lama / akun yang sedang aktif) tidak
@@ -47,10 +51,20 @@ public class WebLoginActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        getWindow().addFlags(
+                android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        if (savedInstanceState != null) {
+            initialSapisid = savedInstanceState
+                    .getString("initialSapisid", "");
+            loginLoaded = savedInstanceState.getBoolean("loginLoaded");
+            finished = savedInstanceState.getBoolean("finished");
+        }
 
         // Halaman login Google berlatar putih: ikon hitam.
         Ui.applySystemBars(getWindow(), false);
         LinearLayout root = new LinearLayout(this);
+        rootView = root;
+        root.setFitsSystemWindows(true);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(Color.WHITE);
 
@@ -72,7 +86,7 @@ public class WebLoginActivity extends Activity {
         back.setBackground(circle);
         back.setLayoutParams(new LinearLayout.LayoutParams(dp(48), dp(48)));
         back.setContentDescription("Kembali");
-        back.setOnClickListener(v -> finish());
+        back.setOnClickListener(v -> goBackOrFinish());
         bar.addView(back);
 
         TextView title = new TextView(this);
@@ -88,48 +102,20 @@ public class WebLoginActivity extends Activity {
         bar.addView(title);
         root.addView(bar);
 
-        web = new WebView(this);
-        WebSettings settings = web.getSettings();
-        settings.setJavaScriptEnabled(true);
-        settings.setDomStorageEnabled(true);
-        settings.setUserAgentString(
-                Auth.loginUserAgent(settings.getUserAgentString()));
-
-        CookieManager.getInstance().setAcceptCookie(true);
-        CookieManager.getInstance().setAcceptThirdPartyCookies(web, true);
-
-        web.setWebViewClient(new WebViewClient() {
-            @Override
-            public void onPageFinished(WebView view, String url) {
-                if (finished || !loginLoaded) return;
-                String sid = Auth.liveSapisid();
-                if (sid.isEmpty()) return;
-                boolean backAtMusic = url != null
-                        && url.contains("music.youtube.com");
-                boolean newCookie = initialSapisid.isEmpty()
-                        || !sid.equals(initialSapisid);
-                // Halaman login Google sendiri dengan cookie
-                // lama yang sama BUKAN login selesai: itu
-                // yang dulu memulihkan akun lama seketika.
-                if (!backAtMusic && !newCookie) return;
-                if (!backAtMusic && !initialSapisid.isEmpty()
-                        && url != null
-                        && url.contains("accounts.google.com")) {
-                    // Cookie berubah di tengah alur akun:
-                    // tunggu arahan kembali ke Music supaya
-                    // sesi yang disimpan yang final.
-                    return;
-                }
-                finished = true;
-                CookieManager.getInstance().flush();
-                Auth.saveCookieSession(WebLoginActivity.this);
-                setResult(RESULT_OK);
-                finish();
-            }
+        errorView = new TextView(this);
+        errorView.setText("Koneksi bermasalah. Ketuk untuk coba lagi.");
+        errorView.setTextSize(15);
+        errorView.setTextColor(INK);
+        errorView.setGravity(Gravity.CENTER);
+        errorView.setPadding(dp(24), dp(16), dp(24), dp(16));
+        errorView.setVisibility(android.view.View.GONE);
+        errorView.setOnClickListener(v -> {
+            errorView.setVisibility(android.view.View.GONE);
+            if (web != null) web.loadUrl(LOGIN_URL);
         });
+        root.addView(errorView);
 
-        web.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        web = createWebView();
         root.addView(web);
         setContentView(root);
 
@@ -137,7 +123,10 @@ public class WebLoginActivity extends Activity {
         // lama tanpa sesi tersimpan): hapus dan TUNGGU
         // terverifikasi hilang sebelum halaman Google
         // dimuat, supaya akun lama tidak muncul lagi.
-        if (Auth.isCookieClearPending()
+        if (savedInstanceState != null && loginLoaded
+                && web.restoreState(savedInstanceState) != null) {
+            // State WebView pulih sesudah rotasi/recreate (E6).
+        } else if (Auth.isCookieClearPending()
                 || Auth.hasStaleLiveCookie(this)) {
             Auth.clearCookiesVerified(verified -> {
                 if (isFinishing() || isDestroyed()) return;
@@ -152,13 +141,157 @@ public class WebLoginActivity extends Activity {
         }
     }
 
+    private static String hostOf(String url) {
+        try {
+            String h = new java.net.URL(url).getHost();
+            return h == null ? "" : h.toLowerCase(java.util.Locale.ROOT);
+        } catch (Exception e) { return ""; }
+    }
+
+    /** Login hanya alamat resmi Google/YouTube (https). */
+    private static boolean loginHostAllowed(String url) {
+        if (url == null || !url.startsWith("https://")) return false;
+        String h = hostOf(url);
+        return h.equals("accounts.google.com")
+                || h.equals("music.youtube.com")
+                || h.equals("www.youtube.com")
+                || h.equals("youtube.com")
+                || h.endsWith(".google.com")
+                || h.endsWith(".youtube.com")
+                || h.endsWith(".googleusercontent.com");
+    }
+
+    private WebView createWebView() {
+        WebView wv = new WebView(this);
+        WebSettings settings = wv.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
+        settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(false);
+        settings.setMixedContentMode(
+                WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        settings.setJavaScriptCanOpenWindowsAutomatically(false);
+        settings.setUserAgentString(
+                Auth.loginUserAgent(settings.getUserAgentString()));
+        CookieManager.getInstance().setAcceptCookie(true);
+        CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true);
+        wv.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(
+                    WebView view, WebResourceRequest req) {
+                String url = req == null || req.getUrl() == null
+                        ? "" : req.getUrl().toString();
+                if (loginHostAllowed(url)) return false;
+                // Host asing/http tidak dimuat di layar login.
+                if (errorView != null) {
+                    errorView.setText("Alamat login tidak resmi diblokir. "
+                            + "Ketuk untuk kembali ke login Google.");
+                    errorView.setVisibility(android.view.View.VISIBLE);
+                }
+                return true;
+            }
+
+            @Override
+            public void onReceivedError(WebView view,
+                    WebResourceRequest req, WebResourceError err) {
+                if (req != null && req.isForMainFrame()
+                        && errorView != null) {
+                    errorView.setText("Koneksi bermasalah. "
+                            + "Ketuk untuk coba lagi.");
+                    errorView.setVisibility(android.view.View.VISIBLE);
+                }
+            }
+
+            @Override
+            public boolean onRenderProcessGone(WebView view,
+                    android.webkit.RenderProcessGoneDetail detail) {
+                // Renderer mati: buat ulang, jangan bunuh proses.
+                finished = false;
+                loginLoaded = true;
+                initialSapisid = Auth.liveSapisid();
+                int idx = rootView.indexOfChild(view);
+                rootView.removeView(view);
+                try { view.destroy(); } catch (Throwable ignored) {}
+                web = createWebView();
+                rootView.addView(web, idx < 0 ? rootView.getChildCount() : idx);
+                web.loadUrl(LOGIN_URL);
+                return true;
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                if (finished || !loginLoaded) return;
+                if (errorView != null) {
+                    errorView.setVisibility(android.view.View.GONE);
+                }
+                String sid = Auth.liveSapisid();
+                if (sid.isEmpty()) return;
+                String host = hostOf(url);
+                boolean backAtMusic = "music.youtube.com".equals(host);
+                boolean newCookie = initialSapisid.isEmpty()
+                        || !sid.equals(initialSapisid);
+                if (!backAtMusic && !newCookie) return;
+                if (!backAtMusic && !initialSapisid.isEmpty()
+                        && "accounts.google.com".equals(host)) {
+                    return;
+                }
+                finished = true;
+                CookieManager.getInstance().flush();
+                Auth.saveCookieSession(WebLoginActivity.this);
+                setResult(RESULT_OK);
+                finish();
+            }
+        });
+        wv.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        return wv;
+    }
+
+    private void goBackOrFinish() {
+        if (web != null && web.canGoBack()) web.goBack();
+        else finish();
+    }
+
+    @Override
+    public void onBackPressed() {
+        goBackOrFinish();
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        out.putString("initialSapisid", initialSapisid);
+        out.putBoolean("loginLoaded", loginLoaded);
+        out.putBoolean("finished", finished);
+        if (web != null) web.saveState(out);
+    }
+
+    @Override
+    protected void onPause() {
+        if (web != null) web.onPause();
+        super.onPause();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (web != null) web.onResume();
+    }
+
     private int dp(int v) {
         return Math.round(v * getResources().getDisplayMetrics().density);
     }
 
     @Override
     protected void onDestroy() {
-        if (web != null) { web.destroy(); web = null; }
+        if (web != null) {
+            try {
+                web.stopLoading();
+                if (rootView != null) rootView.removeView(web);
+                web.destroy();
+            } catch (Throwable ignored) {}
+            web = null;
+        }
         super.onDestroy();
     }
 }

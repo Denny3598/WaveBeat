@@ -175,11 +175,83 @@ public final class AppIcons {
         return SECTIONS[0].options[0];
     }
 
-    /** Kunci ikon yang sedang dipakai (Default bila belum). */
-    public static String currentKey(Context ctx) {
-        SharedPreferences prefs = ctx.getSharedPreferences(
-                SettingsActivity.PREFS, Context.MODE_PRIVATE);
-        return find(prefs.getString(PREF_KEY, DEFAULT_KEY)).key;
+    // Cache singkat keadaan alias: halaman ikon memanggil
+    // currentKey berkali-kali, membaca 39 komponen tiap
+    // panggilan adalah IPC berulang di main thread.
+    private static String cachedKey;
+    private static long cachedAtMs;
+
+    private static int aliasState(PackageManager pm, String pkg,
+                                  Option o) {
+        try {
+            return pm.getComponentEnabledSetting(
+                    new ComponentName(pkg, pkg + o.alias));
+        } catch (Throwable t) {
+            return PackageManager.COMPONENT_ENABLED_STATE_DEFAULT;
+        }
+    }
+
+    private static boolean aliasEnabled(PackageManager pm,
+                                        String pkg, Option o) {
+        int state = aliasState(pm, pkg, o);
+        if (state == PackageManager.COMPONENT_ENABLED_STATE_ENABLED) {
+            return true;
+        }
+        // DEFAULT mengikuti manifest: hanya alias Default
+        // yang enabled=true di manifest.
+        return state == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
+                && DEFAULT_KEY.equals(o.key);
+    }
+
+    /**
+     * Kunci ikon yang SEBENARNYA aktif di launcher,
+     * dibaca dari keadaan activity-alias, bukan hanya
+     * pref. Pref bisa basi (restore sebagian, apply
+     * gagal di tengah, ikon diganti dari luar): halaman
+     * pilihan harus menandai ikon yang benar-benar
+     * tampil di layar utama. Pref diselaraskan diam-diam
+     * ke keadaan sebenarnya (state saja, gambar ikon/
+     * logo tidak diubah).
+     */
+    public static synchronized String currentKey(Context ctx) {
+        if (ctx == null) return DEFAULT_KEY;
+        long now = System.currentTimeMillis();
+        if (cachedKey != null && now - cachedAtMs < 2000) {
+            return cachedKey;
+        }
+        String prefKey;
+        try {
+            prefKey = find(ctx.getSharedPreferences(
+                    SettingsActivity.PREFS, Context.MODE_PRIVATE)
+                    .getString(PREF_KEY, DEFAULT_KEY)).key;
+        } catch (Throwable t) {
+            prefKey = DEFAULT_KEY;
+        }
+        String actual = null;
+        try {
+            PackageManager pm = ctx.getPackageManager();
+            String pkg = ctx.getPackageName();
+            java.util.List<String> enabled =
+                    new java.util.ArrayList<>();
+            for (Section sec : SECTIONS) {
+                for (Option o : sec.options) {
+                    if (aliasEnabled(pm, pkg, o)) enabled.add(o.key);
+                }
+            }
+            if (enabled.contains(prefKey)) actual = prefKey;
+            else if (!enabled.isEmpty()) actual = enabled.get(0);
+        } catch (Throwable ignored) {}
+        if (actual == null) actual = prefKey;
+        if (!actual.equals(prefKey)) {
+            try {
+                ctx.getSharedPreferences(SettingsActivity.PREFS,
+                        Context.MODE_PRIVATE).edit()
+                        .putString(PREF_KEY, actual).apply();
+            } catch (Throwable ignored) {}
+        }
+        cachedKey = actual;
+        cachedAtMs = now;
+        return actual;
     }
 
     public static String currentLabel(Context ctx) {
@@ -193,19 +265,42 @@ public final class AppIcons {
      * DONT_KILL_APP: aplikasi yang sedang jalan (termasuk
      * pemutar) tidak dimatikan. Beberapa launcher butuh
      * beberapa saat untuk menyegarkan ikon di layar utama.
+     *
+     * Hanya komponen yang keadaannya benar-benar berubah
+     * yang di-toggle (dulu 39 IPC setComponentEnabledSetting
+     * berurutan di main thread walau 37 di antaranya sudah
+     * nonaktif). Gagal di tengah: keadaan sebelumnya
+     * dipulihkan sebisa mungkin, pref tidak ditulis.
      */
-    public static boolean apply(Context ctx, Option choice) {
+    public static synchronized boolean apply(Context ctx,
+                                             Option choice) {
         if (ctx == null || choice == null) return false;
+        PackageManager pm;
+        String pkg;
+        String previousKey;
         try {
-            PackageManager pm = ctx.getPackageManager();
-            String pkg = ctx.getPackageName();
-            pm.setComponentEnabledSetting(
-                    new ComponentName(pkg, pkg + choice.alias),
-                    PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
-                    PackageManager.DONT_KILL_APP);
-            for (Section s : SECTIONS) {
-                for (Option o : s.options) {
+            pm = ctx.getPackageManager();
+            pkg = ctx.getPackageName();
+            cachedKey = null;
+            previousKey = currentKey(ctx);
+        } catch (Throwable t) {
+            return false;
+        }
+        try {
+            if (!aliasEnabled(pm, pkg, choice)) {
+                pm.setComponentEnabledSetting(
+                        new ComponentName(pkg, pkg + choice.alias),
+                        PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                        PackageManager.DONT_KILL_APP);
+            }
+            for (Section sec : SECTIONS) {
+                for (Option o : sec.options) {
                     if (o.key.equals(choice.key)) continue;
+                    if (aliasState(pm, pkg, o)
+                            == PackageManager
+                                    .COMPONENT_ENABLED_STATE_DISABLED) {
+                        continue;
+                    }
                     pm.setComponentEnabledSetting(
                             new ComponentName(pkg, pkg + o.alias),
                             PackageManager
@@ -216,8 +311,28 @@ public final class AppIcons {
             ctx.getSharedPreferences(SettingsActivity.PREFS,
                     Context.MODE_PRIVATE).edit()
                     .putString(PREF_KEY, choice.key).apply();
+            cachedKey = choice.key;
+            cachedAtMs = System.currentTimeMillis();
             return true;
         } catch (Throwable t) {
+            // Pulihkan ikon sebelumnya supaya tidak ada dua
+            // ikon / ikon salah yang tertinggal.
+            try {
+                Option prev = find(previousKey);
+                if (!prev.key.equals(choice.key)) {
+                    pm.setComponentEnabledSetting(
+                            new ComponentName(pkg, pkg + prev.alias),
+                            PackageManager
+                                    .COMPONENT_ENABLED_STATE_ENABLED,
+                            PackageManager.DONT_KILL_APP);
+                    pm.setComponentEnabledSetting(
+                            new ComponentName(pkg, pkg + choice.alias),
+                            PackageManager
+                                    .COMPONENT_ENABLED_STATE_DISABLED,
+                            PackageManager.DONT_KILL_APP);
+                }
+            } catch (Throwable ignored) {}
+            cachedKey = null;
             return false;
         }
     }

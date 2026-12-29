@@ -1,6 +1,9 @@
 package com.denny.music;
 
 import android.content.Context;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Xml;
@@ -30,6 +33,9 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -62,6 +68,8 @@ public final class LyricsEngine {
         public String text = "";
         /** 1 = singer one (left), 2 = singer two (right). */
         public int singer = 1;
+        /** TTML ttm:agent id mentah (penentuan singer sesudah parse). */
+        public String agentId = "";
         /** Word timings, or null when the provider has none. */
         public List<Word> words;
         // v1.2.9: backing vocal (TTML ttm:role="x-bg"), rendered
@@ -112,9 +120,30 @@ public final class LyricsEngine {
 
     public interface Callback { void onResult(Result result); }
 
-    private static final ExecutorService IO = Executors.newCachedThreadPool();
+    // v1.21 (G54): pool berbatas, bukan cached tak terbatas.
+    // 32 cukup untuk fetch+prefs+6 sumber+picker bersamaan;
+    // antrean menampung sisanya tanpa thread baru tanpa batas.
+    private static final ExecutorService IO = new ThreadPoolExecutor(
+            0, 32, 60L, TimeUnit.SECONDS,
+            new LinkedBlockingQueue<Runnable>(256),
+            r -> {
+                Thread t = new Thread(r, "wavebeat-lyrics");
+                t.setDaemon(true);
+                return t;
+            },
+            (r, exec) -> {
+                // Antrean penuh tidak boleh melempar ke main
+                // thread / membatalkan callback.
+                Thread t = new Thread(r, "wavebeat-lyrics-overflow");
+                t.setDaemon(true);
+                t.start();
+            });
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final Map<String, Result> CACHE = new ConcurrentHashMap<>();
+    // Sidik metadata pemilik entri CACHE (H17): videoId sama
+    // tetapi metadata terkoreksi tidak mewarisi hasil lama.
+    private static final Map<String, String> CACHE_META =
+            new ConcurrentHashMap<>();
     private static final Map<String, List<Callback>> IN_FLIGHT = new HashMap<>();
     // Per-thread: fetch dua lagu bersamaan tidak boleh
     // saling menimpa flag "tidak lengkap" satu sama lain.
@@ -150,6 +179,8 @@ public final class LyricsEngine {
     // 429/503 per sumber (Retry-After wajib dihormati).
     private static final ThreadLocal<String> CURRENT_SOURCE =
             new ThreadLocal<>();
+    private static final ThreadLocal<Long> SOURCE_DEADLINE =
+            new ThreadLocal<>();
     private static final Map<String, Long> SOURCE_COOLDOWN_UNTIL =
             new ConcurrentHashMap<>();
 
@@ -167,6 +198,12 @@ public final class LyricsEngine {
     /** Timeout/putus/5xx: loop varian harus berhenti,
      *  bukan mengunduh varian berikutnya berurutan dan
      *  mencuri bandwidth sumber lain (audit 2026-12-28). */
+    /** 403: berhenti menanya sumber ini (mega#1); varian
+     *  berikutnya hanya mengulang penolakan yang sama. */
+    private static boolean forbidden(int status) {
+        return status == 403;
+    }
+
     private static boolean transportFailed(int status) {
         return status < 0 || status >= 500;
     }
@@ -174,6 +211,126 @@ public final class LyricsEngine {
     private static boolean sourceCoolingDown(String source) {
         Long until = SOURCE_COOLDOWN_UNTIL.get(source);
         return until != null && System.currentTimeMillis() < until;
+    }
+
+    /** Kunci lagu: videoId kosong tidak berbagi satu kunci
+     *  untuk semua lagu (H17); pakai sidik metadata. */
+    private static String songKey(InnerTube.Song song) {
+        String vid = song == null || song.videoId == null
+                ? "" : song.videoId.trim();
+        return vid.isEmpty() ? "m|" + metadataKey(song) : vid;
+    }
+
+    /** Batasi ukuran cache proses (C7): buang entri sembarang
+     *  selain yang baru ditulis bila melewati batas. */
+    private static <K, V> void trimMap(Map<K, V> map, int cap,
+                                       K keep) {
+        if (map.size() <= cap) return;
+        for (K k : new ArrayList<>(map.keySet())) {
+            if (map.size() <= cap) break;
+            if (keep == null || !keep.equals(k)) map.remove(k);
+        }
+    }
+
+    private static void putCache(String key, InnerTube.Song song,
+                                 Result r) {
+        if (key == null || !usable(r)) return;
+        CACHE.put(key, r);
+        if (song != null) CACHE_META.put(key, metadataKey(song));
+        trimMap(CACHE, 64, key);
+        trimMap(CACHE_META, 64, key);
+    }
+
+    /** Offline sungguhan (C3): tanpa jaringan aktif jangan
+     *  memprobe provider. Gagal membaca keadaan = anggap
+     *  online supaya perilaku lama tidak berubah. */
+    private static boolean isOffline(Context ctx) {
+        if (ctx == null) return false;
+        try {
+            ConnectivityManager cm = (ConnectivityManager)
+                    ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return false;
+            Network n = cm.getActiveNetwork();
+            if (n == null) return true;
+            NetworkCapabilities cap = cm.getNetworkCapabilities(n);
+            return cap == null
+                    || !cap.hasCapability(
+                            NetworkCapabilities.NET_CAPABILITY_INTERNET);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /** optString JSON null menjadi "null" (H2): saring di sini. */
+    private static String jsonStr(JSONObject o, String key) {
+        if (o == null || o.isNull(key)) return "";
+        String v = o.optString(key);
+        return v == null || "null".equals(v) ? "" : v;
+    }
+
+    /** Bersihkan teks tampilan dari provider (footer UNISON):
+     *  buang kontrol/bidi/newline, batasi panjang. */
+    private static String sanitizeDisplay(String v) {
+        if (v == null) return "";
+        String out = v.replaceAll(
+                "[\\u0000-\\u001F\\u007F\\u200B-\\u200F"
+                        + "\\u202A-\\u202E\\u2066-\\u2069\\uFEFF]",
+                " ").replaceAll("\\s+", " ").trim();
+        return out.length() > 60 ? out.substring(0, 60).trim() : out;
+    }
+
+    /** Entitas HTML umum + numerik untuk LRC/plain/QQ/TTML. */
+    static String decodeEntities(String v) {
+        if (v == null || v.indexOf('&') < 0) return v == null ? "" : v;
+        String out = v;
+        Matcher m = Pattern.compile(
+                "&#(x[0-9a-fA-F]+|\\d+);").matcher(out);
+        StringBuilder sb = new StringBuilder();
+        int last = 0;
+        while (m.find()) {
+            sb.append(out, last, m.start());
+            try {
+                String g = m.group(1);
+                int cp = g.startsWith("x")
+                        ? Integer.parseInt(g.substring(1), 16)
+                        : Integer.parseInt(g);
+                if (cp > 0 && cp <= 0x10FFFF
+                        && !(cp >= 0xD800 && cp <= 0xDFFF)) {
+                    sb.appendCodePoint(cp);
+                }
+            } catch (Exception ignored) {}
+            last = m.end();
+        }
+        sb.append(out, last, out.length());
+        out = sb.toString();
+        return out.replace("&nbsp;", " ")
+                .replace("&quot;", "\"").replace("&apos;", "'")
+                .replace("&rsquo;", "\u2019")
+                .replace("&lsquo;", "\u2018")
+                .replace("&rdquo;", "\u201D")
+                .replace("&ldquo;", "\u201C")
+                .replace("&hellip;", "\u2026")
+                .replace("&mdash;", "\u2014")
+                .replace("&ndash;", "\u2013")
+                .replace("&lt;", "<").replace("&gt;", ">")
+                .replace("&amp;", "&");
+    }
+
+    /** Hapus semua cache lirik proses (hook Hapus cache, C7).
+     *  Cache persisten ikut dibuang bila konteks diberikan. */
+    public static void clearCaches(Context ctx) {
+        CACHE.clear();
+        CACHE_META.clear();
+        SOURCE_CACHE.clear();
+        SOURCE_ERROR.clear();
+        SOURCE_PROBE_AT.clear();
+        ENRICH_CACHE.clear();
+        YTM_BROWSE_ID.clear();
+        YTM_BROWSE_PARAMS.clear();
+        if (ctx != null) {
+            try { NativeData.setRaw(ctx, "__lyric_cache__", ""); }
+            catch (Throwable ignored) {}
+        }
     }
 
     /** Sidik metadata lagu: hasil kosong untuk metadata lama
@@ -189,9 +346,7 @@ public final class LyricsEngine {
     }
 
     private static String sourceKey(InnerTube.Song song, String source) {
-        String vid = song == null || song.videoId == null
-                ? "" : song.videoId;
-        return vid + "|" + source + "|" + metadataKey(song);
+        return songKey(song) + "|" + source + "|" + metadataKey(song);
     }
 
     private static String errorKey(String videoId, String source) {
@@ -226,7 +381,8 @@ public final class LyricsEngine {
         String feat = featuredArtist(song);
         List<String> out = new ArrayList<>();
         if (!first.isEmpty()) out.add(first);
-        if (!feat.isEmpty()
+        if (!feat.isEmpty() && first.isEmpty()) out.add(feat);
+        if (!feat.isEmpty() && !first.isEmpty()
                 && !normText(feat).equals(normText(first))) {
             out.add(first + " & " + feat);
             out.add(first + ", " + feat);
@@ -275,15 +431,16 @@ public final class LyricsEngine {
                 && !out.contains(seg)) {
             out.add(seg);
         }
-        if (!album.isEmpty()
-                && !album.toLowerCase(java.util.Locale.US)
-                        .endsWith("- single")) {
-            out.add(album + " - Single");
-        }
-        if (!album.isEmpty()
-                && !album.toLowerCase(java.util.Locale.US)
-                        .endsWith("- ep")) {
-            out.add(album + " - EP");
+        String albumLow = album.toLowerCase(java.util.Locale.US);
+        boolean hasTypeTail = albumLow.endsWith("- single")
+                || albumLow.endsWith("- ep");
+        if (!album.isEmpty() && !hasTypeTail) {
+            if (!out.contains(album + " - Single")) {
+                out.add(album + " - Single");
+            }
+            if (!out.contains(album + " - EP")) {
+                out.add(album + " - EP");
+            }
         }
         out.add("");
         return out;
@@ -301,6 +458,7 @@ public final class LyricsEngine {
 
     // ---- Diagnostik lirik lagu terakhir (Pengaturan) ----
     private static volatile String lastLyricDiag = "";
+    private static volatile String lastFetchKey = "";
 
     /** Ringkasan hasil tiap layanan lirik untuk lagu
      *  terakhir: berhasil / gagal dimuat / tidak ada /
@@ -325,18 +483,22 @@ public final class LyricsEngine {
             Context ctx, InnerTube.Song song, Result used) {
         try {
             if (song == null) return;
+            // Hasil telat lagu lama tidak menimpa diagnostik
+            // lagu yang sedang dibuka.
+            if (!lastFetchKey.isEmpty()
+                    && !lastFetchKey.equals(songKey(song))) return;
             String vid = song.videoId == null ? "" : song.videoId;
             StringBuilder sb = new StringBuilder();
-            sb.append(song.title == null ? "" : song.title);
+            sb.append(sanitizeDisplay(song.title));
             if (song.artist != null && !song.artist.isEmpty()) {
-                sb.append(" — ").append(song.artist);
+                sb.append(" — ").append(sanitizeDisplay(song.artist));
             }
             sb.append("\n");
             for (String src : SOURCES) {
                 String key = sourceKey(song, src);
                 Result hit = SOURCE_CACHE.get(key);
                 if (hit == null) {
-                    hit = SOURCE_CACHE.get(vid + "|" + src);
+                    hit = SOURCE_CACHE.get(songKey(song) + "|" + src);
                 }
                 String state;
                 if (usable(hit)) {
@@ -374,26 +536,44 @@ public final class LyricsEngine {
             return;
         }
         String vid = song.videoId == null ? "" : song.videoId;
+        String key = songKey(song);
+        lastFetchKey = key;
         // v1.6.7: cache otomatis tidak boleh menimpa pilihan
         // sumber Denny untuk lagu ini.
         String pref = effectivePref(ctx, vid);
-        Result cached = CACHE.get(vid);
+        Result cached = CACHE.get(key);
+        String cachedMeta = CACHE_META.get(key);
+        if (cached != null && cachedMeta != null
+                && !cachedMeta.equals(metadataKey(song))) {
+            cached = null;
+        }
         if (cached != null && !pref.isEmpty()
                 && !pref.equals(cached.source)) cached = null;
+        if (cached == null) {
+            cached = loadPersistent(ctx, song);
+            if (cached != null && !pref.isEmpty()
+                    && !pref.equals(cached.source)) cached = null;
+            if (cached != null) putCache(key, song, cached);
+        }
+        if (cached == null && isOffline(ctx)) {
+            // C3: offline jangan memprobe enam provider.
+            MAIN.post(() -> cb.onResult(null));
+            return;
+        }
         if (cached != null) {
             final Result hit = cached;
             MAIN.post(() -> cb.onResult(hit));
             return;
         }
         synchronized (IN_FLIGHT) {
-            List<Callback> waiting = IN_FLIGHT.get(vid);
+            List<Callback> waiting = IN_FLIGHT.get(key);
             if (waiting != null) {
                 waiting.add(cb);
                 return;
             }
             waiting = new ArrayList<>();
             waiting.add(cb);
-            IN_FLIGHT.put(vid, waiting);
+            IN_FLIGHT.put(key, waiting);
         }
         final Context app = ctx == null ? null : ctx.getApplicationContext();
         IO.execute(() -> {
@@ -420,11 +600,12 @@ public final class LyricsEngine {
             String prefNow = effectivePref(app, vid);
             if (r != null && !incomplete
                     && (prefNow.isEmpty() || prefNow.equals(r.source))) {
-                CACHE.put(vid, r);
+                putCache(key, song, r);
+                savePersistent(app, song, r);
             }
             recordLyricDiagnostics(app, song, r);
             final List<Callback> cbs;
-            synchronized (IN_FLIGHT) { cbs = IN_FLIGHT.remove(vid); }
+            synchronized (IN_FLIGHT) { cbs = IN_FLIGHT.remove(key); }
             if (cbs != null) {
                 final Result out = r;
                 MAIN.post(() -> {
@@ -455,13 +636,16 @@ public final class LyricsEngine {
                     Result late = fetchSync(app, song);
                     boolean lateIncomplete = Boolean.TRUE.equals(
                             FETCH_INCOMPLETE.get());
-                    if (usable(late) && betterThan(late, r)) {
+                    String prefLate0 = effectivePref(app, vid);
+                    if (usable(late)
+                            && betterThan(late, r, prefLate0)) {
                         recordLyricDiagnostics(app, song, late);
-                        String prefLate = effectivePref(app, vid);
+                        String prefLate = prefLate0;
                         if (!lateIncomplete
                                 && (prefLate.isEmpty()
                                     || prefLate.equals(late.source))) {
-                            CACHE.put(vid, late);
+                            putCache(key, song, late);
+                            savePersistent(app, song, late);
                         }
                         MAIN.post(() -> {
                             for (Callback c : cbs) {
@@ -469,6 +653,11 @@ public final class LyricsEngine {
                                 catch (Throwable ignored) {}
                             }
                         });
+                    } else if (usable(late) && !lateIncomplete
+                            && betterThan(late, CACHE.get(key),
+                                    prefLate0)) {
+                        putCache(key, song, late);
+                        savePersistent(app, song, late);
                     }
                 } catch (Throwable ignored) {}
             }
@@ -476,7 +665,19 @@ public final class LyricsEngine {
     }
 
     private static boolean betterThan(Result a, Result b) {
+        return betterThan(a, b, "");
+    }
+
+    /** C2: hasil telat dari sumber pilihan eksplisit selalu
+     *  menang atas hasil rantai, walau plain vs synced. */
+    private static boolean betterThan(Result a, Result b,
+                                      String pref) {
         if (!usable(a)) return false;
+        if (pref != null && !pref.isEmpty()
+                && pref.equals(a.source)
+                && (b == null || !pref.equals(b.source))) {
+            return true;
+        }
         if (!usable(b)) return true;
         if (a.hasLines() != b.hasLines()) return a.hasLines();
         int ia = java.util.Arrays.asList(SOURCES).indexOf(a.source);
@@ -545,10 +746,19 @@ public final class LyricsEngine {
     public static void rememberSource(Context ctx, String videoId,
                                       String source, Result result) {
         if (videoId == null || videoId.isEmpty()) return;
+        boolean known = false;
+        for (String src : SOURCES) {
+            if (src.equals(source)) known = true;
+        }
+        if (!known) return;
+        if (usable(result) && !source.equals(result.source)) return;
         NativeData.setLyricSource(ctx, videoId, source);
         if (usable(result)) {
             CACHE.put(videoId, result);
+            CACHE_META.remove(videoId);
+            trimMap(CACHE, 64, videoId);
             SOURCE_CACHE.put(videoId + "|" + source, result);
+            trimMap(SOURCE_CACHE, 128, videoId + "|" + source);
             SOURCE_ERROR.remove(videoId + "|" + source);
             String prefix = videoId + "|" + source;
             for (String k : new ArrayList<>(SOURCE_PROBE_AT.keySet())) {
@@ -559,10 +769,156 @@ public final class LyricsEngine {
         }
     }
 
+    // ---- cache persisten lirik (C3) -------------------------------
+    // Maks 20 lagu / ±512 KB di NativeData; kunci videoId +
+    // sidik metadata, jadi metadata terkoreksi tidak mewarisi
+    // lirik lama. Hanya hasil usable yang disimpan.
+
+    private static JSONObject wordJson(Word w) throws Exception {
+        return new JSONObject().put("s", w.startMs)
+                .put("e", w.endMs).put("t", w.text);
+    }
+
+    private static List<Word> wordsFromJson(JSONArray arr) {
+        if (arr == null || arr.length() == 0) return null;
+        List<Word> out = new ArrayList<>();
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o == null) continue;
+            out.add(new Word(o.optInt("s"), o.optInt("e"),
+                    jsonStr(o, "t")));
+        }
+        return out.isEmpty() ? null : out;
+    }
+
+    private static synchronized void savePersistent(
+            Context ctx, InnerTube.Song song, Result r) {
+        if (ctx == null || song == null || !usable(r)
+                || song.videoId == null || song.videoId.isEmpty()) {
+            return;
+        }
+        try {
+            JSONObject root;
+            String raw = NativeData.getRaw(ctx, "__lyric_cache__", "");
+            try {
+                root = raw == null || raw.isEmpty()
+                        ? new JSONObject() : new JSONObject(raw);
+            } catch (Exception e) {
+                root = new JSONObject();
+            }
+            JSONObject entry = new JSONObject();
+            entry.put("meta", metadataKey(song));
+            entry.put("source", r.source);
+            entry.put("url", r.sourceUrl);
+            entry.put("footer", r.footer);
+            entry.put("at", System.currentTimeMillis());
+            if (r.hasLines()) {
+                JSONArray lines = new JSONArray();
+                for (Line l : r.lines) {
+                    JSONObject o = new JSONObject();
+                    o.put("s", l.startMs).put("e", l.endMs)
+                            .put("t", l.text).put("g", l.singer)
+                            .put("bt", l.backingText)
+                            .put("bs", l.backingStartMs)
+                            .put("be", l.backingEndMs);
+                    if (l.words != null) {
+                        JSONArray ws = new JSONArray();
+                        for (Word w : l.words) ws.put(wordJson(w));
+                        o.put("w", ws);
+                    }
+                    if (l.backingWords != null) {
+                        JSONArray ws = new JSONArray();
+                        for (Word w : l.backingWords) {
+                            ws.put(wordJson(w));
+                        }
+                        o.put("bw", ws);
+                    }
+                    lines.put(o);
+                }
+                entry.put("lines", lines);
+            } else {
+                entry.put("plain", r.plain);
+            }
+            root.put(song.videoId, entry);
+            // Pangkas tertua sampai 20 lagu / 512 KB.
+            while (root.length() > 20
+                    || root.toString().length() > 512 * 1024) {
+                String oldest = null;
+                long oldestAt = Long.MAX_VALUE;
+                java.util.Iterator<String> it = root.keys();
+                while (it.hasNext()) {
+                    String k = it.next();
+                    if (k.equals(song.videoId)) continue;
+                    long at = root.optJSONObject(k) == null ? 0
+                            : root.optJSONObject(k).optLong("at");
+                    if (at < oldestAt) { oldestAt = at; oldest = k; }
+                }
+                if (oldest == null) break;
+                root.remove(oldest);
+            }
+            if (root.toString().length() <= 512 * 1024) {
+                NativeData.setRaw(ctx, "__lyric_cache__",
+                        root.toString());
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static Result loadPersistent(Context ctx,
+                                         InnerTube.Song song) {
+        if (ctx == null || song == null || song.videoId == null
+                || song.videoId.isEmpty()) return null;
+        try {
+            String raw = NativeData.getRaw(ctx, "__lyric_cache__", "");
+            if (raw == null || raw.isEmpty()) return null;
+            JSONObject entry = new JSONObject(raw)
+                    .optJSONObject(song.videoId);
+            if (entry == null) return null;
+            if (!metadataKey(song).equals(jsonStr(entry, "meta"))) {
+                return null;
+            }
+            Result r = new Result();
+            r.source = jsonStr(entry, "source");
+            r.sourceUrl = jsonStr(entry, "url");
+            r.footer = jsonStr(entry, "footer");
+            JSONArray lines = entry.optJSONArray("lines");
+            if (lines != null && lines.length() > 0) {
+                r.lines = new ArrayList<>();
+                for (int i = 0; i < lines.length(); i++) {
+                    JSONObject o = lines.optJSONObject(i);
+                    if (o == null) continue;
+                    Line l = new Line();
+                    l.startMs = o.optInt("s");
+                    l.endMs = o.optInt("e");
+                    l.text = jsonStr(o, "t");
+                    l.singer = o.optInt("g", 1) == 2 ? 2 : 1;
+                    l.backingText = jsonStr(o, "bt");
+                    l.backingStartMs = o.optInt("bs");
+                    l.backingEndMs = o.optInt("be");
+                    l.words = wordsFromJson(o.optJSONArray("w"));
+                    l.backingWords =
+                            wordsFromJson(o.optJSONArray("bw"));
+                    r.lines.add(l);
+                }
+                if (r.lines.isEmpty()) return null;
+            } else {
+                r.plain = jsonStr(entry, "plain");
+                if (r.plain.trim().isEmpty()) return null;
+            }
+            return usable(r) ? r : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     /** Blocking fetch through the provider chain. Call off-main. */
     public static Result fetchSync(Context ctx, InnerTube.Song song) {
         FETCH_INCOMPLETE.set(false);
         if (song == null) return null;
+        if (isOffline(ctx)) {
+            Result hit = CACHE.get(songKey(song));
+            if (usable(hit)) return hit;
+            return loadPersistent(ctx, song);
+        }
         Result r;
         // Pilihan sumber Denny untuk lagu ini didahulukan;
         // kalau sumber itu kini kosong, rantai otomatis jalan.
@@ -615,7 +971,7 @@ public final class LyricsEngine {
             String src = SOURCES[i];
             String key = sourceKey(song, src);
             boolean cachedHit = SOURCE_CACHE.containsKey(key)
-                    || SOURCE_CACHE.containsKey(vid + "|" + src);
+                    || SOURCE_CACHE.containsKey(songKey(song) + "|" + src);
             if (!cachedHit && emptyProbedFresh(song, src)) {
                 skippedEmpty[i] = true;
                 fs.add(null);
@@ -806,6 +1162,10 @@ public final class LyricsEngine {
             // sebelum tenggat picker.
             java.util.concurrent.Semaphore gate =
                     new java.util.concurrent.Semaphore(3, true);
+            java.util.Set<String> started =
+                    java.util.Collections.synchronizedSet(
+                            new java.util.HashSet<String>());
+            boolean offline = isOffline(app);
             for (String src : SOURCES) {
                 String key = sourceKey(song, src);
                 String errKey = errorKey(vid, src);
@@ -823,20 +1183,31 @@ public final class LyricsEngine {
                         ? PROBE_ERROR_TTL_MS : PROBE_EMPTY_TTL_MS;
                 boolean fresh = probedAt != null
                         && System.currentTimeMillis() - probedAt < ttl;
-                boolean force = (retryFailed && failedBefore)
-                        || src.equals(retrySource)
+                // mega#9: retry satu baris hanya memprobe
+                // baris itu, bukan semua yang gagal.
+                boolean force = (!retrySource.isEmpty()
+                        ? src.equals(retrySource)
+                        : (retryFailed && failedBefore))
                         || SOURCE_IN_FLIGHT.containsKey(key);
-                if (fresh && !force) {
-                    // Hasil probe terakhir masih berlaku:
-                    // tidak menanya server lagi.
+                if ((fresh && !force) || offline) {
+                    // Hasil probe terakhir masih berlaku /
+                    // offline: tidak menanya server lagi.
                     fs.add(null);
                     continue;
                 }
+                final boolean joiner =
+                        SOURCE_IN_FLIGHT.containsKey(key);
                 fs.add(IO.submit(() -> {
                     boolean acquired = false;
                     try {
-                        gate.acquire();
-                        acquired = true;
+                        // mega3#3: penunggu in-flight tidak
+                        // memegang permit; permit hanya untuk
+                        // probe yang benar-benar mulai.
+                        if (!joiner) {
+                            gate.acquire();
+                            acquired = true;
+                        }
+                        started.add(src);
                         Result r = fetchSourceSync(app, song, src);
                         if (usable(r)) {
                             synchronized (out) { out.put(src, r); }
@@ -873,12 +1244,41 @@ public final class LyricsEngine {
                 // tersedia. Hasil telat yang akhirnya datang
                 // tetap masuk SOURCE_CACHE dan membersihkan
                 // tanda ini di fetchSourceSync.
-                if (f != null && !f.isDone()) {
-                    // Hanya tanda gagal untuk tampilan; JANGAN
+                if (f != null && !f.isDone()
+                        && started.contains(SOURCES[i])) {
+                    // C7: yang masih antre permit belum pernah
+                    // ditanya, bukan gagal. Hanya tanda gagal
+                    // untuk tampilan; JANGAN
                     // tulis probe-time: fetch-nya masih jalan,
                     // buka picker lagi harus ikut menunggu
                     // fetch itu, bukan dikunci TTL gagal.
                     SOURCE_ERROR.put(errorKey(vid, SOURCES[i]), true);
+                }
+            }
+            // mega#8: hasil probe picker meng-upgrade CACHE
+            // bila lebih baik / sumber pilihan eksplisit.
+            if (song != null) {
+                String pref = effectivePref(app, vid);
+                Result best = null;
+                synchronized (out) {
+                    if (!pref.isEmpty()) best = out.get(pref);
+                    if (best == null) {
+                        for (String src : SOURCES) {
+                            Result cand = out.get(src);
+                            if (usable(cand)
+                                    && betterThan(cand, best)) {
+                                best = cand;
+                            }
+                        }
+                    }
+                }
+                String key2 = songKey(song);
+                if (usable(best)
+                        && (pref.isEmpty()
+                            || pref.equals(best.source))
+                        && betterThan(best, CACHE.get(key2), pref)) {
+                    putCache(key2, song, best);
+                    savePersistent(app, song, best);
                 }
             }
             java.util.Map<String, Result> ordered =
@@ -889,7 +1289,10 @@ public final class LyricsEngine {
                         ordered.put(src, out.get(src));
                     }
             }
-            MAIN.post(() -> cb.onSources(ordered));
+            MAIN.post(() -> {
+                try { cb.onSources(ordered); }
+                catch (Throwable ignored) {}
+            });
         });
     }
 
@@ -910,7 +1313,9 @@ public final class LyricsEngine {
         String vid = song == null || song.videoId == null
                 ? "" : song.videoId;
         String key = sourceKey(song, source);
-        String errKey = errorKey(vid, source);
+        String errKey = vid.isEmpty()
+                ? songKey(song) + "|" + source
+                : errorKey(vid, source);
         Result c = SOURCE_CACHE.get(key);
         if (c == null) c = SOURCE_CACHE.get(errKey);
         if (c != null) {
@@ -956,6 +1361,7 @@ public final class LyricsEngine {
         boolean failed = false;
         HTTP_ERROR.set(false);
         CURRENT_SOURCE.set(source);
+        SOURCE_DEADLINE.set(System.currentTimeMillis() + 60000);
         try {
             if (sourceCoolingDown(source)) {
                 // Retry-After server belum lewat: jangan
@@ -984,10 +1390,11 @@ public final class LyricsEngine {
                 default: r = providerYtm(ctx, song); break;
             }
         } catch (Exception ignored) { failed = true; }
-        finally { CURRENT_SOURCE.remove(); }
+        finally { CURRENT_SOURCE.remove(); SOURCE_DEADLINE.remove(); }
         if (usable(r)) {
             SOURCE_CACHE.put(key, r);
             SOURCE_CACHE.put(errKey, r);
+            trimMap(SOURCE_CACHE, 128, key);
             SOURCE_ERROR.remove(errKey);
             SOURCE_PROBE_AT.remove(key);
         } else if (failed || Boolean.TRUE.equals(HTTP_ERROR.get())) {
@@ -997,6 +1404,8 @@ public final class LyricsEngine {
             SOURCE_ERROR.remove(errKey);
             SOURCE_PROBE_AT.put(key, System.currentTimeMillis());
         }
+        trimMap(SOURCE_ERROR, 256, errKey);
+        trimMap(SOURCE_PROBE_AT, 256, key);
         return r;
     }
 
@@ -1067,6 +1476,7 @@ public final class LyricsEngine {
             String q = cleanTitle(song.title)
                     + (first.isEmpty() ? "" : " " + first);
             Api.Item best = null;
+            int bestScore = Integer.MIN_VALUE;
             for (Api.Item it : Api.searchSongsOnly(q)) {
                 if (it == null) continue;
                 boolean sameVideo = song.videoId != null
@@ -1077,7 +1487,8 @@ public final class LyricsEngine {
                     String hitArtist = normText(cleanArtist(it.artist));
                     String wantArtist = normText(
                             cleanArtist(song.artist));
-                    if (!artistMatches(hitArtist, wantArtist)
+                    if (!wantArtist.isEmpty()
+                            && !artistMatches(hitArtist, wantArtist)
                             && !artistMatches(hitArtist,
                                     normText(first))) {
                         continue;
@@ -1090,8 +1501,20 @@ public final class LyricsEngine {
                 }
                 if ((it.album == null || it.album.isEmpty())
                         && it.durationSec <= 0) continue;
-                best = it;
-                if (sameVideo) break;
+                // mega#2: kandidat TERBAIK, bukan terakhir.
+                int score = (sameVideo ? 10000 : 0)
+                        + (it.album != null
+                            && !it.album.trim().isEmpty() ? 100 : 0)
+                        + (it.durationSec > 0 ? 50 : 0)
+                        - (song.durationSec > 0
+                            && it.durationSec > 0
+                            ? Math.abs(it.durationSec
+                                    - song.durationSec) : 0);
+                if (score > bestScore) {
+                    bestScore = score;
+                    best = it;
+                }
+                if (sameVideo && bestScore >= 10150) break;
             }
             if (best != null) {
                 if ((out.album == null || out.album.trim().isEmpty())
@@ -1113,18 +1536,23 @@ public final class LyricsEngine {
                 }
             }
         } catch (Throwable ignored) {}
-        // Ketemu: simpan lama. Tidak ketemu: 5 menit saja
-        // (bisa jadi jaringan yang gagal, bukan metadata
-        // yang memang tidak ada).
-        long ttl = filled ? 6 * 60 * 60 * 1000L : 5 * 60 * 1000L;
+        // Ketemu lengkap: simpan lama. Isian parsial hanya
+        // 30 menit (mega#2). Tidak ketemu: 5 menit saja.
+        boolean complete = out.album != null
+                && !out.album.trim().isEmpty()
+                && out.durationSec > 0;
+        long ttl = complete ? 6 * 60 * 60 * 1000L
+                : filled ? 30 * 60 * 1000L : 5 * 60 * 1000L;
         ENRICH_CACHE.put(key, new Object[]{out,
                 System.currentTimeMillis() + ttl});
+        trimMap(ENRICH_CACHE, 64, key);
         return out;
     }
 
     private static boolean usable(Result r) {
         return r != null && (r.hasLines()
-                || (r.plain != null && !r.plain.trim().isEmpty()));
+                || (r.plain != null && !r.plain.trim().isEmpty()
+                    && !"null".equals(r.plain.trim())));
     }
 
     // ---- providers (faithful ports of the JS) --------------------------------
@@ -1162,7 +1590,7 @@ public final class LyricsEngine {
         String na = normText(cleanArtist(song.artist));
         int titleDurCount = 0;
         for (JSONObject x : hits) {
-            if (!titleMatches(x.optString("title"), song)) continue;
+            if (!titleMatches(jsonStr(x, "title"), song)) continue;
             double dur = x.optDouble("duration");
             if (song.durationSec > 0 && dur > 0
                     && Math.abs(dur - song.durationSec) <= 4) {
@@ -1170,9 +1598,9 @@ public final class LyricsEngine {
             }
         }
         for (JSONObject x : hits) {
-            if (!titleMatches(x.optString("title"), song)) continue;
+            if (!titleMatches(jsonStr(x, "title"), song)) continue;
             double dur = x.optDouble("duration");
-            boolean albumOk = albumMatches(x.optString("album"), song);
+            boolean albumOk = albumMatches(jsonStr(x, "album"), song);
             boolean durOk = durationMatches(dur, song)
                     || (albumOk && song.durationSec > 0 && dur > 0
                         && Math.abs(dur - song.durationSec) <= 15);
@@ -1181,7 +1609,7 @@ public final class LyricsEngine {
                     ? Math.abs(dur - song.durationSec)
                     : Double.MAX_VALUE;
             String hitArtist = normText(cleanArtist(
-                    x.optString("artist")));
+                    jsonStr(x, "artist")));
             boolean exact = artistMatches(hitArtist, na);
             boolean script = !exact
                     && scriptMismatch(hitArtist, na)
@@ -1189,9 +1617,9 @@ public final class LyricsEngine {
                         || (durDiff <= 2 && titleDurCount == 1));
             if (!exact && !script) continue;
             int score = (albumOk ? 100 : 0)
-                    - (versionMismatch(x.optString("title"), song)
+                    - (versionMismatch(jsonStr(x, "title"), song)
                         ? 150 : 0)
-                    - (script ? 10 : 0)
+                    - (script ? 1000 : 0)
                     - (durDiff == Double.MAX_VALUE
                         ? 0 : (int) durDiff);
             ev.candHits.add(x);
@@ -1259,6 +1687,10 @@ public final class LyricsEngine {
             matchQueries.add(new String[]{titles.get(0), artists.get(0),
                     al});
         }
+        if (matchQueries.size() > 16) {
+            matchQueries = new ArrayList<>(
+                    matchQueries.subList(0, 16));
+        }
         java.util.Set<String> seenQuery = new java.util.HashSet<>();
         for (String[] q : matchQueries) {
             StringBuilder qs = new StringBuilder()
@@ -1272,7 +1704,7 @@ public final class LyricsEngine {
             HttpResult r = http("GET",
                     "https://lrc.red/match.json?" + qs,
                     headers("User-Agent", UA), null);
-            if (rateLimited(r.status)
+            if (rateLimited(r.status) || forbidden(r.status)
                     || transportFailed(r.status)) {
                 markHttpError();
                 return null;
@@ -1288,13 +1720,11 @@ public final class LyricsEngine {
                     for (int i = 0; i < hits.length(); i++) {
                         JSONObject x = hits.optJSONObject(i);
                         if (x == null) continue;
-                        String k = x.optString("isrc");
-                        if (k.isEmpty()) {
-                            k = x.optString("title") + "|"
-                                    + x.optString("artist") + "|"
-                                    + x.optString("album") + "|"
-                                    + x.optDouble("duration");
-                        }
+                        String k = jsonStr(x, "isrc") + "|"
+                                + jsonStr(x, "title") + "|"
+                                + jsonStr(x, "artist") + "|"
+                                + jsonStr(x, "album") + "|"
+                                + x.optDouble("duration");
                         if (seenHit.add(k)) allHits.add(x);
                     }
                 }
@@ -1359,20 +1789,18 @@ public final class LyricsEngine {
                     }
                     try {
                         JSONObject root = new JSONObject(r.body);
-                        cursors.put(q, root.optString("next"));
+                        cursors.put(q, jsonStr(root, "next"));
                         JSONArray hits = root.optJSONArray("hits");
                         if (hits != null) {
                             for (int i = 0; i < hits.length(); i++) {
                                 JSONObject x = hits.optJSONObject(i);
                                 if (x == null) continue;
-                                String k = x.optString("isrc");
-                                if (k.isEmpty()) {
-                                    k = x.optString("title") + "|"
-                                            + x.optString("artist")
-                                            + "|" + x.optString("album")
-                                            + "|" + x.optDouble(
-                                                    "duration");
-                                }
+                                String k = jsonStr(x, "isrc")
+                                        + "|" + jsonStr(x, "title")
+                                        + "|" + jsonStr(x, "artist")
+                                        + "|" + jsonStr(x, "album")
+                                        + "|" + x.optDouble(
+                                                "duration");
                                 if (seenHit.add(k)) allHits.add(x);
                             }
                         }
@@ -1398,25 +1826,28 @@ public final class LyricsEngine {
                 sortedEv.candScores.get(b)
                         - sortedEv.candScores.get(a));
         int tried = 0;
+        java.util.Set<String> triedIsrc = new java.util.HashSet<>();
         for (int idx : order) {
-            if (tried++ >= 3) break;
-            String isrc = ev.candHits.get(idx).optString("isrc");
-            if (isrc.isEmpty()) continue;
+            if (tried >= 3) break;
+            String isrc = jsonStr(ev.candHits.get(idx), "isrc");
+            if (isrc.isEmpty() || !triedIsrc.add(isrc)) continue;
+            tried++;
             HttpResult t = http("GET",
-                    "https://lrc.red/s/" + isrc + ".ttml",
+                    "https://lrc.red/s/" + enc(isrc) + ".ttml",
                     headers("User-Agent", UA), null);
-            if (rateLimited(t.status)
+            if (rateLimited(t.status) || forbidden(t.status)
                     || transportFailed(t.status)) {
                 markHttpError();
                 return null;
             }
             if (t.status == 200) {
-                List<Line> lines = parseTtml(t.body);
+                List<Line> lines = filterCreditLines(
+                        parseTtml(t.body), song);
                 if (timingSane(lines, song)) {
                     Result res = new Result();
                     res.lines = lines;
                     res.source = "lrc.red";
-                    res.sourceUrl = "https://lrc.red/s/" + isrc;
+                    res.sourceUrl = "https://lrc.red/s/" + enc(isrc);
                     return res;
                 }
             }
@@ -1425,20 +1856,21 @@ public final class LyricsEngine {
             // sebelum menyerah (sinkron baris lebih baik
             // daripada tertulis tidak tersedia).
             HttpResult l = http("GET",
-                    "https://lrc.red/s/" + isrc + ".lrc",
+                    "https://lrc.red/s/" + enc(isrc) + ".lrc",
                     headers("User-Agent", UA), null);
-            if (rateLimited(l.status)
+            if (rateLimited(l.status) || forbidden(l.status)
                     || transportFailed(l.status)) {
                 markHttpError();
                 return null;
             }
             if (l.status == 200) {
-                List<Line> lines = parseLrc(l.body);
+                List<Line> lines = filterCreditLines(
+                        parseLrc(l.body), song);
                 if (timingSane(lines, song)) {
                     Result res = new Result();
                     res.lines = lines;
                     res.source = "lrc.red";
-                    res.sourceUrl = "https://lrc.red/s/" + isrc;
+                    res.sourceUrl = "https://lrc.red/s/" + enc(isrc);
                     return res;
                 }
             }
@@ -1454,7 +1886,7 @@ public final class LyricsEngine {
      *  cocok "justice connan mockasin"), bukan satu token
      *  umum saja yang bisa menarik lagu orang lain. */
     private static boolean artistMatches(String hitArtist, String want) {
-        if (want.isEmpty() || hitArtist.isEmpty()) return want.isEmpty();
+        if (want.isEmpty() || hitArtist.isEmpty()) return false;
         if (hitArtist.equals(want)) return true;
         java.util.Set<String> hit = significantTokens(hitArtist);
         java.util.Set<String> req = significantTokens(want);
@@ -1494,7 +1926,13 @@ public final class LyricsEngine {
         // "Tulus - Teh Hijau" (judul video) vs "Teh Hijau".
         String artist = normText(cleanArtist(song.artist));
         if (!artist.isEmpty()
-                && want.equals(artist + " " + hit)) {
+                && (want.equals(artist + " " + hit)
+                    // mega#4: judul provider "Artis - Judul".
+                    || hit.equals(artist + " " + want))) {
+            return true;
+        }
+        // "AC/DC" vs "ACDC", "P!nk" ternormalisasi "p nk".
+        if (hit.replace(" ", "").equals(want.replace(" ", ""))) {
             return true;
         }
         // Judul dwibahasa (terbukti live 2026-12-28):
@@ -1516,6 +1954,37 @@ public final class LyricsEngine {
     /** Segmen kurung judul yang layak jadi judul
      *  alternatif ternormalisasi, atau "" bila tidak ada /
      *  hanya penanda versi. */
+    private static final String[] VERSION_MARKS = {
+            "acoustic", "live", "remix", "instrumental", "karaoke",
+            "version", "official", "feat", "featuring", "sped",
+            "slowed", "acapella", "a capella", "mixed", "dj mix",
+            "remastered", "remaster", "cover", "deluxe", "explicit",
+            "radio edit", "nightcore", "demo", "reprise", "edit",
+            "reverb", "8d", "mono", "stereo", "single", "ep",
+            "bonus track", "extended", "clean", "dirty"};
+
+    /** Segmen hanya penanda versi (boleh + tahun/angka)? */
+    private static boolean isVersionSegment(String seg) {
+        if (seg == null || seg.isEmpty()) return false;
+        for (String mark : VERSION_MARKS) {
+            if (seg.equals(mark)
+                    || seg.startsWith(mark + " ")
+                    || seg.endsWith(" " + mark)) {
+                String rest = seg.replace(mark, " ").trim();
+                boolean onlyYear = true;
+                for (String tok : rest.split(" ")) {
+                    if (!tok.isEmpty()
+                            && !tok.matches("\\d{2,4}")) {
+                        onlyYear = false;
+                        break;
+                    }
+                }
+                if (onlyYear) return true;
+            }
+        }
+        return false;
+    }
+
     private static String altTitleSegment(String title) {
         if (title == null) return "";
         Matcher m = Pattern.compile("[\\(\\[]([^)\\]]+)[\\)\\]]")
@@ -1523,22 +1992,7 @@ public final class LyricsEngine {
         while (m.find()) {
             String seg = normText(m.group(1));
             if (seg.length() < 3) continue;
-            if (seg.contains("acoustic") || seg.contains("live")
-                    || seg.contains("remix")
-                    || seg.contains("instrumental")
-                    || seg.contains("karaoke")
-                    || seg.contains("version")
-                    || seg.contains("official")
-                    || seg.contains("feat")
-                    || seg.contains("sped")
-                    || seg.contains("slowed")
-                    || seg.contains("acapella")
-                    || seg.contains("a capella")
-                    || seg.contains("mixed")
-                    || seg.contains("dj mix")
-                    || seg.equals("single") || seg.equals("ep")) {
-                continue;
-            }
+            if (isVersionSegment(seg)) continue;
             return seg;
         }
         return "";
@@ -1555,17 +2009,24 @@ public final class LyricsEngine {
     private static boolean versionMismatch(String hitTitle,
                                            InnerTube.Song song) {
         if (hitTitle == null) return false;
-        String want = normText(cleanTitle(song.title));
+        String want = " " + normText(cleanTitle(song.title)) + " ";
+        String hit = normText(cleanTitle(hitTitle));
+        // Segmen kurung + ekor " - Remastered" sama-sama versi.
+        java.util.List<String> segs = new ArrayList<>();
         Matcher m = Pattern.compile("[\\(\\[]([^)\\]]+)[\\)\\]]")
                 .matcher(hitTitle);
-        String[] marks = {"acoustic", "live", "remix",
-                "instrumental", "karaoke", "sped", "slowed",
-                "demo", "reprise", "acapella", "a capella",
-                "mixed", "dj mix"};
-        while (m.find()) {
-            String seg = normText(m.group(1));
-            for (String mark : marks) {
-                if (seg.contains(mark) && !want.contains(mark)) {
+        while (m.find()) segs.add(normText(m.group(1)));
+        int dash = hitTitle.lastIndexOf(" - ");
+        if (dash >= 0) {
+            segs.add(normText(hitTitle.substring(dash + 3)));
+        }
+        for (String seg : segs) {
+            for (String mark : VERSION_MARKS) {
+                boolean inSeg = (" " + seg + " ")
+                        .contains(" " + mark + " ");
+                if (inSeg && !want.contains(" " + mark + " ")
+                        && (isVersionSegment(seg)
+                            || seg.startsWith(mark + " "))) {
                     return true;
                 }
             }
@@ -1686,6 +2147,10 @@ public final class LyricsEngine {
             d = parseDurationText(firstNonEmpty(data,
                     "totalDuration", "durationText"));
         }
+        // H18: metadata hilang bukan bukti cocok. Query
+        // persis saja tidak cukup bila provider tidak
+        // mengembalikan judul maupun artis sama sekali.
+        if (t.isEmpty() && a.isEmpty()) return false;
         if (!t.isEmpty() && !titleMatches(t, song)) return false;
         if (!a.isEmpty()) {
             String hitArtist = normText(cleanArtist(a));
@@ -1697,7 +2162,7 @@ public final class LyricsEngine {
                         && !t.isEmpty() && titleMatches(t, song));
             if (!ok) return false;
         }
-        if (d > 10000) d = d / 1000.0; // milidetik
+        d = normalizeDuration(d, song);
         if (durationMatches(d, song)) return true;
         // Durasi video bisa beda 5-15 dtk dari audio; sama
         // seperti kandidat search, kelonggaran itu hanya
@@ -1714,14 +2179,37 @@ public final class LyricsEngine {
                 && Math.abs(d - song.durationSec) <= 15;
     }
 
+    /** Durasi provider detik vs milidetik (H18): putuskan
+     *  dari kedekatan ke durasi lagu, bukan ambang 10000
+     *  yang salah untuk lagu/podcast >2,7 jam. Nilai tak
+     *  masuk akal (negatif/NaN/Infinity) menjadi 0. */
+    private static double normalizeDuration(double d,
+                                            InnerTube.Song song) {
+        if (Double.isNaN(d) || Double.isInfinite(d) || d <= 0) {
+            return 0;
+        }
+        if (song != null && song.durationSec > 0) {
+            double asSec = Math.abs(d - song.durationSec);
+            double asMs = Math.abs(d / 1000.0 - song.durationSec);
+            if (asMs < asSec && d > 1000) return d / 1000.0;
+            return d;
+        }
+        return d > 6 * 3600 ? d / 1000.0 : d;
+    }
+
     /** "3:13.993" / "1:02:03" -> detik, 0 bila tidak terbaca. */
     private static double parseDurationText(String v) {
         if (v == null || v.trim().isEmpty()) return 0;
         try {
             String[] p = v.trim().split(":");
+            if (p.length > 3) return 0;
             double sec = 0;
-            for (String part : p) {
-                sec = sec * 60 + Double.parseDouble(part);
+            for (int i = 0; i < p.length; i++) {
+                double part = Double.parseDouble(p[i]);
+                if (Double.isNaN(part) || Double.isInfinite(part)
+                        || part < 0
+                        || (i > 0 && part >= 60)) return 0;
+                sec = sec * 60 + part;
             }
             return sec;
         } catch (Exception e) {
@@ -1731,7 +2219,7 @@ public final class LyricsEngine {
 
     private static String firstNonEmpty(JSONObject o, String... keys) {
         for (String k : keys) {
-            String v = o.optString(k);
+            String v = jsonStr(o, k);
             if (v != null && !v.trim().isEmpty()) return v;
         }
         return "";
@@ -1742,11 +2230,57 @@ public final class LyricsEngine {
     private static boolean timingSane(List<Line> lines,
                                       InnerTube.Song song) {
         if (lines == null || lines.isEmpty()) return false;
-        if (song.durationSec <= 0) return true;
         int lastEnd = 0;
-        for (Line l : lines) lastEnd = Math.max(lastEnd,
-                l.effectiveEndMs());
-        return lastEnd <= (song.durationSec + 15) * 1000;
+        int firstStart = Integer.MAX_VALUE;
+        java.util.Set<Integer> starts = new java.util.HashSet<>();
+        int textLines = 0;
+        for (Line l : lines) {
+            if (l.startMs < 0 || l.endMs < 0) return false;
+            if (l.text != null && !l.text.trim().isEmpty()) {
+                textLines++;
+            }
+            starts.add(l.startMs);
+            firstStart = Math.min(firstStart, l.startMs);
+            lastEnd = Math.max(lastEnd, l.effectiveEndMs());
+            if (l.words != null) {
+                for (Word w : l.words) {
+                    if (w.startMs < 0 || w.endMs < w.startMs) {
+                        return false;
+                    }
+                }
+            }
+        }
+        if (textLines == 0) return false;
+        // Semua baris menumpuk di satu waktu = timing rusak,
+        // kecuali memang hanya satu/dua baris.
+        if (lines.size() > 2 && starts.size() < 3) return false;
+        if (song == null || song.durationSec <= 0) return true;
+        int durMs = song.durationSec * 1000;
+        if (lastEnd > durMs + 15000) return false;
+        if (firstStart > durMs) return false;
+        // TTML parsial (H19): lirik berhenti di <35% lagu
+        // panjang hampir pasti terpotong, bukan outro.
+        if (song.durationSec > 90 && lines.size() > 4
+                && lastEnd < durMs * 0.35) return false;
+        return true;
+    }
+
+    /** Buang baris kredit murni (mega#16) dari hasil semua
+     *  sumber; judul/artis sama hanya di baris pertama (A6:
+     *  chorus berjudul sama tidak ikut terhapus). */
+    private static List<Line> filterCreditLines(List<Line> lines,
+                                                InnerTube.Song song) {
+        if (lines == null) return lines;
+        List<Line> out = new ArrayList<>();
+        for (int i = 0; i < lines.size(); i++) {
+            Line l = lines.get(i);
+            if (l.text != null && isCreditLine(l.text, song, i == 0)
+                    && !l.hasBacking()) {
+                continue;
+            }
+            out.add(l);
+        }
+        return out.isEmpty() ? lines : out;
     }
 
     /**
@@ -1761,16 +2295,27 @@ public final class LyricsEngine {
      * bentuk wajib ditanya.
      */
     private static String featuredArtist(InnerTube.Song song) {
-        String[] srcs = {song.title, song.artist};
+        // B6: "with" biasa di judul ("With or Without You")
+        // bukan featuring; "with" hanya di dalam kurung atau
+        // sesudah pemisah. feat/ft/featuring tetap bebas.
         Pattern pat = Pattern.compile(
-                "\\b(?:feat\\.?|ft\\.?|featuring|with)\\s+"
+                "\\b(?:feat\\.?|ft\\.?|featuring)\\s+"
                         + "([^\\)\\]]+)",
                 Pattern.CASE_INSENSITIVE);
+        Pattern withPat = Pattern.compile(
+                "[\\(\\[,\\-]\\s*with\\s+([^\\)\\]]+)",
+                Pattern.CASE_INSENSITIVE);
+        String[] srcs = {song.title, song.artist};
         for (String src : srcs) {
             if (src == null) continue;
             Matcher m = pat.matcher(src);
             if (m.find()) {
                 String f = cleanArtist(m.group(1)).trim();
+                if (!f.isEmpty()) return f;
+            }
+            Matcher wm = withPat.matcher(src);
+            if (wm.find()) {
+                String f = cleanArtist(wm.group(1)).trim();
                 if (!f.isEmpty()) return f;
             }
         }
@@ -1891,6 +2436,10 @@ public final class LyricsEngine {
                     artists.get(0), seg, ""});
         }
 
+        if (variants.size() > 40) {
+            variants = new ArrayList<>(variants.subList(0, 40));
+        }
+        Result plainFallbackBetter = null;
         java.util.Set<String> seen = new java.util.HashSet<>();
         for (String[] v : variants) {
             StringBuilder qs = new StringBuilder()
@@ -1906,7 +2455,7 @@ public final class LyricsEngine {
             if (!seen.add(url)) continue;
             HttpResult r = http("GET", url,
                     headers("User-Agent", UA), null);
-            if (rateLimited(r.status)
+            if (rateLimited(r.status) || forbidden(r.status)
                     || transportFailed(r.status)) {
                 markHttpError();
                 return null;
@@ -1925,21 +2474,36 @@ public final class LyricsEngine {
             }
             Result res = null;
             if (v[0].startsWith("qq/")) {
-                res = parseBetterQq(data.optString("lyrics"), song);
+                res = parseBetterQq(jsonStr(data, "lyrics"), song);
             } else {
                 if (!metadataMatches(data, song)) continue;
-                String ttml = data.optString("ttml");
+                String ttml = jsonStr(data, "ttml");
                 if (ttml.isEmpty()) continue;
-                List<Line> lines = parseTtml(ttml);
+                List<Line> lines = filterCreditLines(
+                        parseTtml(ttml), song);
                 if (!timingSane(lines, song)) continue;
                 res = new Result();
                 res.lines = lines;
             }
-            if (res == null || !res.hasLines()) continue;
+            if (res == null || !usable(res)) continue;
+            // Plain QQ hanya cadangan: varian berikutnya
+            // masih bisa memberi synced dari sumber sama.
+            if (!res.hasLines()) {
+                if (plainFallbackBetter == null) {
+                    plainFallbackBetter = res;
+                }
+                continue;
+            }
             res.source = "Better Lyrics";
             res.sourceUrl =
                     "https://github.com/boidushya/better-lyrics";
             return res;
+        }
+        if (plainFallbackBetter != null) {
+            plainFallbackBetter.source = "Better Lyrics";
+            plainFallbackBetter.sourceUrl =
+                    "https://github.com/boidushya/better-lyrics";
+            return plainFallbackBetter;
         }
         return null;
     }
@@ -1953,28 +2517,48 @@ public final class LyricsEngine {
         if (body == null || body.trim().isEmpty()) return null;
         try {
             String content = body;
-            Matcher cm = Pattern.compile(
-                    "LyricContent=\"([^\"]*)\"").matcher(body);
-            if (cm.find()) {
-                content = cm.group(1)
-                        .replace("&quot;", "\"")
-                        .replace("&apos;", "'")
-                        .replace("&lt;", "<")
-                        .replace("&gt;", ">")
-                        .replace("&amp;", "&");
+            int lc = body.indexOf("LyricContent=\"");
+            if (lc >= 0) {
+                int from = lc + "LyricContent=\"".length();
+                int to = body.lastIndexOf('"');
+                if (to > from) {
+                    content = body.substring(from, to)
+                            .replace("\\\"", "\"")
+                            .replace("\\n", "\n")
+                            .replace("\\r", "\r");
+                }
             }
+            content = decodeEntities(content)
+                    .replace("\uFEFF", "");
             String ti = "", ar = "", al = "";
-            Matcher mm = Pattern.compile(
-                    "\\[(ti|ar|al):([^\\]]*)\\]").matcher(content);
-            while (mm.find()) {
-                if ("ti".equals(mm.group(1))) ti = mm.group(2).trim();
-                if ("ar".equals(mm.group(1))) ar = mm.group(2).trim();
-                if ("al".equals(mm.group(1))) al = mm.group(2).trim();
-            }
             double saveTime = 0;
             Matcher sm = Pattern.compile("SaveTime=\"(\\d+)\"")
                     .matcher(body);
             if (sm.find()) saveTime = Double.parseDouble(sm.group(1));
+            String[] rawLines = content.split(
+                    "\\r\\n|\\n|\\r|\\u2028|\\u2029");
+            Pattern linePat = Pattern.compile(
+                    "^\\[(\\d+),(\\d+)\\](.*)$");
+            Pattern metaPat = Pattern.compile(
+                    "^\\[(ti|ar|al):([^\\]]*)\\]\\s*$");
+            // A8: metadata hanya di header sebelum baris QRC
+            // pertama; [ti:Fake] di tengah lirik adalah teks.
+            boolean header = true;
+            for (String raw : rawLines) {
+                String t = raw.trim();
+                if (linePat.matcher(t).find()) header = false;
+                if (!header) break;
+                Matcher mm = metaPat.matcher(t);
+                if (mm.find()) {
+                    if ("ti".equals(mm.group(1))) {
+                        ti = mm.group(2).trim();
+                    } else if ("ar".equals(mm.group(1))) {
+                        ar = mm.group(2).trim();
+                    } else {
+                        al = mm.group(2).trim();
+                    }
+                }
+            }
             if (!ti.isEmpty() && !titleMatches(ti, song)) return null;
             if (!ar.isEmpty()) {
                 String hitArtist = normText(cleanArtist(
@@ -1992,42 +2576,81 @@ public final class LyricsEngine {
                 if (diff > 4 && !(albumOk && diff <= 15)) return null;
             }
             List<Line> lines = new ArrayList<>();
-            Pattern linePat = Pattern.compile(
-                    "^\\[(\\d+),(\\d+)\\](.*)$");
+            List<String> plainLines = new ArrayList<>();
             Pattern wordPat = Pattern.compile(
-                    "([^(]+)\\((\\d+),(\\d+)\\)");
-            for (String raw : content.split("\\r?\\n")) {
-                Matcher lm = linePat.matcher(raw.trim());
-                if (!lm.find()) continue;
-                int start = Integer.parseInt(lm.group(1));
-                int dur = Integer.parseInt(lm.group(2));
+                    "\\((\\d+),(\\d+)\\)");
+            for (String raw : rawLines) {
+                String trimmed = raw.trim();
+                Matcher lm = linePat.matcher(trimmed);
+                if (!lm.find()) {
+                    if (!trimmed.isEmpty()
+                            && !metaPat.matcher(trimmed).find()
+                            && !trimmed.startsWith("[offset:")
+                            && !trimmed.startsWith("<?xml")) {
+                        plainLines.add(decodeEntities(trimmed));
+                    }
+                    continue;
+                }
+                long startL = Long.parseLong(lm.group(1));
+                long durL = Long.parseLong(lm.group(2));
+                if (startL < 0 || startL > 6L * 3600 * 1000
+                        || durL < 0 || durL > 3600L * 1000) {
+                    continue;
+                }
+                int start = (int) startL;
+                int dur = (int) durL;
                 String rest = lm.group(3);
                 List<Word> words = new ArrayList<>();
                 StringBuilder text = new StringBuilder();
                 Matcher wm = wordPat.matcher(rest);
+                int last = 0;
+                boolean anyWord = false;
                 while (wm.find()) {
-                    String w = wm.group(1);
-                    int off = Integer.parseInt(wm.group(2));
-                    int wd = Integer.parseInt(wm.group(3));
+                    String w = rest.substring(last, wm.start());
+                    long off = Long.parseLong(wm.group(1));
+                    long wd = Long.parseLong(wm.group(2));
                     text.append(w);
                     String wt = w.trim();
-                    if (!wt.isEmpty()) {
-                        words.add(new Word(start + off,
-                                start + off + wd, wt));
+                    if (!wt.isEmpty() && off <= 3600L * 1000
+                            && wd <= 3600L * 1000) {
+                        words.add(new Word(
+                                (int) (start + off),
+                                (int) (start + off + wd), wt));
+                        anyWord = true;
                     }
+                    last = wm.end();
                 }
+                // A3: segmen tak bertiming di ekor tetap teks.
+                String tail = rest.substring(last);
+                if (!tail.trim().isEmpty()) text.append(tail);
                 String lineText = text.toString()
                         .replaceAll("\\s+", " ").trim();
                 if (lineText.isEmpty()) continue;
-                if (isCreditLine(lineText, song)) continue;
+                if (isCreditLine(lineText, song, lines.isEmpty())) {
+                    continue;
+                }
                 Line line = new Line();
                 line.startMs = start;
                 line.endMs = start + Math.max(dur, 1);
                 line.text = lineText;
-                line.words = words.isEmpty() ? null : words;
+                line.words = anyWord ? words : null;
                 line.singer = 1;
                 mergeSyllableWords(line);
                 lines.add(line);
+            }
+            if (lines.isEmpty()) {
+                // P5: QQ plain tanpa QRC tetap lirik.
+                StringBuilder plain = new StringBuilder();
+                for (String pl : plainLines) {
+                    if (isCreditLine(pl, song,
+                            plain.length() == 0)) continue;
+                    if (plain.length() > 0) plain.append("\n");
+                    plain.append(pl);
+                }
+                if (plain.toString().trim().isEmpty()) return null;
+                Result res = new Result();
+                res.plain = plain.toString().trim();
+                return res;
             }
             sortLines(lines);
             fixEnds(lines);
@@ -2042,24 +2665,32 @@ public final class LyricsEngine {
 
     private static boolean isCreditLine(String text,
                                         InnerTube.Song song) {
+        return isCreditLine(text, song, true);
+    }
+
+    private static boolean isCreditLine(String text,
+                                        InnerTube.Song song,
+                                        boolean firstLine) {
+        if (text == null) return false;
         String n = normText(text);
-        String title = normText(cleanTitle(song.title));
-        String artist = normText(cleanArtist(song.artist));
-        if (n.equals(title)) return true;
-        if (!title.isEmpty() && !artist.isEmpty()
-                && (n.equals(title + " " + artist)
-                    || n.equals(artist + " " + title))) {
+        if (firstLine && song != null) {
+            String title = normText(cleanTitle(song.title));
+            String artist = normText(cleanArtist(song.artist));
+            if (!title.isEmpty() && n.equals(title)) return true;
+            if (!title.isEmpty() && !artist.isEmpty()
+                    && (n.equals(title + " " + artist)
+                        || n.equals(artist + " " + title))) {
+                return true;
+            }
+        }
+        String low = text.trim().toLowerCase(java.util.Locale.US);
+        if (low.matches("^(lyrics?|composed|written|produced|"
+                + "arranged|music|words) by[:\\s].{0,60}$")) {
             return true;
         }
-        String low = text.toLowerCase(java.util.Locale.US);
-        return low.startsWith("lyrics by")
-                || low.startsWith("composed by")
-                || low.startsWith("written by")
-                || low.startsWith("produced by")
-                || text.startsWith("作词")
-                || text.startsWith("作曲")
-                || text.startsWith("编曲")
-                || text.startsWith("制作人");
+        return text.trim().matches(
+                "^(作词|作曲|编曲|制作人|演唱|原唱|填词|谱曲)"
+                        + "\\s*[:：].{0,60}$");
     }
 
     private static Result providerLyricsPlus(InnerTube.Song song)
@@ -2140,6 +2771,9 @@ public final class LyricsEngine {
                     dur, "1"});
         }
 
+        if (variants.size() > 24) {
+            variants = new ArrayList<>(variants.subList(0, 24));
+        }
         java.util.Set<String> seen = new java.util.HashSet<>();
         for (String[] v : variants) {
             StringBuilder qs = new StringBuilder()
@@ -2157,7 +2791,7 @@ public final class LyricsEngine {
                     "https://lyricsplus.binimum.org/v2/lyrics/get?"
                             + qs,
                     headers("User-Agent", UA), null);
-            if (rateLimited(r.status)
+            if (rateLimited(r.status) || forbidden(r.status)
                     || transportFailed(r.status)) {
                 markHttpError();
                 return null;
@@ -2181,41 +2815,78 @@ public final class LyricsEngine {
         return null;
     }
 
+    private static int clampMs(long v) {
+        if (v < 0) return -1;
+        if (v > 6L * 3600 * 1000) return -1;
+        return (int) v;
+    }
+
     private static Result parseLyricsPlus(JSONObject body,
                                           InnerTube.Song song) {
         JSONArray raw = body.optJSONArray("lyrics");
         if (raw == null || raw.length() == 0) return null;
+        // Singer: v1 = singer 1 bila ada; selain itu penyanyi
+        // pertama yang muncul = 1, berikutnya = 2 (H21).
+        java.util.Map<String, Integer> singerMap = new HashMap<>();
+        boolean hasV1 = false;
+        for (int i = 0; i < raw.length(); i++) {
+            JSONObject l = raw.optJSONObject(i);
+            JSONObject el = l == null ? null
+                    : l.optJSONObject("element");
+            String sg = el == null ? "" : jsonStr(el, "singer");
+            if ("v1".equals(sg)) hasV1 = true;
+        }
         List<Line> lines = new ArrayList<>();
         for (int i = 0; i < raw.length(); i++) {
             JSONObject l = raw.optJSONObject(i);
             if (l == null) continue;
+            int start = clampMs(l.optLong("time", -1));
+            if (start < 0) continue;
+            long durL = l.optLong("duration", 0);
+            int end = durL > 0 && durL <= 3600L * 1000
+                    ? start + (int) durL : start;
             List<Word> words = new ArrayList<>();
             JSONArray syl = l.optJSONArray("syllabus");
             if (syl != null) {
                 for (int j = 0; j < syl.length(); j++) {
-                    JSONObject s = syl.optJSONObject(j);
-                    if (s == null) continue;
-                    String text = s.optString("text").trim();
-                    if (!text.isEmpty()) {
-                        words.add(new Word((int) s.optLong("time"),
-                                0, text));
+                    JSONObject sy = syl.optJSONObject(j);
+                    if (sy == null) continue;
+                    String text = decodeEntities(
+                            jsonStr(sy, "text")).trim();
+                    int wt = clampMs(sy.optLong("time", -1));
+                    if (!text.isEmpty() && wt >= 0) {
+                        long wd = sy.optLong("duration", 0);
+                        words.add(new Word(wt,
+                                wd > 0 && wd <= 3600L * 1000
+                                        ? wt + (int) wd : 0,
+                                text));
                     }
                 }
             }
             Line line = new Line();
-            line.startMs = (int) l.optLong("time");
-            line.endMs = (int) (l.optLong("time")
-                    + l.optLong("duration"));
-            line.text = l.optString("text");
+            line.startMs = start;
+            line.endMs = end;
+            line.text = decodeEntities(jsonStr(l, "text"))
+                    .replaceAll("\\s+", " ").trim();
             if (line.text.isEmpty()) line.text = joinWords(words);
-            line.words = words.size() > 1 ? words : null;
+            line.words = words.isEmpty() ? null : words;
             mergeSyllableWords(line);
             JSONObject el = l.optJSONObject("element");
-            String singer = el == null ? "" : el.optString("singer");
-            line.singer = (!singer.isEmpty()
-                    && !"v1".equals(singer)) ? 2 : 1;
+            String singer = el == null ? "" : jsonStr(el, "singer");
+            if (singer.isEmpty()) {
+                line.singer = 1;
+            } else if (hasV1) {
+                line.singer = "v1".equals(singer) ? 1 : 2;
+            } else {
+                Integer mapped = singerMap.get(singer);
+                if (mapped == null) {
+                    mapped = singerMap.isEmpty() ? 1 : 2;
+                    singerMap.put(singer, mapped);
+                }
+                line.singer = mapped;
+            }
             boolean bg = (el != null && (el.optBoolean("background")
-                    || "x-bg".equals(el.optString("role"))))
+                    || "x-bg".equals(jsonStr(el, "role"))))
                     || l.optBoolean("background");
             if (bg && !line.text.isEmpty()) {
                 line.backingText = stripParens(line.text);
@@ -2229,10 +2900,12 @@ public final class LyricsEngine {
                 lines.add(line);
             }
         }
+        lines = filterCreditLines(lines, song);
         sortLines(lines);
         attachBackingOnly(lines);
         fixEnds(lines);
-        if (!timingSane(lines, song)) return null;
+        if (song != null && !timingSane(lines, song)) return null;
+        if (lines.isEmpty()) return null;
         Result res = new Result();
         res.lines = lines;
         res.source = "LyricsPlus";
@@ -2243,10 +2916,39 @@ public final class LyricsEngine {
     private static Result lrclibResult(JSONObject data,
                                        InnerTube.Song song,
                                        boolean allowPlain) {
-        if (data == null || !metadataMatches(data, song)) return null;
-        if (!data.optString("syncedLyrics").isEmpty()) {
-            List<Line> lines = parseLrc(
-                    data.optString("syncedLyrics"));
+        if (data == null || data.optBoolean("instrumental")) {
+            return null;
+        }
+        if (!metadataMatches(data, song)) return null;
+        // P4: timing kata asli dari lyricsfile bila ada;
+        // hanya dipakai bila benar-benar memuat kata timed.
+        String lyricsFile = jsonStr(data, "lyricsfile");
+        if (lyricsFile.isEmpty()) {
+            lyricsFile = jsonStr(data, "lyricsFile");
+        }
+        if (!lyricsFile.trim().isEmpty()) {
+            List<Line> wordLines = parseWordSyncFile(lyricsFile);
+            wordLines = filterCreditLines(wordLines, song);
+            boolean hasWords = false;
+            if (wordLines != null) {
+                for (Line l : wordLines) {
+                    if (l.words != null && !l.words.isEmpty()) {
+                        hasWords = true;
+                        break;
+                    }
+                }
+            }
+            if (hasWords && timingSane(wordLines, song)) {
+                Result res = new Result();
+                res.lines = wordLines;
+                res.source = "LRCLIB";
+                res.sourceUrl = "https://lrclib.net";
+                return res;
+            }
+        }
+        if (!jsonStr(data, "syncedLyrics").isEmpty()) {
+            List<Line> lines = filterCreditLines(parseLrc(
+                    jsonStr(data, "syncedLyrics")), song);
             if (timingSane(lines, song)) {
                 Result res = new Result();
                 res.lines = lines;
@@ -2256,14 +2958,49 @@ public final class LyricsEngine {
             }
         }
         if (allowPlain
-                && !data.optString("plainLyrics").isEmpty()) {
+                && !jsonStr(data, "plainLyrics").isEmpty()) {
             Result res = new Result();
-            res.plain = data.optString("plainLyrics");
+            res.plain = decodeEntities(
+                    jsonStr(data, "plainLyrics")).trim();
+            if (res.plain.isEmpty()
+                    || "null".equals(res.plain)) return null;
             res.source = "LRCLIB";
             res.sourceUrl = "https://lrclib.net";
             return res;
         }
         return null;
+    }
+
+    /** Berkas timing kata (TTML / LRC enhanced / JSON baris)
+     *  dari provider; null bila bentuknya tidak dikenali. */
+    private static List<Line> parseWordSyncFile(String body) {
+        if (body == null) return null;
+        String t = body.trim();
+        try {
+            if (t.startsWith("<")) return parseTtml(t);
+            if (t.startsWith("{")) {
+                JSONObject o = new JSONObject(t);
+                JSONArray arr = o.optJSONArray("lyrics");
+                if (arr == null) arr = o.optJSONArray("lines");
+                if (arr != null) {
+                    JSONObject wrap = new JSONObject()
+                            .put("lyrics", arr);
+                    Result r = parseLyricsPlus(wrap, null);
+                    return r == null ? null : r.lines;
+                }
+                return null;
+            }
+            if (t.startsWith("[{")) {
+                JSONArray arr = new JSONArray(t);
+                JSONObject wrap = new JSONObject()
+                        .put("lyrics", arr);
+                Result r = parseLyricsPlus(wrap, null);
+                return r == null ? null : r.lines;
+            }
+            return parseLrc(t);
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     private static Result providerLrclib(InnerTube.Song song)
@@ -2304,6 +3041,9 @@ public final class LyricsEngine {
         variants.add(new String[]{titles.get(0), artists.get(0),
                 "", ""});
 
+        if (variants.size() > 12) {
+            variants = new ArrayList<>(variants.subList(0, 12));
+        }
         Result plainFallback = null;
         java.util.Set<String> seen = new java.util.HashSet<>();
         for (String[] v : variants) {
@@ -2317,7 +3057,10 @@ public final class LyricsEngine {
             if (!seen.add(qs.toString())) continue;
             HttpResult r = http("GET",
                     "https://lrclib.net/api/get?" + qs, h, null);
-            if (rateLimited(r.status)) return plainFallback;
+            if (rateLimited(r.status) || forbidden(r.status)) {
+                markHttpError();
+                return plainFallback;
+            }
             if (r.status == 404) continue;
             if (r.status != 200) {
                 markHttpError();
@@ -2353,7 +3096,7 @@ public final class LyricsEngine {
             if (!seenSearch.add(sq)) continue;
             HttpResult r = http("GET",
                     "https://lrclib.net/api/v2/search?" + sq, h, null);
-            if (rateLimited(r.status)
+            if (rateLimited(r.status) || forbidden(r.status)
                     || transportFailed(r.status)) {
                 markHttpError();
                 return plainFallback;
@@ -2375,7 +3118,7 @@ public final class LyricsEngine {
             for (int i = 0; i < list.length(); i++) {
                 JSONObject x = list.optJSONObject(i);
                 if (x == null) continue;
-                if (!titleMatches(x.optString("trackName"), song)) {
+                if (!titleMatches(jsonStr(x, "trackName"), song)) {
                     continue;
                 }
                 double d = x.optDouble("duration");
@@ -2395,11 +3138,11 @@ public final class LyricsEngine {
                 boolean synced = x.optBoolean("hasSyncedLyrics");
                 boolean plain = x.optBoolean("hasPlainLyrics");
                 if (!synced && !plain) continue;
-                if (!titleMatches(x.optString("trackName"), song)) {
+                if (!titleMatches(jsonStr(x, "trackName"), song)) {
                     continue;
                 }
                 boolean albumOk = albumMatches(
-                        x.optString("albumName"), song);
+                        jsonStr(x, "albumName"), song);
                 double d = x.optDouble("duration");
                 double durDiff = song.durationSec > 0 && d > 0
                         ? Math.abs(d - song.durationSec)
@@ -2408,7 +3151,7 @@ public final class LyricsEngine {
                         || (albumOk && durDiff <= 15);
                 if (!durOk) continue;
                 String hitArtist = normText(cleanArtist(
-                        x.optString("artistName")));
+                        jsonStr(x, "artistName")));
                 boolean exact = artistMatches(hitArtist, wantArtist);
                 boolean script = !exact
                         && scriptMismatch(hitArtist, wantArtist)
@@ -2420,9 +3163,9 @@ public final class LyricsEngine {
                         + (x.optBoolean("hasWordSync") ? 50 : 0)
                         + (albumOk ? 100 : 0)
                         - (versionMismatch(
-                                x.optString("trackName"), song)
+                                jsonStr(x, "trackName"), song)
                             ? 150 : 0)
-                        - (script ? 10 : 0)
+                        - (script ? 1000 : 0)
                         - (durDiff == Double.MAX_VALUE
                             ? 0 : (int) durDiff);
                 cands.add(x);
@@ -2434,12 +3177,13 @@ public final class LyricsEngine {
                     (a, b) -> scores.get(b) - scores.get(a));
             int tried = 0;
             for (int idx : order) {
-                if (tried++ >= 3) break;
+                if (tried >= 3) break;
                 long id = cands.get(idx).optLong("id");
                 if (id <= 0) continue;
+                tried++;
                 HttpResult gr = http("GET",
                         "https://lrclib.net/api/get/" + id, h, null);
-                if (rateLimited(gr.status)
+                if (rateLimited(gr.status) || forbidden(gr.status)
                         || transportFailed(gr.status)) {
                     markHttpError();
                     return plainFallback;
@@ -2462,7 +3206,8 @@ public final class LyricsEngine {
                     plainFallback = lrclibResult(data, song, true);
                 }
             }
-            if (!cands.isEmpty()) break;
+            // mega#5: kandidat ada tetapi semua gagal
+            // diambil/timing: query berikutnya tetap dicoba.
         }
         return plainFallback;
     }
@@ -2478,34 +3223,66 @@ public final class LyricsEngine {
     private static Result parseUnisonData(JSONObject data,
                                           InnerTube.Song song) {
         if (data == null || !metadataMatches(data, song)) return null;
-        String body = data.optString("lyrics");
+        String body = jsonStr(data, "lyrics");
         if (body.trim().isEmpty()) return null;
-        String format = data.optString("format")
-                .toLowerCase(java.util.Locale.US);
+        String format = jsonStr(data, "format")
+                .toLowerCase(java.util.Locale.US).trim();
         Result res = new Result();
-        boolean looksTtml = body.trim().startsWith("<");
-        boolean looksLrc = LRC_STAMP.matcher(body).find();
-        if ("ttml".equals(format) || looksTtml) {
-            res.lines = parseTtml(body);
-        } else if ("lrc".equals(format) || looksLrc) {
-            res.lines = parseLrc(body);
+        // A5: format dari server otoritatif. Plain yang
+        // diawali "<3" atau memuat "[00:10]" kutipan tetap
+        // plain utuh, tidak ditebak jadi TTML/LRC.
+        boolean declaredPlain = format.equals("plain")
+                || format.equals("text") || format.equals("txt");
+        boolean declaredTtml = format.equals("ttml");
+        boolean declaredLrc = format.equals("lrc");
+        String trimmed = body.trim();
+        boolean looksTtml = trimmed.startsWith("<")
+                && (trimmed.contains("<tt")
+                    || trimmed.contains("<p ")
+                    || trimmed.contains("<p>"));
+        int stampLines = 0;
+        int totalLines = 0;
+        for (String ln : body.split("\\r\\n|\\n|\\r")) {
+            if (ln.trim().isEmpty()) continue;
+            totalLines++;
+            if (ln.trim().startsWith("[")
+                    && LRC_STAMP.matcher(ln.trim()).lookingAt()) {
+                stampLines++;
+            }
+        }
+        boolean looksLrc = stampLines >= 2
+                || (stampLines == 1 && totalLines <= 2);
+        if (!declaredPlain && (declaredTtml || looksTtml)) {
+            res.lines = filterCreditLines(parseTtml(body), song);
+        } else if (!declaredPlain && (declaredLrc || looksLrc)) {
+            res.lines = filterCreditLines(parseLrc(body), song);
         }
         if (res.lines != null && !res.lines.isEmpty()
                 && !timingSane(res.lines, song)) {
             return null;
         }
         if (!res.hasLines()) {
-            if ("ttml".equals(format) || "lrc".equals(format)
-                    || looksTtml || looksLrc) return null;
+            if (declaredTtml || declaredLrc) return null;
+            if (!declaredPlain && (looksTtml || looksLrc)) {
+                return null;
+            }
             res.lines = null;
-            res.plain = body.trim();
+            res.plain = decodeEntities(body).trim();
+            if (res.plain.isEmpty()) return null;
         }
         res.source = "UNISON";
-        String vid = data.optString("videoId");
-        if (vid.isEmpty()) vid = song.videoId;
-        res.sourceUrl = "https://unison.betterlyrics.org/song/" + vid;
+        String vid = jsonStr(data, "videoId");
+        if (vid.isEmpty()) vid = song.videoId == null
+                ? "" : song.videoId;
+        try {
+            res.sourceUrl = "https://unison.betterlyrics.org/song/"
+                    + enc(vid);
+        } catch (Exception e) {
+            res.sourceUrl = "https://unison.betterlyrics.org";
+        }
         JSONObject sub = data.optJSONObject("submitter");
-        String by = sub == null ? "" : sub.optString("displayName");
+        String by = sanitizeDisplay(
+                sub == null ? "" : jsonStr(sub, "displayName"));
         res.footer = "Lyrics from Unison"
                 + (by.isEmpty() ? "" : " \u00b7 submitted by " + by);
         return res;
@@ -2563,7 +3340,7 @@ public final class LyricsEngine {
                         "https://unison.betterlyrics.org/lyrics/"
                                 + "variants/" + enc(song.videoId),
                         headers("User-Agent", UA), null);
-                if (rateLimited(vr.status)
+                if (rateLimited(vr.status) || forbidden(vr.status)
                         || transportFailed(vr.status)) {
                     markHttpError();
                     return plainFallback;
@@ -2625,6 +3402,10 @@ public final class LyricsEngine {
                         artists.get(0), "", "1"});
                 variants.add(new String[]{titles.get(1),
                         artists.get(0), "", "0"});
+            }
+            if (variants.size() > 12) {
+                variants = new ArrayList<>(
+                        variants.subList(0, 12));
             }
             java.util.Set<String> seen = new java.util.HashSet<>();
             for (String[] v : variants) {
@@ -2725,7 +3506,7 @@ public final class LyricsEngine {
             if (data == null) continue;
             JSONObject inner = data.optJSONObject("data");
             if (inner != null) data = inner;
-            if (exact || !data.optString("lyrics").trim().isEmpty()) {
+            if (exact || !jsonStr(data, "lyrics").trim().isEmpty()) {
                 Result cand = parseUnisonData(data, song);
                 if (cand != null && cand.hasLines()) return cand;
                 if (cand != null && plain == null) plain = cand;
@@ -2737,7 +3518,7 @@ public final class LyricsEngine {
             String a = firstNonEmpty(data, "artist", "artistName",
                     "artists");
             double d = data.optDouble("duration", 0);
-            if (d > 10000) d = d / 1000.0;
+            d = normalizeDuration(d, song);
             if (!t.isEmpty() && !titleMatches(t, song)) continue;
             if (!a.isEmpty()) {
                 String hitArtist = normText(cleanArtist(
@@ -2752,8 +3533,8 @@ public final class LyricsEngine {
                 if (!ok) continue;
             }
             if (!durationMatches(d, song)) continue;
-            String vid = data.optString("videoId");
-            String id = data.optString("id");
+            String vid = jsonStr(data, "videoId");
+            String id = jsonStr(data, "id");
             String fetchUrl = !vid.isEmpty()
                     ? "https://unison.betterlyrics.org/lyrics?v="
                             + enc(vid)
@@ -2856,7 +3637,7 @@ public final class LyricsEngine {
             // kosong walau liriknya ada (terbukti live untuk
             // Teh Hijau & Light Switch: tab "Lirik" +
             // browse MPLYt_... berisi lirik Musixmatch).
-            String title = t.optString("title");
+            String title = jsonStr(t, "title");
             if (title.isEmpty()) {
                 title = InnerTube.runsText(t.optJSONObject("title"));
             }
@@ -2864,7 +3645,7 @@ public final class LyricsEngine {
             JSONObject endpoint = t.optJSONObject("endpoint");
             JSONObject be = endpoint == null ? null
                     : endpoint.optJSONObject("browseEndpoint");
-            String bid = be == null ? "" : be.optString("browseId");
+            String bid = be == null ? "" : jsonStr(be, "browseId");
             String pageType = "";
             if (be != null) {
                 JSONObject cfg = be.optJSONObject(
@@ -2873,29 +3654,44 @@ public final class LyricsEngine {
                         : cfg.optJSONObject(
                                 "browseEndpointContextMusicConfig");
                 if (musicCfg != null) {
-                    pageType = musicCfg.optString("pageType");
+                    pageType = jsonStr(musicCfg, "pageType");
                 }
             }
-            if (!bid.isEmpty()
-                    && (title.contains("lirik")
-                        || title.contains("lyrics")
-                        || "MUSIC_PAGE_TYPE_TRACK_LYRICS"
-                                .equals(pageType)
-                        || bid.startsWith("MPLYt"))) {
+            boolean exactTab = "MUSIC_PAGE_TYPE_TRACK_LYRICS"
+                    .equals(pageType)
+                    || title.equals("lirik")
+                    || title.equals("lyrics");
+            boolean looseTab = title.contains("lirik")
+                    || title.contains("lyrics")
+                    || bid.startsWith("MPLYt");
+            // mega#7: tab persis pertama menang; tab longgar
+            // hanya bila belum ada kandidat sama sekali.
+            if (!bid.isEmpty() && exactTab
+                    && browseId.isEmpty()) {
                 browseId = bid;
-                browseParams = be.optString("params");
+                browseParams = jsonStr(be, "params");
+            } else if (!bid.isEmpty() && looseTab
+                    && browseId.isEmpty()) {
+                browseId = bid;
+                browseParams = jsonStr(be, "params");
             }
         }
         if (browseId.isEmpty()) return null;
-        YTM_BROWSE_ID.put(song.videoId, browseId);
-        if (!browseParams.isEmpty()) {
-            YTM_BROWSE_PARAMS.put(song.videoId, browseParams);
+        // mega#7: browseId hanya disimpan persisten sesudah
+        // browse terbukti berisi lirik; id salah tidak
+        // mengunci YTM kosong selamanya.
+        YTM_BROWSE_PARAMS.put(song.videoId, browseParams);
+        Result browsed = providerYtmBrowse(ctx, song, browseId);
+        if (usable(browsed)) {
+            YTM_BROWSE_ID.put(song.videoId, browseId);
+            trimMap(YTM_BROWSE_ID, 128, song.videoId);
+            trimMap(YTM_BROWSE_PARAMS, 128, song.videoId);
+            NativeData.setYtmLyricsBrowse(ctx, song.videoId,
+                    browseId, browseParams);
         } else {
             YTM_BROWSE_PARAMS.remove(song.videoId);
         }
-        NativeData.setYtmLyricsBrowse(ctx, song.videoId,
-                browseId, browseParams);
-        return providerYtmBrowse(ctx, song, browseId);
+        return browsed;
     }
 
     private static Result providerYtmBrowse(Context ctx,
@@ -2911,24 +3707,47 @@ public final class LyricsEngine {
         List<JSONObject> shelves = new ArrayList<>();
         InnerTube.findAll(page, "musicDescriptionShelfRenderer", shelves);
         if (shelves.isEmpty()) return null;
-        // Shelf pertama bisa kosong (header); ambil shelf
-        // pertama yang benar-benar berisi lirik.
+        // Shelf lirik: utamakan footer sumber lirik
+        // (Musixmatch/Sumber), lalu teks multi-baris
+        // terpanjang; shelf deskripsi album tidak menang
+        // hanya karena pertama (mega#7).
         String text = "", footer = "";
+        int bestScore = Integer.MIN_VALUE;
         for (JSONObject shelf : shelves) {
-            text = InnerTube.runsText(
+            String t = InnerTube.runsText(
                     shelf.optJSONObject("description"));
-            if (!text.trim().isEmpty()) {
-                footer = InnerTube.runsText(
-                        shelf.optJSONObject("footer"));
-                break;
+            if (t == null || t.trim().isEmpty()) continue;
+            String f = InnerTube.runsText(
+                    shelf.optJSONObject("footer"));
+            String flow = f == null ? ""
+                    : f.toLowerCase(java.util.Locale.US);
+            int score = t.trim().length();
+            if (flow.contains("musixmatch")
+                    || flow.contains("sumber")
+                    || flow.contains("source")
+                    || flow.contains("lyrics")) {
+                score += 100000;
+            }
+            int nl = 0;
+            for (int i = 0; i < t.length(); i++) {
+                if (t.charAt(i) == '\n') nl++;
+            }
+            score += nl * 100;
+            if (score > bestScore) {
+                bestScore = score;
+                text = t;
+                footer = f == null ? "" : f;
             }
         }
         if (text.trim().isEmpty()) return null;
         Result res = new Result();
-        res.plain = text;
+        res.plain = decodeEntities(text).trim();
+        if (res.plain.isEmpty() || "null".equals(res.plain)) {
+            return null;
+        }
         res.source = "YouTube Music";
         res.sourceUrl = "";
-        res.footer = footer;
+        res.footer = sanitizeDisplay(footer);
         return res;
     }
 
@@ -2965,7 +3784,7 @@ public final class LyricsEngine {
                 java.util.Iterator<String> ak = auth.keys();
                 while (ak.hasNext()) {
                     String k = ak.next();
-                    h.put(k, auth.optString(k));
+                    h.put(k, jsonStr(auth, k));
                 }
             } catch (Exception ignored) {}
         }
@@ -2992,61 +3811,98 @@ public final class LyricsEngine {
     // ---- parsers ---------------------------------------------------------------
 
     private static final Pattern LRC_STAMP =
-            Pattern.compile("\\[(\\d+):(\\d{2})(?:[.:](\\d{1,3}))?\\]");
+            Pattern.compile("\\[(\\d{1,4}):(\\d{2})(?:[.:](\\d{1,4}))?\\]");
     private static final Pattern LRC_WORD =
-            Pattern.compile("<(\\d+):(\\d{2})(?:[.:](\\d{1,3}))?>([^<]*)");
+            Pattern.compile("<(\\d{1,4}):(\\d{2})(?:[.:](\\d{1,4}))?>([^<]*)");
     private static final Pattern LRC_OFFSET =
             Pattern.compile("(?i)\\[offset:\\s*([+-]?\\d+)\\s*\\]");
 
     public static List<Line> parseLrc(String text) {
         List<Line> lines = new ArrayList<>();
         if (text == null) return lines;
-        // Audit v1.20-24: tag [offset:+/-ms] dulu dibuang.
-        // Konvensi LRC: waktu efektif = tag - offset
-        // (+500 = lirik tampil 500ms LEBIH AWAL, -500 =
-        // lebih lambat), dijepit >= 0. Tag terakhir menang
-        // dan berlaku untuk semua baris/kata.
+        String body = decodeEntities(text.replace("\uFEFF", ""));
+        String[] rawLines = body.split(
+                "\\r\\n|\\n|\\r|\\u2028|\\u2029");
+        // Offset hanya dari header sebelum baris bertiming
+        // pertama (A8); konvensi: efektif = tag - offset.
         int offsetMs = 0;
-        Matcher om = LRC_OFFSET.matcher(text);
-        while (om.find()) {
-            try { offsetMs = Integer.parseInt(om.group(1)); }
-            catch (NumberFormatException ignored) {}
+        for (String raw : rawLines) {
+            if (LRC_STAMP.matcher(raw).find()) break;
+            Matcher om = LRC_OFFSET.matcher(raw);
+            if (om.find()) {
+                try {
+                    long v = Long.parseLong(om.group(1));
+                    offsetMs = (int) Math.max(-60000,
+                            Math.min(60000, v));
+                } catch (NumberFormatException ignored) {}
+            }
         }
-        for (String raw : text.split("\\r?\\n")) {
+        List<Integer> endMarkers = new ArrayList<>();
+        Pattern metaTag = Pattern.compile(
+                "(?i)\\[(ti|ar|al|by|offset|length|re|ve|"
+                        + "au|id|hash|sign)\\s*:[^\\]]*\\]");
+        Pattern duet = Pattern.compile(
+                "^(?:\\[(M|F)\\]|(M|F|Male|Female|A|B)\\s*[:：])"
+                        + "\\s*(.*)$", Pattern.CASE_INSENSITIVE);
+        for (String raw0 : rawLines) {
+            String raw = raw0;
             Matcher stamps = LRC_STAMP.matcher(raw);
             List<Integer> times = new ArrayList<>();
-            while (stamps.find()) times.add(stampMs(stamps));
+            while (stamps.find()) {
+                int t = stampMs(stamps);
+                if (t >= 0) times.add(t);
+            }
             if (times.isEmpty()) continue;
-            String rest = raw.replaceAll("\\[[^\\]]*\\]", "").trim();
+            String rest = metaTag.matcher(
+                    LRC_STAMP.matcher(raw).replaceAll(""))
+                    .replaceAll("").trim();
             List<Word> words = new ArrayList<>();
             Matcher wm = LRC_WORD.matcher(rest);
             while (wm.find()) {
+                int wt = stampMs(wm);
                 String w = wm.group(4).trim();
-                if (!w.isEmpty()) words.add(new Word(stampMs(wm), 0, w));
+                if (!w.isEmpty() && wt >= 0) {
+                    words.add(new Word(wt, 0, w));
+                }
             }
-            if (!words.isEmpty()) rest = joinWords(words);
-            int firstStamp = times.get(0);
+            String untagged = rest.replaceAll("<[^>]*>", "")
+                    .replaceAll("\\s+", " ").trim();
+            if (untagged.isEmpty()) {
+                // C6: stamp kosong = penanda akhir bait.
+                for (int t : times) {
+                    endMarkers.add(Math.max(0, t - offsetMs));
+                }
+                continue;
+            }
+            int singer = 1;
+            Matcher dm = duet.matcher(untagged);
+            if (dm.find()) {
+                String who = dm.group(1) != null
+                        ? dm.group(1) : dm.group(2);
+                String wl = who.toLowerCase(java.util.Locale.US);
+                singer = (wl.equals("f") || wl.equals("female")
+                        || wl.equals("b")) ? 2 : 1;
+                untagged = dm.group(3).trim();
+                if (untagged.isEmpty()) continue;
+            }
+            // A7: jangkar kata = stamp terdekat kata pertama.
+            int anchor = times.get(0);
+            if (!words.isEmpty()) {
+                int bestDiff = Integer.MAX_VALUE;
+                for (int t : times) {
+                    int diff = Math.abs(t - words.get(0).startMs);
+                    if (diff < bestDiff) {
+                        bestDiff = diff;
+                        anchor = t;
+                    }
+                }
+            }
             for (int t : times) {
-                if (rest.isEmpty()) continue;
                 Line line = new Line();
                 line.startMs = Math.max(0, t - offsetMs);
-                // Word-tagged LRC: rest was rebuilt by joining the
-                // timed fragments, which may be syllables; keep the
-                // untagged text as ground truth when available.
-                String untagged = raw.replaceAll("\\[[^\\]]*\\]", "")
-                        .replaceAll("<[^>]*>", "").trim()
-                        .replaceAll("\\s+", " ");
-                line.text = untagged.isEmpty() ? rest : untagged;
-                // Deep-copy words per stamp so end-fixing stays
-                // per line. Audit v1.20-24: chorus berulang
-                // [00:10][01:10] dengan tag kata <00:10.x>
-                // dulu menyalin timing kata apa adanya untuk
-                // pengulangan kedua (kata menyala di waktu
-                // chorus pertama). Geser timing kata sebesar
-                // selisih stamp pengulangan ini dari stamp
-                // pertama, lalu terapkan offset yang sama.
+                line.text = untagged;
                 if (!words.isEmpty()) {
-                    int shift = t - firstStamp;
+                    int shift = t - anchor;
                     line.words = new ArrayList<>();
                     for (Word w : words) {
                         line.words.add(new Word(
@@ -3055,30 +3911,58 @@ public final class LyricsEngine {
                                 0, w.text));
                     }
                 }
-                line.singer = 1;
+                line.singer = singer;
                 mergeSyllableWords(line);
                 lines.add(line);
             }
         }
         sortLines(lines);
+        // Akhir baris: stamp berikutnya yang lebih besar
+        // (dwibahasa stamp sama tidak durasi nol), dibatasi
+        // penanda akhir bait bila lebih dulu.
+        Collections.sort(endMarkers);
         for (int i = 0; i < lines.size(); i++) {
             Line l = lines.get(i);
-            l.endMs = i + 1 < lines.size() ? lines.get(i + 1).startMs
-                    : l.startMs + 6000;
+            int end = l.startMs + 6000;
+            for (int j = i + 1; j < lines.size(); j++) {
+                if (lines.get(j).startMs > l.startMs) {
+                    end = lines.get(j).startMs;
+                    break;
+                }
+            }
+            for (int marker : endMarkers) {
+                if (marker > l.startMs && marker < end) {
+                    end = marker;
+                    break;
+                }
+            }
+            l.endMs = Math.max(end, l.startMs + 1);
         }
         fixWordEnds(lines);
         return lines;
     }
 
+    /** Stamp LRC ke ms; -1 bila detik >=60 / overflow (H20). */
     private static int stampMs(Matcher m) {
-        int min = Integer.parseInt(m.group(1));
-        int sec = Integer.parseInt(m.group(2));
-        String frac = m.group(3);
-        int ms = 0;
-        if (frac != null && !frac.isEmpty()) {
-            ms = Integer.parseInt((frac + "000").substring(0, 3));
+        try {
+            long min = Long.parseLong(m.group(1));
+            long sec = Long.parseLong(m.group(2));
+            if (sec >= 60 || min > 360) return -1;
+            String frac = m.group(3);
+            int ms = 0;
+            if (frac != null && !frac.isEmpty()) {
+                if (frac.length() == 4) {
+                    ms = (Integer.parseInt(frac) + 5) / 10;
+                } else {
+                    ms = Integer.parseInt(
+                            (frac + "000").substring(0, 3));
+                }
+            }
+            long total = (min * 60 + sec) * 1000 + ms;
+            return total > 6L * 3600 * 1000 ? -1 : (int) total;
+        } catch (Exception e) {
+            return -1;
         }
-        return (min * 60 + sec) * 1000 + ms;
     }
 
     /**
@@ -3090,78 +3974,148 @@ public final class LyricsEngine {
     public static List<Line> parseTtml(String text) {
         List<Line> lines = new ArrayList<>();
         if (text == null || text.isEmpty()) return lines;
+        // A9: entitas HTML + & telanjang tidak boleh
+        // membunuh dokumen XML.
+        String body = text.replace("\uFEFF", "")
+                .replace("&nbsp;", " ")
+                .replace("&rsquo;", "\u2019")
+                .replace("&lsquo;", "\u2018")
+                .replace("&rdquo;", "\u201D")
+                .replace("&ldquo;", "\u201C")
+                .replace("&hellip;", "\u2026")
+                .replace("&mdash;", "\u2014")
+                .replace("&ndash;", "\u2013");
+        body = body.replaceAll(
+                "&(?!(amp|lt|gt|quot|apos|#\\d+|#x[0-9a-fA-F]+);)",
+                "&amp;");
         try {
             XmlPullParser x = Xml.newPullParser();
             x.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, true);
-            x.setInput(new StringReader(text));
-            Map<String, Integer> agents = new HashMap<>();
+            x.setInput(new StringReader(body));
             Line cur = null;
+            boolean curBeginPresent = false;
+            int curBegin = 0;
             StringBuilder lineText = null;
             StringBuilder backingText = null;
+            // Stack span: bg / excluded (x-translation/x-roman)
             List<Boolean> spanInBg = new ArrayList<>();
-            // Stack of open timed spans inside the current <p>.
+            List<Boolean> spanExcluded = new ArrayList<>();
             List<Word> spanStack = new ArrayList<>();
             List<StringBuilder> spanText = new ArrayList<>();
-            // v1.1.0: a timed span that contains timed children is a
-            // word wrapper around syllables; only leaf spans carry
-            // timings, otherwise words duplicate ("Prince A li").
             List<Boolean> spanHasTimedChild = new ArrayList<>();
+            List<Integer> divBegins = new ArrayList<>();
             int pDepth = 0;
             int event = x.getEventType();
             while (event != XmlPullParser.END_DOCUMENT) {
                 String name = x.getName();
                 if (event == XmlPullParser.START_TAG && name != null) {
-                    if ("agent".equals(name)) {
-                        String id = attr(x, "id");
-                        if (id != null && !id.isEmpty()
-                                && !agents.containsKey(id)) {
-                            agents.put(id, agents.size());
-                        }
+                    if ("div".equals(name)) {
+                        int db = ttmlMs(attr(x, "begin"),
+                                divBegins.isEmpty() ? 0
+                                        : divBegins.get(
+                                                divBegins.size() - 1));
+                        divBegins.add(Math.max(0, db));
                     } else if ("p".equals(name)) {
                         if (pDepth == 0) {
                             cur = new Line();
-                            cur.startMs = ttmlMs(attr(x, "begin"));
-                            cur.endMs = ttmlMs(attr(x, "end"));
+                            String beginAttr = attr(x, "begin");
+                            curBeginPresent = beginAttr != null;
+                            int parent = divBegins.isEmpty() ? 0
+                                    : divBegins.get(
+                                            divBegins.size() - 1);
+                            curBegin = Math.max(0,
+                                    ttmlMs(beginAttr, parent));
+                            cur.startMs = curBegin;
+                            String endAttr = attr(x, "end");
+                            String durAttr = attr(x, "dur");
+                            if (endAttr != null) {
+                                cur.endMs = Math.max(0,
+                                        ttmlMs(endAttr, parent));
+                            } else if (durAttr != null) {
+                                cur.endMs = curBegin + Math.max(0,
+                                        ttmlMs(durAttr, 0));
+                            }
                             String agent = attr(x, "agent");
-                            Integer idx = agent == null ? null : agents.get(agent);
-                            cur.singer = (idx != null && idx > 0) ? 2 : 1;
+                            cur.agentId = agent == null ? "" : agent;
                             cur.words = new ArrayList<>();
                             cur.backingWords = new ArrayList<>();
-                            String pRole = attr(x, "role");
-                            if (pRole != null && pRole.contains("x-bg")) {
-                                // Whole <p> is backing: park its text
-                                // in backingText via a fake bg span.
-                                spanInBg.add(true);
-                            }
                             lineText = new StringBuilder();
                             backingText = new StringBuilder();
                             spanStack.clear();
                             spanText.clear();
                             spanHasTimedChild.clear();
-                            if (pRole != null && pRole.contains("x-bg")) {
+                            spanInBg.clear();
+                            spanExcluded.clear();
+                            String pRole = attr(x, "role");
+                            if (pRole != null
+                                    && pRole.contains("x-bg")) {
+                                spanInBg.add(true);
+                                spanExcluded.add(false);
                                 spanStack.add(null);
                                 spanText.add(null);
                                 spanHasTimedChild.add(false);
-                            } else {
-                                spanInBg.clear();
                             }
                         }
                         pDepth++;
+                    } else if ("br".equals(name) && cur != null) {
+                        // A1: <br/> pemisah kata, bukan penyatu.
+                        boolean inBg = !spanInBg.isEmpty()
+                                && spanInBg.get(spanInBg.size() - 1);
+                        boolean excluded = !spanExcluded.isEmpty()
+                                && spanExcluded.get(
+                                        spanExcluded.size() - 1);
+                        if (!excluded) {
+                            if (inBg) backingText.append(' ');
+                            else lineText.append(' ');
+                            for (int i = 0; i < spanText.size(); i++) {
+                                if (spanText.get(i) != null
+                                        && spanInBg.get(i) == inBg
+                                        && !spanExcluded.get(i)) {
+                                    spanText.get(i).append(' ');
+                                }
+                            }
+                        }
                     } else if ("span".equals(name) && cur != null) {
                         String role = attr(x, "role");
-                        boolean inBg = (role != null && role.contains("x-bg"))
-                                || (!spanInBg.isEmpty()
-                                    && spanInBg.get(spanInBg.size() - 1));
+                        boolean parentBg = !spanInBg.isEmpty()
+                                && spanInBg.get(spanInBg.size() - 1);
+                        boolean parentEx = !spanExcluded.isEmpty()
+                                && spanExcluded.get(
+                                        spanExcluded.size() - 1);
+                        boolean inBg = parentBg || (role != null
+                                && role.contains("x-bg"));
+                        boolean excluded = parentEx || (role != null
+                                && (role.contains("x-translation")
+                                    || role.contains("x-roman")));
                         spanInBg.add(inBg);
+                        spanExcluded.add(excluded);
+                        String spanAgent = attr(x, "agent");
+                        if (spanAgent != null && !spanAgent.isEmpty()
+                                && (cur.agentId == null
+                                    || cur.agentId.isEmpty())
+                                && !excluded && !inBg) {
+                            cur.agentId = spanAgent;
+                        }
                         String begin = attr(x, "begin");
-                        if (begin != null) {
+                        if (begin != null && !excluded) {
                             if (!spanHasTimedChild.isEmpty()) {
                                 spanHasTimedChild.set(
-                                        spanHasTimedChild.size() - 1, true);
+                                        spanHasTimedChild.size() - 1,
+                                        true);
                             }
-                            Word w = new Word(ttmlMs(begin),
-                                    ttmlMs(attr(x, "end")), "");
-                            spanStack.add(w);
+                            int wBegin = Math.max(0,
+                                    ttmlMs(begin, curBegin));
+                            String wEndAttr = attr(x, "end");
+                            String wDurAttr = attr(x, "dur");
+                            int wEnd = 0;
+                            if (wEndAttr != null) {
+                                wEnd = Math.max(0,
+                                        ttmlMs(wEndAttr, curBegin));
+                            } else if (wDurAttr != null) {
+                                wEnd = wBegin + Math.max(0,
+                                        ttmlMs(wDurAttr, 0));
+                            }
+                            spanStack.add(new Word(wBegin, wEnd, ""));
                             spanText.add(new StringBuilder());
                         } else {
                             spanStack.add(null);
@@ -3174,27 +4128,48 @@ public final class LyricsEngine {
                     if (t != null) {
                         boolean inBg = !spanInBg.isEmpty()
                                 && spanInBg.get(spanInBg.size() - 1);
-                        if (inBg) {
-                            if (backingText != null) backingText.append(t);
-                        } else {
-                            lineText.append(t);
-                        }
-                        for (StringBuilder sb : spanText) {
-                            if (sb != null) sb.append(t);
+                        boolean excluded = !spanExcluded.isEmpty()
+                                && spanExcluded.get(
+                                        spanExcluded.size() - 1);
+                        if (!excluded) {
+                            if (inBg) backingText.append(t);
+                            else lineText.append(t);
+                            // sapuan7#11: teks hanya ke leluhur
+                            // segolongan (bg/main), bukan semua.
+                            for (int i = 0; i < spanText.size(); i++) {
+                                if (spanText.get(i) != null
+                                        && spanInBg.get(i) == inBg
+                                        && !spanExcluded.get(i)) {
+                                    spanText.get(i).append(t);
+                                }
+                            }
                         }
                     }
-                } else if (event == XmlPullParser.END_TAG && name != null) {
-                    if ("span".equals(name) && cur != null
+                } else if (event == XmlPullParser.END_TAG
+                        && name != null) {
+                    if ("div".equals(name)) {
+                        if (!divBegins.isEmpty()) {
+                            divBegins.remove(divBegins.size() - 1);
+                        }
+                    } else if ("span".equals(name) && cur != null
                             && !spanStack.isEmpty()) {
-                        Word w = spanStack.remove(spanStack.size() - 1);
-                        StringBuilder sb = spanText.remove(spanText.size() - 1);
+                        Word w = spanStack.remove(
+                                spanStack.size() - 1);
+                        StringBuilder sb = spanText.remove(
+                                spanText.size() - 1);
                         boolean hasChild = !spanHasTimedChild.isEmpty()
                                 && spanHasTimedChild.remove(
                                         spanHasTimedChild.size() - 1);
                         boolean inBg = !spanInBg.isEmpty()
-                                && spanInBg.remove(spanInBg.size() - 1);
+                                && spanInBg.remove(
+                                        spanInBg.size() - 1);
+                        if (!spanExcluded.isEmpty()) {
+                            spanExcluded.remove(
+                                    spanExcluded.size() - 1);
+                        }
                         if (w != null && sb != null && !hasChild) {
-                            w.text = sb.toString().trim();
+                            w.text = sb.toString()
+                                    .replaceAll("\\s+", " ").trim();
                             if (!w.text.isEmpty()) {
                                 if (inBg) cur.backingWords.add(w);
                                 else cur.words.add(w);
@@ -3205,30 +4180,36 @@ public final class LyricsEngine {
                         if (pDepth == 0) {
                             cur.text = lineText.toString()
                                     .replaceAll("\\s+", " ").trim();
-                            cur.backingText = stripParens(backingText == null
-                                    ? "" : backingText.toString()
-                                            .replaceAll("\\s+", " ").trim());
+                            cur.backingText = stripParens(
+                                    backingText.toString()
+                                            .replaceAll("\\s+", " ")
+                                            .trim());
                             mergeSyllableWords(cur);
                             mergeBackingWords(cur);
-                            if (!cur.text.isEmpty() || cur.hasBacking()) {
-                                if (cur.words != null && cur.words.isEmpty()) { // v1.8.0 satu kata tetap timed
+                            if (!cur.text.isEmpty()
+                                    || cur.hasBacking()) {
+                                if (cur.words != null
+                                        && cur.words.isEmpty()) {
                                     cur.words = null;
                                 }
-                                // JS gives t=0 when <p> has no begin;
-                                // first word time is the sane start.
-                                if (cur.startMs == 0 && cur.words != null) {
-                                    cur.startMs = cur.words.get(0).startMs;
-                                }
-                                if (cur.endMs == 0) {
-                                    cur.endMs = cur.startMs + 6000;
+                                // A10: begin="0s" eksplisit tidak
+                                // ditimpa kata pertama.
+                                if (!curBeginPresent
+                                        && cur.words != null
+                                        && !cur.words.isEmpty()) {
+                                    cur.startMs =
+                                            cur.words.get(0).startMs;
                                 }
                                 if (cur.backingWords != null
                                         && !cur.backingWords.isEmpty()) {
-                                    cur.backingStartMs =
-                                            cur.backingWords.get(0).startMs;
-                                    cur.backingEndMs = cur.backingWords
-                                            .get(cur.backingWords.size() - 1)
-                                            .endMs;
+                                    int bs = Integer.MAX_VALUE;
+                                    int be = 0;
+                                    for (Word bw : cur.backingWords) {
+                                        bs = Math.min(bs, bw.startMs);
+                                        be = Math.max(be, bw.endMs);
+                                    }
+                                    cur.backingStartMs = bs;
+                                    cur.backingEndMs = be;
                                 } else if (cur.hasBacking()) {
                                     cur.backingStartMs = cur.startMs;
                                     cur.backingEndMs = cur.endMs;
@@ -3242,29 +4223,92 @@ public final class LyricsEngine {
                             lineText = null;
                             backingText = null;
                             spanInBg.clear();
+                            spanExcluded.clear();
                         }
                     }
                 }
                 event = x.next();
             }
         } catch (Exception ignored) {
-            // Malformed TTML: return whatever parsed so far (JS returns []).
             if (lines.isEmpty()) return lines;
+        }
+        // Singer (sapuan7#7): v1 = utama bila ada; selain itu
+        // agent tersering = utama, bukan urutan deklarasi.
+        String mainAgent = "";
+        java.util.Map<String, Integer> counts = new HashMap<>();
+        for (Line l : lines) {
+            if (l.agentId != null && !l.agentId.isEmpty()) {
+                Integer c = counts.get(l.agentId);
+                counts.put(l.agentId, c == null ? 1 : c + 1);
+            }
+        }
+        if (counts.containsKey("v1")) {
+            mainAgent = "v1";
+        } else {
+            int best = -1;
+            for (Line l : lines) {
+                if (l.agentId == null || l.agentId.isEmpty()) {
+                    continue;
+                }
+                int c = counts.get(l.agentId);
+                if (c > best) {
+                    best = c;
+                    mainAgent = l.agentId;
+                }
+            }
+        }
+        for (Line l : lines) {
+            l.singer = (l.agentId == null || l.agentId.isEmpty()
+                    || l.agentId.equals(mainAgent)) ? 1 : 2;
         }
         sortLines(lines);
         attachBackingOnly(lines);
+        fixEnds(lines);
         fixWordEnds(lines);
+        // Backing end maksimum sesudah fix kata (sapuan7#5).
+        for (Line l : lines) {
+            if (l.backingWords != null
+                    && !l.backingWords.isEmpty()) {
+                int be = l.backingEndMs;
+                for (Word bw : l.backingWords) {
+                    be = Math.max(be, bw.endMs);
+                }
+                l.backingEndMs = be;
+            }
+        }
         return lines;
     }
 
     /** "(Yeah!)" -> "Yeah!" (Music space shows backing bare). */
     static String stripParens(String t) {
         if (t == null) return "";
-        String s = t.trim();
-        if (s.length() >= 2 && s.startsWith("(") && s.endsWith(")")) {
-            s = s.substring(1, s.length() - 1).trim();
+        String str = t.trim();
+        // "(Yeah) (oh)" -> "Yeah oh"
+        if (str.matches("(\\([^()]*\\)\\s*)+")
+                || str.matches("(\\[[^\\[\\]]*\\]\\s*)+")) {
+            return str.replaceAll("[()\\[\\]]", " ")
+                    .replaceAll("\\s+", " ").trim();
         }
-        return s;
+        while (str.length() >= 2
+                && ((str.startsWith("(") && str.endsWith(")"))
+                    || (str.startsWith("[") && str.endsWith("]")))) {
+            char open = str.charAt(0);
+            char close = open == '(' ? ')' : ']';
+            int depth = 0;
+            boolean wraps = true;
+            for (int i = 0; i < str.length(); i++) {
+                char c = str.charAt(i);
+                if (c == open) depth++;
+                else if (c == close) depth--;
+                if (depth == 0 && i < str.length() - 1) {
+                    wraps = false;
+                    break;
+                }
+            }
+            if (!wraps || depth != 0) break;
+            str = str.substring(1, str.length() - 1).trim();
+        }
+        return str;
     }
 
     /**
@@ -3277,20 +4321,34 @@ public final class LyricsEngine {
             Line l = lines.get(i);
             if (l.text != null && !l.text.trim().isEmpty()) continue;
             if (!l.hasBacking()) { lines.remove(i); continue; }
+            int lEnd = Math.max(l.endMs, l.startMs);
             Line host = null;
+            int bestOverlap = Integer.MIN_VALUE;
+            int bestDist = Integer.MAX_VALUE;
             for (Line c : lines) {
-                if (c == l || c.text == null || c.text.trim().isEmpty()) {
+                if (c == l || c.text == null
+                        || c.text.trim().isEmpty()) {
                     continue;
                 }
-                if (l.startMs >= c.startMs - 500
-                        && l.startMs <= Math.max(c.endMs, c.startMs) + 500) {
+                int cEnd = Math.max(c.endMs, c.startMs);
+                int overlap = Math.min(lEnd, cEnd)
+                        - Math.max(l.startMs, c.startMs);
+                int dist = Math.abs(c.startMs - l.startMs);
+                if (overlap > bestOverlap
+                        || (overlap == bestOverlap
+                            && dist < bestDist)) {
+                    bestOverlap = overlap;
+                    bestDist = dist;
                     host = c;
-                    break;
                 }
             }
-            if (host == null && i > 0) host = lines.get(i - 1);
-            if (host == null && lines.size() > 1) host = lines.get(i + 1);
-            if (host != null && host != l && !host.hasBacking()) {
+            // Fallback hanya host dekat (<=15 dtk); backing
+            // jauh tidak ditempel ke baris masa depan.
+            if (host != null && bestOverlap < -500
+                    && bestDist > 15000) {
+                host = null;
+            }
+            if (host != null && !host.hasBacking()) {
                 host.backingText = l.backingText;
                 host.backingWords = l.backingWords;
                 host.backingStartMs = l.backingStartMs > 0
@@ -3298,9 +4356,19 @@ public final class LyricsEngine {
                 host.backingEndMs = l.backingEndMs > 0
                         ? l.backingEndMs : l.endMs;
                 lines.remove(i);
-            } else if (host != null && host != l) {
-                // Host already has backing: keep as its own line
-                // with the backing promoted to main text.
+            } else if (host != null) {
+                // Host sudah punya backing: gabung teksnya
+                // bila beda, jangan hilang.
+                if (!host.backingText.contains(l.backingText)) {
+                    host.backingText = host.backingText
+                            + " / " + l.backingText;
+                    host.backingEndMs = Math.max(
+                            host.backingEndMs,
+                            l.backingEndMs > 0
+                                    ? l.backingEndMs : l.endMs);
+                }
+                lines.remove(i);
+            } else {
                 l.text = l.backingText;
                 l.words = l.backingWords;
                 l.backingText = "";
@@ -3319,26 +4387,64 @@ public final class LyricsEngine {
         return null;
     }
 
-    /** TTML time: "12.34s", "01:23.45", "1:02:03.4" or bare seconds. */
+    /** TTML time: "12.34s", "500ms", "2m", "01:23.45",
+     *  "1:02:03.4", frame "00:00:10:12" (30fps), relatif
+     *  "+5s" terhadap parent, atau detik polos (T7). */
     private static int ttmlMs(String v) {
-        if (v == null || v.isEmpty()) return 0;
+        return ttmlMs(v, 0);
+    }
+
+    private static int ttmlMs(String v, int parentMs) {
+        if (v == null || v.trim().isEmpty()) return 0;
         try {
-            v = v.trim();
-            if (v.endsWith("s") && v.matches("\\d+(\\.\\d+)?s")) {
-                return (int) Math.round(
-                        Double.parseDouble(v.substring(0, v.length() - 1)) * 1000);
+            String t = v.trim();
+            boolean relative = t.startsWith("+");
+            if (relative) t = t.substring(1);
+            double ms;
+            if (t.matches("\\d+(\\.\\d+)?ms")) {
+                ms = Double.parseDouble(
+                        t.substring(0, t.length() - 2));
+            } else if (t.matches("\\d+(\\.\\d+)?s")) {
+                ms = Double.parseDouble(
+                        t.substring(0, t.length() - 1)) * 1000;
+            } else if (t.matches("\\d+(\\.\\d+)?m")) {
+                ms = Double.parseDouble(
+                        t.substring(0, t.length() - 1)) * 60000;
+            } else if (t.matches("\\d+(\\.\\d+)?h")) {
+                ms = Double.parseDouble(
+                        t.substring(0, t.length() - 1)) * 3600000;
+            } else if (t.matches("\\d+(\\.\\d+)?f")) {
+                ms = Double.parseDouble(
+                        t.substring(0, t.length() - 1))
+                        * 1000.0 / 30.0;
+            } else {
+                String[] parts = t.split(":");
+                if (parts.length == 4) {
+                    ms = (Double.parseDouble(parts[0]) * 3600
+                            + Double.parseDouble(parts[1]) * 60
+                            + Double.parseDouble(parts[2])
+                            + Double.parseDouble(parts[3]) / 30.0)
+                            * 1000;
+                } else if (parts.length == 3) {
+                    ms = (Double.parseDouble(parts[0]) * 3600
+                            + Double.parseDouble(parts[1]) * 60
+                            + Double.parseDouble(parts[2])) * 1000;
+                } else if (parts.length == 2) {
+                    ms = (Double.parseDouble(parts[0]) * 60
+                            + Double.parseDouble(parts[1])) * 1000;
+                } else if (parts.length == 1) {
+                    ms = Double.parseDouble(parts[0]) * 1000;
+                } else {
+                    return 0;
+                }
             }
-            String[] p = v.split(":");
-            if (p.length == 3) {
-                return (int) Math.round((Double.parseDouble(p[0]) * 3600
-                        + Double.parseDouble(p[1]) * 60
-                        + Double.parseDouble(p[2])) * 1000);
+            if (Double.isNaN(ms) || Double.isInfinite(ms)
+                    || ms < 0 || ms > 6.0 * 3600 * 1000) {
+                return 0;
             }
-            if (p.length == 2) {
-                return (int) Math.round((Double.parseDouble(p[0]) * 60
-                        + Double.parseDouble(p[1])) * 1000);
-            }
-            return (int) Math.round(Double.parseDouble(v) * 1000);
+            long total = Math.round(ms)
+                    + (relative ? parentMs : 0);
+            return total > 6L * 3600 * 1000 ? 0 : (int) total;
         } catch (Exception e) {
             return 0;
         }
@@ -3365,30 +4471,53 @@ public final class LyricsEngine {
                     + "|\\s+\\b(feat\\.?|ft\\.?|featuring)\\b.*$",
             Pattern.CASE_INSENSITIVE);
 
+    private static String cleanSpaces(String t) {
+        return t == null ? "" : t.replace("\uFEFF", "")
+                .replace("\u200B", "")
+                .replaceAll("[\\u00A0\\u2000-\\u200A"
+                        + "\\u202F\\u205F\\u3000]", " ");
+    }
+
     public static String cleanTitle(String t) {
         if (t == null) return "";
         return TITLE_TAIL.matcher(TITLE_FEAT.matcher(
-                TITLE_JUNK.matcher(t).replaceAll(""))
+                TITLE_JUNK.matcher(cleanSpaces(t)).replaceAll(""))
                 .replaceAll("")).replaceAll("").trim();
     }
 
     public static String cleanArtist(String a) {
         if (a == null) return "";
-        return ARTIST_FEAT.matcher(ARTIST_TOPIC.matcher(a).replaceAll(""))
+        return ARTIST_FEAT.matcher(
+                ARTIST_TOPIC.matcher(cleanSpaces(a)).replaceAll(""))
                 .replaceAll("").trim();
+    }
+
+    private static String foldSpecial(String s) {
+        return s.replace("æ", "ae").replace("Æ", "ae")
+                .replace("ß", "ss").replace("ẞ", "ss")
+                .replace("ø", "o").replace("Ø", "o")
+                .replace("đ", "d").replace("Đ", "d")
+                .replace("ł", "l").replace("Ł", "l")
+                .replace("þ", "th").replace("Þ", "th")
+                .replace("ı", "i").replace("œ", "oe")
+                .replace("Œ", "oe");
     }
 
     public static String normText(String s) {
         if (s == null) return "";
-        // v1.10.0: unicode-aware seperti normWord -- pola
-        // lama [^a-z0-9] menghapus judul/artis Hangul,
-        // katakana, Han seluruhnya jadi string kosong,
-        // sehingga matching-nya mustahil. Latin tidak
-        // berubah (aksen tetap dilipat).
-        String n = Normalizer.normalize(s.toLowerCase(), Normalizer.Form.NFD)
+        // B1/B2: NFKC (fullwidth/ligatur/NBSP), tanda
+        // fonemik Indic/Thai (\p{M}) dan ZWNJ dipertahankan,
+        // diakritik Latin tetap dilipat.
+        String n = Normalizer.normalize(
+                foldSpecial(cleanSpaces(s))
+                        .toLowerCase(java.util.Locale.ROOT),
+                Normalizer.Form.NFKC);
+        n = Normalizer.normalize(n, Normalizer.Form.NFD)
                 .replaceAll("[\\u0300-\\u036f]", "")
-                .replaceAll("[^\\p{L}\\p{N}]+", " ").trim();
-        return n;
+                .replaceAll("[^\\p{L}\\p{N}\\p{M}\\p{So}"
+                        + "\\u200C\\u200D]+", " ")
+                .trim();
+        return n.replaceAll("\\s+", " ");
     }
 
     // ---- small utilities ---------------------------------------------------------
@@ -3402,8 +4531,14 @@ public final class LyricsEngine {
         for (int i = 0; i < lines.size(); i++) {
             Line l = lines.get(i);
             if (l.endMs <= l.startMs) {
-                l.endMs = i + 1 < lines.size() ? lines.get(i + 1).startMs
-                        : l.startMs + 6000;
+                int end = l.startMs + 6000;
+                for (int j = i + 1; j < lines.size(); j++) {
+                    if (lines.get(j).startMs > l.startMs) {
+                        end = lines.get(j).startMs;
+                        break;
+                    }
+                }
+                l.endMs = end;
             }
         }
         fixWordEnds(lines);
@@ -3415,25 +4550,33 @@ public final class LyricsEngine {
             fixWordListEnds(l.backingWords,
                     l.backingEndMs > 0 ? l.backingEndMs : l.endMs);
             if (l.backingWords != null && !l.backingWords.isEmpty()) {
-                if (l.backingStartMs <= 0) {
-                    l.backingStartMs = l.backingWords.get(0).startMs;
+                int bs = Integer.MAX_VALUE;
+                int be = 0;
+                for (Word bw : l.backingWords) {
+                    bs = Math.min(bs, bw.startMs);
+                    be = Math.max(be, bw.endMs);
                 }
-                if (l.backingEndMs <= l.backingStartMs) {
-                    l.backingEndMs =
-                            l.backingWords.get(l.backingWords.size() - 1).endMs;
-                }
+                if (l.backingStartMs <= 0) l.backingStartMs = bs;
+                l.backingEndMs = Math.max(l.backingEndMs, be);
             }
         }
     }
 
     private static void fixWordListEnds(List<Word> words, int lineEnd) {
         if (words == null) return;
-        Collections.sort(words, Comparator.comparingInt(w -> w.startMs));
+        // Urutan teks dipertahankan (sapuan7#4); akhir kata
+        // dari kata berikutnya yang mulai sesudahnya.
         for (int i = 0; i < words.size(); i++) {
             Word w = words.get(i);
             if (w.endMs <= w.startMs) {
-                w.endMs = i + 1 < words.size()
-                        ? words.get(i + 1).startMs : lineEnd;
+                int end = lineEnd;
+                for (int j = i + 1; j < words.size(); j++) {
+                    if (words.get(j).startMs > w.startMs) {
+                        end = words.get(j).startMs;
+                        break;
+                    }
+                }
+                w.endMs = Math.max(end, w.startMs + 1);
             }
         }
     }
@@ -3455,34 +4598,57 @@ public final class LyricsEngine {
         if (line == null || line.words == null || line.words.isEmpty()
                 || line.text == null || line.text.trim().isEmpty()) return;
         List<Word> frags = new ArrayList<>(line.words);
-        Collections.sort(frags, Comparator.comparingInt(w -> w.startMs));
         String[] tokens = line.text.trim().split("\\s+");
+        List<Word> merged = tryMergeTokens(frags, tokens);
+        if (merged == null) {
+            List<Word> sorted = new ArrayList<>(frags);
+            Collections.sort(sorted,
+                    Comparator.comparingInt(w -> w.startMs));
+            if (!sorted.equals(frags)) {
+                merged = tryMergeTokens(sorted, tokens);
+            }
+        }
+        if (merged != null) {
+            line.words = merged;
+            return;
+        }
+        // A2: fragmen frasa ("hello brave"+"new world") yang
+        // gabungannya persis teks baris dipertahankan sebagai
+        // unit frasa bertiming asli; tidak dipecah karangan.
+        StringBuilder fragNorm = new StringBuilder();
+        for (Word f : frags) fragNorm.append(normWord(f.text));
+        if (fragNorm.toString().equals(normWord(line.text))) {
+            line.words = frags;
+            return;
+        }
+        line.words = null;
+    }
+
+    private static List<Word> tryMergeTokens(List<Word> frags,
+                                             String[] tokens) {
         List<Word> merged = new ArrayList<>();
         int i = 0;
         for (String token : tokens) {
             String want = normWord(token);
-            if (want.isEmpty()) continue; // punctuation-only token
+            if (want.isEmpty()) continue;
             StringBuilder acc = new StringBuilder();
-            Word first = null, last = null;
-            while (i < frags.size() && !normWord(acc.toString()).equals(want)) {
+            Word first = null;
+            int maxEnd = 0;
+            while (i < frags.size() && acc.length() < want.length()) {
                 Word f = frags.get(i++);
                 if (first == null) first = f;
-                last = f;
-                acc.append(f.text);
-                if (normWord(acc.toString()).length() > want.length()) break;
+                maxEnd = Math.max(maxEnd, f.endMs);
+                acc.append(normWord(f.text));
+                if (acc.length() > want.length()) break;
             }
-            if (first == null || !normWord(acc.toString()).equals(want)) {
-                line.words = null; // cannot align: keep text rapih
-                return;
+            if (first == null || !acc.toString().equals(want)) {
+                return null;
             }
             merged.add(new Word(first.startMs,
-                    Math.max(last.endMs, first.endMs), token));
+                    Math.max(maxEnd, first.endMs), token));
         }
-        if (i != frags.size() || merged.isEmpty()) {
-            line.words = null;
-            return;
-        }
-        line.words = merged;
+        if (i != frags.size() || merged.isEmpty()) return null;
+        return merged;
     }
 
     private static void mergeBackingWords(Line line) {
@@ -3512,9 +4678,14 @@ public final class LyricsEngine {
      */
     private static String normWord(String s) {
         if (s == null) return "";
-        return Normalizer.normalize(s.toLowerCase(), Normalizer.Form.NFD)
+        String n = Normalizer.normalize(
+                foldSpecial(cleanSpaces(s))
+                        .toLowerCase(java.util.Locale.ROOT),
+                Normalizer.Form.NFKC);
+        return Normalizer.normalize(n, Normalizer.Form.NFD)
                 .replaceAll("[\\u0300-\\u036f]", "")
-                .replaceAll("[^\\p{L}\\p{N}]", "");
+                .replaceAll("[^\\p{L}\\p{N}\\p{M}"
+                        + "\\u200C\\u200D]", "");
     }
 
     private static String joinWords(List<Word> words) {
@@ -3550,18 +4721,26 @@ public final class LyricsEngine {
         if (v == null || v.trim().isEmpty()) return 0;
         v = v.trim();
         try {
-            return Math.max(0, Long.parseLong(v)) * 1000L;
+            long sec = Long.parseLong(v);
+            return Math.min(Math.max(0, sec), 3600) * 1000L;
         } catch (Exception ignored) {}
-        try {
-            java.text.SimpleDateFormat f = new java.text.SimpleDateFormat(
-                    "EEE, dd MMM yyyy HH:mm:ss zzz",
-                    java.util.Locale.US);
-            f.setTimeZone(java.util.TimeZone.getTimeZone("GMT"));
-            return Math.max(0,
-                    f.parse(v).getTime() - System.currentTimeMillis());
-        } catch (Exception ignored) {
-            return 0;
+        String[] fmts = {
+                "EEE, dd MMM yyyy HH:mm:ss zzz",
+                "EEEE, dd-MMM-yy HH:mm:ss zzz",
+                "EEE MMM d HH:mm:ss yyyy"};
+        for (String fmt : fmts) {
+            try {
+                java.text.SimpleDateFormat f =
+                        new java.text.SimpleDateFormat(
+                                fmt, java.util.Locale.US);
+                f.setTimeZone(java.util.TimeZone.getTimeZone("GMT"));
+                f.setLenient(false);
+                long wait = f.parse(v).getTime()
+                        - System.currentTimeMillis();
+                return Math.min(Math.max(0, wait), 3600_000L);
+            } catch (Exception ignored) {}
         }
+        return 0;
     }
 
     private static void noteRateLimit(HttpResult r) {
@@ -3585,6 +4764,12 @@ public final class LyricsEngine {
      */
     private static HttpResult http(String method, String url,
                                    Map<String, String> headers, String body) {
+        Long deadline = SOURCE_DEADLINE.get();
+        if (deadline != null
+                && System.currentTimeMillis() > deadline) {
+            HTTP_ERROR.set(true);
+            return new HttpResult(-2, "");
+        }
         HttpResult r = httpOnce(method, url, headers, body);
         if (r.status == 408 || r.status == 425
                 || r.status == 429 || r.status >= 500
@@ -3598,9 +4783,10 @@ public final class LyricsEngine {
         // bandwidth; HTTP_ERROR di atas membuatnya tampil
         // gagal dimuat dan pass retry fetch() yang mencoba
         // lagi belakangan.
+        // 503 tidak di-retry seketika: cooldown/Retry-After
+        // yang baru dicatat wajib dihormati (mega#6).
         if ((r.status == 502 || r.status == 504
-                || r.status == -2
-                || (r.status == 503 && r.retryAfterMs <= 1000))) {
+                || r.status == -2)) {
             try { Thread.sleep(500); } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 return r;
@@ -3663,11 +4849,31 @@ public final class LyricsEngine {
                              new ByteArrayOutputStream()) {
                     byte[] buf = new byte[8192];
                     int n;
+                    long deadline = System.currentTimeMillis()
+                            + 30000;
                     while ((n = bin.read(buf)) > 0) {
+                        if (bos.size() + n > 4 * 1024 * 1024
+                                || System.currentTimeMillis()
+                                        > deadline) {
+                            return new HttpResult(-2, "");
+                        }
                         bos.write(buf, 0, n);
                     }
-                    text = new String(bos.toByteArray(),
-                            StandardCharsets.UTF_8);
+                    java.nio.charset.Charset cs =
+                            StandardCharsets.UTF_8;
+                    String ctype = c.getHeaderField("Content-Type");
+                    if (ctype != null) {
+                        Matcher cm = Pattern.compile(
+                                "(?i)charset=([A-Za-z0-9._-]+)")
+                                .matcher(ctype);
+                        if (cm.find()) {
+                            try {
+                                cs = java.nio.charset.Charset
+                                        .forName(cm.group(1));
+                            } catch (Exception ignored) {}
+                        }
+                    }
+                    text = new String(bos.toByteArray(), cs);
                 }
             }
             completed = true;

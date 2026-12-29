@@ -81,7 +81,23 @@ public final class AppleArt {
     private static final long NEG_TRANSIENT_MS = 30L * 60 * 1000;
     private static final long MIN_MOTION_BYTES = 32768;
     private static final long MAX_MOTION_BYTES = 18L * 1024 * 1024;
-    private static final int MAX_EDITORIAL_TRIES = 8;
+    private static final int MAX_EDITORIAL_TRIES = 20;
+    /** Hapus cache: negatif cover/logo dibuang supaya
+     *  cover gagal dicoba lagi (D2). */
+    public static void clearCaches(Context ctx) {
+        try {
+            SharedPreferences p = prefs(ctx);
+            SharedPreferences.Editor ed = p.edit();
+            for (String k : p.getAll().keySet()) {
+                if (k.endsWith(":negAt") || k.endsWith(":negMs")
+                        || (k.startsWith("logo:")
+                                && p.getString(k, "").isEmpty())) {
+                    ed.remove(k);
+                }
+            }
+            ed.apply();
+        } catch (Throwable ignored) {}
+    }
 
     // fetchMotion outcomes, mapped to negative-cache durations above.
     private static final int ST_FOUND = 0;
@@ -96,7 +112,8 @@ public final class AppleArt {
     /** JWTs the catalog already rejected with 401/403. A refresh
      *  scrape must move to the next bundle JWT, not re-accept the
      *  same rejected one and fail every album again. */
-    private static final Set<String> rejectedTokens = new HashSet<>();
+    private static final Set<String> rejectedTokens =
+            Collections.synchronizedSet(new HashSet<String>());
 
     /** In-flight motion lookups by canonical key, callbacks joined. */
     private static final Map<String, List<Callback>> INFLIGHT =
@@ -131,7 +148,8 @@ public final class AppleArt {
     private static final Pattern BRACKET_KEEP = Pattern.compile(
             "\\b(live|remix|acoustic|instrumental|karaoke|demo)\\b");
     private static final String FEAT_CLAUSE =
-            "\\s+(?:-\\s+)?(?:feat\\.?|ft\\.?|featuring)\\s+.+$";
+            "(?:\\s+(?:-\\s+)?(?:feat\\.?|ft\\.?|featuring)\\s+.+$"
+                    + "|\\s+feat\\..+$)";
     private static final String DASH_VERSION =
             "\\s+-\\s+(?:single|ep|deluxe(?: edition)?"
                     + "|expanded(?: edition)?|anniversary(?: edition)?"
@@ -143,22 +161,42 @@ public final class AppleArt {
                     + "|album version|radio edit)$";
 
     private static String stripAccentsLower(String s) {
+        // Hanya diakritik Latin yang dibuang; mark fonemik
+        // Indic/Thai (vokal/tone) adalah identitas (B1).
         String n = Normalizer.normalize(s, Normalizer.Form.NFD)
-                .replaceAll("\\p{M}", "");
+                .replaceAll("[\\u0300-\\u036f\\u1ab0-\\u1aff"
+                        + "\\u1dc0-\\u1dff\\u20d0-\\u20ff]", "");
         // Recompose so Hangul jamo become syllables again.
         return Normalizer.normalize(n, Normalizer.Form.NFC)
                 .toLowerCase(Locale.ROOT)
+                .replace('\u00a0', ' ')
                 .replaceAll("[\"'’‘`]", "");
     }
 
     /** Remove bracketed feat/edition segments, keep the rest verbatim. */
     private static String stripBrackets(String s) {
+        if (s.length() > 1000) s = s.substring(0, 1000);
+        // Scan linear: regex kurung tak tertutup kuadratik
+        // pada judul jahat "(a" berulang (B14).
+        StringBuilder linear = new StringBuilder();
+        int depth = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '(' || c == '[') depth++;
+            else if ((c == ')' || c == ']') && depth > 0) depth--;
+            linear.append(c);
+            if (depth > 20) return s;
+        }
         Matcher m = BRACKET.matcher(s);
         StringBuffer sb = new StringBuffer();
         while (m.find()) {
             String seg = m.group();
             String inner = seg.substring(1, seg.length() - 1)
                     .toLowerCase(Locale.ROOT);
+            if (inner.trim().matches("(19|20)\\d{2}")) {
+                m.appendReplacement(sb, " ");
+                continue;
+            }
             // "[with Benj Pasek, ...]" on Aladdin 2019 is a
             // credit segment, not part of the release title;
             // keeping it made the exact 2019 album canon-differ
@@ -185,7 +223,8 @@ public final class AppleArt {
     }
 
     private static String punctToSpace(String s) {
-        return s.replace("&", " and ")
+        return s.replace("&", " and ").replace("\u200c", "")
+                .replace("\u200d", "")
                 .replaceAll("[^\\p{L}\\p{N}]+", " ").trim()
                 .replaceAll("\\s+", " ");
     }
@@ -430,7 +469,12 @@ public final class AppleArt {
                             && !w.matches("\\d{4}")) named = true;
                 }
                 if (named) out.add("named:" + norm);
-                else if (norm.endsWith(" version")) out.add("version");
+                else if (norm.matches("version \\d+")) {
+                    out.add("named:" + norm);
+                }
+                // "Deluxe Version" == "Deluxe Edition":
+                // frasa edisi generik tidak menambah marker
+                // version terpisah (B9).
             }
         }
         // Trailing edition word without dash/bracket ("Album Deluxe").
@@ -587,9 +631,17 @@ public final class AppleArt {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             byte[] buf = new byte[16384];
             int n;
+            long deadline = System.currentTimeMillis() + 30000;
             while ((n = in.read(buf)) > 0) {
+                if (System.currentTimeMillis() > deadline) {
+                    in.close();
+                    return new Http(0, "");
+                }
                 out.write(buf, 0, n);
-                if (out.size() > maxBytes) break;
+                if (out.size() > maxBytes) {
+                    in.close();
+                    return new Http(0, "");
+                }
             }
             in.close();
             return new Http(code, out.toString("UTF-8"));
@@ -672,15 +724,6 @@ public final class AppleArt {
             deliver(cb, "");
             return;
         }
-        // P4 v1.20: Hemat data aktif + bukan Wi-Fi/ethernet
-        // (data seluler) = cover bergerak mati, cover diam
-        // saja; tidak ada unduhan/lookup motion sama sekali.
-        // Di Wi-Fi perilaku normal persis, identitas
-        // rilisan persis tidak berubah.
-        if (motionBlockedByDataSaver(ctx)) {
-            deliver(cb, "");
-            return;
-        }
         final ReleaseIdentity identity =
                 releaseIdentity(album, artist, title, meta);
         final String albumPart = album != null && !album.trim().isEmpty()
@@ -696,6 +739,20 @@ public final class AppleArt {
         final String key = "motion6:" + albumPart + "|" + artistPart
                 + "|" + identity.type + "|" + identity.year
                 + "|" + identity.trackCount;
+        // F61: file cache lokal tetap jalan saat hemat
+        // data/offline; gate hanya untuk lookup/unduhan baru.
+        try {
+            File dir = new File(ctx.getCacheDir(), "apple_motion");
+            File cached = new File(dir, sha256Hex(key) + ".mp4");
+            if (validMp4(cached)) {
+                deliver(cb, cached.getAbsolutePath());
+                return;
+            }
+        } catch (Throwable ignored) {}
+        if (motionBlockedByDataSaver(ctx)) {
+            deliver(cb, "");
+            return;
+        }
         synchronized (INFLIGHT) {
             List<Callback> waiting = INFLIGHT.get(key);
             if (waiting != null) {
@@ -720,6 +777,244 @@ public final class AppleArt {
                 for (Callback w : waiting) deliver(w, path);
             }
         });
+    }
+
+    // ---- barcode UPC + keterangan rilisan ------------------------------
+    //
+    // Denny menyetujui mock barcode di paling bawah halaman
+    // Album/EP/Single (mock/wavebeat-barcode-album.png): kiri
+    // tanggal rilis + hak cipta, kanan barcode UPC asli dengan
+    // angka di bawahnya, tanpa tulisan Lossless. Nomornya dari
+    // katalog Apple yang sama dengan cover bergerak dan hanya
+    // dari rilisan yang ketemu persis sama (judul penuh, tahun,
+    // artis/komposer, tipe, edisi — collectCandidates +
+    // catalogMatches yang sama, tidak dilonggarkan). Tiap
+    // rilisan kodenya beda; tidak ketemu persis = tidak tampil,
+    // bukan barcode rilisan lain. Cover bergerak Mati tidak
+    // mematikan barcode (fitur terpisah); hemat data menahan
+    // lookup baru seperti cover, cache tetap tampil.
+
+    public static final class ReleaseInfo {
+        public final String upc;        // ternormalisasi 8/12/13 digit
+        public final String copyright;  // "" bila katalog tidak memberi
+        public final String releaseDate; // yyyy-MM-dd atau ""
+        ReleaseInfo(String upc, String copyright, String releaseDate) {
+            this.upc = upc == null ? "" : upc;
+            this.copyright = copyright == null ? "" : copyright;
+            this.releaseDate = releaseDate == null ? "" : releaseDate;
+        }
+    }
+
+    public interface InfoCallback { void onInfo(ReleaseInfo info); }
+
+    private static final Map<String, List<InfoCallback>> INFO_INFLIGHT =
+            new HashMap<>();
+    private static final long INFO_POS_MS = 30L * 24 * 3600 * 1000;
+
+    public static void releaseInfo(Context ctx, String album,
+                                   String artist, String firstTrack,
+                                   String meta, InfoCallback cb) {
+        final ReleaseIdentity identity =
+                releaseIdentity(album, artist, firstTrack, meta);
+        final String albumPart = album != null && !album.trim().isEmpty()
+                ? normRaw(album)
+                : (firstTrack == null ? "" : normRaw(firstTrack));
+        final String artistPart =
+                canonArtist(artist == null ? "" : artist);
+        if (albumPart.isEmpty() || artistPart.isEmpty()) {
+            deliverInfo(cb, null);
+            return;
+        }
+        final String key = "releaseinfo1:" + albumPart + "|"
+                + artistPart + "|" + identity.type + "|"
+                + identity.year + "|" + identity.trackCount;
+        final Context app = ctx.getApplicationContext();
+        ReleaseInfo cached = readInfoCache(app, key);
+        if (cached != null) {
+            deliverInfo(cb, cached);
+            return;
+        }
+        if (motionBlockedByDataSaver(ctx)) {
+            deliverInfo(cb, null);
+            return;
+        }
+        synchronized (INFO_INFLIGHT) {
+            List<InfoCallback> waiting = INFO_INFLIGHT.get(key);
+            if (waiting != null) {
+                waiting.add(cb);
+                return;
+            }
+            List<InfoCallback> first = new ArrayList<>();
+            first.add(cb);
+            INFO_INFLIGHT.put(key, first);
+        }
+        IO.execute(() -> {
+            ReleaseInfo info = null;
+            try {
+                info = releaseInfoSync(app, key, identity);
+            } catch (Throwable ignored) {}
+            List<InfoCallback> waiting;
+            synchronized (INFO_INFLIGHT) {
+                waiting = INFO_INFLIGHT.remove(key);
+            }
+            if (waiting != null) {
+                for (InfoCallback w : waiting) deliverInfo(w, info);
+            }
+        });
+    }
+
+    private static void deliverInfo(InfoCallback cb, ReleaseInfo info) {
+        if (cb != null) MAIN.post(() -> {
+            try { cb.onInfo(info); } catch (Throwable ignored) {}
+        });
+    }
+
+    private static ReleaseInfo readInfoCache(Context app, String key) {
+        try {
+            SharedPreferences p = prefs(app);
+            long at = p.getLong(key + ":at", 0);
+            if (at <= 0
+                    || System.currentTimeMillis() - at > INFO_POS_MS) {
+                return null;
+            }
+            String upc = normalizeUpc(p.getString(key + ":upc", ""));
+            if (upc.isEmpty()) return null;
+            return new ReleaseInfo(upc,
+                    p.getString(key + ":copyright", ""),
+                    p.getString(key + ":releaseDate", ""));
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static ReleaseInfo releaseInfoSync(Context app, String key,
+                                               ReleaseIdentity identity) {
+        ReleaseInfo cached = readInfoCache(app, key);
+        if (cached != null) return cached;
+        SharedPreferences p = prefs(app);
+        long negAt = p.getLong(key + ":negAt", 0);
+        long negMs = p.getLong(key + ":negMs", 0);
+        if (negAt > 0 && System.currentTimeMillis() - negAt < negMs) {
+            return null;
+        }
+        InfoResult r = fetchReleaseInfo(identity);
+        if (r.info != null) {
+            p.edit().putLong(key + ":at", System.currentTimeMillis())
+                    .putString(key + ":upc", r.info.upc)
+                    .putString(key + ":copyright", r.info.copyright)
+                    .putString(key + ":releaseDate", r.info.releaseDate)
+                    .remove(key + ":negAt").remove(key + ":negMs")
+                    .apply();
+            return r.info;
+        }
+        long duration = r.status == ST_TRANSIENT
+                ? NEG_TRANSIENT_MS : NEG_NO_MATCH_MS;
+        p.edit().putLong(key + ":negAt", System.currentTimeMillis())
+                .putLong(key + ":negMs", duration).apply();
+        return null;
+    }
+
+    /**
+     * Normalisasi UPC katalog ke bentuk yang digambar:
+     * GTIN-14 "00"+UPC-A menjadi 12 digit (The Golden Age:
+     * 00602537276257 -> 602537276257, tampil "0 602537
+     * 276257" seperti foto Denny), "0"+EAN-13 menjadi 13,
+     * UPC-A 12, EAN-13 13, EAN-8 8. Digit pemeriksa wajib
+     * cocok; nomor rusak/kosong = "" (barcode tidak tampil,
+     * bukan barcode karangan).
+     */
+    static String normalizeUpc(String raw) {
+        if (raw == null) return "";
+        String d = raw.trim();
+        for (int i = 0; i < d.length(); i++) {
+            if (!Character.isDigit(d.charAt(i))) return "";
+        }
+        if (d.length() == 14 && d.startsWith("00")) d = d.substring(2);
+        else if (d.length() == 14 && d.startsWith("0")) {
+            d = d.substring(1);
+        }
+        if (d.length() != 8 && d.length() != 12 && d.length() != 13) {
+            return "";
+        }
+        return checkDigitOk(d) ? d : "";
+    }
+
+    private static boolean checkDigitOk(String d) {
+        int sum = 0;
+        // Bobot dari kanan (sebelum digit pemeriksa): 3,1,3,1...
+        for (int i = d.length() - 2, w = 3; i >= 0; i--, w = 4 - w) {
+            sum += (d.charAt(i) - '0') * w;
+        }
+        int check = (10 - (sum % 10)) % 10;
+        return check == d.charAt(d.length() - 1) - '0';
+    }
+
+    /** Angka di bawah barcode, pengelompokan seperti foto. */
+    static String upcDisplay(String upc) {
+        if (upc == null) return "";
+        if (upc.length() == 12) {
+            return "0 " + upc.substring(0, 6) + " "
+                    + upc.substring(6);
+        }
+        if (upc.length() == 13) {
+            return upc.substring(0, 1) + " " + upc.substring(1, 7)
+                    + " " + upc.substring(7);
+        }
+        if (upc.length() == 8) {
+            return upc.substring(0, 4) + " " + upc.substring(4);
+        }
+        return upc;
+    }
+
+    // Pola modul EAN: L/G untuk sisi kiri, R sisi kanan.
+    private static final String[] EAN_L = {
+            "0001101", "0011001", "0010011", "0111101", "0100011",
+            "0110001", "0101111", "0111011", "0110111", "0001011"};
+    private static final String[] EAN_G = {
+            "0100111", "0110011", "0011011", "0100001", "0011101",
+            "0111001", "0000101", "0010001", "0001001", "0010111"};
+    private static final String[] EAN_R = {
+            "1110010", "1100110", "1101100", "1000010", "1011100",
+            "1001110", "1010000", "1000100", "1001000", "1110100"};
+    private static final String[] EAN_PARITY = {
+            "LLLLLL", "LLGLGG", "LLGGLG", "LLGGGL", "LGLLGG",
+            "LGGLLG", "LGGGLL", "LGLGLG", "LGLGGL", "LGGLGL"};
+
+    /**
+     * Modul barcode ('1' = garis) digambar dari nomornya:
+     * UPC-A digambar sebagai EAN-13 berawalan 0 (95 modul),
+     * EAN-13 95 modul, EAN-8 67 modul. Nomor tidak sah = "".
+     */
+    static String barcodeModules(String upc) {
+        String d = normalizeUpc(upc);
+        if (d.isEmpty()) return "";
+        if (d.length() == 12) d = "0" + d;
+        StringBuilder out = new StringBuilder();
+        if (d.length() == 13) {
+            String parity = EAN_PARITY[d.charAt(0) - '0'];
+            out.append("101");
+            for (int i = 1; i <= 6; i++) {
+                int digit = d.charAt(i) - '0';
+                out.append(parity.charAt(i - 1) == 'L'
+                        ? EAN_L[digit] : EAN_G[digit]);
+            }
+            out.append("01010");
+            for (int i = 7; i <= 12; i++) {
+                out.append(EAN_R[d.charAt(i) - '0']);
+            }
+            out.append("101");
+        } else { // EAN-8
+            out.append("101");
+            for (int i = 0; i < 4; i++) {
+                out.append(EAN_L[d.charAt(i) - '0']);
+            }
+            out.append("01010");
+            for (int i = 4; i < 8; i++) {
+                out.append(EAN_R[d.charAt(i) - '0']);
+            }
+            out.append("101");
+        }
+        return out.toString();
     }
 
     private static String motionFileSync(Context app, String key,
@@ -812,10 +1107,17 @@ public final class AppleArt {
     private static void pruneMotion(File dir) {
         try {
             File[] fs = dir.listFiles();
-            if (fs == null || fs.length <= 12) return;
+            if (fs == null) return;
             Arrays.sort(fs, (a, b) -> Long.compare(a.lastModified(),
                     b.lastModified()));
-            for (int i = 0; i < fs.length - 12; i++) fs[i].delete();
+            long total = 0;
+            for (File f : fs) total += f.length();
+            int count = fs.length;
+            for (File f : fs) {
+                if (count <= 12 && total <= 64L * 1024 * 1024) break;
+                long len = f.length();
+                if (f.delete()) { count--; total -= len; }
+            }
         } catch (Throwable ignored) {}
     }
 
@@ -825,8 +1127,10 @@ public final class AppleArt {
      *  cover bergerak yang ada tetap diam. */
     private static boolean downloadMotion(String masterUrl, File out) {
         try {
-            if (masterUrl.contains(".mp4")
-                    && !masterUrl.contains(".m3u8")) {
+            String path = masterUrl;
+            int qi = path.indexOf('?');
+            if (qi >= 0) path = path.substring(0, qi);
+            if (path.toLowerCase(Locale.ROOT).endsWith(".mp4")) {
                 return downloadDirect(masterUrl, out);
             }
             Http mh = getHttpRetry(masterUrl, null, 512 * 1024);
@@ -878,7 +1182,7 @@ public final class AppleArt {
                     pendingRange = "";
                 }
             }
-            if (parts.isEmpty()) return false;
+            if (parts.isEmpty() || parts.size() > 2000) return false;
             File tmp = new File(out.getAbsolutePath() + ".tmp");
             long total = 0;
             try (FileOutputStream fos = new FileOutputStream(tmp)) {
@@ -924,6 +1228,7 @@ public final class AppleArt {
                     ? Long.parseLong(ab[1].trim())
                     : (nextOffset.containsKey(uri)
                             ? nextOffset.get(uri) : 0L);
+            if (len <= 0 || off < 0 || len > MAX_MOTION_BYTES) return "";
             nextOffset.put(uri, off + len);
             return len + "@" + off;
         } catch (Throwable t) {
@@ -992,9 +1297,19 @@ public final class AppleArt {
         for (int i = 0; i < lines.length - 1; i++) {
             String line = lines[i].trim();
             if (!line.startsWith("#EXT-X-STREAM-INF:")) continue;
-            if (!line.contains("avc1")) continue;
-            String uri = lines[i + 1].trim();
-            if (uri.isEmpty() || uri.startsWith("#")) continue;
+            String codecs = attr(line, "CODECS").toLowerCase(Locale.ROOT);
+            // avc1/h264 atau tanpa CODECS; HEVC murni dilewati
+            // karena tidak semua HP bisa memutarnya.
+            if (!codecs.isEmpty() && !codecs.contains("avc1")
+                    && !codecs.contains("h264")) continue;
+            String uri = "";
+            for (int j = i + 1; j < lines.length; j++) {
+                String cand = lines[j].trim();
+                if (cand.isEmpty() || cand.startsWith("#")) continue;
+                uri = cand;
+                break;
+            }
+            if (uri.isEmpty()) continue;
             int width = 0;
             Matcher m = Pattern.compile("RESOLUTION=(\\d+)x").matcher(line);
             if (m.find()) width = Integer.parseInt(m.group(1));
@@ -1039,7 +1354,16 @@ public final class AppleArt {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             byte[] buf = new byte[32768];
             int n;
-            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            long deadline = System.currentTimeMillis() + 30000;
+            while ((n = in.read(buf)) > 0) {
+                if (System.currentTimeMillis() > deadline) {
+                    in.close(); return new byte[0];
+                }
+                out.write(buf, 0, n);
+                if (out.size() > MAX_MOTION_BYTES) {
+                    in.close(); return new byte[0];
+                }
+            }
             in.close();
             byte[] data = out.toByteArray();
             if (wantLen > 0 && data.length > wantLen) {
@@ -1090,6 +1414,7 @@ public final class AppleArt {
         int trackCount = 0;
         int year = 0;
         int type = TYPE_UNKNOWN;
+        int titleScore = 0;
     }
 
     private static final class SearchState {
@@ -1108,8 +1433,7 @@ public final class AppleArt {
 
     /** Small preference only inside one identity tier. */
     private static int explicitBonus(String explicitness) {
-        if ("explicit".equals(explicitness)) return 2;
-        if ("cleaned".equals(explicitness)) return -1;
+        // F47: explicit tidak lagi diutamakan atas clean.
         return 0;
     }
 
@@ -1128,6 +1452,8 @@ public final class AppleArt {
                 cand.trackCount, r.optBoolean("isSingle"),
                 cand.year, id);
         if (score < 0) return null;
+        cand.titleScore = titleScore(cand.name,
+                !id.album.isEmpty() ? id.album : id.title);
         cand.score = score + extraScore + explicitBonus(
                 r.optString("collectionExplicitness"));
         return cand;
@@ -1138,7 +1464,7 @@ public final class AppleArt {
                                           SearchState st) {
         Http h = getHttpRetry("https://itunes.apple.com/search?term="
                 + enc(term) + "&entity=" + entity
-                + "&limit=50&country=" + country, null, 512 * 1024);
+                + "&limit=200&country=" + country, null, 1024 * 1024);
         if (h.code != 200) {
             st.failCount++;
             return null;
@@ -1215,7 +1541,12 @@ public final class AppleArt {
      * but once a release is catalog-verified and has no
      * editorialVideo, no different version is tried as substitute.
      */
-    private static MotionResult fetchMotion(ReleaseIdentity id) {
+    /**
+     * Kandidat rilisan persis yang sama untuk cover bergerak
+     * dan barcode UPC: pencarian hanya untuk rilisan yang
+     * dibuka, tidak pernah diperluas ke versi tetangga.
+     */
+    private static SearchState collectCandidates(ReleaseIdentity id) {
         SearchState st = new SearchState();
         String album = id.album;
         String title = id.title;
@@ -1292,6 +1623,28 @@ public final class AppleArt {
             }
         }
 
+        if (st.cands.isEmpty() && st.failCount < 3) {
+            String gl = "";
+            try { gl = ContentLocale.gl(); } catch (Throwable ignored) {}
+            LinkedHashSet<String> extra = new LinkedHashSet<>(
+                    Arrays.asList("JP", "KR", gl));
+            extra.remove("ID"); extra.remove("US");
+            extra.remove("GB"); extra.remove("");
+            String term = albumKnown
+                    ? cleanTerm(album) + " " + artistFirst
+                    : cleanTerm(title) + " " + artistFirst;
+            for (String country : extra) {
+                if (albumKnown) searchAlbums(term, country, id, st);
+                else searchSongs(term, country, id, st);
+                if (!st.cands.isEmpty()) break;
+            }
+        }
+        return st;
+    }
+
+    private static MotionResult fetchMotion(ReleaseIdentity id) {
+        SearchState st = collectCandidates(id);
+        boolean titleKnown = !id.title.isEmpty();
         if (st.cands.isEmpty()) {
             return new MotionResult(
                     st.failCount > 0 ? ST_TRANSIENT : ST_NO_MATCH, "");
@@ -1308,10 +1661,14 @@ public final class AppleArt {
         // catalogMatches and must not block the exact release
         // behind it, while a verified release with no motion
         // stops the walk before any different version.
-        int bestScore = ordered.get(0).score;
+        int bestTitle = 0;
+        for (Candidate cand : ordered)
+            bestTitle = Math.max(bestTitle, cand.titleScore);
         List<Candidate> tier = new ArrayList<>();
         for (Candidate cand : ordered) {
-            if (cand.score >= bestScore - 4) tier.add(cand);
+            // Selisih skor artis provisional tidak boleh
+            // mengalahkan penjaga ambiguitas tipe (mega).
+            if (cand.titleScore >= bestTitle) tier.add(cand);
         }
         boolean untried = ordered.size() > MAX_EDITORIAL_TRIES;
         if (untried) {
@@ -1351,9 +1708,16 @@ public final class AppleArt {
             boolean notFound = false;
             // US first (fullest editorial catalog), then ID; GB only
             // when neither storefront knows the collection at all.
-            String[] stores = {"us", "id", "gb"};
+            LinkedHashSet<String> storeSet = new LinkedHashSet<>(
+                    Arrays.asList("us", "id", "gb", "jp", "kr"));
+            try {
+                String gl = ContentLocale.gl();
+                if (gl != null && gl.length() == 2)
+                    storeSet.add(gl.toLowerCase(Locale.ROOT));
+            } catch (Throwable ignored) {}
+            String[] stores = storeSet.toArray(new String[0]);
             for (int s = 0; s < stores.length; s++) {
-                if (s == 2 && successData) break;
+                if (s >= 2 && successData) break;
                 String url = "https://amp-api.music.apple.com/v1/catalog/"
                         + stores[s] + "/albums/" + cand.id
                         + "?extend=editorialVideo&include=tracks";
@@ -1433,6 +1797,143 @@ public final class AppleArt {
         return new MotionResult(ST_NO_MATCH, "");
     }
 
+    private static final class InfoResult {
+        final int status;
+        final ReleaseInfo info;
+        InfoResult(int status, ReleaseInfo info) {
+            this.status = status;
+            this.info = info;
+        }
+    }
+
+    /**
+     * Barcode/keterangan hanya dari rilisan katalog yang
+     * terverifikasi persis sama, dengan penjaga yang sama
+     * seperti fetchMotion: kandidat berurutan skor, tipe
+     * ambigu tanpa meta tidak ditebak, dan sesudah satu
+     * identitas terverifikasi tidak ada versi lain yang
+     * dicoba sebagai pengganti. Kembaran seidentitas
+     * (explicit/clean/regional) boleh melengkapi UPC yang
+     * kosong di kembaran pertama; UPC tidak sah diperlakukan
+     * seperti kosong.
+     */
+    private static InfoResult fetchReleaseInfo(ReleaseIdentity id) {
+        SearchState st = collectCandidates(id);
+        if (st.cands.isEmpty()) {
+            return new InfoResult(
+                    st.failCount > 0 ? ST_TRANSIENT : ST_NO_MATCH,
+                    null);
+        }
+        List<Candidate> ordered = new ArrayList<>(st.cands.values());
+        Collections.sort(ordered,
+                (x, y) -> Integer.compare(y.score, x.score));
+        int bestTitle = 0;
+        for (Candidate cand : ordered) {
+            bestTitle = Math.max(bestTitle, cand.titleScore);
+        }
+        List<Candidate> tier = new ArrayList<>();
+        for (Candidate cand : ordered) {
+            if (cand.titleScore >= bestTitle) tier.add(cand);
+        }
+        if (ordered.size() > MAX_EDITORIAL_TRIES) {
+            ordered = ordered.subList(0, MAX_EDITORIAL_TRIES);
+        }
+        if (id.type == TYPE_UNKNOWN && !id.title.isEmpty()) {
+            Set<Integer> types = new HashSet<>();
+            for (Candidate cand : tier) types.add(cand.type);
+            if (types.size() > 1) {
+                return new InfoResult(ST_NO_MATCH, null);
+            }
+        }
+        String tok = appleToken(false);
+        if (tok.isEmpty()) return new InfoResult(ST_TRANSIENT, null);
+        boolean transientFail = st.failCount > 0;
+        boolean tokenRefreshed = false;
+        int catalogFails = 0;
+        String verifiedKey = null;
+        for (Candidate cand : ordered) {
+            if (verifiedKey != null
+                    && !verifiedKey.equals(identityKey(cand))) {
+                break;
+            }
+            boolean successData = false;
+            boolean notFound = false;
+            LinkedHashSet<String> storeSet = new LinkedHashSet<>(
+                    Arrays.asList("us", "id", "gb", "jp", "kr"));
+            try {
+                String gl = ContentLocale.gl();
+                if (gl != null && gl.length() == 2) {
+                    storeSet.add(gl.toLowerCase(Locale.ROOT));
+                }
+            } catch (Throwable ignored) {}
+            String[] stores = storeSet.toArray(new String[0]);
+            for (int s = 0; s < stores.length; s++) {
+                if (s >= 2 && successData) break;
+                String url = "https://amp-api.music.apple.com/v1/catalog/"
+                        + stores[s] + "/albums/" + cand.id
+                        + "?include=tracks";
+                Http h = getHttpRetry(url, tok, 512 * 1024);
+                if ((h.code == 401 || h.code == 403)
+                        && !tokenRefreshed) {
+                    rejectedTokens.add(tok);
+                    tokenRefreshed = true;
+                    tok = appleToken(true);
+                    if (tok.isEmpty()) {
+                        return new InfoResult(ST_TRANSIENT, null);
+                    }
+                    h = getHttpRetry(url, tok, 512 * 1024);
+                }
+                if (h.code == 429) {
+                    return new InfoResult(ST_TRANSIENT, null);
+                }
+                if (h.code == 200) {
+                    try {
+                        JSONArray data = new JSONObject(h.body)
+                                .optJSONArray("data");
+                        if (data == null || data.length() == 0) {
+                            notFound = true;
+                            continue;
+                        }
+                        JSONObject albumObj = data.optJSONObject(0);
+                        JSONObject attrs = albumObj == null ? null
+                                : albumObj.optJSONObject("attributes");
+                        if (!catalogMatches(albumObj, attrs, id)) {
+                            notFound = true;
+                            continue;
+                        }
+                        successData = true;
+                        String upc = normalizeUpc(
+                                attrs.optString("upc"));
+                        if (!upc.isEmpty()) {
+                            return new InfoResult(ST_FOUND,
+                                    new ReleaseInfo(upc,
+                                            attrs.optString("copyright")
+                                                    .trim(),
+                                            attrs.optString("releaseDate")
+                                                    .trim()));
+                        }
+                    } catch (Throwable t) {
+                        transientFail = true;
+                        if (++catalogFails >= 2) {
+                            return new InfoResult(ST_TRANSIENT, null);
+                        }
+                    }
+                } else if (h.code == 404) {
+                    notFound = true;
+                } else {
+                    transientFail = true;
+                    if (++catalogFails >= 2) {
+                        return new InfoResult(ST_TRANSIENT, null);
+                    }
+                }
+            }
+            if (successData) verifiedKey = identityKey(cand);
+            if (!successData && !notFound) transientFail = true;
+        }
+        return new InfoResult(
+                transientFail ? ST_TRANSIENT : ST_NO_MATCH, null);
+    }
+
     /**
      * Re-validate the catalog object itself before trusting its
      * editorialVideo: iTunes search metadata alone is not proof the
@@ -1466,7 +1967,7 @@ public final class AppleArt {
                 : rel.optJSONObject("tracks");
         JSONArray data = tracks == null ? null
                 : tracks.optJSONArray("data");
-        if (data == null || data.length() == 0) return true;
+        if (data == null || data.length() == 0) return false;
         boolean titleFound = false;
         for (int i = 0; i < data.length(); i++) {
             JSONObject track = data.optJSONObject(i);
@@ -1508,7 +2009,7 @@ public final class AppleArt {
         });
         for (String k : keys) {
             String video = videoUrl(ev.opt(k));
-            if (video.startsWith("https://")
+            if (video.startsWith("https://") && isAppleHost(video)
                     && !out.contains(video)) {
                 out.add(video);
             }
@@ -1516,6 +2017,15 @@ public final class AppleArt {
         return out;
     }
 
+    private static boolean isAppleHost(String url) {
+        try {
+            URL u = new URL(url);
+            if (!"https".equals(u.getProtocol())) return false;
+            String h = u.getHost().toLowerCase(Locale.ROOT);
+            return h.endsWith(".apple.com") || h.equals("apple.com")
+                    || h.endsWith(".mzstatic.com");
+        } catch (Throwable t) { return false; }
+    }
     private static int editorialKeyRank(String key) {
         String k = key.toLowerCase(Locale.ROOT);
         if (k.equals("motiondetailsquare")) return 0;
@@ -1578,7 +2088,7 @@ public final class AppleArt {
         LinkedHashSet<String> assets = new LinkedHashSet<>();
         for (String attrName : new String[]{"src", "href"}) {
             Matcher sm = Pattern.compile(
-                    attrName + "=\"(/assets/[^\"]+\\.js)\"").matcher(html);
+                    attrName + "=\"(/assets/[^\"]+\\.js(?:\\?[^\"]*)?)\"").matcher(html);
             while (sm.find()) assets.add(sm.group(1));
         }
         int tried = 0;
@@ -1610,8 +2120,11 @@ public final class AppleArt {
             JSONObject claims = new JSONObject(new String(
                     Base64.decode(payload, Base64.DEFAULT), "UTF-8"));
             long exp = claims.optLong("exp");
-            if (exp > 0) until = exp * 1000L - 5L * 60 * 1000;
-        } catch (Throwable ignored) {}
+            if (exp <= 0) return false;
+            if (claims.optString("iss").isEmpty()
+                    && claims.optString("aud").isEmpty()) return false;
+            until = exp * 1000L - 5L * 60 * 1000;
+        } catch (Throwable t) { return false; }
         if (until <= System.currentTimeMillis()) return false;
         token = candidate;
         tokenUntil = until;
@@ -1621,21 +2134,38 @@ public final class AppleArt {
 
     // ---- artist logo ------------------------------------------------------
 
+    private static final Set<String> LOGO_INFLIGHT =
+            Collections.synchronizedSet(new HashSet<String>());
     public static void artistLogo(Context ctx, String name,
                                   List<String> knownTitles, Callback cb) {
-        final String key = "logo:" + norm(name);
+        StringBuilder titlesKey = new StringBuilder();
+        if (knownTitles != null) {
+            List<String> sorted = new ArrayList<>();
+            for (String t : knownTitles) {
+                String n = norm(t);
+                if (!n.isEmpty()) sorted.add(n);
+            }
+            Collections.sort(sorted);
+            for (String t : sorted) titlesKey.append(t).append('|');
+        }
+        final String key = "logo2:" + norm(name) + "|"
+                + Integer.toHexString(titlesKey.toString().hashCode());
+        LOGO_INFLIGHT.add(key);
         IO.execute(() -> {
             String url = "";
             try {
                 SharedPreferences p = prefs(ctx);
                 String cached = p.getString(key, null);
-                if (cached != null) {
-                    if (!cached.isEmpty()) url = cached;
-                    else if (System.currentTimeMillis()
-                            - p.getLong(key + ":at", 0) < NEG_MS) {
-                        deliver(cb, "");
-                        return;
-                    }
+                long age = System.currentTimeMillis()
+                        - p.getLong(key + ":at", 0);
+                if (cached != null && !cached.isEmpty()
+                        && age < 30L * 24 * 3600 * 1000) {
+                    url = cached;
+                } else if (cached != null && cached.isEmpty()
+                        && age < 24L * 3600 * 1000) {
+                    LOGO_INFLIGHT.remove(key);
+                    deliver(cb, "");
+                    return;
                 }
                 if (url.isEmpty()) {
                     url = fetchLogo(name, knownTitles);
@@ -1644,17 +2174,25 @@ public final class AppleArt {
                             .apply();
                 }
             } catch (Throwable ignored) {}
+            LOGO_INFLIGHT.remove(key);
             deliver(cb, url);
         });
     }
 
     private static String fetchLogo(String name, List<String> knownTitles) {
+        LinkedHashSet<String> countries = new LinkedHashSet<>(
+                Arrays.asList("US", "ID", "JP", "KR", "GB"));
+        try {
+            String gl = ContentLocale.gl();
+            if (gl != null && gl.length() == 2) countries.add(gl);
+        } catch (Throwable ignored) {}
+        for (String country : countries) {
         String body = get("https://itunes.apple.com/search?term="
-                + enc(name) + "&entity=musicArtist&limit=5", null,
-                256 * 1024);
+                + enc(name) + "&entity=musicArtist&limit=25&country="
+                + country, null, 256 * 1024);
         try {
             JSONArray rs = new JSONObject(body).optJSONArray("results");
-            if (rs == null) return "";
+            if (rs == null) continue;
             for (int i = 0; i < rs.length(); i++) {
                 JSONObject r = rs.optJSONObject(i);
                 if (r == null) continue;
@@ -1663,7 +2201,7 @@ public final class AppleArt {
                 }
                 long artistId = r.optLong("artistId");
                 String link = r.optString("artistLinkUrl");
-                if (link.isEmpty()) continue;
+                if (link.isEmpty() || !isAppleHost(link)) continue;
                 if (knownTitles != null && !knownTitles.isEmpty()
                         && !sharesTitles(artistId, knownTitles)) {
                     continue;
@@ -1673,12 +2211,14 @@ public final class AppleArt {
                         "\"artistLogo\":\\{\"dictionary\":\\{[^}]*\"url\":\"([^\"]+)\"")
                         .matcher(html);
                 if (m.find()) {
-                    return m.group(1).replace("\\/", "/")
+                    String logo = m.group(1).replace("\\/", "/")
                             .replace("{w}x{h}{c}.{f}", "1000x256bb.png");
+                    if (isAppleHost(logo)) return logo;
                 }
-                return "";
+                continue;
             }
         } catch (Throwable ignored) {}
+        }
         return "";
     }
 
@@ -1692,11 +2232,15 @@ public final class AppleArt {
             Set<String> apple = new HashSet<>();
             for (int i = 0; i < rs.length(); i++) {
                 JSONObject r = rs.optJSONObject(i);
-                if (r != null) apple.add(norm(r.optString("trackName")));
-                if (r != null) apple.add(norm(r.optString("collectionName")));
+                if (r == null) continue;
+                String tn = norm(r.optString("trackName"));
+                String cn = norm(r.optString("collectionName"));
+                if (!tn.isEmpty()) apple.add(tn);
+                if (!cn.isEmpty()) apple.add(cn);
             }
             for (String t : knownTitles) {
-                if (apple.contains(norm(t))) return true;
+                String n = norm(t);
+                if (!n.isEmpty() && apple.contains(n)) return true;
             }
         } catch (Throwable ignored) {}
         return false;

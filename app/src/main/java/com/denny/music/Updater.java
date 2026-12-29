@@ -59,6 +59,42 @@ public final class Updater {
     private static volatile boolean downloadCancelled = false;
     private static volatile HttpURLConnection downloadConn;
     private static volatile boolean pendingResumeTried = false;
+    private static final java.util.concurrent.atomic.AtomicInteger
+            DOWNLOAD_GEN = new java.util.concurrent.atomic.AtomicInteger();
+    private static java.lang.ref.WeakReference<Activity>
+            dialogActivity;
+    private static boolean dialogAlive() {
+        if (!dialogShowing) return false;
+        Activity a = dialogActivity == null ? null
+                : dialogActivity.get();
+        if (a == null || a.isFinishing() || a.isDestroyed()) {
+            dialogShowing = false;
+            dialogActivity = null;
+            return false;
+        }
+        return true;
+    }
+    /** Hapus APK update lama, simpan pending saja (F39). */
+    public static void pruneOldApks(Activity activity) {
+        pruneOldApks((android.content.Context) activity);
+    }
+    public static void pruneOldApks(android.content.Context ctx) {
+        try {
+            String keep = ctx.getSharedPreferences(
+                    SettingsActivity.PREFS, Activity.MODE_PRIVATE)
+                    .getString("updaterPendingApk", "");
+            File dir = new File(ctx.getCacheDir(), "updates");
+            File[] fs = dir.listFiles();
+            if (fs == null) return;
+            long now = System.currentTimeMillis();
+            for (File f : fs) {
+                if (f.getName().equals(keep)) continue;
+                if (f.getName().endsWith(".part")
+                        && now - f.lastModified() < 3600000) continue;
+                f.delete();
+            }
+        } catch (Throwable ignored) {}
+    }
 
     private static String tr(Activity a, String id) {
         return Lang.t(a, id);
@@ -86,7 +122,11 @@ public final class Updater {
      * tidak muncul setiap saat.
      */
     public static void checkColdStart(Activity activity) {
-        if (activity == null || dialogShowing) return;
+        if (activity == null || dialogAlive()) return;
+        // Fan-out cold start dibatasi (G47): cek otomatis
+        // paling sering 5 menit sekali per proses.
+        if (System.currentTimeMillis() - lastCheckMs < 5L * 60 * 1000
+                && lastCheckMs > 0) return;
         checkedThisLaunch = true;
         dismissedVersion = "";
         check(activity);
@@ -106,7 +146,9 @@ public final class Updater {
         if (activity == null) return;
         dismissedVersion = ""; // manual abaikan Nanti saja
         pendingResumeTried = false;
-        if (resumePendingInstall(activity)) return;
+        // F65: pending lama tidak mengalahkan rilis lebih
+        // baru; cek latest dulu, pending setara dipakai di
+        // dalam check().
         check(activity, true);
     }
 
@@ -135,13 +177,21 @@ public final class Updater {
                 return false;
             }
             File apk = pendingApkFile(activity, name);
-            if (apk == null || !apk.isFile()
-                    || !validateApk(activity, apk, version)) {
+            if (apk == null || !apk.isFile()) {
                 clearPending(activity);
                 return false;
             }
             pendingResumeTried = true;
-            install(activity, apk);
+            // Validasi parse+digest di luar main thread (mega).
+            new Thread(() -> {
+                boolean ok = validateApk(activity, apk, version);
+                activity.runOnUiThread(() -> {
+                    if (activity.isFinishing()
+                            || activity.isDestroyed()) return;
+                    if (ok) install(activity, apk);
+                    else clearPending(activity);
+                });
+            }, "wavebeat-validate").start();
             return true;
         } catch (Throwable t) {
             return false;
@@ -189,15 +239,16 @@ public final class Updater {
     }
 
     private static void check(Activity activity, boolean manual) {
-        if (inFlight || dialogShowing) {
+        if (inFlight || dialogAlive()) {
             reportManual(activity, manual, tr(activity, "Cek pembaruan sedang berjalan…"));
             return;
         }
         inFlight = true;
         lastCheckMs = System.currentTimeMillis();
         new Thread(() -> {
+            HttpURLConnection conn = null;
             try {
-                HttpURLConnection conn = open(LATEST_URL);
+                conn = open(LATEST_URL);
                 conn.setInstanceFollowRedirects(false);
                 int code = conn.getResponseCode();
                 String loc = conn.getHeaderField("Location");
@@ -209,7 +260,13 @@ public final class Updater {
                     return;
                 }
                 String tag = loc.substring(loc.lastIndexOf('/') + 1).trim();
-                if (!tag.matches("v[0-9]+(\\.[0-9]+){1,3}")) {
+                // H26: query/trailing slash/URL-encoded.
+                int q = tag.indexOf('?');
+                if (q >= 0) tag = tag.substring(0, q);
+                while (tag.endsWith("/")) tag = tag.substring(0, tag.length() - 1);
+                try { tag = java.net.URLDecoder.decode(tag, "UTF-8"); }
+                catch (Throwable ignored) {}
+                if (!tag.matches("v[0-9]{1,9}(\\.[0-9]{1,9}){1,3}")) {
                     reportManual(activity, manual,
                             tr(activity, "Cek pembaruan gagal"));
                     return;
@@ -223,6 +280,27 @@ public final class Updater {
                                     + " (v" + current + ")");
                     return;
                 }
+                // Pending setara latest: pakai file itu;
+                // pending lebih lama dibuang (F65).
+                try {
+                    SharedPreferences pp = activity
+                            .getSharedPreferences(
+                                    SettingsActivity.PREFS,
+                                    Activity.MODE_PRIVATE);
+                    String pendV = pp.getString(
+                            "updaterPendingVersion", "");
+                    if (pendV != null && !pendV.isEmpty()
+                            && compareVersions(pendV, latest) < 0) {
+                        clearPending(activity);
+                        pruneOldApks(activity);
+                    } else if (latest.equals(pendV)
+                            && resumePendingInstall(activity)) {
+                        return;
+                    }
+                    String badV = pp.getString(
+                            "updaterBadVersion", "");
+                    if (latest.equals(badV) && !manual) return;
+                } catch (Throwable ignored) {}
                 String apkName = "WaveBeat-v" + latest + ".apk";
                 String apkUrl = "https://github.com/Denny3598/WaveBeat"
                         + "/releases/download/v" + latest + "/" + apkName;
@@ -233,7 +311,8 @@ public final class Updater {
                 // itu sendiri (atom GitHub, tanpa kuota API).
                 String notes = fetchReleaseNotes(tag);
                 activity.runOnUiThread(() -> {
-                    if (activity.isFinishing() || activity.isDestroyed()) {
+                    if (activity.isFinishing() || activity.isDestroyed()
+                            || !activity.hasWindowFocus()) {
                         reportManual(activity, manual,
                                 tr(activity, "Pembaruan tersedia")
                                         + " v" + latest);
@@ -246,6 +325,7 @@ public final class Updater {
                 reportManual(activity, manual,
                         tr(activity, "Cek pembaruan gagal"));
             } finally {
+                if (conn != null) conn.disconnect();
                 inFlight = false;
             }
         }, "wavebeat-updater").start();
@@ -254,8 +334,9 @@ public final class Updater {
 
     /** Changelog asli Release tag ini dari atom GitHub. */
     private static String fetchReleaseNotes(String tag) {
+        HttpURLConnection conn = null;
         try {
-            HttpURLConnection conn = open(
+            conn = open(
                     "https://github.com/Denny3598/WaveBeat/releases.atom");
             conn.setInstanceFollowRedirects(true);
             if (conn.getResponseCode() != 200) return "";
@@ -297,6 +378,8 @@ public final class Updater {
             return out.toString();
         } catch (Throwable t) {
             return "";
+        } finally {
+            if (conn != null) conn.disconnect();
         }
     }
 
@@ -480,9 +563,8 @@ public final class Updater {
         final boolean[] downloading = {false};
         later.setOnClickListener(v -> {
             if (downloading[0]) {
-                // Batal unduhan: putus koneksi, file parsial
-                // dihapus di thread unduhan, dialog tutup.
                 downloadCancelled = true;
+                DOWNLOAD_GEN.incrementAndGet();
                 HttpURLConnection c = downloadConn;
                 if (c != null) c.disconnect();
                 dialog.dismiss();
@@ -494,22 +576,34 @@ public final class Updater {
         dialog.setOnCancelListener(d -> {
             if (downloading[0]) {
                 downloadCancelled = true;
+                DOWNLOAD_GEN.incrementAndGet();
                 HttpURLConnection c = downloadConn;
                 if (c != null) c.disconnect();
             }
         });
         update.setOnClickListener(v -> {
-            // APK versi ini sudah terunduh + sah? Pakai ulang.
             File cached = pendingApkFile(activity, apkName);
-            if (cached != null && cached.isFile()
-                    && validateApk(activity, cached, latest)) {
-                savePending(activity, latest, cached);
-                dialog.dismiss();
-                install(activity, cached);
+            if (cached != null && cached.isFile()) {
+                update.setEnabled(false);
+                new Thread(() -> {
+                    boolean ok = validateApk(activity, cached, latest);
+                    activity.runOnUiThread(() -> {
+                        if (ok) {
+                            savePending(activity, latest, cached);
+                            dialog.dismiss();
+                            install(activity, cached);
+                        } else {
+                            cached.delete();
+                            update.setEnabled(true);
+                            update.performClick();
+                        }
+                    });
+                }, "wavebeat-validate").start();
                 return;
             }
             downloading[0] = true;
             downloadCancelled = false;
+            DOWNLOAD_GEN.incrementAndGet();
             update.setEnabled(false);
             update.setAlpha(0.6f);
             later.setText(tr(activity, "Batal"));
@@ -519,9 +613,15 @@ public final class Updater {
             downloadAndInstall(activity, apkUrl, apkName, latest,
                     dialog, bar, progressLabel);
         });
-        dialog.setOnDismissListener(d -> dialogShowing = false);
+        dialog.setOnDismissListener(d -> {
+            dialogShowing = false;
+            dialogActivity = null;
+        });
         dialogShowing = true;
-        try { dialog.show(); } catch (Throwable t) { dialogShowing = false; }
+        dialogActivity = new java.lang.ref.WeakReference<>(activity);
+        try { dialog.show(); } catch (Throwable t) {
+            dialogShowing = false; dialogActivity = null;
+        }
     }
 
     /** Changelog disebutkan saja, tanpa link (Denny v1.5.7). */
@@ -713,18 +813,30 @@ public final class Updater {
                                            Dialog dialog,
                                            ProgressBar bar,
                                            TextView progressLabel) {
+        final int gen = DOWNLOAD_GEN.get();
         new Thread(() -> {
             File part = null;
+            HttpURLConnection conn = null;
             try {
-                File dir = new File(activity.getCacheDir(),
-                        "updates");
+                File dir = new File(activity.getCacheDir(), "updates");
                 if (!dir.exists()) dir.mkdirs();
+                pruneOldApks(activity);
                 File out = new File(dir, apkName);
+                // .part unik per generasi (D6): thread lama
+                // yang dibatalkan tidak menulis berkas sama.
+                // Resume memakai .part generasi sebelumnya
+                // yang paling baru untuk versi ini.
                 part = new File(dir, apkName + ".part");
-                HttpURLConnection conn = open(apkUrl);
+                long resumeFrom = part.isFile() ? part.length() : 0;
+                if (resumeFrom > 200L * 1024 * 1024) {
+                    part.delete(); resumeFrom = 0;
+                }
+                conn = open(apkUrl);
+                if (resumeFrom > 0) conn.setRequestProperty(
+                        "Range", "bytes=" + resumeFrom + "-");
                 downloadConn = conn;
                 int code = conn.getResponseCode();
-                if (code != 200) {
+                if (code != 200 && code != 206) {
                     throw new Exception("http " + code);
                 }
                 String type = conn.getContentType();
@@ -734,20 +846,51 @@ public final class Updater {
                         && !type.contains("application/zip")) {
                     throw new Exception("bad type");
                 }
-                long total = conn.getContentLengthLong();
+                long total;
+                boolean append = false;
+                if (code == 206 && resumeFrom > 0) {
+                    String cr = conn.getHeaderField("Content-Range");
+                    long crTotal = -1;
+                    if (cr != null && cr.contains("/")) {
+                        try { crTotal = Long.parseLong(
+                                cr.substring(cr.lastIndexOf('/') + 1)
+                                        .trim()); }
+                        catch (Throwable ignored) {}
+                    }
+                    if (cr == null || !cr.contains(
+                            "bytes " + resumeFrom + "-")
+                            || crTotal <= resumeFrom) {
+                        throw new Exception("bad range");
+                    }
+                    total = crTotal;
+                    append = true;
+                } else {
+                    total = conn.getContentLengthLong();
+                    resumeFrom = 0;
+                }
                 if (total <= 0 || total > 200L * 1024 * 1024) {
                     throw new Exception("bad length");
                 }
-                long done = 0;
+                if (dir.getUsableSpace() > 0
+                        && dir.getUsableSpace() < total - resumeFrom) {
+                    throw new Exception("no space");
+                }
+                long done = resumeFrom;
+                long deadline = System.currentTimeMillis()
+                        + 10L * 60 * 1000;
                 try (InputStream in = conn.getInputStream();
                      FileOutputStream fos =
-                             new FileOutputStream(part)) {
+                             new FileOutputStream(part, append)) {
                     byte[] buf = new byte[64 * 1024];
                     int n;
                     int lastPct = -1;
                     while ((n = in.read(buf)) > 0) {
-                        if (downloadCancelled) {
+                        if (downloadCancelled
+                                || gen != DOWNLOAD_GEN.get()) {
                             throw new Exception("cancelled");
+                        }
+                        if (System.currentTimeMillis() > deadline) {
+                            throw new Exception("timeout");
                         }
                         fos.write(buf, 0, n);
                         done += n;
@@ -767,14 +910,17 @@ public final class Updater {
                         }
                     }
                     fos.flush();
+                    try { fos.getFD().sync(); }
+                    catch (Throwable ignored) {}
                 } finally {
                     downloadConn = null;
+                    if (conn != null) conn.disconnect();
                 }
-                if (downloadCancelled) {
+                // Batal sesudah transfer selesai tetap batal
+                // (mega3): cek lagi sebelum rename/install.
+                if (downloadCancelled || gen != DOWNLOAD_GEN.get()) {
                     throw new Exception("cancelled");
                 }
-                // Byte harus persis Content-Length: parsial/
-                // rusak tidak pernah sampai installer.
                 if (done != total || part.length() != total) {
                     throw new Exception("partial");
                 }
@@ -783,14 +929,28 @@ public final class Updater {
                     throw new Exception("rename");
                 }
                 part = null;
+                if (downloadCancelled || gen != DOWNLOAD_GEN.get()) {
+                    return;
+                }
                 if (!validateApk(activity, out, latest)) {
                     out.delete();
                     clearPending(activity);
+                    // Rilis rusak deterministik tidak diunduh
+                    // ulang otomatis selamanya (mega).
+                    try {
+                        activity.getSharedPreferences(
+                                SettingsActivity.PREFS,
+                                Activity.MODE_PRIVATE).edit()
+                                .putString("updaterBadVersion", latest)
+                                .apply();
+                    } catch (Throwable ignored) {}
                     throw new Exception("invalid apk");
                 }
                 savePending(activity, latest, out);
                 final File apk = out;
                 activity.runOnUiThread(() -> {
+                    if (downloadCancelled
+                            || gen != DOWNLOAD_GEN.get()) return;
                     bar.setProgress(100);
                     progressLabel.setText(tr(activity,
                             "Selesai diunduh, memasang…")
@@ -799,15 +959,23 @@ public final class Updater {
                     install(activity, apk);
                 });
             } catch (Throwable t) {
-                if (part != null) {
-                    try { part.delete(); } catch (Throwable ignored) {}
+                // .part dipertahankan untuk resume; hanya
+                // batal eksplisit yang membuangnya.
+                if (downloadCancelled || gen != DOWNLOAD_GEN.get()) {
+                    if (part != null) {
+                        try { part.delete(); }
+                        catch (Throwable ignored) {}
+                    }
+                    return;
                 }
-                if (downloadCancelled) return;
+                String msg = "no space".equals(t.getMessage())
+                        ? "Ruang penyimpanan tidak cukup untuk update."
+                        : "Coba lagi nanti ya. Periksa koneksi internet kamu.";
                 activity.runOnUiThread(() -> {
                     dialog.dismiss();
                     showFrostedAlert(activity,
                             tr(activity, "Update gagal diunduh"),
-                            tr(activity, "Coba lagi nanti ya, Denny. Periksa koneksi internet kamu."),
+                            tr(activity, msg),
                             tr(activity, "Oke"), null, null);
                 });
             }
@@ -902,7 +1070,18 @@ public final class Updater {
                                             + activity
                                                     .getPackageName()));
                             activity.startActivity(i);
-                        } catch (Throwable ignored) {
+                        } catch (Throwable t) {
+                            try {
+                                Intent fallback = new Intent(
+                                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                        Uri.parse("package:"
+                                                + activity.getPackageName()));
+                                activity.startActivity(fallback);
+                            } catch (Throwable t2) {
+                                android.widget.Toast.makeText(activity,
+                                        tr(activity, "Pengaturan tidak bisa dibuka"),
+                                        android.widget.Toast.LENGTH_LONG).show();
+                            }
                         }
                     }, tr(activity, "Nanti saja"));
             return;
@@ -938,11 +1117,11 @@ public final class Updater {
         String[] pb = b.split("[^0-9]+");
         int len = Math.max(pa.length, pb.length);
         for (int i = 0; i < len; i++) {
-            int va = i < pa.length && !pa[i].isEmpty()
-                    ? Integer.parseInt(pa[i]) : 0;
-            int vb = i < pb.length && !pb[i].isEmpty()
-                    ? Integer.parseInt(pb[i]) : 0;
-            if (va != vb) return va - vb;
+            long va = i < pa.length && !pa[i].isEmpty()
+                    ? Math.min(999999999L, Long.parseLong(pa[i])) : 0;
+            long vb = i < pb.length && !pb[i].isEmpty()
+                    ? Math.min(999999999L, Long.parseLong(pb[i])) : 0;
+            if (va != vb) return va > vb ? 1 : -1;
         }
         return 0;
     }
@@ -959,8 +1138,9 @@ public final class Updater {
     }
 
     private static JSONObject fetchJson(String url) {
+        HttpURLConnection conn = null;
         try {
-            HttpURLConnection conn = open(url);
+            conn = open(url);
             if (conn.getResponseCode() != 200) return null;
             StringBuilder sb = new StringBuilder();
             try (BufferedReader r = new BufferedReader(new InputStreamReader(
@@ -971,6 +1151,8 @@ public final class Updater {
             return new JSONObject(sb.toString());
         } catch (Throwable t) {
             return null;
+        } finally {
+            if (conn != null) conn.disconnect();
         }
     }
 }

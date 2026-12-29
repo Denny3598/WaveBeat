@@ -8,6 +8,7 @@
         <exclude domain="sharedpref" path="native_data.xml" />
         <exclude domain="sharedpref" path="crash_log.xml" />
         <exclude domain="sharedpref" path="apple_art.xml" />
+        <exclude domain="sharedpref" path="native_ui.xml" />
         <exclude domain="file" path="downloads/" />
         <exclude domain="root" path="app_webview/" />
         <exclude domain="external" path="." />
@@ -17,6 +18,7 @@
         <exclude domain="sharedpref" path="native_data.xml" />
         <exclude domain="sharedpref" path="crash_log.xml" />
         <exclude domain="sharedpref" path="apple_art.xml" />
+        <exclude domain="sharedpref" path="native_ui.xml" />
         <exclude domain="file" path="downloads/" />
         <exclude domain="root" path="app_webview/" />
         <exclude domain="external" path="." />

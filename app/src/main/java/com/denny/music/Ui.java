@@ -1,6 +1,7 @@
 package com.denny.music;
 
 import android.content.Context;
+import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -10,7 +11,10 @@ import android.graphics.PorterDuff;
 import android.graphics.PorterDuffXfermode;
 import android.graphics.RectF;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.InsetDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.TextUtils;
@@ -22,6 +26,7 @@ import android.view.MotionEvent;
 import android.view.TouchDelegate;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
@@ -44,7 +49,29 @@ public final class Ui {
 
     private Ui() {}
 
-    public static final int ACCENT = 0xFFFA2D55;
+    /** Warna aksen global (Pengaturan > Tampilan).
+     *  Bawaan persis pink lama; refreshAccent() membaca
+     *  pilihan tersimpan. Warna seekbar pemutar TIDAK
+     *  memakai ini (konstanta sendiri di PlayerActivity),
+     *  jadi mengganti aksen tidak mengubah seekbar. */
+    public static volatile int ACCENT = 0xFFFA2D55;
+
+    private static final int[] ACCENT_CHOICES = {
+            0xFFFA2D55, 0xFF8B5CF6, 0xFF3B82F6,
+            0xFF22C55E, 0xFFF97316, 0xFFEC4899};
+
+    /** Terapkan pilihan warna aksen tersimpan ke ACCENT.
+     *  Dipanggil tiap Activity saat dibuat + sesudah
+     *  pilihan diganti di Pengaturan. */
+    public static void refreshAccent(Context ctx) {
+        try {
+            int sel = ctx.getSharedPreferences(
+                    SettingsActivity.PREFS, Context.MODE_PRIVATE)
+                    .getInt("accent", 0);
+            if (sel < 0 || sel >= ACCENT_CHOICES.length) sel = 0;
+            ACCENT = ACCENT_CHOICES[sel];
+        } catch (Throwable ignored) {}
+    }
 
     public static class P {
         public final boolean dark;
@@ -66,7 +93,7 @@ public final class Ui {
                 surface = 0xFFF5F5F7;
                 surface2 = 0xFFE9E9EE;
                 text = 0xFF1D1D1F;
-                muted = 0xFF86868B;
+                muted = 0xFF6B6B70; // kontras teks redup terang >=4,5:1 di putih/surface
                 line = 0x1A000000;
                 glass = 0x14FFFFFF;
                 dockBg = 0x59FFFFFF; // v1.7.3 liquid glass
@@ -107,6 +134,134 @@ public final class Ui {
 
     public static P palette(boolean dark) { return new P(dark); }
 
+    // ---- ripple sentuh (mock v1.21 #3, disetujui Denny) ----
+    //
+    // Ripple mengembang dari titik sentuh, terpotong mask
+    // mengikuti bentuk elemen (radius sudutnya), memudar
+    // saat jari dilepas; warna mengikuti aksen/tema.
+    // Selalu dipasang sebagai FOREGROUND: background kustom
+    // dan lapisan frosted/glass (backdrop blur + susu di
+    // installFrosted, background liquidGlass/frostedBg)
+    // tidak disentuh sama sekali, tata letak/warna lain
+    // tetap. Ripple hanya hidup saat view pressed, jadi
+    // view yang tidak bisa diklik tidak berubah tampilannya
+    // dan perilaku klik/long-press/drag tidak berubah.
+    // Warna diambil saat view dibangun (seperti ACCENT di
+    // tempat lain); ganti aksen/tema membangun ulang view.
+
+    /** Ripple aksen tema, terpotong radius elemen. */
+    public static void ripple(View v, float radiusDp,
+                              boolean dark) {
+        rippleTint(v, radiusDp, ACCENT, dark);
+    }
+
+    /** Ripple warna dasar tertentu (mis. warna ikon tab),
+     *  alpha mengikuti tema: lebih pekat di tema gelap
+     *  supaya tetap terbaca di atas latar hitam/frosted. */
+    public static void rippleTint(View v, float radiusDp,
+                                  int baseColor, boolean dark) {
+        int alpha = dark ? 0x42 : 0x30;
+        rippleColor(v, radiusDp,
+                (alpha << 24) | (baseColor & 0x00FFFFFF));
+    }
+
+    /** Ripple putih untuk permukaan berwarna/gradasi
+     *  (tile suasana/radio, kartu statistik, tombol aksen);
+     *  alpha sama seperti whiteRipple lama di
+     *  TabsExploreRadio yang kini diseragamkan ke sini. */
+    public static void rippleWhite(View v, float radiusDp) {
+        rippleColor(v, radiusDp, 0x33FFFFFF);
+    }
+
+    /** Ripple netral tema untuk permukaan yang warna
+     *  terpilihnya sudah aksen/monokrom (chip preset EQ,
+     *  tombol monokrom): aksen di atas aksen tidak terbaca,
+     *  jadi gelap di tema terang dan putih di tema gelap. */
+    public static void rippleNeutral(View v, float radiusDp,
+                                     boolean dark) {
+        rippleColor(v, radiusDp,
+                dark ? 0x33FFFFFF : 0x26000000);
+    }
+
+    /** Ripple warna ARGB persis (alpha sudah termasuk). */
+    public static void rippleColor(View v, float radiusDp,
+                                   int argb) {
+        if (v == null) return;
+        v.setForeground(rippleDrawable(v.getContext(),
+                radiusDp, argb));
+    }
+
+    /** Ripple dengan inset: bentuk visual lebih kecil dari
+     *  area sentuh view (tombol kaca atas 45dp di dalam
+     *  wadah 48dp), ripple terpotong persis lingkaran
+     *  visualnya, bukan wadahnya. */
+    public static void rippleInset(View v, float radiusDp,
+                                   boolean dark, float insetDp) {
+        if (v == null) return;
+        int inset = dp(v.getContext(), insetDp);
+        int alpha = dark ? 0x42 : 0x30;
+        Drawable d = rippleDrawable(v.getContext(), radiusDp,
+                (alpha << 24) | (ACCENT & 0x00FFFFFF));
+        v.setForeground(new InsetDrawable(d, inset));
+    }
+
+    private static RippleDrawable rippleDrawable(Context ctx,
+                                                 float radiusDp,
+                                                 int argb) {
+        GradientDrawable mask = new GradientDrawable();
+        mask.setColor(Color.WHITE);
+        mask.setCornerRadius(dp(ctx, radiusDp));
+        // Konten null: hanya gelombang ripple di foreground,
+        // background elemen tetap apa adanya.
+        return new RippleDrawable(
+                ColorStateList.valueOf(argb), null, mask);
+    }
+
+    /** Ripple hanya pada anak (cover kartu), bukan seluruh
+     *  kartu: label di bawah cover tidak ikut tertint
+     *  (mock kartu lagu). Keadaan pressed anak mengikuti
+     *  induk (duplicateParentState) dan titik sentuh
+     *  diteruskan ke foreground anak lewat listener yang
+     *  TIDAK menelan event (return false), jadi klik,
+     *  long-press, dan intercept scroll induk berjalan
+     *  persis seperti sebelumnya. Induk tidak boleh punya
+     *  OnTouchListener lain. */
+    public static void rippleChild(final View parent,
+                                   final View child,
+                                   float radiusDp, boolean dark) {
+        if (parent == null || child == null) return;
+        ripple(child, radiusDp, dark);
+        child.setDuplicateParentStateEnabled(true);
+        parent.setOnTouchListener((v, e) -> {
+            int a = e.getActionMasked();
+            if (a == MotionEvent.ACTION_DOWN
+                    || a == MotionEvent.ACTION_MOVE) {
+                child.drawableHotspotChanged(
+                        e.getX() - child.getLeft(),
+                        e.getY() - child.getTop());
+            }
+            return false;
+        });
+    }
+
+    /** Gerakkan ripple manual untuk permukaan yang touch
+     *  listener-nya menelan event sehingga pressed tidak
+     *  pernah terpasang framework (dock attachPillDrag,
+     *  minibar swipe): hotspot dulu lalu pressed, persis
+     *  urutan View.onTouchEvent. Perilaku sentuh lain
+     *  tidak diubah. */
+    public static void pressRipple(View v, float x, float y) {
+        if (v == null || !v.isEnabled()) return;
+        v.drawableHotspotChanged(x, y);
+        v.setPressed(true);
+    }
+
+    /** Lepas ripple manual: gelombang memudar keluar. */
+    public static void releaseRipple(View v) {
+        if (v != null) v.setPressed(false);
+    }
+
+
     /** Minibar/bottom bar (termasuk menyusut) memakai kaca
      *  frosted yang sama persis dengan tombol atas
      *  (topGlass): isi abu terang 0x8CE6E6E6 + tepi putih
@@ -143,24 +298,52 @@ public final class Ui {
     // bar, di bawah isi bar yang sudah ada.
 
     private static class Frosted {
-        final View bar;
-        final View[] sources;
-        final RoundImage backdrop;
+        // WeakReference: WeakHashMap tidak boleh ditahan
+        // nilainya sendiri (value lama menyimpan bar+sources
+        // kuat, entri tidak pernah ter-GC dan hierarki lama
+        // + Activity tertahan tiap rebuild tema/bahasa).
+        final java.lang.ref.WeakReference<View> barRef;
+        final java.lang.ref.WeakReference<View>[] sourceRefs;
+        final java.lang.ref.WeakReference<RoundImage> backdropRef;
         boolean dirty = true;
+        boolean pending = false;
+        boolean listenersOn = false;
         long lastAt = 0;
         int lastX = Integer.MIN_VALUE, lastY = Integer.MIN_VALUE;
         int lastW = -1, lastH = -1;
-        long lastScrollSig = Long.MIN_VALUE;
+        Bitmap bmp;
+        int[] px, tmp;
+        final int[] barLoc = new int[2];
+        final int[] srcLoc = new int[2];
+        ViewTreeObserver.OnPreDrawListener preDraw;
+        ViewTreeObserver.OnScrollChangedListener scrollChanged;
+        View.OnAttachStateChangeListener attach;
 
+        @SuppressWarnings("unchecked")
         Frosted(View bar, View[] sources, RoundImage backdrop) {
-            this.bar = bar;
-            this.sources = sources;
-            this.backdrop = backdrop;
+            this.barRef = new java.lang.ref.WeakReference<>(bar);
+            this.sourceRefs = new java.lang.ref.WeakReference[sources.length];
+            for (int i = 0; i < sources.length; i++) {
+                this.sourceRefs[i] =
+                        new java.lang.ref.WeakReference<>(sources[i]);
+            }
+            this.backdropRef =
+                    new java.lang.ref.WeakReference<>(backdrop);
         }
+
+        View bar() { return barRef.get(); }
     }
 
     private static final WeakHashMap<View, Frosted> FROSTED =
             new WeakHashMap<>();
+
+    // Jeda minimum antar-snapshot saat scroll: backdrop
+    // cukup menyusul ~11x/detik di balik lapisan susu;
+    // snapshot terakhir selalu dijadwalkan (trailing)
+    // supaya frame akhir tidak basi. Dulu 40ms + gambar
+    // hierarki utuh = lag scroll minibar/bottom bar.
+    private static final long FROSTED_MIN_MS = 90;
+    private static final long FROSTED_STALE_MS = 4000;
 
     /** Pasang kaca frosted sungguhan ke bar (mini/bottom/
      *  lingkaran menyusut). sources = view konten tepat di
@@ -192,19 +375,76 @@ public final class Ui {
         milky.setClickable(false);
         milky.setFocusable(false);
         milky.setImportantForAccessibility(
-                2);
+                View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         ViewGroup group = (ViewGroup) bar;
         group.addView(backdrop, 0, matchParent());
         group.addView(milky, 1, matchParent());
         final Frosted state = new Frosted(bar, sources, backdrop);
         synchronized (FROSTED) { FROSTED.put(bar, state); }
-        bar.getViewTreeObserver().addOnPreDrawListener(() -> {
+        state.preDraw = () -> {
             maybeSnapshotFrosted(state);
             return true;
-        });
+        };
+        // Scroll di mana pun dalam pohon (rak/daftar di
+        // dalam tab) menandai backdrop kotor; dulu tanda
+        // scroll hanya membaca anak langsung sumber, jadi
+        // scroll daftar dalam tidak terdeteksi dan snapshot
+        // stale 900ms menggambar ulang walau diam.
+        state.scrollChanged = () -> {
+            state.dirty = true;
+            scheduleFrosted(state);
+        };
+        state.attach = new View.OnAttachStateChangeListener() {
+            @Override public void onViewAttachedToWindow(View v) {
+                // Bar yang sempat lepas lalu dipasang lagi
+                // (halaman dipakai ulang) didaftarkan ulang.
+                synchronized (FROSTED) {
+                    if (!FROSTED.containsKey(v)) FROSTED.put(v, state);
+                }
+                if (!state.listenersOn) {
+                    v.getViewTreeObserver()
+                            .addOnPreDrawListener(state.preDraw);
+                    v.getViewTreeObserver()
+                            .addOnScrollChangedListener(
+                                    state.scrollChanged);
+                    state.listenersOn = true;
+                }
+                state.dirty = true;
+                scheduleFrosted(state);
+            }
+            @Override public void onViewDetachedFromWindow(View v) {
+                // Lepas listener + bitmap: bar lama dari
+                // rebuild shell tidak menahan hierarki.
+                try {
+                    v.getViewTreeObserver()
+                            .removeOnPreDrawListener(state.preDraw);
+                    v.getViewTreeObserver()
+                            .removeOnScrollChangedListener(
+                                    state.scrollChanged);
+                } catch (Throwable ignored) {}
+                state.listenersOn = false;
+                synchronized (FROSTED) { FROSTED.remove(v); }
+                if (state.bmp != null) {
+                    RoundImage bd = state.backdropRef.get();
+                    if (bd != null) bd.setImageBitmap(null);
+                    state.bmp.recycle();
+                    state.bmp = null;
+                    state.px = null;
+                    state.tmp = null;
+                }
+            }
+        };
+        bar.getViewTreeObserver().addOnPreDrawListener(state.preDraw);
+        bar.getViewTreeObserver()
+                .addOnScrollChangedListener(state.scrollChanged);
+        state.listenersOn = true;
+        bar.addOnAttachStateChangeListener(state.attach);
         bar.addOnLayoutChangeListener(
                 (v, l, t, r, b, ol, ot, orr, ob) -> {
-                    state.dirty = true;
+                    if (r - l != orr - ol || b - t != ob - ot) {
+                        state.dirty = true;
+                        scheduleFrosted(state);
+                    }
                 });
         bar.post(() -> snapshotFrosted(state));
     }
@@ -216,80 +456,128 @@ public final class Ui {
         synchronized (FROSTED) { state = FROSTED.get(bar); }
         if (state == null) return;
         state.dirty = true;
-        bar.post(() -> snapshotFrosted(state));
+        scheduleFrosted(state);
     }
 
-    private static long scrollSig(View[] sources) {
-        long sig = 0;
-        for (View src : sources) {
-            if (src == null) continue;
-            sig = sig * 31 + src.getScrollX();
-            sig = sig * 31 + src.getScrollY();
-            if (src instanceof ViewGroup) {
-                ViewGroup g = (ViewGroup) src;
-                sig = sig * 31 + g.getChildCount();
-                for (int i = 0; i < g.getChildCount(); i++) {
-                    View c = g.getChildAt(i);
-                    sig = sig * 31 + c.getScrollX();
-                    sig = sig * 31 + c.getScrollY();
-                    sig = sig * 31 + c.getVisibility();
+    /** Lepas semua bitmap snapshot (tekanan memori);
+     *  backdrop digambar ulang saat frame berikutnya. */
+    public static void trimFrosted() {
+        synchronized (FROSTED) {
+            for (Frosted state : FROSTED.values()) {
+                if (state.bmp != null) {
+                    RoundImage bd = state.backdropRef.get();
+                    if (bd != null) bd.setImageBitmap(null);
+                    state.bmp.recycle();
+                    state.bmp = null;
+                    state.px = null;
+                    state.tmp = null;
                 }
+                state.dirty = true;
+                state.lastAt = 0;
             }
         }
-        return sig;
+    }
+
+    private static void scheduleFrosted(Frosted state) {
+        View bar = state.bar();
+        if (bar == null || state.pending) return;
+        long wait = FROSTED_MIN_MS
+                - (System.currentTimeMillis() - state.lastAt);
+        if (wait <= 0) {
+            bar.post(() -> snapshotFrosted(state));
+            return;
+        }
+        // Trailing: permintaan di dalam jeda throttle tidak
+        // dibuang, dijadwalkan tepat sesudah jeda habis.
+        state.pending = true;
+        bar.postDelayed(() -> {
+            state.pending = false;
+            snapshotFrosted(state);
+        }, wait);
     }
 
     private static void maybeSnapshotFrosted(Frosted state) {
-        View bar = state.bar;
-        if (bar.getVisibility() != View.VISIBLE
+        View bar = state.bar();
+        if (bar == null || bar.getVisibility() != View.VISIBLE
                 || bar.getWidth() <= 0 || bar.getHeight() <= 0
-                || !bar.isShown()) return;
+                || !bar.isShown()
+                || bar.getWindowVisibility() != View.VISIBLE) return;
         long now = System.currentTimeMillis();
-        if (now - state.lastAt < 40) return;
-        int[] loc = new int[2];
-        bar.getLocationOnScreen(loc);
-        long sig = scrollSig(state.sources);
-        boolean moved = loc[0] != state.lastX || loc[1] != state.lastY
+        bar.getLocationOnScreen(state.barLoc);
+        boolean moved = state.barLoc[0] != state.lastX
+                || state.barLoc[1] != state.lastY
                 || bar.getWidth() != state.lastW
-                || bar.getHeight() != state.lastH
-                || sig != state.lastScrollSig;
-        // Isi bisa berubah tanpa scroll/layout (cover selesai
-        // dimuat): segarkan paling sering ~1x/detik saat ada
-        // frame yang digambar, supaya tidak basi selamanya.
-        boolean stale = now - state.lastAt > 900;
-        if (state.dirty || moved || stale) snapshotFrosted(state);
+                || bar.getHeight() != state.lastH;
+        if (moved) state.dirty = true;
+        // Isi bisa berubah tanpa scroll/layout (cover
+        // selesai dimuat): segarkan jarang saja, bukan
+        // ~1x/detik seperti dulu.
+        boolean stale = state.bmp == null
+                || now - state.lastAt > FROSTED_STALE_MS;
+        if (!state.dirty && !stale) return;
+        if (now - state.lastAt < FROSTED_MIN_MS) {
+            scheduleFrosted(state);
+            return;
+        }
+        snapshotFrosted(state);
     }
 
     private static void snapshotFrosted(Frosted state) {
-        View bar = state.bar;
-        if (bar.getWidth() <= 0 || bar.getHeight() <= 0) return;
-        state.lastAt = System.currentTimeMillis();
-        state.dirty = false;
-        int[] barLoc = new int[2];
-        bar.getLocationOnScreen(barLoc);
-        state.lastX = barLoc[0];
-        state.lastY = barLoc[1];
-        state.lastW = bar.getWidth();
-        state.lastH = bar.getHeight();
-        state.lastScrollSig = scrollSig(state.sources);
+        View bar = state.bar();
+        if (bar == null || bar.getWidth() <= 0
+                || bar.getHeight() <= 0
+                || bar.getVisibility() != View.VISIBLE
+                || !bar.isShown()) return;
+        long now = System.currentTimeMillis();
+        if (now - state.lastAt < FROSTED_MIN_MS
+                && state.bmp != null) {
+            scheduleFrosted(state);
+            return;
+        }
+        bar.getLocationOnScreen(state.barLoc);
         try {
             float scale = 1f / 6f;
             int w = Math.max(2, Math.round(bar.getWidth() * scale));
             int h = Math.max(2, Math.round(bar.getHeight() * scale));
-            Bitmap bmp = Bitmap.createBitmap(w, h,
-                    Bitmap.Config.ARGB_8888);
+            if (state.bmp == null || state.bmp.isRecycled()
+                    || state.bmp.getWidth() != w
+                    || state.bmp.getHeight() != h) {
+                if (state.bmp != null && !state.bmp.isRecycled()) {
+                    state.bmp.recycle();
+                }
+                state.bmp = Bitmap.createBitmap(w, h,
+                        Bitmap.Config.ARGB_8888);
+                state.px = new int[w * h];
+                state.tmp = new int[w * h];
+            }
+            Bitmap bmp = state.bmp;
+            bmp.eraseColor(Color.TRANSPARENT);
             Canvas canvas = new Canvas(bmp);
             canvas.scale(scale, scale);
+            // KUNCI anti-lag: clip ke kotak bar saja. Dulu
+            // seluruh hierarki tab (semua rak/kartu/teks)
+            // dirasterisasi tiap snapshot walau yang terlihat
+            // di balik bar hanya strip kecil di bawah layar.
+            canvas.clipRect(0, 0, bar.getWidth(), bar.getHeight());
             boolean drew = false;
-            for (View src : state.sources) {
+            for (java.lang.ref.WeakReference<View> ref
+                    : state.sourceRefs) {
+                View src = ref.get();
                 if (src == null || src.getVisibility() != View.VISIBLE
                         || src.getWidth() <= 0) continue;
-                int[] srcLoc = new int[2];
-                src.getLocationOnScreen(srcLoc);
+                src.getLocationOnScreen(state.srcLoc);
+                // Sumber yang tidak menimpa kotak bar dilewati.
+                if (state.srcLoc[0] + src.getWidth() < state.barLoc[0]
+                        || state.srcLoc[0] > state.barLoc[0]
+                                + bar.getWidth()
+                        || state.srcLoc[1] + src.getHeight()
+                                < state.barLoc[1]
+                        || state.srcLoc[1] > state.barLoc[1]
+                                + bar.getHeight()) continue;
                 int save = canvas.save();
                 try {
-                    canvas.translate(srcLoc[0] - barLoc[0],
-                            srcLoc[1] - barLoc[1]);
+                    canvas.translate(state.srcLoc[0] - state.barLoc[0],
+                            state.srcLoc[1] - state.barLoc[1]);
                     src.draw(canvas);
                     drew = true;
                 } catch (Throwable ignored) {
@@ -300,55 +588,88 @@ public final class Ui {
                     canvas.restoreToCount(save);
                 }
             }
-            if (!drew) return;
-            boxBlur(bmp, 3);
-            boxBlur(bmp, 3);
-            state.backdrop.setImageBitmap(bmp);
+            if (!drew) {
+                // Tetap kotor: coba lagi frame berikutnya,
+                // jangan mengaku segar.
+                state.dirty = true;
+                return;
+            }
+            boxBlur(state, bmp, 3);
+            RoundImage backdrop = state.backdropRef.get();
+            if (backdrop != null) backdrop.setImageBitmap(bmp);
+            state.lastAt = now;
+            state.dirty = false;
+            state.lastX = state.barLoc[0];
+            state.lastY = state.barLoc[1];
+            state.lastW = bar.getWidth();
+            state.lastH = bar.getHeight();
         } catch (Throwable ignored) {
+            state.dirty = true;
             // Fallback: latar liquidGlass susu + lapisan susu
             // tetap tampil, tidak pernah crash karena kaca.
         }
     }
 
-    /** Box blur sederhana di bitmap kecil snapshot. */
-    private static void boxBlur(Bitmap bmp, int radius) {
+    /** Box blur sliding-window di bitmap kecil snapshot:
+     *  O(w*h) bukan O(w*h*radius), array dipakai ulang,
+     *  dua lintasan setara dua boxBlur lama. */
+    private static void boxBlur(Frosted state, Bitmap bmp,
+                                int radius) {
         int w = bmp.getWidth(), h = bmp.getHeight();
         if (w <= 2 || h <= 2 || radius < 1) return;
-        int[] px = new int[w * h];
-        bmp.getPixels(px, 0, w, 0, 0, w, h);
-        int[] tmp = new int[w * h];
-        for (int y = 0; y < h; y++) {
-            for (int x = 0; x < w; x++) {
-                long a = 0, r = 0, g = 0, b = 0;
-                int n = 0;
-                for (int dx = -radius; dx <= radius; dx++) {
-                    int xx = Math.max(0, Math.min(w - 1, x + dx));
-                    int c = px[y * w + xx];
-                    a += Color.alpha(c);
-                    r += Color.red(c);
-                    g += Color.green(c);
-                    b += Color.blue(c);
-                    n++;
-                }
-                tmp[y * w + x] = Color.argb((int) (a / n),
-                        (int) (r / n), (int) (g / n), (int) (b / n));
-            }
+        if (state.px == null || state.px.length < w * h) {
+            state.px = new int[w * h];
+            state.tmp = new int[w * h];
         }
-        for (int y = 0; y < h; y++) {
+        int[] px = state.px, tmp = state.tmp;
+        bmp.getPixels(px, 0, w, 0, 0, w, h);
+        for (int pass = 0; pass < 2; pass++) {
+            // Horizontal px -> tmp
+            for (int y = 0; y < h; y++) {
+                int row = y * w;
+                long a = 0, r = 0, g = 0, b = 0;
+                for (int dx = -radius; dx <= radius; dx++) {
+                    int c = px[row + Math.max(0,
+                            Math.min(w - 1, dx))];
+                    a += Color.alpha(c); r += Color.red(c);
+                    g += Color.green(c); b += Color.blue(c);
+                }
+                int n = radius * 2 + 1;
+                for (int x = 0; x < w; x++) {
+                    tmp[row + x] = Color.argb((int) (a / n),
+                            (int) (r / n), (int) (g / n),
+                            (int) (b / n));
+                    int out = px[row + Math.max(0, x - radius)];
+                    int in = px[row + Math.min(w - 1,
+                            x + radius + 1)];
+                    a += Color.alpha(in) - Color.alpha(out);
+                    r += Color.red(in) - Color.red(out);
+                    g += Color.green(in) - Color.green(out);
+                    b += Color.blue(in) - Color.blue(out);
+                }
+            }
+            // Vertikal tmp -> px
             for (int x = 0; x < w; x++) {
                 long a = 0, r = 0, g = 0, b = 0;
-                int n = 0;
                 for (int dy = -radius; dy <= radius; dy++) {
-                    int yy = Math.max(0, Math.min(h - 1, y + dy));
-                    int c = tmp[yy * w + x];
-                    a += Color.alpha(c);
-                    r += Color.red(c);
-                    g += Color.green(c);
-                    b += Color.blue(c);
-                    n++;
+                    int c = tmp[Math.max(0,
+                            Math.min(h - 1, dy)) * w + x];
+                    a += Color.alpha(c); r += Color.red(c);
+                    g += Color.green(c); b += Color.blue(c);
                 }
-                px[y * w + x] = Color.argb((int) (a / n),
-                        (int) (r / n), (int) (g / n), (int) (b / n));
+                int n = radius * 2 + 1;
+                for (int y = 0; y < h; y++) {
+                    px[y * w + x] = Color.argb((int) (a / n),
+                            (int) (r / n), (int) (g / n),
+                            (int) (b / n));
+                    int out = tmp[Math.max(0, y - radius) * w + x];
+                    int in = tmp[Math.min(h - 1,
+                            y + radius + 1) * w + x];
+                    a += Color.alpha(in) - Color.alpha(out);
+                    r += Color.red(in) - Color.red(out);
+                    g += Color.green(in) - Color.green(out);
+                    b += Color.blue(in) - Color.blue(out);
+                }
             }
         }
         bmp.setPixels(px, 0, w, 0, 0, w, h);
@@ -356,68 +677,135 @@ public final class Ui {
 
     // ---- aksesibilitas bersama ----
 
-    /** Label + keadaan terpilih untuk TalkBack. */
+    /** Label + keadaan terpilih untuk TalkBack. Label
+     *  melewati kamus bahasa aplikasi (dulu selalu
+     *  Indonesia di semua bahasa); label yang memuat
+     *  judul server tidak cocok kamus dan tampil apa
+     *  adanya. */
     public static void a11y(View v, String label, Boolean selected) {
         if (v == null) return;
         if (label != null && !label.isEmpty()) {
-            v.setContentDescription(label);
+            v.setContentDescription(Lang.t(v.getContext(), label));
         }
         if (selected != null) {
             v.setSelected(selected);
             if (Build.VERSION.SDK_INT >= 30) {
-                v.setStateDescription(selected
-                        ? "Terpilih" : "Tidak terpilih");
+                v.setStateDescription(Lang.t(v.getContext(),
+                        selected ? "Terpilih" : "Tidak terpilih"));
             }
         }
         v.setFocusable(true);
     }
 
-    private static final WeakHashMap<View, Object> TOUCH_GROUPS =
-            new WeakHashMap<>();
+    // Nilai WeakHashMap dibungkus WeakReference: delegate
+    // menahan induk+anak, jadi nilai kuat menahan kuncinya
+    // sendiri dan entri tidak pernah ter-GC. Induk menahan
+    // grup kuat lewat setTouchDelegate selama hidup.
+    private static final WeakHashMap<View,
+            java.lang.ref.WeakReference<CompositeTouchDelegate>>
+            TOUCH_GROUPS = new WeakHashMap<>();
 
     /** Perluas area sentuh ke minimal 48dp tanpa mengubah
-     *  ukuran visual/geometri (TouchDelegate di induk;
-     *  TouchDelegateGroup API 29+ untuk banyak tombol
-     *  kecil dalam satu induk). */
+     *  ukuran visual/geometri (TouchDelegate di induk).
+     *  Satu sentuhan hanya diteruskan ke SATU target:
+     *  yang rect-nya memuat titik dan pusatnya terdekat.
+     *  Dulu semua delegate di-OR, jadi area play/next mini
+     *  yang tumpang tindih menekan dua tombol sekaligus. */
     private static final class CompositeTouchDelegate extends TouchDelegate {
-        private final java.util.List<TouchDelegate> delegates = new java.util.ArrayList<>();
+        private static final class Entry {
+            final View target;
+            final Rect bounds = new Rect();
+            TouchDelegate delegate;
+            Entry(View target) { this.target = target; }
+        }
+        private final java.util.List<Entry> entries =
+                new java.util.ArrayList<>();
         CompositeTouchDelegate(View parent) { super(new Rect(), parent); }
-        void add(TouchDelegate d) { if (!delegates.contains(d)) delegates.add(d); }
-        @Override public boolean onTouchEvent(android.view.MotionEvent e) {
-            boolean handled = false;
-            for (TouchDelegate d : new java.util.ArrayList<>(delegates)) {
-                android.view.MotionEvent copy = android.view.MotionEvent.obtain(e);
-                try { handled |= d.onTouchEvent(copy); } finally { copy.recycle(); }
+
+        void put(View target, Rect rect) {
+            for (Entry e : entries) {
+                if (e.target == target) {
+                    e.bounds.set(rect);
+                    e.delegate = new TouchDelegate(
+                            new Rect(rect), target);
+                    return;
+                }
             }
-            return handled;
+            Entry e = new Entry(target);
+            e.bounds.set(rect);
+            e.delegate = new TouchDelegate(new Rect(rect), target);
+            entries.add(e);
+        }
+
+        @Override public boolean onTouchEvent(MotionEvent e) {
+            Entry best = null;
+            float bestDist = Float.MAX_VALUE;
+            for (Entry en : entries) {
+                if (!en.bounds.contains((int) e.getX(),
+                        (int) e.getY())) continue;
+                float dx = e.getX() - en.bounds.centerX();
+                float dy = e.getY() - en.bounds.centerY();
+                float d = dx * dx + dy * dy;
+                if (d < bestDist) { bestDist = d; best = en; }
+            }
+            if (best == null) return false;
+            return best.delegate.onTouchEvent(e);
         }
     }
 
     public static void expandTouch(final View v) {
         if (v == null) return;
-        v.post(() -> {
-            try {
-                View parent = v.getParent() instanceof View
-                        ? (View) v.getParent() : null;
-                if (parent == null || v.getWidth() <= 0) return;
-                int min = dp(v.getContext(), 48);
-                int extraX = Math.max(0, (min - v.getWidth()) / 2);
-                int extraY = Math.max(0, (min - v.getHeight()) / 2);
-                if (extraX == 0 && extraY == 0) return;
-                Rect rect = new Rect(v.getLeft() - extraX,
-                        v.getTop() - extraY,
-                        v.getRight() + extraX,
-                        v.getBottom() + extraY);
-                TouchDelegate delegate = new TouchDelegate(rect, v);
-                Object old = TOUCH_GROUPS.get(parent);
-                CompositeTouchDelegate group = old instanceof CompositeTouchDelegate
-                        ? (CompositeTouchDelegate) old
-                        : new CompositeTouchDelegate(parent);
-                group.add(delegate);
-                TOUCH_GROUPS.put(parent, group);
+        // Rect dihitung ulang tiap layout berubah (dulu
+        // rect basi sesudah morph/resize/rotasi).
+        v.addOnLayoutChangeListener(
+                (view, l, t, r, b, ol, ot, orr, ob) -> {
+                    if (l != ol || t != ot || r != orr || b != ob) {
+                        applyExpandTouch(v);
+                    }
+                });
+        v.post(() -> applyExpandTouch(v));
+    }
+
+    private static void applyExpandTouch(final View v) {
+        try {
+            View parent = v.getParent() instanceof View
+                    ? (View) v.getParent() : null;
+            if (parent == null || v.getWidth() <= 0
+                    || v.getHeight() <= 0) return;
+            int min = dp(v.getContext(), 48);
+            int extraX = Math.max(0, (min - v.getWidth()) / 2);
+            int extraY = Math.max(0, (min - v.getHeight()) / 2);
+            if (extraX == 0 && extraY == 0) return;
+            Rect rect = new Rect(v.getLeft() - extraX,
+                    v.getTop() - extraY,
+                    v.getRight() + extraX,
+                    v.getBottom() + extraY);
+            // Jangan meluber keluar induk.
+            rect.left = Math.max(0, rect.left);
+            rect.top = Math.max(0, rect.top);
+            if (parent.getWidth() > 0) {
+                rect.right = Math.min(parent.getWidth(), rect.right);
+            }
+            if (parent.getHeight() > 0) {
+                rect.bottom = Math.min(parent.getHeight(),
+                        rect.bottom);
+            }
+            CompositeTouchDelegate group;
+            synchronized (TOUCH_GROUPS) {
+                java.lang.ref.WeakReference<CompositeTouchDelegate>
+                        ref = TOUCH_GROUPS.get(parent);
+                group = ref == null ? null : ref.get();
+                if (group == null) {
+                    group = new CompositeTouchDelegate(parent);
+                    TOUCH_GROUPS.put(parent,
+                            new java.lang.ref.WeakReference<>(group));
+                }
+            }
+            group.put(v, rect);
+            if (parent.getTouchDelegate() != group) {
                 parent.setTouchDelegate(group);
-            } catch (Throwable ignored) {}
-        });
+            }
+        } catch (Throwable ignored) {}
     }
 
     /** Bendera belum-lengkap dari Api bila domain data
@@ -680,61 +1068,150 @@ public final class Ui {
         };
     }
 
+    // Animator oval yang sedang jalan per pill: seret/
+    // ketuk baru membatalkan animator lama, dan aksi
+    // akhir animator yang dibatalkan tidak dijalankan
+    // (dulu callback akhir tetap pindah tab melawan
+    // seretan terbaru).
+    private static final WeakHashMap<View,
+            android.animation.ValueAnimator> PILL_ANIMS =
+            new WeakHashMap<>();
+
     public static void attachPillDrag(final Context ctx,
             final View holder, final View pill,
             final View[] items, final P palette,
             final PillDrag cb) {
         final float slop = dp(ctx, 8);
         final float[] downX = {0f};
+        final float[] downY = {0f};
         final float[] startTx = {0f};
         final boolean[] dragging = {false};
+        final int[] activePointer = {-1};
+        final int[] hoverTab = {-1};
+        // Ripple tab yang disentuh (mock #3): listener ini
+        // menelan event, jadi pressed/hotspot item digerakkan
+        // manual; seret oval tetap persis seperti sebelumnya.
+        final View[] pressedItem = {null};
         holder.setOnTouchListener((v, e) -> {
             try {
                 if (items[0] == null || items[0].getWidth() <= 0)
                     return false;
-                float x = e.getX();
                 switch (e.getActionMasked()) {
-                    case MotionEvent.ACTION_DOWN:
-                        downX[0] = x;
+                    case MotionEvent.ACTION_DOWN: {
+                        activePointer[0] = e.getPointerId(0);
+                        downX[0] = e.getX();
+                        downY[0] = e.getY();
                         startTx[0] = pill.getTranslationX();
                         dragging[0] = false;
+                        hoverTab[0] = cb == null ? -1 : cb.currentTab();
+                        int downTab = tabAtX(items, e.getX());
+                        pressedItem[0] = items[downTab];
+                        pressRipple(pressedItem[0],
+                                e.getX() - offsetInX(pressedItem[0], holder),
+                                e.getY() - offsetInY(pressedItem[0], holder));
+                        cancelPillAnim(pill);
                         pill.animate().cancel();
                         return true;
+                    }
+                    case MotionEvent.ACTION_POINTER_DOWN:
+                        // Jari kedua tidak merebut seretan.
+                        return true;
                     case MotionEvent.ACTION_MOVE: {
+                        int idx = e.findPointerIndex(
+                                activePointer[0]);
+                        if (idx < 0) return true;
+                        float x = e.getX(idx);
                         float dx = x - downX[0];
+                        float dy = e.getY(idx) - downY[0];
+                        if (!dragging[0]
+                                && Math.abs(dy) > slop * 2
+                                && Math.abs(dy) > Math.abs(dx) * 2) {
+                            // Gerak tegak: bukan seret oval,
+                            // jangan pindah tab saat lepas.
+                            activePointer[0] = -1;
+                            releaseRipple(pressedItem[0]);
+                            pressedItem[0] = null;
+                            return true;
+                        }
                         if (!dragging[0] && Math.abs(dx) > slop) {
                             dragging[0] = true;
+                            // Seret dimulai: ripple ketuk memudar,
+                            // visual seret oval yang mengambil alih.
+                            releaseRipple(pressedItem[0]);
+                            pressedItem[0] = null;
                             pill.setBackground(liquidGlassPill(
                                     ctx, palette, true));
                             pill.animate().scaleX(1.14f).scaleY(1.14f)
-                                    .setDuration(160).start();
-                            v.getParent().requestDisallowInterceptTouchEvent(true);
+                                    .setDuration(animMs(ctx, 160))
+                                    .start();
+                            if (v.getParent() != null) {
+                                v.getParent()
+                                        .requestDisallowInterceptTouchEvent(true);
+                            }
                         }
                         if (dragging[0]) {
-                            float min = slotTx(items, pill, 0);
-                            float max = slotTx(items, pill,
+                            // Batas dari slot pertama/terakhir
+                            // tanpa mengandaikan urutan kiri->
+                            // kanan (RTL Arab slot terbalik).
+                            float a = slotTx(items, pill, 0);
+                            float b = slotTx(items, pill,
                                     items.length - 1);
-                            float tx = Math.max(min, Math.min(max,
-                                    startTx[0] + dx));
+                            float tx = Math.max(Math.min(a, b),
+                                    Math.min(Math.max(a, b),
+                                            startTx[0] + dx));
                             pill.setTranslationX(tx);
-                            if (cb != null) cb.onHover(
-                                    nearestTab(items, pill, tx));
+                            int hover = nearestTab(items, pill, tx);
+                            if (cb != null && hover != hoverTab[0]) {
+                                hoverTab[0] = hover;
+                                cb.onHover(hover);
+                            }
+                        }
+                        return true;
+                    }
+                    case MotionEvent.ACTION_POINTER_UP: {
+                        int idx = e.getActionIndex();
+                        if (e.getPointerId(idx) == activePointer[0]) {
+                            // Jari utama lepas di tengah seret:
+                            // batalkan, oval pulang ke tab aktif.
+                            activePointer[0] = -1;
+                            dragging[0] = false;
+                            releaseRipple(pressedItem[0]);
+                            pressedItem[0] = null;
+                            pill.setBackground(liquidGlassPill(
+                                    ctx, palette, false));
+                            pill.animate().scaleX(1f).scaleY(1f)
+                                    .setDuration(animMs(ctx, 200))
+                                    .start();
+                            if (cb != null) {
+                                animatePill(pill, slotTx(items, pill,
+                                        cb.currentTab()), null);
+                                cb.onHover(cb.currentTab());
+                            }
                         }
                         return true;
                     }
                     case MotionEvent.ACTION_UP:
                     case MotionEvent.ACTION_CANCEL: {
+                        if (activePointer[0] < 0) return true;
+                        int idx = e.findPointerIndex(
+                                activePointer[0]);
+                        float x = idx >= 0 ? e.getX(idx) : downX[0];
+                        activePointer[0] = -1;
+                        releaseRipple(pressedItem[0]);
+                        pressedItem[0] = null;
                         boolean wasDrag = dragging[0];
                         dragging[0] = false;
                         pill.setBackground(liquidGlassPill(
                                 ctx, palette, false));
                         pill.animate().scaleX(1f).scaleY(1f)
-                                .setDuration(200).start();
+                                .setDuration(animMs(ctx, 200)).start();
                         if (e.getActionMasked()
                                 == MotionEvent.ACTION_CANCEL) {
-                            animatePill(pill, slotTx(items, pill,
-                                    cb.currentTab()), null);
-                            if (cb != null) cb.onHover(cb.currentTab());
+                            if (cb != null) {
+                                animatePill(pill, slotTx(items, pill,
+                                        cb.currentTab()), null);
+                                cb.onHover(cb.currentTab());
+                            }
                             return true;
                         }
                         if (!wasDrag) {
@@ -755,6 +1232,31 @@ public final class Ui {
         });
     }
 
+    /** Posisi anak relatif leluhur (jumlah left/top rantai
+     *  induk), untuk hotspot ripple dock: item di dalam
+     *  dockBar di dalam holder. */
+    private static float offsetInX(View child, View ancestor) {
+        float x = 0f;
+        View cur = child;
+        while (cur != null && cur != ancestor) {
+            x += cur.getLeft();
+            cur = cur.getParent() instanceof View
+                    ? (View) cur.getParent() : null;
+        }
+        return x;
+    }
+
+    private static float offsetInY(View child, View ancestor) {
+        float y = 0f;
+        View cur = child;
+        while (cur != null && cur != ancestor) {
+            y += cur.getTop();
+            cur = cur.getParent() instanceof View
+                    ? (View) cur.getParent() : null;
+        }
+        return y;
+    }
+
     private static float slotTx(View[] items, View pill, int tab) {
         View item = items[tab];
         return item.getLeft() + (item.getWidth() - pill.getWidth()) / 2f;
@@ -770,27 +1272,54 @@ public final class Ui {
     }
 
     private static int tabAtX(View[] items, float x) {
+        // Berdasarkan batas slot sebenarnya, aman RTL.
+        int best = 0; float bestD = Float.MAX_VALUE;
         for (int i = 0; i < items.length; i++) {
-            if (x < items[i].getRight()) return i;
+            if (x >= items[i].getLeft() && x < items[i].getRight()) {
+                return i;
+            }
+            float center = (items[i].getLeft()
+                    + items[i].getRight()) / 2f;
+            float d = Math.abs(center - x);
+            if (d < bestD) { bestD = d; best = i; }
         }
-        return items.length - 1;
+        return best;
+    }
+
+    private static void cancelPillAnim(View pill) {
+        android.animation.ValueAnimator old;
+        synchronized (PILL_ANIMS) { old = PILL_ANIMS.remove(pill); }
+        if (old != null) old.cancel();
     }
 
     private static void animatePill(View pill, float target,
                                     Runnable end) {
+        cancelPillAnim(pill);
         android.animation.ValueAnimator anim =
                 android.animation.ValueAnimator.ofFloat(
                         pill.getTranslationX(), target);
-        anim.setDuration(240);
+        anim.setDuration(animMs(pill.getContext(), 240));
         anim.setInterpolator(
                 new android.view.animation.DecelerateInterpolator(1.6f));
         anim.addUpdateListener(a -> pill.setTranslationX(
                 (Float) a.getAnimatedValue()));
-        if (end != null) anim.addListener(
-                new android.animation.AnimatorListenerAdapter() {
-                    @Override public void onAnimationEnd(
-                            android.animation.Animator a) { end.run(); }
-                });
+        final boolean[] cancelled = {false};
+        anim.addListener(new android.animation.AnimatorListenerAdapter() {
+            @Override public void onAnimationCancel(
+                    android.animation.Animator a) {
+                cancelled[0] = true;
+            }
+            @Override public void onAnimationEnd(
+                    android.animation.Animator a) {
+                synchronized (PILL_ANIMS) {
+                    if (PILL_ANIMS.get(pill) == anim) {
+                        PILL_ANIMS.remove(pill);
+                    }
+                }
+                if (!cancelled[0] && end != null) end.run();
+            }
+        });
+        synchronized (PILL_ANIMS) { PILL_ANIMS.put(pill, anim); }
         anim.start();
     }
 
@@ -856,8 +1385,55 @@ public final class Ui {
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
         tv.setTextColor(color);
         tv.setTypeface(font(ctx, bold ? 700 : 400));
-        tv.setIncludeFontPadding(false);
+        // includeFontPadding=false memotong aksara Arab/
+        // Hindi (tanda di atas/bawah garis); bahasa/isi
+        // itu memakai padding font bawaan.
+        String shown = tv.getText() == null ? ""
+                : tv.getText().toString();
+        tv.setIncludeFontPadding(needsFontPadding(ctx, shown));
+        if (containsRtl(shown)) {
+            tv.setTextDirection(View.TEXT_DIRECTION_FIRST_STRONG);
+        }
         return tv;
+    }
+
+    static boolean containsRtl(String s) {
+        if (s == null) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if ((c >= 0x0590 && c <= 0x08FF)
+                    || (c >= 0xFB1D && c <= 0xFDFF)
+                    || (c >= 0xFE70 && c <= 0xFEFF)) return true;
+        }
+        return false;
+    }
+
+    private static boolean needsFontPadding(Context ctx,
+                                            String s) {
+        String code = Lang.code(ctx);
+        if ("ar".equals(code) || "hi".equals(code)) return true;
+        if (s == null) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if ((c >= 0x0590 && c <= 0x08FF)
+                    || (c >= 0x0900 && c <= 0x097F)) return true;
+        }
+        return false;
+    }
+
+    /** Lebar jendela aplikasi sekarang (split-screen/
+     *  multi-window), bukan lebar layar fisik basi. */
+    public static int windowWidth(Context ctx) {
+        try {
+            if (ctx instanceof android.app.Activity
+                    && Build.VERSION.SDK_INT >= 30) {
+                return ((android.app.Activity) ctx)
+                        .getWindowManager()
+                        .getCurrentWindowMetrics()
+                        .getBounds().width();
+            }
+        } catch (Throwable ignored) {}
+        return ctx.getResources().getDisplayMetrics().widthPixels;
     }
 
     public static TextView oneLine(TextView tv) {
@@ -889,6 +1465,7 @@ public final class Ui {
     public static class RoundImage extends ImageView {
         private float radius = 0f;
         private final Path clip = new Path();
+        private final RectF clipRect = new RectF();
 
         public RoundImage(Context ctx, float radiusDp) {
             super(ctx);
@@ -908,7 +1485,8 @@ public final class Ui {
                 return;
             }
             clip.reset();
-            clip.addRoundRect(new RectF(0, 0, getWidth(), getHeight()),
+            clipRect.set(0, 0, getWidth(), getHeight());
+            clip.addRoundRect(clipRect,
                     radius, radius, Path.Direction.CW);
             int save = canvas.save();
             try {
@@ -965,10 +1543,18 @@ public final class Ui {
             clear.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.CLEAR));
         }
 
-        public void setType(int t) { type = t; invalidate(); }
-        public void setIconColor(int c) { color = c; invalidate(); }
-        public void setFilled(boolean f) { filled = f; invalidate(); }
-        public void setStrokeUnits(float u) { strokeUnits = u; invalidate(); }
+        public void setType(int t) {
+            if (type != t) { type = t; invalidate(); }
+        }
+        public void setIconColor(int c) {
+            if (color != c) { color = c; invalidate(); }
+        }
+        public void setFilled(boolean f) {
+            if (filled != f) { filled = f; invalidate(); }
+        }
+        public void setStrokeUnits(float u) {
+            if (strokeUnits != u) { strokeUnits = u; invalidate(); }
+        }
 
         @Override
         protected void onDraw(Canvas canvas) {
@@ -988,8 +1574,10 @@ public final class Ui {
             canvas.restore();
         }
 
+        private final Path reusablePath = new Path();
         private void path(Canvas c, float[][] pts, boolean close, Paint p) {
-            Path path = new Path();
+            Path path = reusablePath;
+            path.reset();
             path.moveTo(pts[0][0], pts[0][1]);
             for (int i = 1; i < pts.length; i++) path.lineTo(pts[i][0], pts[i][1]);
             if (close) path.close();
@@ -1494,7 +2082,12 @@ public final class Ui {
         b.setLayoutParams(new LinearLayout.LayoutParams(
                 dp(ctx, 48), dp(ctx, 48)));
         a11y(b, iconLabel(iconType), null);
-        if (click != null) b.setOnClickListener(click);
+        if (click != null) {
+            // Ripple terpotong lingkaran kaca 45dp, bukan
+            // wadah sentuh 48dp; kaca frosted tidak berubah.
+            rippleInset(b, 999, host.dark(), 1.5f);
+            b.setOnClickListener(click);
+        }
         return b;
     }
 
@@ -1554,7 +2147,10 @@ public final class Ui {
                 dp(ctx, sizeDp), dp(ctx, sizeDp)));
         a11y(b, iconLabel(iconType), null);
         expandTouch(b);
-        if (click != null) b.setOnClickListener(click);
+        if (click != null) {
+            ripple(b, 999, host.dark());
+            b.setOnClickListener(click);
+        }
         return b;
     }
 
@@ -1567,7 +2163,21 @@ public final class Ui {
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(dp(ctx, 20), host.insetTop() + dp(ctx, 14),
                 dp(ctx, 20), dp(ctx, 8));
+        // Inset bisa tiba sesudah header dibangun (tab
+        // awal): padding atas mengikuti inset sebenarnya
+        // supaya judul tidak tertutup status bar.
+        row.setOnApplyWindowInsetsListener((v, insets) -> {
+            int top = insets.getSystemWindowInsetTop();
+            if (top > 0) {
+                v.setPadding(v.getPaddingLeft(), top + dp(ctx, 14),
+                        v.getPaddingRight(), v.getPaddingBottom());
+            }
+            return insets;
+        });
         TextView t = text(ctx, title, 32, true, p.text);
+        if (Build.VERSION.SDK_INT >= 28) {
+            t.setAccessibilityHeading(true);
+        }
         row.addView(t, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         if (extraRight != null) {
@@ -1581,6 +2191,7 @@ public final class Ui {
         if (photo != null && photo.startsWith("http")) {
             Img.load(avatar, photo, 96);
         }
+        ripple(avatar, 999, host.dark());
         avatar.setOnClickListener(v -> host.avatarClicked());
         String accName = host.accountName();
         a11y(avatar, accName == null || accName.isEmpty()
@@ -1628,6 +2239,7 @@ public final class Ui {
             btn.setMinHeight(dp(ctx, 48));
             btn.setGravity(Gravity.CENTER);
             a11y(btn, "Coba lagi", null);
+            ripple(btn, 999, host.dark());
             btn.setOnClickListener(v -> retry.run());
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -1659,31 +2271,67 @@ public final class Ui {
                     getWidth() - inset, getHeight() - inset);
             float rot = (System.currentTimeMillis() % 800) / 800f * 360f;
             canvas.drawArc(rect, rot, 265, false, paint);
-            if (getVisibility() == View.VISIBLE && isAttachedToWindow()) {
-                postInvalidateDelayed(30);
+            if (getVisibility() == View.VISIBLE && isAttachedToWindow()
+                    && isShown()
+                    && getWindowVisibility() == View.VISIBLE
+                    && !reduceAnimations(getContext())) {
+                postInvalidateDelayed(40);
             }
         }
     }
 
     static String fmtDur(int sec) {
         sec = Math.max(0, sec);
-        int m = sec / 60, s = sec % 60;
+        int h = sec / 3600, m = (sec % 3600) / 60, s = sec % 60;
+        if (h > 0) {
+            return h + ":" + (m < 10 ? "0" : "") + m
+                    + ":" + (s < 10 ? "0" : "") + s;
+        }
         return m + ":" + (s < 10 ? "0" : "") + s;
+    }
+
+    /** Artis tampilan lengkap (feat./artis kedua) bila
+     *  parser menyediakannya; field artist tetap untuk
+     *  pencocokan lirik/cover. */
+    static String displayArtistOf(Api.Item item) {
+        if (item == null) return "";
+        if (item.displayArtist != null
+                && !item.displayArtist.isEmpty()) {
+            return item.displayArtist;
+        }
+        return item.artist == null ? "" : item.artist;
+    }
+
+    /** Penanda teks kecil: E eksplisit + posisi lanjut
+     *  episode. Kosong bila tidak ada keduanya. */
+    static String badgeSuffix(Api.Item item) {
+        if (item == null) return "";
+        StringBuilder b = new StringBuilder();
+        if (item.explicit) b.append(" \u2022 E");
+        if (item.playbackPositionSec > 0) {
+            b.append(" \u2022 Lanjut ")
+                    .append(fmtDur(item.playbackPositionSec));
+        }
+        return b.toString();
     }
 
     static String captionOf(Api.Item item) {
         if (item == null) return "";
-        if (item.subtitle != null && !item.subtitle.isEmpty()) return item.subtitle;
-        String artist = item.artist == null ? "" : item.artist;
-        switch (item.kind == null ? "" : item.kind) {
-            case "song": return artist.isEmpty() ? "Lagu" : "Lagu • " + artist;
-            case "album": return artist.isEmpty() ? "Album" : "Album • " + artist;
-            case "artist": return "Artis";
-            case "playlist": return "Playlist";
-            case "podcast": return "Podcast";
-            case "mix": return artist.isEmpty() ? "Mix" : artist;
-            default: return artist;
+        if (item.subtitle != null && !item.subtitle.isEmpty()) {
+            return item.subtitle + badgeSuffix(item);
         }
+        String artist = displayArtistOf(item);
+        String base;
+        switch (item.kind == null ? "" : item.kind) {
+            case "song": base = artist.isEmpty() ? "Lagu" : "Lagu \u2022 " + artist; break;
+            case "album": base = artist.isEmpty() ? "Album" : "Album \u2022 " + artist; break;
+            case "artist": base = "Artis"; break;
+            case "playlist": base = "Playlist"; break;
+            case "podcast": base = "Podcast"; break;
+            case "mix": base = artist.isEmpty() ? "Mix" : artist; break;
+            default: base = artist; break;
+        }
+        return base + badgeSuffix(item);
     }
 
     static String nzTitle2(Api.Section section) {
@@ -1699,6 +2347,40 @@ public final class Ui {
     public static boolean isSongItem(Api.Item item) {
         return item != null && "song".equals(item.kind)
                 && item.videoId != null && !item.videoId.isEmpty();
+    }
+
+    /** Aksi tekan-lama yang bisa ditemukan TalkBack
+     *  (menu lagu dari kartu/baris tanpa tombol titik).
+     *  Menghormati longClickable saat aksi dijalankan,
+     *  jadi kartu rak video yang long-press-nya dicabut
+     *  tidak menawarkan menu lagu versi video. */
+    static void addLongPressA11y(View v, String label) {
+        v.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+            @Override
+            public void onInitializeAccessibilityNodeInfo(
+                    View host,
+                    android.view.accessibility.AccessibilityNodeInfo info) {
+                super.onInitializeAccessibilityNodeInfo(host, info);
+                if (host.isLongClickable()) {
+                    info.addAction(new android.view.accessibility
+                            .AccessibilityNodeInfo.AccessibilityAction(
+                            android.view.accessibility
+                                    .AccessibilityNodeInfo.ACTION_LONG_CLICK,
+                            Lang.t(host.getContext(), label)));
+                }
+            }
+            @Override
+            public boolean performAccessibilityAction(
+                    View host, int action, android.os.Bundle args) {
+                if (action == android.view.accessibility
+                        .AccessibilityNodeInfo.ACTION_LONG_CLICK
+                        && host.isLongClickable()) {
+                    return host.performLongClick();
+                }
+                return super.performAccessibilityAction(
+                        host, action, args);
+            }
+        });
     }
 
     /** Song row: cover, title/artist, duration, three-dot with edge gap. */
@@ -1733,15 +2415,21 @@ public final class Ui {
         meta.setOrientation(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams metaLp = new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        metaLp.leftMargin = dp(ctx, 12);
+        metaLp.setMarginStart(dp(ctx, 12));
         boolean current = PlayerService.currentSong() != null
                 && item.videoId != null
                 && item.videoId.equals(PlayerService.currentSong().videoId);
-        meta.addView(oneLine(text(ctx, item.title, 15.5f, false,
-                current ? ACCENT : p.text)));
+        TextView titleTv = oneLine(text(ctx, item.title, 15.5f,
+                false, current ? ACCENT : p.text));
+        // Tag untuk penanda aktif yang disegarkan tanpa
+        // membangun ulang rak (Top songs artis).
+        titleTv.setTag("wbSongTitle\u0001"
+                + (item.videoId == null ? "" : item.videoId));
+        meta.addView(titleTv);
+        String subArtist = displayArtistOf(item);
         meta.addView(oneLine(text(ctx,
-                item.artist == null || item.artist.isEmpty()
-                        ? captionOf(item) : item.artist,
+                subArtist.isEmpty() ? captionOf(item)
+                        : subArtist + badgeSuffix(item),
                 13.5f, false, p.muted)));
         row.addView(meta, metaLp);
         if (item.durationSec > 0) {
@@ -1754,17 +2442,35 @@ public final class Ui {
             icon.setIconColor(p.muted);
             dots.addView(icon, centered(dp(ctx, 20), dp(ctx, 20)));
             a11y(dots, "Menu lagu " + nzTitle(item), null);
+            ripple(dots, 999, p.dark);
             dots.setOnClickListener(v -> host.songMenu(item.toSong()));
             expandTouch(dots);
             LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
                     dp(ctx, paged ? 30 : 40), dp(ctx, 44));
-            dlp.leftMargin = dp(ctx, paged ? 2 : 4);
+            dlp.setMarginStart(dp(ctx, paged ? 2 : 4));
             row.addView(dots, dlp);
         }
+        // Anak teks/cover tidak jadi fokus TalkBack
+        // terpisah dari barisnya (label baris sudah
+        // memuat judul+artis); tombol titik tetap fokus.
+        cover.setImportantForAccessibility(
+                View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        meta.setImportantForAccessibility(
+                View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        // Ripple baris lagu terpotong membulat mengikuti
+        // barisnya; titik tiga punya ripple lingkarannya
+        // sendiri karena sentuhannya tidak sampai ke baris.
+        ripple(row, 14, p.dark);
         row.setOnClickListener(v -> host.playItem(item, context));
-        a11y(row, nzTitle(item)
-                + (item.artist == null || item.artist.isEmpty()
-                        ? "" : ", " + item.artist),
+        a11y(row, (current ? "Sedang diputar: " : "")
+                + nzTitle(item)
+                + (displayArtistOf(item).isEmpty()
+                        ? "" : ", " + displayArtistOf(item))
+                + (item.explicit ? ", eksplisit" : "")
+                + (item.playbackPositionSec > 0
+                        ? ", lanjut dari "
+                                + fmtDur(item.playbackPositionSec)
+                        : ""),
                 current ? Boolean.TRUE : null);
         // v1.7.0 (Denny): rows that already have a three-dot open
         // the pop-up from the dots only, no long-press. Long-press
@@ -1775,6 +2481,7 @@ public final class Ui {
                 host.songMenuLong(item.toSong());
                 return true;
             });
+            addLongPressA11y(row, "Menu lagu");
         }
         return row;
     }
@@ -1808,8 +2515,18 @@ public final class Ui {
                 w, ViewGroup.LayoutParams.WRAP_CONTENT));
         col.setLayoutParams(new LinearLayout.LayoutParams(
                 w, ViewGroup.LayoutParams.WRAP_CONTENT));
+        coverWrap.setImportantForAccessibility(
+                View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        title.setImportantForAccessibility(
+                View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        cap.setImportantForAccessibility(
+                View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        // Ripple hanya di cover (radius cover), label di
+        // bawahnya tidak ikut tertint seperti mock kartu.
+        rippleChild(col, coverWrap, round ? 999 : 14, p.dark);
         col.setOnClickListener(v -> host.openItem(item));
-        a11y(col, nzTitle(item) + ", " + captionOf(item), null);
+        a11y(col, nzTitle(item) + ", " + captionOf(item)
+                + (item.explicit ? ", eksplisit" : ""), null);
         // v1.3.0 (Denny): cards without a three-dot can be
         // long-pressed for the same pop-up -- lagu saja.
         // Album/EP/single/artis/playlist/podcast tidak lagi
@@ -1820,6 +2537,7 @@ public final class Ui {
                 host.songMenuLong(item.toSong());
                 return true;
             });
+            addLongPressA11y(col, "Menu lagu");
         }
         return col;
     }
@@ -1868,8 +2586,9 @@ public final class Ui {
         seeAll.setGravity(Gravity.CENTER_VERTICAL);
         seeAll.setIncludeFontPadding(false);
         seeAll.setPadding(dp(ctx, 12), dp(ctx, 4), 0, dp(ctx, 4));
-        seeAll.setContentDescription("Lihat Semua");
+        seeAll.setContentDescription(Lang.t(ctx, "Lihat Semua"));
         if (click != null) {
+            ripple(seeAll, 999, p.dark);
             seeAll.setOnClickListener(v -> click.run());
         }
         seeAll.setLayoutParams(new LinearLayout.LayoutParams(
@@ -1908,6 +2627,9 @@ public final class Ui {
             titleRow.setGravity(Gravity.CENTER_VERTICAL);
             TextView titleTv = oneLine(text(ctx, section.title, 22,
                     true, p.text));
+            if (Build.VERSION.SDK_INT >= 28) {
+                titleTv.setAccessibilityHeading(true);
+            }
             titleTv.setGravity(Gravity.CENTER_VERTICAL);
             titleTv.setIncludeFontPadding(false);
             titleRow.addView(titleTv, new LinearLayout.LayoutParams(0,
@@ -1923,6 +2645,7 @@ public final class Ui {
                 seeAll.setIncludeFontPadding(false);
                 seeAll.setPadding(dp(ctx, 16), 0, 0, 0);
                 a11y(seeAll, "Lihat semua " + nzTitle2(section), null);
+                ripple(seeAll, 999, p.dark);
                 seeAll.setOnClickListener(
                         v -> seeAllTextClick.run());
                 expandTouch(seeAll);
@@ -1933,8 +2656,12 @@ public final class Ui {
             }
             head.addView(titleRow);
         } else {
-            head.addView(oneLine(text(ctx, section.title, 22, true,
-                    p.text)));
+            TextView plainTitle = oneLine(text(ctx, section.title,
+                    22, true, p.text));
+            if (Build.VERSION.SDK_INT >= 28) {
+                plainTitle.setAccessibilityHeading(true);
+            }
+            head.addView(plainTitle);
         }
         if (section.subtitle != null && !section.subtitle.isEmpty()) {
             head.addView(oneLine(text(ctx, section.subtitle, 13, true, p.muted)));
@@ -1977,6 +2704,11 @@ public final class Ui {
                         if (section.videoShelf) {
                             card.setOnClickListener(v ->
                                     host.playVideoAsAudio(item));
+                            // Tekan lama tidak boleh membuka
+                            // menu lagu versi video (melewati
+                            // tukar ke versi audio resmi).
+                            card.setOnLongClickListener(null);
+                            card.setLongClickable(false);
                         }
                         LinearLayout.LayoutParams clp =
                                 (LinearLayout.LayoutParams)
@@ -1988,7 +2720,7 @@ public final class Ui {
                             new LinearLayout.LayoutParams(
                                     ViewGroup.LayoutParams.WRAP_CONTENT,
                                     ViewGroup.LayoutParams.WRAP_CONTENT);
-                    if (i > 0) plp.leftMargin = dp(ctx, 14);
+                    if (i > 0) plp.setMarginStart(dp(ctx, 14));
                     row.addView(colPair, plp);
                 }
             } else {
@@ -2000,11 +2732,13 @@ public final class Ui {
                     if (section.videoShelf) {
                         card.setOnClickListener(v ->
                                 host.playVideoAsAudio(item));
+                        card.setOnLongClickListener(null);
+                        card.setLongClickable(false);
                     }
                     LinearLayout.LayoutParams clp =
                             (LinearLayout.LayoutParams)
                                     card.getLayoutParams();
-                    if (shown > 1) clp.leftMargin = dp(ctx, 14);
+                    if (shown > 1) clp.setMarginStart(dp(ctx, 14));
                     row.addView(card);
                 }
             }
@@ -2012,6 +2746,38 @@ public final class Ui {
             wrap.addView(hsv);
         }
         return wrap;
+    }
+
+    /** Segarkan warna judul baris lagu di bawah root
+     *  mengikuti lagu yang sedang bunyi, tanpa membangun
+     *  ulang rak/halaman (scroll + halaman geser Top
+     *  songs tidak hilang saat lagu berganti). */
+    public static void refreshSongRowMarkers(View root,
+                                             boolean dark) {
+        if (root == null) return;
+        String cur = PlayerService.currentSong() == null
+                ? "" : PlayerService.currentSong().videoId;
+        refreshMarkersWalk(root, cur == null ? "" : cur,
+                palette(dark).text);
+    }
+
+    private static void refreshMarkersWalk(View v, String cur,
+                                           int normal) {
+        Object tag = v.getTag();
+        if (v instanceof TextView && tag instanceof String
+                && ((String) tag).startsWith("wbSongTitle\u0001")) {
+            String vid = ((String) tag).substring(
+                    "wbSongTitle\u0001".length());
+            ((TextView) v).setTextColor(
+                    !cur.isEmpty() && cur.equals(vid)
+                            ? ACCENT : normal);
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                refreshMarkersWalk(g.getChildAt(i), cur, normal);
+            }
+        }
     }
 
     /** 4 rows per page, swipe sideways, next covers peek at right edge. */
@@ -2032,7 +2798,7 @@ public final class Ui {
         LinearLayout pages = new LinearLayout(ctx);
         pages.setOrientation(LinearLayout.HORIZONTAL);
         pages.setPadding(0, 0, dp(ctx, 20), 0);
-        int screenW = ctx.getResources().getDisplayMetrics().widthPixels;
+        int screenW = windowWidth(ctx);
         // v1.0.10: wider page (was screen-64) so the row's three-dot
         // sits close to the next page's peeking cover (~26dp of cover
         // visible at the right edge, dot-to-peek gap roughly halved).
@@ -2055,7 +2821,7 @@ public final class Ui {
             }
             LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
                     pageW, ViewGroup.LayoutParams.WRAP_CONTENT);
-            if (pg > 0) plp.leftMargin = 0;
+            if (pg > 0) plp.setMarginStart(0);
             pages.addView(page, plp);
         }
         hsv.addView(pages);
@@ -2066,21 +2832,27 @@ public final class Ui {
             dots.setGravity(Gravity.CENTER);
             dots.setPadding(0, dp(ctx, 8), 0, 0);
             List<View> dotViews = new ArrayList<>();
+            GradientDrawable dotOn = rounded(p.text, dp(ctx, 3));
+            GradientDrawable dotOff = rounded(p.line, dp(ctx, 3));
             for (int i = 0; i < pageCount; i++) {
                 View d = new View(ctx);
-                d.setBackground(rounded(i == 0 ? p.text : p.line, dp(ctx, 3)));
+                d.setBackground(i == 0 ? dotOn : dotOff);
                 LinearLayout.LayoutParams dlp =
                         new LinearLayout.LayoutParams(dp(ctx, 6), dp(ctx, 6));
-                if (i > 0) dlp.leftMargin = dp(ctx, 6);
+                if (i > 0) dlp.setMarginStart(dp(ctx, 6));
                 dots.addView(d, dlp);
                 dotViews.add(d);
             }
+            final int[] lastDotPage = {0};
             hsv.setOnScrollChangeListener((v, x, y, ox, oy) -> {
-                int page = Math.round((float) x / Math.max(1, pageW));
+                int page = Math.round(
+                        (float) Math.abs(x) / Math.max(1, pageW));
                 page = Math.max(0, Math.min(pageCount - 1, page));
+                if (page == lastDotPage[0]) return;
+                lastDotPage[0] = page;
                 for (int i = 0; i < dotViews.size(); i++) {
                     dotViews.get(i).setBackground(
-                            rounded(i == page ? p.text : p.line, dp(ctx, 3)));
+                            i == page ? dotOn : dotOff);
                 }
             });
             wrap.addView(dots);
@@ -2120,13 +2892,20 @@ public final class Ui {
         final float[] startY = {0f};
         final boolean[] pulling = {false};
         final boolean[] refreshing = {false};
+        final int[] activePointer = {-1};
         scroll.setOnTouchListener((v, e) -> {
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
+                    activePointer[0] = e.getPointerId(0);
                     startY[0] = e.getRawY();
                     pulling[0] = scroll.getScrollY() <= 0;
                     return false;
+                case MotionEvent.ACTION_POINTER_DOWN:
+                    return false;
                 case MotionEvent.ACTION_MOVE: {
+                    if (e.findPointerIndex(activePointer[0]) < 0) {
+                        return false;
+                    }
                     if (!pulling[0] || refreshing[0] || scroll.getScrollY() > 0) {
                         return false;
                     }
@@ -2139,11 +2918,28 @@ public final class Ui {
                     }
                     return false;
                 }
+                case MotionEvent.ACTION_POINTER_UP: {
+                    if (e.getPointerId(e.getActionIndex())
+                            == activePointer[0]) {
+                        pulling[0] = false;
+                        activePointer[0] = -1;
+                        if (!refreshing[0]) {
+                            indicator.animate().alpha(0f)
+                                    .translationY(-dp(ctx, 56))
+                                    .setDuration(animMs(ctx, 220))
+                                    .start();
+                        }
+                    }
+                    return false;
+                }
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL: {
                     float dy = e.getRawY() - startY[0];
-                    boolean trigger = pulling[0] && !refreshing[0]
+                    boolean trigger = e.getActionMasked()
+                            == MotionEvent.ACTION_UP
+                            && pulling[0] && !refreshing[0]
                             && scroll.getScrollY() <= 0 && dy > dp(ctx, 96);
+                    activePointer[0] = -1;
                     pulling[0] = false;
                     if (trigger) {
                         refreshing[0] = true;

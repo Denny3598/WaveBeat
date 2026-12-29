@@ -28,24 +28,40 @@ public interface Host {
     /** Song item: play. Other kinds: open DetailActivity. */
     void openItem(Api.Item item);
 
+    // Generasi tukar video->audio: ketukan video terbaru
+    // selalu menang. Dulu hanya membandingkan lagu yang
+    // sedang bunyi, jadi dua ketukan video berurutan
+    // (belum ada yang bunyi) membuat pilihan pertama
+    // yang selesai belakangan menimpa pilihan terakhir,
+    // dan stop saat mencari menghidupkan lagu lagi.
+    java.util.concurrent.atomic.AtomicLong VIDEO_AUDIO_GEN =
+            new java.util.concurrent.atomic.AtomicLong();
+
     /** Rak Video musik: tukar ke versi audio resmi dulu,
      *  tidak pernah memutar versi video. */
     default void playVideoAsAudio(Api.Item item) {
-        if (item == null) return;
+        if (item == null || item.videoId == null
+                || item.videoId.isEmpty()) return;
+        final long gen = VIDEO_AUDIO_GEN.incrementAndGet();
         toast("Memuat versi audio\u2026");
         InnerTube.Song before = PlayerService.currentSong();
-        String beforeId = before == null ? "" : before.videoId;
+        String beforeId = before == null || before.videoId == null
+                ? "" : before.videoId;
         Ui.io(() -> {
             Api.Item audio = Api.audioVersion(item);
             Ui.main(() -> {
-                // Pilihan terbaru menang: bila lagu lain sudah
-                // diputar selama versi audio dicari, jangan
-                // menimpa antrean pilihan terbaru itu.
+                if (gen != VIDEO_AUDIO_GEN.get()) return;
                 InnerTube.Song now = PlayerService.currentSong();
-                String nowId = now == null ? "" : now.videoId;
-                if (!nowId.equals(beforeId == null ? "" : beforeId)
+                String nowId = now == null || now.videoId == null
+                        ? "" : now.videoId;
+                // Lagu lain dipilih / pemutaran dihentikan
+                // selama versi audio dicari: jangan menimpa
+                // pilihan terbaru, jangan menghidupkan lagi.
+                if (!nowId.equals(beforeId)
                         && !nowId.equals(item.videoId)) return;
-                if (audio == null || audio.videoId.isEmpty()) {
+                if (!beforeId.isEmpty() && nowId.isEmpty()) return;
+                if (audio == null || audio.videoId == null
+                        || audio.videoId.isEmpty()) {
                     toast("Versi audio tidak ditemukan");
                 } else {
                     java.util.List<InnerTube.Song> songs =
@@ -105,5 +121,10 @@ public interface Host {
         void refresh(boolean force);
 
         void onShow();
+
+        /** Back HP ditangani halaman sendiri dulu
+         *  (overlay/subhalaman di dalam tab): true bila
+         *  sudah ditangani, shell tidak pindah tab. */
+        default boolean handleBack() { return false; }
     }
 }

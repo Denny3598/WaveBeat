@@ -18,6 +18,7 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Fallback sign-in screen: OAuth device-code flow (like YouTube TV).
@@ -40,8 +41,10 @@ public class LoginActivity extends Activity {
     // Generasi alur kode: minta kode baru / keluar akun di
     // tengah jalan membatalkan worker lama, hasil token
     // basi tidak boleh menyelesaikan login.
-    private volatile int flowToken = 0;
+    private final AtomicInteger flowToken = new AtomicInteger(0);
     private volatile Auth.DeviceCode current;
+    private volatile long codeExpiresAtMs = 0;
+    private int autoRenewals = 0;
     private Thread worker;
 
     // v1.7.6 (Denny): tema hitam di semua tempat, termasuk
@@ -55,6 +58,8 @@ public class LoginActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        getWindow().addFlags(
+                android.view.WindowManager.LayoutParams.FLAG_SECURE);
         boolean dark = "dark".equals(NativeData.theme(this));
         Ui.P pal = Ui.palette(dark);
         INK = pal.text;
@@ -120,11 +125,25 @@ public class LoginActivity extends Activity {
         copyButton = secondaryButton("Salin kode");
         copyButton.setOnClickListener(v -> {
             Auth.DeviceCode d = current;
-            if (d == null) return;
+            if (d == null
+                    || System.currentTimeMillis() > codeExpiresAtMs) {
+                Toast.makeText(this, "Kode belum ada atau sudah kedaluwarsa",
+                        Toast.LENGTH_SHORT).show();
+                return;
+            }
             ClipboardManager cm = (ClipboardManager)
                     getSystemService(Context.CLIPBOARD_SERVICE);
             if (cm != null) {
-                cm.setPrimaryClip(ClipData.newPlainText("kode", d.userCode));
+                ClipData clip = ClipData.newPlainText("kode", d.userCode);
+                if (android.os.Build.VERSION.SDK_INT >= 33) {
+                    android.os.PersistableBundle extras =
+                            new android.os.PersistableBundle();
+                    extras.putBoolean(
+                            android.content.ClipDescription
+                                    .EXTRA_IS_SENSITIVE, true);
+                    clip.getDescription().setExtras(extras);
+                }
+                cm.setPrimaryClip(clip);
                 Toast.makeText(this, "Kode disalin", Toast.LENGTH_SHORT).show();
             }
         });
@@ -158,7 +177,9 @@ public class LoginActivity extends Activity {
         openButton.setLayoutParams(openLp);
         openButton.setOnClickListener(v -> {
             Auth.DeviceCode d = current;
-            String url = d != null ? d.verificationUrl
+            String url = d != null
+                    && Auth.isOfficialDeviceUrl(d.verificationUrl)
+                    ? d.verificationUrl
                     : "https://www.google.com/device";
             try {
                 startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
@@ -178,7 +199,7 @@ public class LoginActivity extends Activity {
 
         newCodeButton = secondaryButton("Minta kode baru");
         newCodeButton.setVisibility(View.GONE);
-        newCodeButton.setOnClickListener(v -> startFlow());
+        newCodeButton.setOnClickListener(v -> { autoRenewals = 0; startFlow(); });
         root.addView(newCodeButton);
 
         setContentView(scroll);
@@ -236,12 +257,16 @@ public class LoginActivity extends Activity {
     }
 
     private void setStatus(String s) {
-        runOnUiThread(() -> statusView.setText(s));
+        runOnUiThread(() -> {
+            if (!isFinishing() && !isDestroyed()) statusView.setText(s);
+        });
     }
 
     /** Requests a fresh code and polls until success / denial / expiry. */
-    private void startFlow() {
-        final int token = ++flowToken;
+    private synchronized void startFlow() {
+        final int token = flowToken.incrementAndGet();
+        current = null;
+        codeExpiresAtMs = 0;
         final long authGen = Auth.generation();
         if (worker != null && worker != Thread.currentThread()) {
             worker.interrupt();
@@ -253,7 +278,7 @@ public class LoginActivity extends Activity {
         });
         worker = new Thread(() -> {
             Auth.DeviceCode d = Auth.requestDeviceCode();
-            if (stopped || token != flowToken) return;
+            if (stopped || token != flowToken.get()) return;
             if (d == null) {
                 runOnUiThread(() -> {
                     codeView.setText("—");
@@ -265,6 +290,8 @@ public class LoginActivity extends Activity {
                 return;
             }
             current = d;
+            codeExpiresAtMs = System.currentTimeMillis()
+                    + d.expiresInSec * 1000L;
             runOnUiThread(() -> {
                 codeView.setText(d.userCode);
                 statusView.setText("Menunggu kamu memasukkan kode di browser… "
@@ -273,17 +300,20 @@ public class LoginActivity extends Activity {
             });
 
             int interval = d.intervalSec;
+            int consecutiveErrors = 0;
             long deadline = System.currentTimeMillis() + d.expiresInSec * 1000L;
-            while (!stopped && token == flowToken
+            while (!stopped && token == flowToken.get()
                     && System.currentTimeMillis() < deadline) {
                 try { Thread.sleep(interval * 1000L); }
                 catch (InterruptedException e) { return; }
-                if (stopped || token != flowToken) return;
+                if (stopped || token != flowToken.get()) return;
                 if (Auth.generation() != authGen) return;
-                Auth.PollResult r = Auth.pollToken(this, d.deviceCode);
-                if (stopped || token != flowToken) return;
+                Auth.PollResult r = Auth.pollToken(this, d.deviceCode, authGen);
+                if (stopped || token != flowToken.get()) return;
                 switch (r) {
                     case SUCCESS:
+                        current = null;
+                        clearClipboardIfCode(d.userCode);
                         runOnUiThread(() -> {
                             Toast.makeText(this,
                                     "Berhasil masuk ke YouTube Music",
@@ -296,6 +326,7 @@ public class LoginActivity extends Activity {
                         interval += 5;
                         break;
                     case DENIED:
+                        current = null;
                         runOnUiThread(() -> {
                             statusView.setText("Login ditolak di halaman Google. "
                                     + "Kalau itu bukan kamu yang menolak, "
@@ -305,30 +336,82 @@ public class LoginActivity extends Activity {
                         });
                         return;
                     case EXPIRED:
-                        setStatus("Kode kedaluwarsa. Meminta kode baru…");
-                        startFlow();
+                        current = null;
+                        if (++autoRenewals <= 3) {
+                            setStatus("Kode kedaluwarsa. Meminta kode baru…");
+                            startFlow();
+                        } else {
+                            showRetry("Kode kedaluwarsa berkali-kali. "
+                                    + "Ketuk Minta kode baru bila siap.");
+                        }
                         return;
                     case ERROR:
+                        // ERROR bukan pending: backoff + batas,
+                        // bukan poll membabi buta (F33).
+                        if (++consecutiveErrors >= 5) {
+                            showRetry("Koneksi bermasalah terus. "
+                                    + "Periksa internet, lalu minta kode baru.");
+                            return;
+                        }
+                        interval = Math.min(30, interval + 5);
                         setStatus("Koneksi bermasalah, mencoba lagi… "
                                 + "Kode di atas tetap berlaku.");
                         break;
                     default: // PENDING: keep waiting quietly
+                        consecutiveErrors = 0;
                         break;
                 }
             }
-            if (!stopped) {
-                setStatus("Kode kedaluwarsa. Meminta kode baru…");
-                startFlow();
+            if (!stopped && token == flowToken.get()) {
+                current = null;
+                if (++autoRenewals <= 3) {
+                    setStatus("Kode kedaluwarsa. Meminta kode baru…");
+                    startFlow();
+                } else {
+                    showRetry("Kode kedaluwarsa berkali-kali. "
+                            + "Ketuk Minta kode baru bila siap.");
+                }
             }
         });
         worker.setDaemon(true);
         worker.start();
     }
 
+    private void showRetry(String msg) {
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            codeView.setText("—");
+            statusView.setText(msg);
+            newCodeButton.setText("Minta kode baru");
+            newCodeButton.setVisibility(View.VISIBLE);
+        });
+    }
+
+    private void clearClipboardIfCode(String code) {
+        try {
+            ClipboardManager cm = (ClipboardManager)
+                    getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm == null || !cm.hasPrimaryClip()) return;
+            ClipData clip = cm.getPrimaryClip();
+            if (clip != null && clip.getItemCount() > 0
+                    && code.equals(String.valueOf(
+                            clip.getItemAt(0).getText()))) {
+                if (android.os.Build.VERSION.SDK_INT >= 28) {
+                    cm.clearPrimaryClip();
+                } else {
+                    cm.setPrimaryClip(ClipData.newPlainText("", ""));
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
     @Override
     protected void onDestroy() {
         stopped = true;
-        flowToken++;
+        flowToken.incrementAndGet();
+        Auth.DeviceCode d = current;
+        current = null;
+        if (d != null) clearClipboardIfCode(d.userCode);
         if (worker != null) worker.interrupt();
         super.onDestroy();
     }

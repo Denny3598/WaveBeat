@@ -10,7 +10,7 @@
 YouTube Music — built with love, confetti, and a whole lot of color! 🌟
 
 [![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://www.android.com)
-[![Kotlin & Java](https://img.shields.io/badge/Made%20with-%E2%9D%A4%EF%B8%8F%20%26%20Java-orange?style=for-the-badge)](https://www.java.com)
+[![Java](https://img.shields.io/badge/Made%20with-Java-orange?style=for-the-badge)](https://www.java.com)
 [![Releases](https://img.shields.io/github/v/release/Denny3598/WaveBeat?style=for-the-badge&color=ec4899)](https://github.com/Denny3598/WaveBeat/releases)
 [![Downloads](https://img.shields.io/github/downloads/Denny3598/WaveBeat/total?style=for-the-badge&color=7c3aed)](https://github.com/Denny3598/WaveBeat/releases)
 
@@ -22,8 +22,8 @@ YouTube Music — built with love, confetti, and a whole lot of color! 🌟
 
 WaveBeat brings your YouTube Music library into a bright, playful,
 Apple Music–inspired player — with smooth animations everywhere,
-word-by-word synced lyrics that dance along with the singer, and a
-confetti-splash opening that says hello every time you launch it! 🎊
+synced lyrics that dance along with the singer — word-by-word
+when the source provides real word timing. 🎊
 
 > 🌊 **Wave** = the sound wave • 🥁 **Beat** = the rhythm in your heart
 
@@ -38,34 +38,46 @@ confetti-splash opening that says hello every time you launch it! 🎊
 | 📻 | **Radio** | Endless mixes and stations that keep the music flowing |
 | 📚 | **Library** | Your playlists, albums, artists, podcasts & subscriptions |
 | 🔍 | **Search** | Songs, albums and artists — with recent-search history |
-| 🎤 | **Synced Lyrics** | Word-by-word karaoke lyrics, singer 1 left ↔ singer 2 right, backing vocals and a cute three-dot interlude ••• |
+| 🎤 | **Synced Lyrics** | Synced lyrics (word-by-word only with real word timing), singer 1 left ↔ singer 2 right, backing vocals and a cute three-dot interlude ••• |
 | 🎧 | **Background Playback** | Keep listening with the screen off, media notification included |
 | 🌙 | **Dark & Light Mode** | Pretty in the day ☀️, cozy at night 🌙 |
 | 🎨 | **Dynamic Colors** | Player and album pages glow with the cover art's own colors |
-| 💫 | **Smooth Animations** | Bouncy splash, morphing dock, flying covers — everything moves! |
-| 🔄 | **In-App Updates** | WaveBeat checks GitHub Releases and updates itself 🎉 |
-| 🔐 | **Your Account** | Sign in with your Google account, just like the official app |
+| 💫 | **Smooth Animations** | Morphing dock, flying covers — everything moves! |
+| 🔄 | **In-App Updates** | WaveBeat checks GitHub Releases and offers the update in-app 🎉 |
+| 🔐 | **Your Account** | Optional sign-in with your Google account |
 
 ---
 
 ## 📲⬇️ Download ⬇️📲
 
 1. 🎯 Head to the [**Releases**](https://github.com/Denny3598/WaveBeat/releases) page
-2. 📦 Download the latest `WaveBeat-vX.Y.Z.apk`
+2. 📦 Download the latest `WaveBeat-vX.Y.apk`
 3. 📱 Install it on your Android phone (allow installs from your browser if asked)
 4. 🎵 Sign in, press play, and enjoy the wave! 🌊
 
-> 💡 **Tip:** After the first install, WaveBeat updates itself from
-> inside the app — no more manual downloads! 🔄✨
+> 💡 **Tip:** After the first install, WaveBeat can download
+> updates from inside the app. 🔄✨
 
 ---
 
 ## 🎼🛠️ Built With 🛠️🎼
 
 - ☕ **Native Android** (Java Views) — fast, light, no bloat
-- 🎬 **NewPipeExtractor** — the stream engine, same family as ByteBeat
-- 🎤 **Lyrics from** lrc.red → Better Lyrics → LRCLIB → LyricsPlus → YouTube Music
+- 🎬 **InnerTube** — YouTube Music's own API, audio-only everywhere
+- 🎤 **Lyrics from** lrc.red → Better Lyrics → LRCLIB → LyricsPlus → UNISON → YouTube Music
 - 🤖 **GitHub Actions** — every release is built in the cloud ☁️
+
+---
+
+## 🛠️ Building
+
+WaveBeat is native Android Java (Views), built without Gradle:
+`aapt2 + javac + d8 + zipalign + apksigner` via `build.sh`
+(Android SDK build-tools + platform android-34 required).
+Binary assets are stored as base64 in `assets-src/` and
+materialized by `tools/materialize-assets.sh` before building.
+Release APKs are signed in GitHub Actions; a locally built APK
+has a different signing key and cannot install over a release.
 
 ---
 

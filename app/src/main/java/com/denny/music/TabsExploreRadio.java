@@ -1,7 +1,6 @@
 package com.denny.music;
 
 import android.content.Context;
-import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -14,7 +13,6 @@ import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
-import android.graphics.drawable.RippleDrawable;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
@@ -52,6 +50,38 @@ public final class TabsExploreRadio {
 
     private static int screenW(Context ctx) {
         return ctx.getResources().getDisplayMetrics().widthPixels;
+    }
+
+    /** Lebar konten nyata (split-screen/foldable), bukan
+     *  widthPixels layar penuh yang basi saat jendela
+     *  berubah ukuran. Dibatasi supaya tablet tidak
+     *  meregangkan tile tanpa batas. */
+    private static int contentW(Context ctx, View root) {
+        int w = root != null && root.getWidth() > 0
+                ? root.getWidth() : screenW(ctx);
+        return Math.min(w, Ui.dp(ctx, 1080));
+    }
+
+    private static int columnsFor(Context ctx, View root,
+                                  int phoneCols) {
+        int dpW = Math.round(contentW(ctx, root)
+                / ctx.getResources().getDisplayMetrics().density);
+        if (dpW >= 840) return phoneCols + 2;
+        if (dpW >= 600) return phoneCols + 1;
+        return phoneCols;
+    }
+
+    private static void heading(View v) {
+        if (android.os.Build.VERSION.SDK_INT >= 28) {
+            v.setAccessibilityHeading(true);
+        }
+    }
+
+    /** Keterangan jujur item yang tidak bisa ditampilkan. */
+    private static String droppedNote(Api.Section sec) {
+        if (sec == null || sec.droppedCount <= 0) return "";
+        return sec.droppedCount
+                + " item tidak bisa ditampilkan di sini.";
     }
 
     /** Bottom space so content clears the dock + mini player. */
@@ -116,14 +146,6 @@ public final class TabsExploreRadio {
         }
     }
 
-    private static RippleDrawable whiteRipple(Context ctx, float radiusDp) {
-        GradientDrawable mask = new GradientDrawable();
-        mask.setColor(Color.WHITE);
-        mask.setCornerRadius(Ui.dp(ctx, radiusDp));
-        return new RippleDrawable(
-                ColorStateList.valueOf(0x33FFFFFF), null, mask);
-    }
-
     private static ScrollView scrollOf(Context ctx, LinearLayout column) {
         ScrollView sv = new ScrollView(ctx);
         sv.setVerticalScrollBarEnabled(false);
@@ -149,6 +171,13 @@ public final class TabsExploreRadio {
             new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, List<Api.Section>> SHELF_CACHE =
             new ConcurrentHashMap<>();
+
+    private static void capCache(ConcurrentHashMap<?, ?> cache,
+                                 int max) {
+        // Cache statis tanpa batas tumbuh terus selama
+        // proses hidup (ganti akun/bahasa menambah kunci).
+        if (cache.size() > max) cache.clear();
+    }
 
     private static String moodKey(Api.Mood m) {
         return nz(m.browseId) + "|" + nz(m.params);
@@ -201,6 +230,8 @@ public final class TabsExploreRadio {
         private final FrameLayout moodPage;
         private final LinearLayout moodColumn;
         private final LinearLayout moodBody;
+        private ScrollView moodScroll;
+        private boolean moodClosing = false;
         private String cacheScope() {
             return nz(host.accountKey()) + "|"
                     + ContentLocale.hl() + "/" + ContentLocale.gl()
@@ -226,6 +257,8 @@ public final class TabsExploreRadio {
 
         // mood covers: lazy, max 3 concurrent (moodCover port)
         private final ArrayDeque<Runnable> coverQueue = new ArrayDeque<>();
+        private final java.util.Set<String> coverQueued =
+                new java.util.HashSet<>();
         private int coverActive = 0;
 
         ExplorePage(Host h) {
@@ -242,6 +275,8 @@ public final class TabsExploreRadio {
             column.setPadding(0, 0, 0, bottomPad(h));
             column.addView(Ui.header(h, "Jelajahi", null));
             body = columnOf(ctx);
+            body.setAccessibilityLiveRegion(
+                    View.ACCESSIBILITY_LIVE_REGION_POLITE);
             column.addView(body);
             ScrollView scroll = scrollOf(ctx, column);
             root.addView(scroll, Ui.matchParent());
@@ -251,7 +286,9 @@ public final class TabsExploreRadio {
             moodColumn = columnOf(ctx);
             moodColumn.setPadding(0, 0, 0, bottomPad(h));
             moodBody = columnOf(ctx);
-            ScrollView moodScroll = scrollOf(ctx, moodColumn);
+            moodBody.setAccessibilityLiveRegion(
+                    View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            moodScroll = scrollOf(ctx, moodColumn);
             moodPage = new FrameLayout(ctx);
             moodPage.setBackgroundColor(Ui.palette(h.dark()).bg);
             moodPage.addView(moodScroll, Ui.matchParent());
@@ -267,8 +304,42 @@ public final class TabsExploreRadio {
 
         @Override public View view() { return root; }
 
+        @Override public boolean handleBack() {
+            if (moodPage.getVisibility() == View.VISIBLE
+                    && !moodClosing) {
+                closeMood();
+                return true;
+            }
+            return false;
+        }
+
         @Override
         public void onShow() {
+            String acc0 = nz(host.accountKey());
+            if (lastAccount != null && !acc0.equals(lastAccount)) {
+                // Ganti akun: halaman mood akun lama ditutup
+                // dan dibersihkan, bukan tetap terlihat/bisa
+                // diketuk di atas grid akun baru.
+                moodGen++;
+                gen++;
+                moodClosing = false;
+                moodPage.animate().cancel();
+                moodPage.setVisibility(View.GONE);
+                moodPage.setTranslationY(0);
+                moodPage.setAlpha(1f);
+                currentMood = null;
+                currentSections = null;
+                moodBody.removeAllViews();
+                synchronized (coverQueue) {
+                    coverQueue.clear();
+                    coverQueued.clear();
+                }
+                loaded = false;
+                moods = null;
+                Api.invalidateMoods();
+                Api.invalidatePageCache("browse|");
+            }
+            lastAccount = acc0;
             boolean darkChanged = host.dark() != lastDark;
             boolean widthChanged = screenW(ctx) != lastWidth;
             if (darkChanged || widthChanged) {
@@ -286,17 +357,6 @@ public final class TabsExploreRadio {
             } else if (!nz(host.accountPhoto()).equals(lastPhoto)) {
                 replaceHeader();
             }
-            String acc = nz(host.accountKey());
-            if (lastAccount != null && !acc.equals(lastAccount)) {
-                // Keluar/ganti akun: isi akun lama jangan
-                // tetap tampil; muat ulang Jelajahi.
-                loaded = false;
-                moods = null;
-                currentSections = null;
-                Api.invalidateMoods();
-                Api.invalidatePageCache("browse|");
-            }
-            lastAccount = acc;
             if (!loaded && !loading) load();
         }
 
@@ -304,6 +364,10 @@ public final class TabsExploreRadio {
         public void refresh(boolean force) {
             if (force) {
                 gen++; // hasil muatan lama dibuang
+                synchronized (coverQueue) {
+                    coverQueue.clear();
+                    coverQueued.clear();
+                }
                 loading = false;
                 loaded = false;
                 COVER_CACHE.clear();
@@ -332,12 +396,22 @@ public final class TabsExploreRadio {
             final int myGen = ++gen;
             if (!loaded) showLoading();
             Ui.io(() -> {
-                List<Api.Mood> result = Api.moods();
+                Api.MoodListResult res = Api.moodsResult();
+                List<Api.Mood> result = res == null ? null : res.moods;
+                final boolean failed = res != null
+                        && (res.failed || res.incomplete);
+                final boolean authExpired = res != null
+                        && res.authExpired;
                 final List<Api.Mood> clean = new ArrayList<>();
+                java.util.Set<String> seenMoods =
+                        new java.util.HashSet<>();
                 if (result != null) {
                     for (Api.Mood m : result) {
-                        if (m != null && !nz(m.title).isEmpty()
-                                && !nz(m.browseId).isEmpty()) clean.add(m);
+                        if (m != null && !nz(m.title).trim().isEmpty()
+                                && !nz(m.browseId).isEmpty()
+                                && seenMoods.add(moodKey(m))) {
+                            clean.add(m);
+                        }
                     }
                 }
                 Ui.main(() -> {
@@ -347,9 +421,17 @@ public final class TabsExploreRadio {
                         loaded = false;
                         body.removeAllViews();
                         body.addView(Ui.empty(host,
-                                "Jelajahi tidak bisa dimuat. "
-                                        + "Periksa koneksi internetmu.",
-                                () -> refresh(true)));
+                                authExpired
+                                        ? "Sesi berakhir. Masuk lagi "
+                                                + "untuk melihat Jelajahi."
+                                        : failed
+                                                ? "Jelajahi tidak bisa "
+                                                        + "dimuat. Periksa "
+                                                        + "koneksi internetmu."
+                                                : "Belum ada kategori "
+                                                        + "Jelajahi saat ini.",
+                                failed || authExpired
+                                        ? () -> refresh(true) : null));
                     } else {
                         moods = clean;
                         loaded = true;
@@ -359,16 +441,20 @@ public final class TabsExploreRadio {
             });
         }
 
-        /** 2-column grid: padding 20, gap 12, tile ratio 1.72, radius 18. */
+        /** Grid mood: 2 kolom di HP (padding 20, gap 12,
+         *  rasio 1.72, radius 18 seperti contoh), kolom
+         *  bertambah di layar lebar/split. */
         private void renderGrid() {
             body.removeAllViews();
             if (moods == null) return;
             final int myGen = gen;
+            int cols = columnsFor(ctx, root, 2);
             int pad = Ui.dp(ctx, 20);
             int gap = Ui.dp(ctx, 12);
-            int tileW = (screenW(ctx) - pad * 2 - gap) / 2;
+            int tileW = (contentW(ctx, root) - pad * 2
+                    - gap * (cols - 1)) / cols;
             int tileH = Math.round(tileW / 1.72f);
-            for (int i = 0; i < moods.size(); i += 2) {
+            for (int i = 0; i < moods.size(); i += cols) {
                 LinearLayout row = new LinearLayout(ctx);
                 row.setOrientation(LinearLayout.HORIZONTAL);
                 row.setPadding(pad, 0, pad, 0);
@@ -376,14 +462,12 @@ public final class TabsExploreRadio {
                         ViewGroup.LayoutParams.MATCH_PARENT, tileH);
                 rowLp.topMargin = Ui.dp(ctx, i == 0 ? 14 : 12);
                 row.setLayoutParams(rowLp);
-                row.addView(moodTile(moods.get(i), tileW, tileH, myGen),
-                        new LinearLayout.LayoutParams(tileW, tileH));
-                if (i + 1 < moods.size()) {
+                for (int c = 0; c < cols && i + c < moods.size(); c++) {
                     LinearLayout.LayoutParams lp2 =
                             new LinearLayout.LayoutParams(tileW, tileH);
-                    lp2.leftMargin = gap;
-                    row.addView(moodTile(moods.get(i + 1), tileW, tileH, myGen),
-                            lp2);
+                    if (c > 0) lp2.leftMargin = gap;
+                    row.addView(moodTile(moods.get(i + c),
+                            tileW, tileH, myGen), lp2);
                 }
                 body.addView(row);
             }
@@ -400,7 +484,7 @@ public final class TabsExploreRadio {
 
             ClipFrame tile = new ClipFrame(ctx, 18);
             tile.setBackground(Ui.rounded(stripe, Ui.dp(ctx, 18)));
-            tile.setForeground(whiteRipple(ctx, 18));
+            Ui.rippleWhite(tile, 18);
             tile.setClickable(true);
             Ui.a11y(tile, nz(mood.title), null);
 
@@ -441,8 +525,15 @@ public final class TabsExploreRadio {
 
         private void enqueueCover(final Api.Mood mood, final ImageView cover,
                                   final int myGen) {
+            String key = scopedMoodKey(mood) + "@" + myGen;
             synchronized (coverQueue) {
-                coverQueue.add(() -> fetchCover(mood, cover, myGen));
+                if (!coverQueued.add(key)) return; // sudah antre
+                coverQueue.add(() -> {
+                    synchronized (coverQueue) {
+                        coverQueued.remove(key);
+                    }
+                    fetchCover(mood, cover, myGen);
+                });
             }
             pumpCovers();
         }
@@ -459,7 +550,9 @@ public final class TabsExploreRadio {
         }
 
         private void coverDone() {
-            synchronized (coverQueue) { coverActive--; }
+            synchronized (coverQueue) {
+                coverActive = Math.max(0, coverActive - 1);
+            }
             pumpCovers();
         }
 
@@ -475,12 +568,28 @@ public final class TabsExploreRadio {
                 coverDone();
                 return;
             }
+            // Cover mood butuh browse per mood: jangan bakar
+            // data saat mode offline / hemat data seluler.
+            // Tile tetap tampil dengan warna duotone-nya.
+            if (AudioFx.isOfflineMode(ctx)
+                    || AudioFx.dataSaverOnMobile(ctx)) {
+                coverDone();
+                return;
+            }
             Ui.io(() -> {
                 String url = "";
-                List<Api.Section> shelves =
-                        Api.browseShelvesResult(mood.browseId, mood.params).sections;
-                if (shelves != null && !shelves.isEmpty()) {
-                    SHELF_CACHE.put(scopedMoodKey(mood), shelves);
+                Api.SectionsResult res = Api.browseShelvesResult(
+                        mood.browseId, mood.params);
+                List<Api.Section> shelves = res == null
+                        ? null : res.sections;
+                if (shelves != null && !shelves.isEmpty()
+                        && res != null && !res.incomplete
+                        && !res.failed) {
+                    // Simpan versi bersih yang sama dengan
+                    // loadMood, bukan rak mentah.
+                    capCache(SHELF_CACHE, 48);
+                    SHELF_CACHE.put(scopedMoodKey(mood),
+                            cleanSections(shelves));
                     outer:
                     for (Api.Section s : shelves) {
                         if (s == null || s.items == null) continue;
@@ -493,6 +602,7 @@ public final class TabsExploreRadio {
                     }
                 }
                 if (!url.isEmpty()) {
+                    capCache(COVER_CACHE, 96);
                     COVER_CACHE.put(scopedMoodKey(mood), url);
                     Api.rememberMoodCover(mood, url);
                 }
@@ -508,7 +618,8 @@ public final class TabsExploreRadio {
             Img.load(Img.thumb(url, 420), 420, bmp -> {
                 if (bmp != null) {
                     cover.setImageBitmap(bmp);
-                    cover.animate().alpha(1f).setDuration(260).start();
+                    cover.animate().alpha(1f)
+                            .setDuration(Ui.animMs(ctx, 260)).start();
                 }
                 coverDone();
             });
@@ -519,31 +630,56 @@ public final class TabsExploreRadio {
         private void openMood(Api.Mood mood) {
             currentMood = mood;
             currentSections = null;
+            moodClosing = false;
+            moodPage.animate().cancel();
             renderMoodHead();
             moodBody.removeAllViews();
             moodPage.setVisibility(View.VISIBLE);
+            moodPage.setAlpha(1f);
+            moodPage.setImportantForAccessibility(
+                    View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+            if (moodScroll != null) moodScroll.scrollTo(0, 0);
             int h = root.getHeight();
             if (h > 0) {
                 moodPage.setTranslationY(h);
-                moodPage.animate().translationY(0).setDuration(Ui.animMs(host.ctx(), 380)).start();
+                moodPage.animate().translationY(0)
+                        .setDuration(Ui.animMs(host.ctx(), 380))
+                        .withEndAction(null).start();
+            } else {
+                moodPage.setTranslationY(0);
             }
             loadMood(mood, false);
         }
 
         private void closeMood() {
             final int myGen = ++moodGen; // drop in-flight result
-            int h = root.getHeight();
-            if (h > 0 && moodPage.getVisibility() == View.VISIBLE) {
-                moodPage.animate().translationY(h).setDuration(Ui.animMs(host.ctx(), 320))
-                        .withEndAction(() -> {
-                            moodPage.setVisibility(View.GONE);
-                            moodPage.setTranslationY(0);
-                        }).start();
-            } else {
-                moodPage.setVisibility(View.GONE);
-            }
             currentMood = null;
             currentSections = null;
+            moodClosing = true;
+            // Selama animasi keluar halaman tidak menerima
+            // sentuhan/TalkBack; end-action hanya berlaku
+            // untuk penutupan ini (animasi dibatalkan oleh
+            // openMood tidak boleh menghapus halaman baru).
+            moodPage.setImportantForAccessibility(
+                    View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            moodPage.animate().cancel();
+            int h = root.getHeight();
+            if (h > 0 && moodPage.getVisibility() == View.VISIBLE) {
+                moodPage.animate().translationY(h)
+                        .setDuration(Ui.animMs(host.ctx(), 320))
+                        .withEndAction(() -> {
+                            if (myGen != moodGen) return;
+                            moodClosing = false;
+                            moodPage.setVisibility(View.GONE);
+                            moodPage.setTranslationY(0);
+                            moodBody.removeAllViews();
+                        }).start();
+            } else {
+                moodClosing = false;
+                moodPage.setVisibility(View.GONE);
+                moodPage.setTranslationY(0);
+                moodBody.removeAllViews();
+            }
         }
 
         private void renderMoodHead() {
@@ -564,6 +700,7 @@ public final class TabsExploreRadio {
             LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0,
                     ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
             tlp.leftMargin = Ui.dp(ctx, 14);
+            heading(title);
             head.addView(title, tlp);
             moodColumn.addView(head);
             moodColumn.addView(moodBody);
@@ -580,18 +717,38 @@ public final class TabsExploreRadio {
             moodBody.removeAllViews();
             moodBody.addView(Ui.loading(host, "Memuat…"));
             Ui.io(() -> {
-                List<Api.Section> result =
-                        Api.browseShelvesResult(mood.browseId, mood.params).sections;
+                Api.SectionsResult res = Api.browseShelvesResult(
+                        mood.browseId, mood.params);
+                List<Api.Section> result = res == null
+                        ? null : res.sections;
                 final List<Api.Section> clean = cleanSections(result);
-                if (!clean.isEmpty()) SHELF_CACHE.put(scopedMoodKey(mood), clean);
+                final boolean incomplete = res != null
+                        && (res.incomplete || res.failed);
+                final boolean authExpired = res != null
+                        && res.authExpired;
+                // Hasil belum lengkap tidak disimpan sebagai
+                // hasil final: buka lagi = coba lagi.
+                if (!clean.isEmpty() && !incomplete) {
+                    capCache(SHELF_CACHE, 48);
+                    SHELF_CACHE.put(scopedMoodKey(mood), clean);
+                }
                 Ui.main(() -> {
                     if (myGen != moodGen || currentMood != mood) return;
                     if (clean.isEmpty()) {
                         currentSections = null;
                         moodBody.removeAllViews();
                         moodBody.addView(Ui.empty(host,
-                                "Halaman ini tidak bisa dimuat.",
-                                () -> loadMood(mood, true)));
+                                authExpired
+                                        ? "Sesi berakhir. Masuk lagi "
+                                                + "lalu coba lagi."
+                                        : incomplete
+                                                ? "Halaman ini tidak "
+                                                        + "bisa dimuat."
+                                                : "Belum ada isi di "
+                                                        + "halaman ini.",
+                                incomplete || authExpired
+                                        ? () -> loadMood(mood, true)
+                                        : null));
                     } else {
                         currentSections = clean;
                         renderMoodSections();
@@ -604,17 +761,23 @@ public final class TabsExploreRadio {
             moodBody.removeAllViews();
             if (currentSections == null) return;
             for (Api.Section s : currentSections) {
-                if (Ui.incompleteFlag(s)) {
+                String dropped = droppedNote(s);
+                if (Ui.incompleteFlag(s) || !dropped.isEmpty()) {
                     moodBody.addView(Ui.empty(host,
-                            "Sebagian isi \"" + nz(s.title)
-                                    + "\" belum bisa dimuat.",
-                            () -> {
+                            (Ui.incompleteFlag(s)
+                                    ? "Sebagian isi \"" + nz(s.title)
+                                            + "\" belum bisa dimuat. "
+                                    : "")
+                                    + dropped,
+                            Ui.incompleteFlag(s) ? () -> {
                                 if (currentMood != null) {
                                     loadMood(currentMood, true);
                                 }
-                            }));
+                            } : null));
                 }
-                moodBody.addView(Ui.sectionView(host, s, false));
+                if (s.items != null && !s.items.isEmpty()) {
+                    moodBody.addView(Ui.sectionView(host, s, false));
+                }
             }
         }
     }
@@ -623,20 +786,30 @@ public final class TabsExploreRadio {
         List<Api.Section> out = new ArrayList<>();
         if (in == null) return out;
         for (Api.Section s : in) {
-            if (s == null || s.items == null || s.items.isEmpty()) continue;
+            if (s == null) continue;
             List<Api.Item> items = new ArrayList<>();
-            for (Api.Item i : s.items) if (i != null) items.add(i);
-            if (!items.isEmpty()) {
-                Api.Section copy = new Api.Section(
-                        s.title, s.subtitle, items);
-                // Metadata Selengkapnya/video jangan dibuang:
-                // tanpa ini Lihat Semua + tukar audio rak
-                // video hilang di Jelajahi/Radio.
-                copy.moreBrowseId = nz(s.moreBrowseId);
-                copy.moreParams = nz(s.moreParams);
-                copy.videoShelf = s.videoShelf;
-                out.add(copy);
+            if (s.items != null) {
+                for (Api.Item i : s.items) if (i != null) items.add(i);
             }
+            // Rak kosong tapi gagal/belum lengkap tetap
+            // dibawa supaya UI bisa jujur + coba lagi,
+            // bukan hilang seolah tidak pernah ada.
+            if (items.isEmpty() && !s.failed && !s.incomplete
+                    && s.droppedCount <= 0) continue;
+            Api.Section copy = new Api.Section(
+                    s.title, s.subtitle, items);
+            // Semua metadata rak dipertahankan: Selengkapnya,
+            // video, kelengkapan, kegagalan, item terbuang.
+            copy.moreBrowseId = nz(s.moreBrowseId);
+            copy.moreParams = nz(s.moreParams);
+            copy.videoShelf = s.videoShelf;
+            copy.incomplete = s.incomplete;
+            copy.failed = s.failed;
+            copy.authExpired = s.authExpired;
+            copy.errorKind = nz(s.errorKind);
+            copy.droppedCount = s.droppedCount;
+            copy.shelfKind = nz(s.shelfKind);
+            out.add(copy);
         }
         return out;
     }
@@ -666,6 +839,10 @@ public final class TabsExploreRadio {
 
         private List<Api.Item> tiles;
         private List<Api.Section> shelves;
+        private boolean tilesDone = false;
+        private boolean shelvesDone = false;
+        private boolean shelvesFailed = false;
+        private boolean shelvesAuthExpired = false;
         private boolean loaded = false;
         private boolean loading = false;
         private int gen = 0;
@@ -691,6 +868,8 @@ public final class TabsExploreRadio {
             tilesBox = columnOf(ctx);
             column.addView(tilesBox);
             body = columnOf(ctx);
+            body.setAccessibilityLiveRegion(
+                    View.ACCESSIBILITY_LIVE_REGION_POLITE);
             column.addView(body);
             ScrollView scroll = scrollOf(ctx, column);
             root.addView(scroll, Ui.matchParent());
@@ -704,6 +883,27 @@ public final class TabsExploreRadio {
 
         @Override
         public void onShow() {
+            String acc = nz(host.accountKey());
+            if (lastAccount != null && !acc.equals(lastAccount)) {
+                // Tile/rak akun lama langsung dibersihkan
+                // dari layar, tidak menunggu muatan baru.
+                gen++;
+                tileGen++;
+                loaded = false;
+                loading = false;
+                tiles = null;
+                shelves = null;
+                tilesDone = false;
+                shelvesDone = false;
+                shelvesFailed = false;
+                renderedShelfSig = "";
+                tilesBox.removeAllViews();
+                body.removeAllViews();
+                body.addView(Ui.loading(host,
+                        "Memuat mix untukmu\u2026"));
+                Api.invalidatePageCache("radio");
+            }
+            lastAccount = acc;
             boolean darkChanged = host.dark() != lastDark;
             boolean widthChanged = screenW(ctx) != lastWidth;
             if (darkChanged || widthChanged) {
@@ -716,15 +916,6 @@ public final class TabsExploreRadio {
             } else if (!nz(host.accountPhoto()).equals(lastPhoto)) {
                 replaceHeader();
             }
-            String acc = nz(host.accountKey());
-            if (lastAccount != null && !acc.equals(lastAccount)) {
-                loaded = false;
-                tiles = null;
-                shelves = null;
-                renderedShelfSig = "";
-                Api.invalidatePageCache("radio");
-            }
-            lastAccount = acc;
             if (!loaded && !loading) load();
         }
 
@@ -750,8 +941,10 @@ public final class TabsExploreRadio {
         private void load() {
             loading = true;
             final int myGen = ++gen;
-            final boolean[] tilesDone = {false};
-            final boolean[] shelvesDone = {false};
+            tilesDone = false;
+            shelvesDone = false;
+            shelvesFailed = false;
+            shelvesAuthExpired = false;
             if (!loaded) {
                 body.removeAllViews();
                 body.addView(Ui.loading(host, "Memuat mix untukmu…"));
@@ -765,25 +958,38 @@ public final class TabsExploreRadio {
                 Ui.main(() -> {
                     if (myGen != gen) return;
                     tiles = clean;
-                    tilesDone[0] = true;
+                    tilesDone = true;
                     renderTiles();
-                    finishLoad(myGen, tilesDone, shelvesDone);
+                    finishLoad(myGen);
                 });
             });
             Ui.io(() -> {
-                final List<Api.Section> clean =
-                        cleanSections(Api.radioShelvesResult().sections);
+                Api.SectionsResult res = Api.radioShelvesResult();
+                final List<Api.Section> clean = cleanSections(
+                        res == null ? null : res.sections);
+                final boolean failed = res != null
+                        && (res.failed || res.incomplete);
+                final boolean authExpired = res != null
+                        && res.authExpired;
                 Ui.main(() -> {
                     if (myGen != gen) return;
                     shelves = clean;
-                    shelvesDone[0] = true;
+                    shelvesDone = true;
+                    shelvesFailed = failed;
+                    shelvesAuthExpired = authExpired;
                     renderShelves();
-                    finishLoad(myGen, tilesDone, shelvesDone);
+                    finishLoad(myGen);
                     // Artwork mix menyusul: rak tampil dulu,
                     // lalu cover diperbarui DI TEMPAT. Render
                     // ulang penuh membuat semua cover berkedip
                     // placeholder; di sini bitmap lama tetap
                     // tampil sampai bitmap baru siap.
+                    // Artwork tambahan jangan bakar data
+                    // saat offline/hemat data seluler.
+                    if (AudioFx.isOfflineMode(ctx)
+                            || AudioFx.dataSaverOnMobile(ctx)) {
+                        return;
+                    }
                     Ui.io(() -> {
                         boolean changed = Api.fillRadioArtwork(clean);
                         if (changed) {
@@ -798,32 +1004,48 @@ public final class TabsExploreRadio {
             });
         }
 
-        private void finishLoad(int myGen, boolean[] tilesDone,
-                                boolean[] shelvesDone) {
-            if (myGen != gen || !tilesDone[0] || !shelvesDone[0]) return;
+        private void finishLoad(int myGen) {
+            if (myGen != gen || !tilesDone || !shelvesDone) return;
             loading = false;
             boolean hasTiles = tiles != null && !tiles.isEmpty();
             boolean hasShelves = shelves != null && !shelves.isEmpty();
-            loaded = hasTiles || hasShelves;
-            if (hasTiles && !hasShelves) renderShelves(); // "Belum ada mix…"
-            if (!loaded) {
+            // Berhasil sebagian bukan final: bagian yang
+            // gagal dicoba lagi saat tab dibuka kembali.
+            loaded = hasTiles && !shelvesFailed;
+            renderTiles();
+            renderShelves();
+            if (!hasTiles && !hasShelves) {
                 body.removeAllViews();
                 body.addView(Ui.empty(host,
-                        "Mix Radio tidak bisa dimuat. "
-                                + "Periksa koneksi internetmu.",
+                        shelvesAuthExpired
+                                ? "Sesi berakhir. Masuk lagi "
+                                        + "untuk melihat Radio."
+                                : "Mix Radio tidak bisa dimuat. "
+                                        + "Periksa koneksi internetmu.",
                         () -> refresh(true)));
             }
         }
 
-        /** v1.6.7: 6 kartu sama besar semua, 3x2. */
+        /** v1.6.7: 6 kartu sama besar semua, 3x2 di HP;
+         *  kolom bertambah di layar lebar. */
         private void renderTiles() {
             tilesBox.removeAllViews();
-            if (tiles == null || tiles.isEmpty()) return;
+            if (tiles == null || tiles.isEmpty()) {
+                if (tilesDone && shelvesDone
+                        && shelves != null && !shelves.isEmpty()) {
+                    tilesBox.addView(Ui.empty(host,
+                            "Kartu Radio belum bisa dimuat.",
+                            () -> refresh(true)));
+                }
+                return;
+            }
+            int cols = columnsFor(ctx, root, 3);
             int pad = Ui.dp(ctx, 20);
             int gap = Ui.dp(ctx, 12);
-            int tileW = (screenW(ctx) - pad * 2 - gap * 2) / 3;
+            int tileW = (contentW(ctx, root) - pad * 2
+                    - gap * (cols - 1)) / cols;
             int tileH = Math.round(tileW * 1.38f);
-            for (int i = 0; i < tiles.size(); i += 3) {
+            for (int i = 0; i < tiles.size(); i += cols) {
                 LinearLayout row = new LinearLayout(ctx);
                 row.setOrientation(LinearLayout.HORIZONTAL);
                 row.setPadding(pad, 0, pad, 0);
@@ -831,7 +1053,7 @@ public final class TabsExploreRadio {
                         ViewGroup.LayoutParams.MATCH_PARENT, tileH);
                 rowLp.topMargin = Ui.dp(ctx, i == 0 ? 14 : 12);
                 row.setLayoutParams(rowLp);
-                for (int c = 0; c < 3 && i + c < tiles.size(); c++) {
+                for (int c = 0; c < cols && i + c < tiles.size(); c++) {
                     LinearLayout.LayoutParams lp =
                             new LinearLayout.LayoutParams(tileW, tileH);
                     if (c > 0) lp.leftMargin = gap;
@@ -841,8 +1063,44 @@ public final class TabsExploreRadio {
             }
         }
 
+        /** Label tile mengikuti bahasa aplikasi (tileKey),
+         *  bukan bahasa konten. */
+        private String tileLabel(Api.Item item) {
+            switch (nz(item.tileKey)) {
+                case "new": return Lang.t(ctx, "Rilis Baru");
+                case "trending":
+                    return Lang.t(ctx, "Musik yang lagi naik");
+                case "top": return Lang.t(ctx, "Top Indonesia");
+                case "kpop": return Lang.t(ctx, "K-Pop Hits");
+                case "chill": return Lang.t(ctx, "Santai");
+                case "workout": return Lang.t(ctx, "Workout");
+                default:
+                    return nz(item.title).isEmpty()
+                            ? "Radio" : item.title;
+            }
+        }
+
+        private String tileSubtitle(Api.Item item) {
+            switch (nz(item.tileKey)) {
+                case "new":
+                    return Lang.t(ctx, "Lagu baru tiap hari");
+                case "trending":
+                    return Lang.t(ctx, "Sedang tren");
+                case "top":
+                    return Lang.t(ctx, "50 teratas");
+                case "kpop":
+                    return Lang.t(ctx, "Update tiap hari");
+                case "chill":
+                    return Lang.t(ctx, "Chill & akustik");
+                case "workout":
+                    return Lang.t(ctx, "Energi penuh");
+                default: return nz(item.subtitle);
+            }
+        }
+
         private View radioTile(final Api.Item item, int tileW, int index) {
-            String label = nz(item.title).isEmpty() ? "Radio" : item.title;
+            final String label = tileLabel(item);
+            final String subtitle = tileSubtitle(item);
             ClipFrame tile = new ClipFrame(ctx, 18);
             int[] grad = TILE_GRADS[Math.abs(index) % TILE_GRADS.length];
             GradientDrawable bg = new GradientDrawable(
@@ -850,11 +1108,11 @@ public final class TabsExploreRadio {
             bg.setCornerRadius(Ui.dp(ctx, 18));
             tile.setBackground(bg);
             tile.setElevation(Ui.dp(ctx, 5));
-            tile.setForeground(whiteRipple(ctx, 18));
+            Ui.rippleWhite(tile, 18);
             tile.setClickable(true);
             Ui.a11y(tile, label
-                    + (nz(item.subtitle).isEmpty()
-                            ? "" : ", " + item.subtitle), null);
+                    + (subtitle.isEmpty() ? "" : ", " + subtitle),
+                    null);
 
             // Lingkaran lembut dekoratif seperti contoh.
             View deco = new View(ctx) {
@@ -882,6 +1140,12 @@ public final class TabsExploreRadio {
             waveLp.topMargin = Ui.dp(ctx, 16);
             tile.addView(wave, waveLp);
 
+            // Shade gelap lokal di belakang label supaya
+            // teks putih terbaca di gradien terang.
+            tile.addView(new Shade(ctx,
+                    new int[]{0x00000000, 0x59000000},
+                    new float[]{0.45f, 1f}), Ui.matchParent());
+
             LinearLayout meta = new LinearLayout(ctx);
             meta.setOrientation(LinearLayout.VERTICAL);
             TextView labelView = Ui.text(ctx, label, 15, true, Color.WHITE);
@@ -890,9 +1154,11 @@ public final class TabsExploreRadio {
             labelView.setShadowLayer(Ui.dp(ctx, 5), 0, Ui.dp(ctx, 1),
                     0x66000000);
             meta.addView(labelView);
-            if (!nz(item.subtitle).isEmpty()) {
-                TextView sub = Ui.text(ctx, item.subtitle, 11.5f, false,
-                        0xE6FFFFFF);
+            if (!subtitle.isEmpty()) {
+                TextView sub = Ui.text(ctx, subtitle, 11.5f, false,
+                        Color.WHITE);
+                sub.setShadowLayer(Ui.dp(ctx, 4), 0,
+                        Ui.dp(ctx, 1), 0x66000000);
                 sub.setMaxLines(1);
                 sub.setEllipsize(TextUtils.TruncateAt.END);
                 LinearLayout.LayoutParams subLp =
@@ -914,26 +1180,63 @@ public final class TabsExploreRadio {
             // Klik: cari lagu segar hari ini lalu putar;
             // fallback berlapis di Api.radioDailySongs.
             tile.setOnClickListener(v -> {
+                if (AudioFx.isOfflineMode(ctx)) {
+                    host.toast("Mode offline aktif: Radio butuh "
+                            + "internet, putar lagu unduhan");
+                    return;
+                }
                 final int myTileGen = ++tileGen;
                 InnerTube.Song before = PlayerService.currentSong();
                 final String beforeId = before == null
                         ? "" : nz(before.videoId);
                 host.toast("Memuat " + label + "\u2026");
                 Ui.io(() -> {
-                    List<Api.Item> found =
-                            Api.radioDailySongsResult(item).items;
+                    Api.GridResult grid =
+                            Api.radioDailySongsResult(item);
+                    List<Api.Item> found = grid == null
+                            ? null : grid.items;
                     List<InnerTube.Song> songs = new ArrayList<>();
-                    for (Api.Item c : found) songs.add(c.toSong());
+                    java.util.Set<String> seen =
+                            new java.util.HashSet<>();
+                    int dropped = 0;
+                    if (found != null) {
+                        for (Api.Item c : found) {
+                            if (c == null
+                                    || nz(c.videoId).isEmpty()) {
+                                dropped++;
+                                continue;
+                            }
+                            if (seen.add(c.videoId)) {
+                                songs.add(c.toSong());
+                            }
+                        }
+                    }
+                    final int droppedCount = dropped;
+                    final boolean incomplete = grid != null
+                            && (grid.incomplete || grid.failed);
                     Ui.main(() -> {
                         if (myTileGen != tileGen) return;
                         InnerTube.Song now =
                                 PlayerService.currentSong();
                         String nowId = now == null
                                 ? "" : nz(now.videoId);
-                        if (!nowId.equals(beforeId)) return;
+                        if (!nowId.equals(beforeId)) {
+                            host.toast(label + " dibatalkan "
+                                    + "karena lagu lain dipilih");
+                            return;
+                        }
                         if (songs.isEmpty()) {
-                            host.toast("Tidak bisa memuat, periksa koneksi");
+                            host.toast(incomplete
+                                    ? "Tidak bisa memuat, "
+                                            + "periksa koneksi"
+                                    : "Belum ada lagu untuk "
+                                            + label + " saat ini");
                         } else {
+                            if (droppedCount > 0) {
+                                host.toast(droppedCount
+                                        + " item tidak bisa "
+                                        + "ditampilkan");
+                            }
                             host.playSongs(songs, 0);
                         }
                     });
@@ -1000,32 +1303,46 @@ public final class TabsExploreRadio {
         /** Mix shelves as card shelves with official artwork. */
         private void renderShelves() {
             body.removeAllViews();
-            if (shelves == null) return;
-            if (shelves.isEmpty()) {
+            if (!shelvesDone) {
+                body.addView(Ui.loading(host,
+                        "Memuat mix untukmu\u2026"));
+                return;
+            }
+            if (shelves == null || shelves.isEmpty()) {
                 boolean hasTiles = tiles != null && !tiles.isEmpty();
                 if (hasTiles) {
                     body.addView(Ui.empty(host,
-                            "Mix Radio belum bisa dimuat. "
-                                    + "Periksa koneksi lalu coba lagi.",
-                            () -> refresh(true)));
+                            shelvesAuthExpired
+                                    ? "Sesi berakhir. Masuk lagi "
+                                            + "untuk melihat mix Radio."
+                                    : shelvesFailed
+                                            ? "Mix Radio belum bisa "
+                                                    + "dimuat. Periksa "
+                                                    + "koneksi lalu "
+                                                    + "coba lagi."
+                                            : "Belum ada mix Radio "
+                                                    + "saat ini.",
+                            shelvesFailed || shelvesAuthExpired
+                                    ? () -> refresh(true) : null));
                 }
                 // both empty: finishLoad shows empty + retry
                 return;
             }
             renderedShelfSig = shelfSig(shelves);
             for (Api.Section s : shelves) {
-                if (Ui.incompleteFlag(s)) {
+                String dropped = droppedNote(s);
+                if (Ui.incompleteFlag(s) || !dropped.isEmpty()) {
                     body.addView(Ui.empty(host,
-                            "Sebagian mix belum bisa dimuat.",
-                            () -> refresh(true)));
+                            (Ui.incompleteFlag(s)
+                                    ? "Sebagian mix belum bisa "
+                                            + "dimuat. " : "")
+                                    + dropped,
+                            Ui.incompleteFlag(s)
+                                    ? () -> refresh(true) : null));
                 }
-                body.addView(Ui.sectionView(host, s, true));
-            }
-            boolean hasTiles = tiles != null && !tiles.isEmpty();
-            if (!hasTiles) {
-                body.addView(Ui.empty(host,
-                        "Kartu Radio belum bisa dimuat.",
-                        () -> refresh(true)));
+                if (s.items != null && !s.items.isEmpty()) {
+                    body.addView(Ui.sectionView(host, s, true));
+                }
             }
         }
     }

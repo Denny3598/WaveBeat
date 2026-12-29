@@ -5,7 +5,9 @@ import android.os.Handler;
 import android.os.Looper;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebSettings;
+import android.webkit.WebResourceRequest;
 import android.webkit.WebView;
+import android.webkit.WebViewClient;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -31,10 +33,17 @@ import java.util.concurrent.TimeUnit;
  */
 public class PoToken {
     public static volatile String lastStatus = "belum dicoba";
-    private static WebView webView;
+    private static volatile WebView webView;
     private static volatile boolean minterReady;
+    private static volatile boolean pageReady;
+    // Generasi eval (mega InnerTube#1): hasil bridge basi dari
+    // eval yang timeout TIDAK boleh menjawab eval berikutnya.
     private static volatile String pendingResult;
-    private static CountDownLatch pendingLatch;
+    private static volatile CountDownLatch pendingLatch;
+    private static volatile long pendingGen = 0;
+    private static volatile long evalSeq = 0;
+    private static volatile long lastFailAtMs = 0;
+    private static volatile String lastFailBinding = "";
 
     private static final String RK = "O43z0dpjhgX20SCx4KAo";
     private static final String UA =
@@ -55,6 +64,8 @@ public class PoToken {
     private static final String JS =
         "window.__wb={minter:null,wpso:null,diag:''};"
         + "async function __wbStage1(interpJs,globalName,program){"
+        + " try{if(window.__wb.shutdown)window.__wb.shutdown();}catch(e){}"
+        + " window.__wb.minter=null;window.__wb.wpso=null;"
         + " new Function(interpJs)();"
         + " const vm=window[globalName]; if(!vm||!vm.a) throw 'no vm';"
         + " const loggerFunctions=[()=>{},()=>{},()=>{},()=>{},()=>{}];"
@@ -75,7 +86,7 @@ public class PoToken {
         + "    +' sync='+typeof syncSnap;"
         + "  }catch(e){clearTimeout(to);reject(e);}"
         + " });"
-        + " const snap=fns.asyncSnap;"
+        + " window.__wb.shutdown=fns.shutdown; const snap=fns.asyncSnap;"
         + " if(typeof snap!=='function') throw 'no snapshot fn types='+window.__wb.diag;"
         + " window.__wb.wpso=[];"
         + " let resp=await new Promise((res)=>{"
@@ -110,46 +121,90 @@ public class PoToken {
 
     public static class Bridge {
         @JavascriptInterface
-        public void result(String value) {
+        public void result(long gen, String value) {
+            if (gen != pendingGen) return; // hasil basi: buang
             pendingResult = value;
             CountDownLatch l = pendingLatch;
             if (l != null) l.countDown();
         }
     }
 
+    private static boolean hostAllowed(String host) {
+        if (host == null) return false;
+        String h = host.toLowerCase(java.util.Locale.ROOT);
+        return h.equals("youtube.com") || h.endsWith(".youtube.com")
+                || h.equals("google.com") || h.endsWith(".google.com")
+                || h.equals("gstatic.com") || h.endsWith(".gstatic.com")
+                || h.equals("googleapis.com")
+                || h.endsWith(".googleapis.com");
+    }
+
+    /** URL interpreter dari server: hanya https + host Google. */
+    private static String interpreterUrl(String iu) {
+        if (iu == null || iu.isEmpty()) return "";
+        String u = iu.startsWith("//") ? "https:" + iu : iu;
+        try {
+            java.net.URL parsed = new java.net.URL(u);
+            if (!"https".equalsIgnoreCase(parsed.getProtocol())
+                    || !hostAllowed(parsed.getHost())) return "";
+            return u;
+        } catch (Exception e) { return ""; }
+    }
+
     private static String http(String url, String body,
-                               String contentType, String apiKey)
+                               String contentType, String apiKey,
+                               long deadline)
             throws Exception {
+        long remain = deadline - System.currentTimeMillis();
+        if (remain <= 0) throw new Exception("deadline");
         HttpURLConnection c =
                 (HttpURLConnection) new URL(url).openConnection();
-        c.setConnectTimeout(6000);
-        c.setReadTimeout(8000);
-        c.setRequestProperty("User-Agent", UA);
-        if (body != null) {
-            c.setRequestMethod("POST");
-            c.setDoOutput(true);
-            c.setRequestProperty("Content-Type", contentType);
-            if (apiKey != null) {
-                c.setRequestProperty("x-goog-api-key", apiKey);
-                c.setRequestProperty("x-user-agent",
-                        "grpc-web-javascript/0.1");
+        InputStream in = null;
+        try {
+            c.setInstanceFollowRedirects(false);
+            c.setConnectTimeout((int) Math.min(6000, remain));
+            c.setReadTimeout((int) Math.min(8000,
+                    Math.max(1, deadline - System.currentTimeMillis())));
+            c.setRequestProperty("User-Agent", UA);
+            if (body != null) {
+                c.setRequestMethod("POST");
+                c.setDoOutput(true);
+                c.setRequestProperty("Content-Type", contentType);
+                if (apiKey != null) {
+                    c.setRequestProperty("x-goog-api-key", apiKey);
+                    c.setRequestProperty("x-user-agent",
+                            "grpc-web-javascript/0.1");
+                }
+                try (OutputStream os = c.getOutputStream()) {
+                    os.write(body.getBytes(StandardCharsets.UTF_8));
+                }
             }
-            try (OutputStream os = c.getOutputStream()) {
-                os.write(body.getBytes(StandardCharsets.UTF_8));
+            int code = c.getResponseCode();
+            if (code >= 300 && code < 400) {
+                throw new Exception("HTTP redirect " + code);
             }
+            in = code >= 400 ? c.getErrorStream() : c.getInputStream();
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            if (in != null) {
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    if (System.currentTimeMillis() > deadline) {
+                        throw new Exception("deadline body");
+                    }
+                    if (bos.size() + n > 8 * 1024 * 1024) {
+                        throw new Exception("body terlalu besar");
+                    }
+                    bos.write(buf, 0, n);
+                }
+            }
+            String text = bos.toString("UTF-8");
+            if (code >= 400) throw new Exception("HTTP " + code);
+            return text;
+        } finally {
+            if (in != null) try { in.close(); } catch (Exception ignored) {}
+            c.disconnect();
         }
-        int code = c.getResponseCode();
-        InputStream in = code >= 400 ? c.getErrorStream()
-                : c.getInputStream();
-        ByteArrayOutputStream bos = new ByteArrayOutputStream();
-        if (in != null) {
-            byte[] buf = new byte[8192];
-            int n;
-            while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
-        }
-        String text = bos.toString("UTF-8");
-        if (code >= 400) throw new Exception("HTTP " + code);
-        return text;
     }
 
     private static void ensureWebView(Context ctx) {
@@ -163,7 +218,36 @@ public class PoToken {
                 s.setDomStorageEnabled(true);
                 s.setUserAgentString(UA);
                 s.setMixedContentMode(
-                        WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+                        WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+                s.setAllowFileAccess(false);
+                s.setAllowContentAccess(false);
+                s.setJavaScriptCanOpenWindowsAutomatically(false);
+                wv.setWebViewClient(new WebViewClient() {
+                    @Override
+                    public boolean shouldOverrideUrlLoading(
+                            WebView view, WebResourceRequest req) {
+                        String u = req == null || req.getUrl() == null
+                                ? "" : req.getUrl().toString();
+                        return !(u.startsWith("https://www.youtube.com/")
+                                || u.equals("about:blank"));
+                    }
+                    @Override
+                    public void onPageFinished(WebView view, String url) {
+                        pageReady = true;
+                    }
+                    @Override
+                    public boolean onRenderProcessGone(WebView view,
+                            android.webkit.RenderProcessGoneDetail detail) {
+                        // Renderer mati tidak boleh membunuh proses
+                        // (sapuan7 D1); mint berikutnya bikin ulang.
+                        minterReady = false;
+                        pageReady = false;
+                        if (webView == view) webView = null;
+                        try { view.destroy(); } catch (Throwable ignored) {}
+                        lastStatus = "renderer webview mati, akan dibuat ulang";
+                        return true;
+                    }
+                });
                 wv.addJavascriptInterface(new Bridge(), "WbBridge");
                 wv.loadDataWithBaseURL("https://www.youtube.com/",
                         "<html><head></head><body><script>" + JS
@@ -178,26 +262,35 @@ public class PoToken {
 
     /** Run a JS promise expr in the WebView, wait for bridge. */
     private static String evalAwait(String expr, long deadline) {
+        final long gen = ++evalSeq;
+        pendingGen = gen;
         pendingResult = null;
-        pendingLatch = new CountDownLatch(1);
+        final CountDownLatch latch = new CountDownLatch(1);
+        pendingLatch = latch;
         new Handler(Looper.getMainLooper()).post(() -> {
             try {
-                webView.evaluateJavascript(
-                        expr + ".then(t=>WbBridge.result(''+t))"
-                                + ".catch(e=>WbBridge.result('ERR:'+e))",
+                WebView wv = webView;
+                if (wv == null) throw new IllegalStateException("no webview");
+                wv.evaluateJavascript(
+                        expr + ".then(t=>WbBridge.result(" + gen + ",''+t))"
+                                + ".catch(e=>WbBridge.result(" + gen
+                                + ",'ERR:'+e))",
                         null);
             } catch (Throwable t) {
-                pendingResult = "ERR:eval";
-                CountDownLatch l = pendingLatch;
-                if (l != null) l.countDown();
+                if (gen == pendingGen) {
+                    pendingResult = "ERR:eval";
+                    latch.countDown();
+                }
             }
         });
         try {
             long wait = Math.max(1, deadline - System.currentTimeMillis());
-            if (!pendingLatch.await(wait, TimeUnit.MILLISECONDS)) {
+            if (!latch.await(wait, TimeUnit.MILLISECONDS)) {
+                pendingGen = ++evalSeq; // hasil telat jadi basi
                 return "ERR:timeout";
             }
         } catch (InterruptedException e) {
+            pendingGen = ++evalSeq;
             Thread.currentThread().interrupt();
             return "ERR:interrupted";
         }
@@ -215,7 +308,7 @@ public class PoToken {
             JSONObject att = new JSONObject(http(
                     "https://www.youtube.com/youtubei/v1/att/get"
                             + "?prettyPrint=false",
-                    attBody, "application/json", null));
+                    attBody, "application/json", null, deadline));
             JSONObject bg = att.optJSONObject("bgChallenge");
             if (bg == null) { lastStatus = "att: no bgChallenge"; return false; }
             String iu = bg.getJSONObject("interpreterUrl")
@@ -224,13 +317,19 @@ public class PoToken {
             String globalName = bg.getString("globalName");
             String program = bg.getString("program");
             lastStatus = "interpreter…";
-            String interpJs = http("https:" + iu, null, null, null);
+            String interpUrl = interpreterUrl(iu);
+            if (interpUrl.isEmpty()) {
+                lastStatus = "interpreterUrl ditolak (host/skema)";
+                return false;
+            }
+            String interpJs = http(interpUrl, null, null, null, deadline);
             lastStatus = "vm/snapshot…";
             String resp = evalAwait("__wbStage1("
                     + JSONObject.quote(interpJs) + ","
                     + JSONObject.quote(globalName) + ","
                     + JSONObject.quote(program) + ")", deadline);
-            if (resp.startsWith("ERR:")) {
+            if (resp.startsWith("ERR:") || resp.isEmpty()
+                    || "null".equals(resp) || "undefined".equals(resp)) {
                 lastStatus = "snapshot " + resp.substring(0,
                         Math.min(50, resp.length()));
                 return false;
@@ -246,9 +345,11 @@ public class PoToken {
                 try {
                     itText = http(ep, itBody,
                             "application/json+protobuf",
-                            "AIzaSyDyT5W0Jh49F30Pqqtyfdf7pDLFKLJoAnw");
+                            "AIzaSyDyT5W0Jh49F30Pqqtyfdf7pDLFKLJoAnw",
+                            deadline);
                     JSONArray arr = new JSONArray(itText);
-                    if (arr.length() > 0 && !arr.isNull(0)) {
+                    if (arr.length() > 0 && !arr.isNull(0)
+                            && arr.opt(0) instanceof String) {
                         itText = arr.getString(0);
                         break;
                     }
@@ -283,27 +384,48 @@ public class PoToken {
     public static synchronized String mint(Context ctx, String binding,
                                            long timeoutMs) {
         if (ctx == null || binding == null || binding.isEmpty()) return "";
+        long deadline = System.currentTimeMillis()
+                + Math.max(0, timeoutMs);
+        // Negative-cache singkat: kegagalan yang sama tidak
+        // membakar deadline penuh tiap lagu (perluasan F17).
+        if (!minterReady && binding.equals(lastFailBinding)
+                && System.currentTimeMillis() - lastFailAtMs < 15000) {
+            return "";
+        }
         ensureWebView(ctx);
-        long deadline = System.currentTimeMillis() + timeoutMs;
-        while (webView == null
+        while ((webView == null || !pageReady)
                 && System.currentTimeMillis() < deadline) {
+            // Halaman stage butuh waktu definisi fungsi; jangan
+            // eval sebelum siap (mega2), tapi jangan macet bila
+            // onPageFinished tidak datang: batas tunggu 3 dtk.
+            if (webView != null
+                    && System.currentTimeMillis() > deadline - timeoutMs + 3000) {
+                break;
+            }
             try { Thread.sleep(50); } catch (InterruptedException e) {
                 Thread.currentThread().interrupt(); return "";
             }
         }
         if (webView == null) { lastStatus = "webview tidak siap"; return ""; }
-        // Give the page a moment to define the stage functions.
-        try { Thread.sleep(150); } catch (InterruptedException ignored) {}
-        if (!minterReady && !initMinter(deadline)) return "";
-        String b = binding.replace("'", "").replace("\\", "");
-        String r = evalAwait("__wbMint('" + b + "')", deadline);
-        if (r.startsWith("ERR:") || r.length() < 40) {
+        for (int attempt = 0; attempt < 2; attempt++) {
+            if (!minterReady && !initMinter(deadline)) break;
+            // Binding dikutip utuh, tidak dimutilasi (mega#3).
+            String r = evalAwait("__wbMint("
+                    + JSONObject.quote(binding) + ")", deadline);
+            if (!r.startsWith("ERR:") && r.length() >= 40) {
+                lastStatus = "OK (" + r.length() + " char)";
+                lastFailBinding = "";
+                return r;
+            }
             lastStatus = "mint " + r.substring(0,
                     Math.min(50, r.length()));
             minterReady = false;
-            return "";
+            // Konteks stage hilang: pulih sekali dalam deadline
+            // yang sama, bukan gagal selamanya (mega#4).
+            if (System.currentTimeMillis() > deadline - 2000) break;
         }
-        lastStatus = "OK (" + r.length() + " char)";
-        return r;
+        lastFailAtMs = System.currentTimeMillis();
+        lastFailBinding = binding;
+        return "";
     }
 }

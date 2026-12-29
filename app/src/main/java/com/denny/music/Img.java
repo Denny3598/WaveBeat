@@ -12,6 +12,13 @@ import android.graphics.Shader;
 import android.os.Handler;
 import android.os.Looper;
 import android.widget.ImageView;
+import android.graphics.Matrix;
+import android.media.ExifInterface;
+import android.content.Context;
+import java.io.ByteArrayInputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
@@ -51,19 +58,48 @@ public final class Img {
      *  sama muncul di banyak rak sekaligus). */
     private static final Map<String, List<Callback>> IN_FLIGHT =
             new ConcurrentHashMap<>();
+    /** Kegagalan URL diingat sebentar (mega3): rebind rak
+     *  tidak mengunduh ulang cover gagal tiap gambar ulang,
+     *  tapi kegagalan jaringan tidak dikunci selamanya. */
+    private static final Map<String, Long> NEGATIVE =
+            new ConcurrentHashMap<>();
+    private static final long NEGATIVE_MS = 5L * 60 * 1000;
+    /** Cache disk cover (A1): cold start tidak mengunduh
+     *  ulang ratusan cover; dibatasi byte, ikut Hapus cache
+     *  lewat Downloads.clearCache (cacheDir/img). */
+    private static volatile Context appCtx;
+    private static final long DISK_MAX_BYTES = 48L * 1024 * 1024;
+    public static void init(Context ctx) {
+        if (ctx != null) appCtx = ctx.getApplicationContext();
+    }
+    public static void clearMemoryCache() {
+        synchronized (CACHE) { CACHE.clear(); cacheBytes = 0; }
+        NEGATIVE.clear();
+    }
+    private static String cacheKey(String url, int targetPx) {
+        int bucket = targetPx <= 160 ? 160 : targetPx <= 320 ? 320
+                : targetPx <= 640 ? 640 : 1280;
+        return bucket + "|" + url;
+    }
 
     private Img() {}
 
     public static String thumb(String url, int size) {
         if (url == null || url.isEmpty()) return "";
-        return url.replaceAll("=w\\d+-h\\d+", "=w" + size + "-h" + size)
-                .replaceAll("/w\\d+-h\\d+-", "/w" + size + "-h" + size + "-");
+        // H13: pola ukuran hanya di parameter ukuran yang
+        // dikenal (=w..-h.. di akhir/sebelum -/&), bukan di
+        // tengah signature/token URL.
+        return url.replaceAll("=w\\d+-h\\d+(?=$|[-&?])",
+                        "=w" + size + "-h" + size)
+                .replaceAll("/w\\d+-h\\d+(?=-)",
+                        "/w" + size + "-h" + size);
     }
 
     /** Load into an ImageView; stale results for a reused view are dropped. */
     public static void load(final ImageView view, String url, int targetPx) {
         if (view == null) return;
         final String u = thumb(url, targetPx);
+        Object oldTag = view.getTag();
         view.setTag(u);
         if (u.isEmpty()) {
             view.setImageBitmap(null);
@@ -72,11 +108,19 @@ public final class Img {
         // Cache hit langsung dipasang sinkron: tidak ada kedip
         // kosong satu frame saat halaman digambar ulang.
         synchronized (CACHE) {
-            Bitmap hit = CACHE.get(u);
-            if (hit != null && !hit.isRecycled()) {
+            Bitmap hit = CACHE.get(cacheKey(u, targetPx));
+            if (hit == null) hit = CACHE.get(u);
+            if (hit != null && !hit.isRecycled()
+                    && Math.max(hit.getWidth(), hit.getHeight())
+                            >= Math.min(targetPx, 320)) {
                 view.setImageBitmap(hit);
                 return;
             }
+        }
+        // G5: cover lagu lama tidak tertinggal selagi cover
+        // baru dimuat/gagal; hanya kosongkan bila URL ganti.
+        if (oldTag != null && !u.equals(oldTag)) {
+            view.setImageBitmap(null);
         }
         load(u, targetPx, bmp -> {
             if (bmp != null && u.equals(view.getTag())) view.setImageBitmap(bmp);
@@ -88,8 +132,16 @@ public final class Img {
     public static Bitmap peek(String url) {
         if (url == null || url.isEmpty()) return null;
         synchronized (CACHE) {
-            Bitmap hit = CACHE.get(url);
-            return hit != null && !hit.isRecycled() ? hit : null;
+            Bitmap best = null;
+            for (Map.Entry<String, Bitmap> e : CACHE.entrySet()) {
+                String k = e.getKey();
+                if (k.equals(url) || k.endsWith("|" + url)) {
+                    Bitmap b = e.getValue();
+                    if (b != null && !b.isRecycled() && (best == null
+                            || b.getWidth() > best.getWidth())) best = b;
+                }
+            }
+            return best;
         }
     }
 
@@ -99,33 +151,41 @@ public final class Img {
             if (cb != null) MAIN.post(() -> safe(cb, null));
             return;
         }
+        final String key = cacheKey(url, targetPx);
         synchronized (CACHE) {
-            Bitmap hit = CACHE.get(url);
+            Bitmap hit = CACHE.get(key);
             if (hit != null && !hit.isRecycled()) {
                 MAIN.post(() -> safe(cb, hit));
                 return;
             }
         }
+        Long negAt = NEGATIVE.get(key);
+        if (negAt != null && System.currentTimeMillis() - negAt
+                < NEGATIVE_MS) {
+            MAIN.post(() -> safe(cb, null));
+            return;
+        }
         synchronized (IN_FLIGHT) {
-            List<Callback> waiters = IN_FLIGHT.get(url);
+            List<Callback> waiters = IN_FLIGHT.get(key);
             if (waiters != null) {
                 waiters.add(cb);
                 return;
             }
             List<Callback> first = new ArrayList<>();
             first.add(cb);
-            IN_FLIGHT.put(url, first);
+            IN_FLIGHT.put(key, first);
         }
         IO.execute(() -> {
             Bitmap bmp = null;
             try {
                 bmp = download(url, targetPx);
             } catch (Throwable ignored) {}
-            if (bmp != null) putCache(url, bmp);
+            if (bmp != null) { putCache(key, bmp); NEGATIVE.remove(key); }
+            else NEGATIVE.put(key, System.currentTimeMillis());
             final Bitmap out = bmp;
             List<Callback> waiters;
             synchronized (IN_FLIGHT) {
-                waiters = IN_FLIGHT.remove(url);
+                waiters = IN_FLIGHT.remove(key);
             }
             if (waiters != null) {
                 for (Callback w : waiters) {
@@ -158,25 +218,90 @@ public final class Img {
         try { return b.getByteCount(); } catch (Throwable t) { return 0; }
     }
 
+    private static File diskFile(String url, int targetPx) {
+        Context ctx = appCtx;
+        if (ctx == null) return null;
+        try {
+            java.security.MessageDigest d =
+                    java.security.MessageDigest.getInstance("SHA-256");
+            byte[] h = d.digest(cacheKey(url, targetPx)
+                    .getBytes("UTF-8"));
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < 16; i++)
+                sb.append(String.format(java.util.Locale.US,
+                        "%02x", h[i]));
+            File dir = new File(ctx.getCacheDir(), "img");
+            //noinspection ResultOfMethodCallIgnored
+            dir.mkdirs();
+            return new File(dir, sb.toString() + ".bin");
+        } catch (Throwable t) { return null; }
+    }
+    private static byte[] readDisk(File f) {
+        if (f == null || !f.isFile() || f.length() <= 0
+                || f.length() > MAX_BYTES) return null;
+        try (InputStream in = new FileInputStream(f);
+             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[16384]; int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            //noinspection ResultOfMethodCallIgnored
+            f.setLastModified(System.currentTimeMillis());
+            return out.toByteArray();
+        } catch (Throwable t) { return null; }
+    }
+    private static void writeDisk(File f, byte[] bytes) {
+        if (f == null || bytes == null) return;
+        try {
+            File tmp = new File(f.getAbsolutePath() + ".tmp");
+            try (FileOutputStream out = new FileOutputStream(tmp)) {
+                out.write(bytes); out.flush();
+                try { out.getFD().sync(); } catch (Throwable ignored) {}
+            }
+            if (f.exists()) f.delete();
+            if (!tmp.renameTo(f)) tmp.delete();
+            // Prune LRU byte.
+            File[] fs = f.getParentFile().listFiles();
+            if (fs != null) {
+                long total = 0;
+                for (File x : fs) total += x.length();
+                java.util.Arrays.sort(fs, (a, b) ->
+                        Long.compare(a.lastModified(), b.lastModified()));
+                for (File x : fs) {
+                    if (total <= DISK_MAX_BYTES) break;
+                    if (x.equals(f)) continue;
+                    long len = x.length();
+                    if (x.delete()) total -= len;
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
     private static Bitmap download(String url, int targetPx) {
         HttpURLConnection c = null;
         boolean ok = false;
         try {
+            File disk = diskFile(url, targetPx);
+            byte[] bytes = readDisk(disk);
+            if (bytes == null) {
             c = (HttpURLConnection) new URL(url).openConnection();
             c.setConnectTimeout(6000);
             c.setReadTimeout(9000);
             c.setRequestProperty("User-Agent", "MusicDenny/1.0");
-            byte[] bytes;
+            int code = c.getResponseCode();
+            if (code != 200) return null;
+            long deadline = System.currentTimeMillis() + 20000;
             try (InputStream in = c.getInputStream()) {
                 ByteArrayOutputStream out = new ByteArrayOutputStream();
                 byte[] buf = new byte[16384];
                 int n, total = 0;
                 while ((n = in.read(buf)) > 0) {
+                    if (System.currentTimeMillis() > deadline)
+                        return null; // slow-drip F29
                     total += n;
                     if (total > MAX_BYTES) return null;
                     out.write(buf, 0, n);
                 }
                 bytes = out.toByteArray();
+            }
+            writeDisk(disk, bytes);
             }
             BitmapFactory.Options bounds = new BitmapFactory.Options();
             bounds.inJustDecodeBounds = true;
@@ -189,6 +314,7 @@ public final class Img {
             opts.inSampleSize = sample;
             Bitmap bmp = BitmapFactory.decodeByteArray(
                     bytes, 0, bytes.length, opts);
+            bmp = applyExifOrientation(bytes, bmp);
             // Stream sudah dibaca habis + ditutup: koneksi
             // dibiarkan hidup untuk dipakai ulang (keep-alive),
             // disconnect hanya saat gagal/terlalu besar.
@@ -424,31 +550,84 @@ public final class Img {
         for (int y = 0; y < h; y++) {
             int row = y * w;
             for (int x = 0; x < w; x++) {
-                int r = 0, g = 0, b = 0, n = 0;
+                int r = 0, g = 0, b = 0, a = 0, n = 0;
                 for (int k = -radius; k <= radius; k++) {
                     int xx = Math.max(0, Math.min(w - 1, x + k));
                     int c = px[row + xx];
-                    r += Color.red(c); g += Color.green(c); b += Color.blue(c);
-                    n++;
+                    int ca = Color.alpha(c);
+                    // Premultiplied: transparan tidak jadi hitam.
+                    r += Color.red(c) * ca / 255;
+                    g += Color.green(c) * ca / 255;
+                    b += Color.blue(c) * ca / 255;
+                    a += ca; n++;
                 }
-                tmp[row + x] = Color.rgb(r / n, g / n, b / n);
+                tmp[row + x] = a == 0 ? Color.TRANSPARENT
+                        : Color.argb(a / n,
+                                Math.min(255, r * 255 / Math.max(1, a)),
+                                Math.min(255, g * 255 / Math.max(1, a)),
+                                Math.min(255, b * 255 / Math.max(1, a)));
             }
         }
         int[] out = new int[w * h];
         for (int y = 0; y < h; y++) {
             for (int x = 0; x < w; x++) {
-                int r = 0, g = 0, b = 0, n = 0;
+                int r = 0, g = 0, b = 0, a = 0, n = 0;
                 for (int k = -radius; k <= radius; k++) {
                     int yy = Math.max(0, Math.min(h - 1, y + k));
                     int c = tmp[yy * w + x];
-                    r += Color.red(c); g += Color.green(c); b += Color.blue(c);
-                    n++;
+                    int ca = Color.alpha(c);
+                    r += Color.red(c) * ca / 255;
+                    g += Color.green(c) * ca / 255;
+                    b += Color.blue(c) * ca / 255;
+                    a += ca; n++;
                 }
-                out[y * w + x] = Color.rgb(r / n, g / n, b / n);
+                out[y * w + x] = a == 0 ? Color.TRANSPARENT
+                        : Color.argb(a / n,
+                                Math.min(255, r * 255 / Math.max(1, a)),
+                                Math.min(255, g * 255 / Math.max(1, a)),
+                                Math.min(255, b * 255 / Math.max(1, a)));
             }
         }
         Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
         bmp.setPixels(out, 0, w, 0, 0, w, h);
         return bmp;
+    }
+
+    /** Orientasi EXIF JPEG (mega): foto miring diputar/
+     *  dicerminkan sesuai tag, bukan tampil apa adanya. */
+    private static Bitmap applyExifOrientation(byte[] bytes,
+                                               Bitmap bmp) {
+        if (bmp == null || bytes == null || bytes.length < 2
+                || (bytes[0] & 0xff) != 0xff
+                || (bytes[1] & 0xff) != 0xd8) return bmp;
+        try {
+            ExifInterface ex = new ExifInterface(
+                    new ByteArrayInputStream(bytes));
+            int o = ex.getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL);
+            Matrix m = new Matrix();
+            switch (o) {
+                case ExifInterface.ORIENTATION_ROTATE_90:
+                    m.postRotate(90); break;
+                case ExifInterface.ORIENTATION_ROTATE_180:
+                    m.postRotate(180); break;
+                case ExifInterface.ORIENTATION_ROTATE_270:
+                    m.postRotate(270); break;
+                case ExifInterface.ORIENTATION_FLIP_HORIZONTAL:
+                    m.postScale(-1, 1); break;
+                case ExifInterface.ORIENTATION_FLIP_VERTICAL:
+                    m.postScale(1, -1); break;
+                case ExifInterface.ORIENTATION_TRANSPOSE:
+                    m.postRotate(90); m.postScale(-1, 1); break;
+                case ExifInterface.ORIENTATION_TRANSVERSE:
+                    m.postRotate(270); m.postScale(-1, 1); break;
+                default: return bmp;
+            }
+            Bitmap out = Bitmap.createBitmap(bmp, 0, 0,
+                    bmp.getWidth(), bmp.getHeight(), m, true);
+            if (out != bmp) bmp.recycle();
+            return out;
+        } catch (Throwable t) { return bmp; }
     }
 }
