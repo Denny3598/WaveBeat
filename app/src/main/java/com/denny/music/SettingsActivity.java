@@ -284,7 +284,7 @@ public class SettingsActivity extends Activity {
         final int forPage = page;
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(dark ? p.bg : 0xFFF5F5F7);
-        ScrollView scroll = new ScrollView(this);
+        ScrollView scroll = new Ui.StickyScrollView(this);
         currentScroll = scroll;
         displayedPage = forPage;
         scroll.setVerticalScrollBarEnabled(false);
@@ -340,11 +340,16 @@ public class SettingsActivity extends Activity {
         TextView title = Ui.text(this, t("Pengaturan", "Settings"),
                 25, true, p.text);
         title.setGravity(Gravity.CENTER);
+        // Judul ikut scroll pergi; tombol kembali menetap
+        // dan tidak goyang saat scroll cepat
+        // (StickyScrollView di pageRoot).
+        title.setTag(Ui.STICKY_SCROLL_AWAY_TAG);
         head.addView(title, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         head.addView(new View(this), new LinearLayout.LayoutParams(
                 Ui.dp(this, 42), Ui.dp(this, 42)));
         col.addView(head);
+        Ui.stickyHeaderButtons(head);
 
         col.addView(profileCard(), topLp(18));
 
@@ -2062,8 +2067,10 @@ public class SettingsActivity extends Activity {
                 t("Ikon aplikasi", "App icon"), 24, true, p.text)));
         headMeta.addView(Ui.oneLine(Ui.text(this,
                 t("Pengaturan", "Settings"), 14, false, p.muted)));
+        headMeta.setTag(Ui.STICKY_SCROLL_AWAY_TAG);
         head.addView(headMeta, headMetaLp);
         col.addView(head);
+        Ui.stickyHeaderButtons(head);
 
         String current = AppIcons.currentKey(this);
         boolean first = true;
@@ -2260,11 +2267,13 @@ public class SettingsActivity extends Activity {
                 Ui.dp(this, 42), Ui.dp(this, 42)));
         TextView titleTv = Ui.text(this, title, 25, true, p.text);
         titleTv.setGravity(Gravity.CENTER);
+        titleTv.setTag(Ui.STICKY_SCROLL_AWAY_TAG);
         head.addView(titleTv, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         head.addView(new View(this), new LinearLayout.LayoutParams(
                 Ui.dp(this, 42), Ui.dp(this, 42)));
         col.addView(head);
+        Ui.stickyHeaderButtons(head);
         return col;
     }
 
@@ -2284,8 +2293,18 @@ public class SettingsActivity extends Activity {
         LinearLayout col = pageRoot();
         FrameLayout back = circleBtn(Ui.IconView.CHEVRON_LEFT);
         back.setOnClickListener(v -> build());
-        col.addView(back, new LinearLayout.LayoutParams(
+        // Wadah header setinggi tombol kembali persis,
+        // supaya tombolnya menetap saat scroll tanpa
+        // mengubah posisi/ukuran dan latar lingkarannya
+        // tidak ikut dinolkan helper sticky.
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.addView(back, new LinearLayout.LayoutParams(
                 Ui.dp(this, 42), Ui.dp(this, 42)));
+        col.addView(head, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                Ui.dp(this, 42)));
+        Ui.stickyHeaderButtons(head);
         TextView pageTitle = Ui.text(this,
                 t("Equalizer", "Equalizer"), 32, true, p.text);
         LinearLayout.LayoutParams ptLp = topLp(10);

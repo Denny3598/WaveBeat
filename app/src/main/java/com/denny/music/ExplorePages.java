@@ -119,7 +119,7 @@ public final class ExplorePages {
         overlay.setBackgroundColor(p.bg);
         FrameLayout page = new FrameLayout(ctx);
         page.setBackgroundColor(p.bg);
-        ScrollView scroll = new ScrollView(ctx);
+        ScrollView scroll = new Ui.StickyScrollView(ctx);
         scroll.setVerticalScrollBarEnabled(false);
         LinearLayout col = new LinearLayout(ctx);
         col.setOrientation(LinearLayout.VERTICAL);

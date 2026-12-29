@@ -4579,13 +4579,161 @@ public final class Api {
                 || pl.startsWith("RD") || "mix".equals(i.kind);
     }
 
+    /**
+     * Kartu mix/playlist di dalam rak mix, bentuk renderer
+     * apa pun: browseEndpoint VL/RD, atau watchEndpoint
+     * (videoId lagu benih + playlistId mix) yang parser
+     * tandai kind "song". Kartu bentuk kedua BUKAN lagu
+     * lepas: musicVideoType-nya tipe lagu benih, jadi
+     * menyaringnya dengan isVideoSong membuang hampir
+     * semua mix pribadi dan menyisakan kartu yang benihnya
+     * episode podcast (pengecualian isVideoSong) -- akar
+     * "Mix Anda hanya satu kartu Episode Baru".
+     */
+    private static boolean isPlaylistCardInMixShelf(Item i) {
+        return isMixItem(i) || (i != null
+                && "song".equals(i.kind)
+                && !nz(i.playlistId).isEmpty());
+    }
+
     private static boolean isMixShelf(Section sh) {
         if (sh == null || sh.items == null || sh.items.isEmpty()) {
             return false;
         }
-        int mixes = 0;
-        for (Item i : sh.items) if (isMixItem(i)) mixes++;
-        return mixes > 0 && mixes * 2 >= sh.items.size();
+        int mixes = 0, cards = 0;
+        for (Item i : sh.items) {
+            if (isMixItem(i)) mixes++;
+            if (isPlaylistCardInMixShelf(i)) cards++;
+        }
+        if (mixes > 0 && mixes * 2 >= sh.items.size()) {
+            return true;
+        }
+        // Rak Mix Anda sungguhan tetap rak mix walau id
+        // mix pribadinya bukan awalan RD; rak lagu biasa
+        // tidak ikut tertelan aturan ini.
+        return YOUR_MIX_RE.matcher(nz(sh.title)).find()
+                && cards > 0 && cards * 2 >= sh.items.size();
+    }
+
+    /** Identitas mix untuk dedupe lintas sumber (Beranda
+     *  watchEndpoint vs perpustakaan browseEndpoint):
+     *  playlistId yang sama, browseId VL-nya dibuka. */
+    private static String mixIdentity(Item i) {
+        if (i == null) return "";
+        String pl = nz(i.playlistId);
+        if (!pl.isEmpty()) return "pl:" + pl;
+        String b = nz(i.browseId);
+        if (b.startsWith("VL") && b.length() > 2) {
+            return "pl:" + b.substring(2);
+        }
+        return b.isEmpty() ? "" : "br:" + b;
+    }
+
+    /** Salinan kartu mix siap tampil/dibuka: kind "mix"
+     *  (klik membuka detail mix, bukan memutar lagu benih)
+     *  dan browseId/playlistId saling dilengkapi supaya
+     *  detail + artwork jalan untuk kedua bentuk renderer. */
+    private static Item asMixItem(Item i) {
+        Item c = copyItem(i);
+        if (nz(c.playlistId).isEmpty()
+                && nz(c.browseId).startsWith("VL")) {
+            c.playlistId = c.browseId.substring(2);
+        }
+        if (nz(c.browseId).isEmpty()
+                && !nz(c.playlistId).isEmpty()) {
+            c.browseId = "VL" + c.playlistId;
+        }
+        c.kind = "mix";
+        return c;
+    }
+
+    private static String mixDedupeKey(Item i) {
+        String id = mixIdentity(i);
+        return !id.isEmpty() ? id
+                : joinKey(i.kind, i.videoId, i.title);
+    }
+
+    /**
+     * Rak mix Beranda dibersihkan: kartu mix/playlist
+     * dipertahankan apa pun tipe lagu benihnya (aturan
+     * audio-only berlaku untuk lagu di dalam mix, yang
+     * disaring/ditukar di detail seperti playlist lain);
+     * item bukan kartu playlist tetap lewat saringan
+     * video seperti sebelumnya. Null bila bukan rak mix
+     * atau kosong sesudah dibersihkan.
+     */
+    private static Section cleanRadioMixShelf(Section sh) {
+        if (!isMixShelf(sh)) return null;
+        List<Item> items = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (Item i : sh.items) {
+            if (i == null) continue;
+            Item c;
+            if (isPlaylistCardInMixShelf(i)) {
+                c = asMixItem(i);
+            } else {
+                if (isVideoSong(i)) continue;
+                c = copyItem(i);
+                if ("playlist".equals(c.kind)) c.kind = "mix";
+            }
+            if (seen.add(mixDedupeKey(c))) items.add(c);
+        }
+        return items.isEmpty() ? null
+                : copySectionWithItems(sh, items);
+    }
+
+    /**
+     * Mix pribadi perpustakaan digabung ke rak Mix Anda,
+     * bukan ditahan hanya karena rak itu sudah ada dari
+     * Beranda (rak Beranda bisa subset): yang belum ada
+     * ditambah di belakang urutan Beranda, dedupe per
+     * identitas mix. Tanpa rak Mix Anda, rak sintetis
+     * dibuat di depan berisi mix yang belum tampil di rak
+     * mix Beranda mana pun, supaya tidak dobel.
+     */
+    private static void mergeLibraryMixes(
+            List<Section> shelves, List<Item> mixes) {
+        if (shelves == null || mixes == null || mixes.isEmpty()) {
+            return;
+        }
+        Section yourMix = null;
+        for (Section sh : shelves) {
+            if (YOUR_MIX_RE.matcher(nz(sh.title)).find()) {
+                yourMix = sh;
+                break;
+            }
+        }
+        if (yourMix != null) {
+            if (yourMix.items == null) {
+                yourMix.items = new ArrayList<>();
+            }
+            Set<String> seen = new HashSet<>();
+            for (Item i : yourMix.items) {
+                seen.add(mixDedupeKey(i));
+            }
+            for (Item m : mixes) {
+                if (seen.add(mixDedupeKey(m))) {
+                    yourMix.items.add(m);
+                }
+            }
+            return;
+        }
+        Set<String> shown = new HashSet<>();
+        for (Section sh : shelves) {
+            if (sh.items == null) continue;
+            for (Item i : sh.items) shown.add(mixDedupeKey(i));
+        }
+        List<Item> fresh = new ArrayList<>();
+        for (Item m : mixes) {
+            if (shown.add(mixDedupeKey(m))) fresh.add(m);
+        }
+        if (fresh.isEmpty()) return;
+        Section your = new Section(
+                "id".equals(ContentLocale.hl())
+                        ? "Mix Anda" : "Your Mix",
+                "", fresh);
+        your.shelfKind = "synthetic";
+        shelves.add(0, your);
     }
 
     public static List<Section> radioShelves() {
@@ -4630,17 +4778,8 @@ public final class Api {
             errorKind = "timeout";
         }
         for (Section sh : homeShelves) {
-            if (isMixShelf(sh) && !sh.items.isEmpty()) {
-                List<Item> items = new ArrayList<>();
-                for (Item i : sh.items) {
-                    Item c = copyItem(i);
-                    if ("playlist".equals(c.kind)) c.kind = "mix";
-                    if (!isVideoSong(c)) items.add(c);
-                }
-                if (!items.isEmpty()) {
-                    shelves.add(copySectionWithItems(sh, items));
-                }
-            }
+            Section clean = cleanRadioMixShelf(sh);
+            if (clean != null) shelves.add(clean);
         }
         if (libFut != null) {
             List<Item> mixes = new ArrayList<>();
@@ -4657,13 +4796,13 @@ public final class Api {
                     }
                 }
                 if (got != null) {
+                    Set<String> seenMix = new HashSet<>();
                     for (Item i : got.items) {
                         if (isMixItem(i)) {
-                            Item c = copyItem(i);
-                            if ("playlist".equals(c.kind)) {
-                                c.kind = "mix";
+                            Item c = asMixItem(i);
+                            if (seenMix.add(mixDedupeKey(c))) {
+                                mixes.add(c);
                             }
-                            mixes.add(c);
                         }
                     }
                 }
@@ -4672,22 +4811,11 @@ public final class Api {
                 failedSources.add("library");
                 if (errorKind.isEmpty()) errorKind = "timeout";
             }
-            boolean hasYourMix = false;
-            for (Section sh : shelves) {
-                // Hanya rak Mix Anda sungguhan (A12), bukan
-                // rak mix mana pun.
-                if (YOUR_MIX_RE.matcher(nz(sh.title)).find()) {
-                    hasYourMix = true;
-                }
-            }
-            if (!mixes.isEmpty() && !hasYourMix) {
-                Section your = new Section(
-                        "id".equals(ContentLocale.hl())
-                                ? "Mix Anda" : "Your Mix",
-                        "", mixes);
-                your.shelfKind = "synthetic";
-                shelves.add(0, your);
-            }
+            // Rak Mix Anda dari Beranda bukan alasan menahan
+            // mix pribadi perpustakaan: gabung yang belum
+            // ada (mergeLibraryMixes), jangan cuma sintetis
+            // saat raknya absen.
+            mergeLibraryMixes(shelves, mixes);
         }
         List<Mood> moodList = new ArrayList<>();
         try {
@@ -4752,13 +4880,13 @@ public final class Api {
                             // Hanya mix sungguhan (F54): album/
                             // artis/podcast tidak berlabel Mix,
                             // lagu tidak dibuang diam-diam.
+                            // Bentuk watchEndpoint (browseId
+                            // kosong, playlistId RD) sah juga:
+                            // asMixItem melengkapi browseId-nya.
                             if (!isMixItem(i)) continue;
-                            String k = joinKey(i.browseId,
-                                    i.params, i.videoId);
-                            if (!nz(i.browseId).isEmpty()
-                                    && seen.add(k)) {
-                                Item c = copyItem(i);
-                                c.kind = "mix";
+                            Item c = asMixItem(i);
+                            String k = mixIdentity(c);
+                            if (!k.isEmpty() && seen.add(k)) {
                                 items.add(c);
                             }
                         }

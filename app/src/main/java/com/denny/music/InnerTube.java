@@ -3040,8 +3040,28 @@ public class InnerTube {
         // terbukti di sisi lain = exact 100.
         String candPool = sa + " " + sal0 + " " + st2;
         String origPool = na + " " + nal + " " + nt;
+        // Artis dinilai lebih dulu: judul dwibahasa di
+        // bawah hanya exact bila artisnya memang sama,
+        // bukan sekadar judulnya mirip.
+        String saClean = sa.replaceAll(" topic$", "").trim();
+        boolean artistOk = !na.isEmpty() && !saClean.isEmpty()
+                && (saClean.equals(na)
+                || tokenSubset(saClean, na)
+                || tokenSubset(na, saClean));
+        // Judul dwibahasa: asal "사랑인가 봐 Love, Maybe"
+        // artis MeloMance, kandidat audio resmi hanya
+        // "Love, Maybe" artis sama di album OST lain.
+        // Dulu itu subset 55 + artis 60 = 115 < 140 dan
+        // lagunya hilang. Satu bagian judul yang utuh
+        // (bagian aksara/bahasa lain dibuang seluruhnya,
+        // bukan dipotong di tengah) + artis sama kini
+        // exact 100; aturan umumnya di
+        // bilingualTitleExact, semua bahasa/aksara.
         boolean titleExact = titleCoreExact(titleCore,
-                ntCore, candPool, origPool);
+                ntCore, candPool, origPool)
+                || (artistOk && bilingualTitleExact(
+                        titleCore, ntCore, s.title,
+                        cleanTitle, candPool, origPool));
         if (titleExact) score += 100;
         else if (tokenSubset(featSplit(titleCore)[0],
                         featSplit(ntCore)[0])
@@ -3091,11 +3111,6 @@ public class InnerTube {
                     + "), skor judul " + score);
             return out;
         }
-        String saClean = sa.replaceAll(" topic$", "").trim();
-        boolean artistOk = !na.isEmpty() && !saClean.isEmpty()
-                && (saClean.equals(na)
-                || tokenSubset(saClean, na)
-                || tokenSubset(na, saClean));
         boolean albumExact = !nal.isEmpty()
                 && sal0.equals(nal);
         // Bentuk subtitle kandidat ambigu sesudah
@@ -3681,6 +3696,330 @@ public class InnerTube {
         if (!cTail.isEmpty() && !cTail.equals(oTail)
                 && !tokenSubset(cTail, origPool)) return false;
         return true;
+    }
+
+    /** Kata varian/kualifikasi: segmen berisi kata ini
+     *  bukan judul alternatif bahasa lain, melainkan
+     *  rekaman lain (Instrumental/Live/Part 2/dll). */
+    private static final String[] QUALIFIER_WORDS = {
+            "reprise", "instrumental", "unplugged", "live",
+            "remix", "karaoke", "acoustic", "sped",
+            "slowed", "nightcore", "cover", "demo", "mix",
+            "trending", "explicit", "clean", "part",
+            "volume", "chapter", "episode", "version",
+            "edition", "original"};
+
+    /**
+     * Judul dwibahasa exact, umum untuk semua bahasa dan
+     * aksara. Satu sisi boleh hanya memuat satu bagian
+     * judul yang utuh dari sisi lain yang dwibahasa
+     * ("사랑인가 봐 Love, Maybe" vs "Love, Maybe", atau
+     * sebaliknya), atau kedua sisi dwibahasa dengan
+     * bagian yang sama persis walau urutannya tertukar.
+     * Bagian ditentukan dua cara yang saling melengkapi:
+     * run aksara Unicode (Hangul/Latin, kana/Latin,
+     * Arab/Latin, Kiril/Latin, dst) dan segmen pemisah
+     * kuat di judul mentah (kurung/slash/pipe, untuk
+     * dwibahasa seaksara seperti "Amor Eterno (Eternal
+     * Love)"). Potongan di tengah bagian ("Love" saja,
+     * "사랑인가" saja, melintasi batas "봐 Love") bukan
+     * bagian utuh dan tidak exact. Pemanggil wajib
+     * menggerbang artis sama; varian lain tetap ditolak
+     * pemeriksaan varian dan kualifikasi di sini.
+     */
+    private static boolean bilingualTitleExact(
+            String candTitle, String origTitle,
+            String candRaw, String origRaw,
+            String candPool, String origPool) {
+        String[] c = featOnlySplit(candTitle);
+        String[] o = featOnlySplit(origTitle);
+        if (c[1].isEmpty() && o[1].isEmpty()) {
+            c = featSplit(candTitle);
+            o = featSplit(origTitle);
+        }
+        if (c[0].isEmpty() || o[0].isEmpty()
+                || c[0].equals(o[0])) {
+            return false;
+        }
+        String oTail = o[1].replaceAll("\\bmore\\b", " ")
+                .replaceAll("\\s+", " ").trim();
+        String cTail = c[1].replaceAll("\\bmore\\b", " ")
+                .replaceAll("\\s+", " ").trim();
+        if (!oTail.isEmpty() && !oTail.equals(cTail)
+                && !tokenSubset(oTail, candPool)) return false;
+        if (!cTail.isEmpty() && !cTail.equals(oTail)
+                && !tokenSubset(cTail, origPool)) return false;
+        java.util.List<java.util.List<String>> candSegs =
+                titlePartSegmentations(c[0], candRaw);
+        java.util.List<java.util.List<String>> origSegs =
+                titlePartSegmentations(o[0], origRaw);
+        if (meaningfulTitlePart(c[0])) {
+            for (java.util.List<String> seg : origSegs) {
+                if (seg.contains(c[0])) return true;
+            }
+        }
+        if (meaningfulTitlePart(o[0])) {
+            for (java.util.List<String> seg : candSegs) {
+                if (seg.contains(o[0])) return true;
+            }
+        }
+        for (java.util.List<String> cs : candSegs) {
+            for (java.util.List<String> os : origSegs) {
+                java.util.List<String> a =
+                        new ArrayList<>(cs);
+                java.util.List<String> b =
+                        new ArrayList<>(os);
+                java.util.Collections.sort(a);
+                java.util.Collections.sort(b);
+                if (a.equals(b)) return true;
+            }
+        }
+        return false;
+    }
+
+    /** Bagian judul cukup berarti untuk membuktikan:
+     *  minimal dua huruf, jadi "A (사랑)" vs "A" tidak
+     *  exact hanya dari satu huruf. */
+    private static boolean meaningfulTitlePart(String part) {
+        int letters = 0;
+        for (int i = 0; i < part.length();) {
+            int cp = part.codePointAt(i);
+            if (Character.isLetter(cp)) letters++;
+            i += Character.charCount(cp);
+        }
+        return letters >= 2;
+    }
+
+    /** Segmentasi bagian judul yang sah: cara aksara dari
+     *  judul inti ternormalisasi dan cara pemisah dari
+     *  judul mentah. Segmentasi yang memuat bagian
+     *  kualifikasi murni ("part 2", "instrumental")
+     *  dibuang: sisi itu rekaman berkualifikasi, bukan
+     *  dwibahasa polos. */
+    private static java.util.List<java.util.List<String>>
+            titlePartSegmentations(String core, String raw) {
+        java.util.List<java.util.List<String>> out =
+                new ArrayList<>();
+        java.util.List<String> byScript =
+                scriptTitleParts(core);
+        if (validTitleParts(byScript)) out.add(byScript);
+        java.util.List<String> bySeparator =
+                separatorTitleParts(raw);
+        if (validTitleParts(bySeparator)
+                && !out.contains(bySeparator)) {
+            out.add(bySeparator);
+        }
+        return out;
+    }
+
+    private static boolean validTitleParts(
+            java.util.List<String> parts) {
+        if (parts == null || parts.size() < 2) return false;
+        for (String part : parts) {
+            if (part.isEmpty() || qualifierOnlyPart(part)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Bagian yang isinya hanya kata kualifikasi/angka:
+     *  "part 2", "instrumental", "live version". */
+    private static boolean qualifierOnlyPart(String part) {
+        boolean qualifier = false;
+        for (String token : part.split(" ")) {
+            if (token.matches("\\d+")) continue;
+            boolean known = false;
+            for (String q : QUALIFIER_WORDS) {
+                if (q.equals(token)) { known = true; break; }
+            }
+            if (!known) return false;
+            qualifier = true;
+        }
+        return qualifier;
+    }
+
+    /** Bagian judul menurut run aksara Unicode: token
+     *  beraksara sama/serumpun menyatu, batas aksara
+     *  lain memisah. Han serumpun dengan kana/Hangul/
+     *  Bopomofo (kanji/hanja dalam judul Jepang/Korea
+     *  tidak memecah bagiannya); angka netral menempel
+     *  ke bagian sebelumnya. Token campuran tanpa spasi
+     *  ("뛰어jump" sesudah normalisasi, "夜に駆けるracing")
+     *  dipecah di batas aksara tak serumpun. */
+    private static java.util.List<String> scriptTitleParts(
+            String core) {
+        java.util.List<String> unitText = new ArrayList<>();
+        java.util.List<java.util.Set<
+                Character.UnicodeScript>> unitScripts =
+                new ArrayList<>();
+        for (String token : core.split(" ")) {
+            if (token.isEmpty()) continue;
+            StringBuilder run = new StringBuilder();
+            java.util.Set<Character.UnicodeScript> scripts =
+                    new HashSet<>();
+            for (int i = 0; i < token.length();) {
+                int cp = token.codePointAt(i);
+                Character.UnicodeScript script =
+                        letterScript(cp);
+                if (script != null && !scripts.isEmpty()
+                        && !scripts.contains(script)
+                        && !compatibleWithAny(script,
+                                scripts)) {
+                    unitText.add(run.toString());
+                    unitScripts.add(scripts);
+                    run = new StringBuilder();
+                    scripts = new HashSet<>();
+                }
+                run.appendCodePoint(cp);
+                if (script != null) scripts.add(script);
+                i += Character.charCount(cp);
+            }
+            if (run.length() > 0) {
+                unitText.add(run.toString());
+                unitScripts.add(scripts);
+            }
+        }
+        java.util.List<String> parts = new ArrayList<>();
+        java.util.Set<Character.UnicodeScript> partScripts =
+                null;
+        for (int i = 0; i < unitText.size(); i++) {
+            java.util.Set<Character.UnicodeScript> scripts =
+                    unitScripts.get(i);
+            boolean merge = partScripts != null
+                    && (scripts.isEmpty()
+                            || partScripts.isEmpty()
+                            || !java.util.Collections.disjoint(
+                                    scripts, partScripts)
+                            || compatibleSets(scripts,
+                                    partScripts));
+            if (merge) {
+                int last = parts.size() - 1;
+                parts.set(last,
+                        parts.get(last) + " " + unitText.get(i));
+                partScripts.addAll(scripts);
+            } else {
+                parts.add(unitText.get(i));
+                partScripts = new HashSet<>(scripts);
+            }
+        }
+        return parts;
+    }
+
+    private static Character.UnicodeScript letterScript(
+            int cp) {
+        if (!Character.isLetter(cp)) return null;
+        Character.UnicodeScript script =
+                Character.UnicodeScript.of(cp);
+        if (script == Character.UnicodeScript.COMMON
+                || script == Character.UnicodeScript.INHERITED
+                || script == Character.UnicodeScript.UNKNOWN) {
+            return null;
+        }
+        return script;
+    }
+
+    private static boolean compatibleWithAny(
+            Character.UnicodeScript script,
+            java.util.Set<Character.UnicodeScript> scripts) {
+        for (Character.UnicodeScript other : scripts) {
+            if (compatibleScripts(script, other)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean compatibleSets(
+            java.util.Set<Character.UnicodeScript> a,
+            java.util.Set<Character.UnicodeScript> b) {
+        for (Character.UnicodeScript script : a) {
+            if (compatibleWithAny(script, b)) return true;
+        }
+        return false;
+    }
+
+    /** Aksara yang lazim bercampur dalam satu bahasa:
+     *  Han dengan kana/Hangul/Bopomofo, hiragana dengan
+     *  katakana. Aksara lain hanya serumpun dengan
+     *  dirinya, jadi batasnya batas bahasa. */
+    private static boolean compatibleScripts(
+            Character.UnicodeScript a,
+            Character.UnicodeScript b) {
+        if (a == b) return true;
+        Character.UnicodeScript han =
+                Character.UnicodeScript.HAN;
+        if (a == han || b == han) {
+            Character.UnicodeScript other = a == han ? b : a;
+            return other == Character.UnicodeScript.HIRAGANA
+                    || other == Character.UnicodeScript.KATAKANA
+                    || other == Character.UnicodeScript.HANGUL
+                    || other == Character.UnicodeScript.BOPOMOFO;
+        }
+        return (a == Character.UnicodeScript.HIRAGANA
+                        && b == Character.UnicodeScript.KATAKANA)
+                || (a == Character.UnicodeScript.KATAKANA
+                        && b == Character.UnicodeScript.HIRAGANA);
+    }
+
+    /** Bagian judul menurut pemisah kuat judul mentah:
+     *  kurung (termasuk kurung lebar CJK), slash, pipe,
+     *  tilde. Dash/titik dua tidak dipakai: itu penanda
+     *  subjudul, bukan judul alternatif. Segmen kredit
+     *  feat, From, label rilis, dan konteks OST dibuang;
+     *  segmen berisi kata kualifikasi membatalkan cara
+     *  ini ("Love, Maybe (Instrumental)" bukan
+     *  dwibahasa), cara aksara tetap dinilai terpisah. */
+    private static java.util.List<String>
+            separatorTitleParts(String raw) {
+        java.util.List<String> parts = new ArrayList<>();
+        if (raw == null || raw.isEmpty()) return parts;
+        String split = raw.replaceAll(
+                "[\\(\\)\\[\\]\\{\\}<>\\uFF08\\uFF09"
+                        + "\\u3010\\u3011\\u300C\\u300D"
+                        + "\\u300E\\u300F/\\|~\\uFF5E]",
+                "\n");
+        for (String segment : split.split("\n")) {
+            String n = norm(segment);
+            if (n.isEmpty()) continue;
+            if (n.startsWith("feat ") || n.equals("feat")
+                    || n.startsWith("from ")
+                    || n.equals("from")) {
+                continue;
+            }
+            String[] tokens = n.split(" ");
+            String last = tokens[tokens.length - 1];
+            if (last.equals("ost")
+                    || last.equals("soundtrack")) {
+                continue;
+            }
+            boolean labelOnly = true;
+            for (String token : tokens) {
+                if (!token.matches("\\d+")
+                        && !java.util.Arrays.asList("official",
+                                "audio", "video", "lyric",
+                                "lyrics", "only")
+                                .contains(token)
+                        && !token.equals("visualizer")
+                        && !token.equals("remaster")
+                        && !token.equals("remastered")) {
+                    labelOnly = false;
+                    break;
+                }
+            }
+            if (labelOnly) continue;
+            for (String token : tokens) {
+                for (String q : QUALIFIER_WORDS) {
+                    if (q.equals(token)) {
+                        return new ArrayList<>();
+                    }
+                }
+            }
+            String part = featOnlySplit(
+                    stripReleaseLabels(n))[0].trim();
+            if (!part.isEmpty()) parts.add(part);
+        }
+        return parts;
     }
 
     /** Label rilis di judul kandidat bukan bagian lagu:

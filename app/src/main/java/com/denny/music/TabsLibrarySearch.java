@@ -479,7 +479,7 @@ public final class TabsLibrarySearch {
             gen++;
             root.animate().cancel();
             root.removeAllViews();
-            ScrollView scroll = new ScrollView(ctx);
+            ScrollView scroll = new Ui.StickyScrollView(ctx);
             scroll.setVerticalScrollBarEnabled(false);
             LinearLayout content = col(ctx);
             content.setPadding(0, 0, 0, bottomPad(host));
@@ -820,7 +820,7 @@ public final class TabsLibrarySearch {
             root.setBackgroundColor(p.bg);
             bodies.clear();
 
-            ScrollView scroll = new ScrollView(ctx);
+            ScrollView scroll = new Ui.StickyScrollView(ctx);
             scroll.setVerticalScrollBarEnabled(false);
             LinearLayout content = col(ctx);
             contentCol = content;
@@ -2868,7 +2868,7 @@ public final class TabsLibrarySearch {
             root.removeAllViews();
             root.setBackgroundColor(p.bg);
 
-            ScrollView scroll = new ScrollView(ctx);
+            ScrollView scroll = new Ui.StickyScrollView(ctx);
             searchScroll = scroll;
             scroll.setVerticalScrollBarEnabled(false);
             LinearLayout content = col(ctx);
@@ -2945,7 +2945,12 @@ public final class TabsLibrarySearch {
             content.addView(top);
             Ui.stickyHeaderButtons(top);
 
-            results = col(ctx);
+            // Isi Cari memudar sebelum header menetap
+            // (mock wavebeat-cari-scroll-header.gif):
+            // gradasi latar halaman di atas isi results
+            // saja, pill cari + avatar di luar kolom ini
+            // tetap pekat dan menetap.
+            results = new Ui.TopFadeColumn(ctx, p.bg);
             content.addView(results);
 
             input.addTextChangedListener(new TextWatcher() {

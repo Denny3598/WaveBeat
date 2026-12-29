@@ -147,7 +147,7 @@ public final class TabsExploreRadio {
     }
 
     private static ScrollView scrollOf(Context ctx, LinearLayout column) {
-        ScrollView sv = new ScrollView(ctx);
+        ScrollView sv = new Ui.StickyScrollView(ctx);
         sv.setVerticalScrollBarEnabled(false);
         sv.setFillViewport(true);
         sv.addView(column, new FrameLayout.LayoutParams(

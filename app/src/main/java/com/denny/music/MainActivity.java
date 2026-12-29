@@ -2256,7 +2256,7 @@ public class MainActivity extends Activity implements Host {
         Ui.P p = Ui.palette(dark);
         FrameLayout wrap = new FrameLayout(this);
         wrap.setBackgroundColor(p.bg);
-        ScrollView scroll = new ScrollView(this);
+        ScrollView scroll = new Ui.StickyScrollView(this);
         scroll.setVerticalScrollBarEnabled(false);
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);

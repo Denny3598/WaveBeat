@@ -5,7 +5,10 @@ import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.LinearGradient;
+import android.graphics.Matrix;
 import android.graphics.Paint;
+import android.graphics.Shader;
 import android.graphics.Path;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffXfermode;
@@ -2208,10 +2211,83 @@ public final class Ui {
         return false;
     }
 
+    /**
+     * ScrollView khusus halaman ber-header menetap.
+     *
+     * Akar goyang saat scroll cepat: dulu translasi header
+     * diperbarui dari OnScrollChangedListener. Listener itu
+     * dibagikan ViewTreeObserver sebelum frame digambar,
+     * sedangkan posisi scroll fling baru maju di
+     * computeScroll() saat frame yang sama digambar. Jadi
+     * isi sudah pindah ke posisi baru, header masih memakai
+     * posisi frame sebelumnya: telat satu frame, dan pada
+     * fling cepat selisih per frame besar sehingga header
+     * terlihat goyang/menyusul-nyusul.
+     *
+     * Perbaikannya arsitektural, bukan mengejar listener:
+     * translasi disinkronkan di jalur scroll/gambar itu
+     * sendiri. computeScroll() menyinkronkan tepat sesudah
+     * posisi fling maju, onScrollChanged() saat jari
+     * menggeser/program menggeser, dan dispatchDraw()
+     * menyinkronkan sekali lagi sebelum anak digambar
+     * dengan posisi scroll final frame itu. Header dan isi
+     * selalu memakai scrollY yang sama pada frame yang
+     * sama, jadi tidak ada frame yang headernya tertinggal.
+     */
+    public static class StickyScrollView extends ScrollView {
+        public StickyScrollView(Context ctx) { super(ctx); }
+
+        @Override
+        public void computeScroll() {
+            super.computeScroll();
+            syncStickyHeaders(this);
+        }
+
+        @Override
+        protected void onScrollChanged(int l, int t,
+                                       int oldl, int oldt) {
+            super.onScrollChanged(l, t, oldl, oldt);
+            syncStickyHeaders(this);
+        }
+
+        @Override
+        protected void dispatchDraw(Canvas canvas) {
+            syncStickyHeaders(this);
+            super.dispatchDraw(canvas);
+        }
+    }
+
+    /** Sinkronkan semua header menetap di scroll ini ke
+     *  scrollY saat ini. Dipanggil StickyScrollView dari
+     *  jalur scroll/gambar; aman dipanggil berulang karena
+     *  nilai yang sama tidak dipasang ulang. */
+    private static void syncStickyHeaders(ScrollView scroll) {
+        if (scroll == null) return;
+        List<StickyHeaderBinding> bindings =
+                STICKY_HEADERS.get(scroll);
+        if (bindings == null || bindings.isEmpty()) return;
+        applyStickyHeaders(scroll, bindings);
+    }
+
+    private static void setIfChanged(View view, float translationY,
+                                     float alpha, float scale) {
+        if (Math.abs(view.getTranslationY() - translationY) > 0.01f) {
+            view.setTranslationY(translationY);
+        }
+        if (Math.abs(view.getAlpha() - alpha) > 0.001f) {
+            view.setAlpha(alpha);
+        }
+        if (Math.abs(view.getScaleX() - scale) > 0.001f) {
+            view.setScaleX(scale);
+        }
+        if (Math.abs(view.getScaleY() - scale) > 0.001f) {
+            view.setScaleY(scale);
+        }
+    }
+
     private static void applyStickyHeaders(
-            java.lang.ref.WeakReference<ScrollView> scrollRef,
+            ScrollView scroll,
             List<StickyHeaderBinding> bindings) {
-        ScrollView scroll = scrollRef.get();
         if (scroll == null) return;
         int y = Math.max(0, scroll.getScrollY());
         for (int i = bindings.size() - 1; i >= 0; i--) {
@@ -2221,7 +2297,9 @@ public final class Ui {
                 bindings.remove(i);
                 continue;
             }
-            header.setTranslationY(y);
+            if (Math.abs(header.getTranslationY() - y) > 0.01f) {
+                header.setTranslationY(y);
+            }
             for (java.lang.ref.WeakReference<View> ref
                     : binding.scrollAway) {
                 View view = ref.get();
@@ -2237,25 +2315,30 @@ public final class Ui {
                                     dp(view.getContext(), 56)));
                     float eased = progress * progress
                             * (3f - 2f * progress);
-                    view.setTranslationY(-y
-                            - eased * dp(view.getContext(), 14));
-                    view.setAlpha(1f - eased);
-                    float scale = 1f - 0.18f * eased;
-                    view.setScaleX(scale);
-                    view.setScaleY(scale);
+                    setIfChanged(view,
+                            -y - eased * dp(view.getContext(), 14),
+                            1f - eased, 1f - 0.18f * eased);
                 } else {
-                    view.setTranslationY(-y);
-                    view.setAlpha(1f);
-                    view.setScaleX(1f);
-                    view.setScaleY(1f);
+                    setIfChanged(view, -y, 1f, 1f);
                 }
             }
             if (header.getParent() instanceof ViewGroup) {
                 ViewGroup parent = (ViewGroup) header.getParent();
-                parent.setClipChildren(false);
-                parent.setClipToPadding(false);
+                if (parent.getClipChildren()) {
+                    parent.setClipChildren(false);
+                }
+                if (parent.getClipToPadding()) {
+                    parent.setClipToPadding(false);
+                }
             }
         }
+    }
+
+    private static void applyStickyHeaders(
+            java.lang.ref.WeakReference<ScrollView> scrollRef,
+            List<StickyHeaderBinding> bindings) {
+        ScrollView scroll = scrollRef.get();
+        if (scroll != null) applyStickyHeaders(scroll, bindings);
     }
 
     /**
@@ -2325,13 +2408,248 @@ public final class Ui {
         final java.lang.ref.WeakReference<ScrollView> scrollRef =
                 new java.lang.ref.WeakReference<>(scroll);
         final List<StickyHeaderBinding> boundList = bindings;
-        if (register) {
+        if (register
+                && !(scroll instanceof StickyScrollView)) {
+            // Cadangan saja bila suatu saat header dipasang
+            // di ScrollView polos: tetap menetap, walau
+            // sinkronisasi listener bisa telat satu frame.
+            // Semua halaman ber-header menetap sekarang
+            // memakai StickyScrollView, jadi jalur ini tidak
+            // dipakai dan tidak ada lagi goyang satu frame.
             scroll.getViewTreeObserver()
                     .addOnScrollChangedListener(() ->
                             applyStickyHeaders(scrollRef, boundList));
         }
         applyStickyHeaders(scrollRef, boundList);
         header.post(() -> applyStickyHeaders(scrollRef, boundList));
+    }
+
+    /**
+     * Kolom isi Cari: isi memudar sebelum mencapai header
+     * menetap (mock wavebeat-cari-scroll-header.gif).
+     * Baris yang naik mulai memudar sekitar 32dp sebelum
+     * bawah tumpukan header menetap dan habis tepat di
+     * bawahnya, jadi tidak ada baris yang terpotong keras
+     * atau terbaca di celah samping pill cari/avatar.
+     *
+     * Memudarnya digambar sebagai gradasi warna latar
+     * halaman di atas isi kolom ini saja, sesudah anak
+     * digambar dan dengan scrollY final frame itu (jalur
+     * dispatchDraw yang sama dengan sinkronisasi header),
+     * jadi zona pudarnya tidak ikut goyang. Header cari
+     * sendiri berada di luar kolom ini dan ber-z tinggi,
+     * tidak ikut tertutup gradasi. Bila di dalam kolom ada
+     * header menetap kedua (tombol kembali semua hasil
+     * pencarian), zona pudar dihitung dari bawah header
+     * itu dan bagian header yang menetap digambar ulang di
+     * atas gradasi, sementara judulnya yang scroll pergi
+     * tetap tertutup gradasi seperti isi lain.
+     * Saat belum scroll tidak ada pudar sama sekali, dan
+     * pudarnya masuk bertahap mengikuti scroll awal,
+     * persis mock: judul di bawah pill tetap pekat saat
+     * diam lalu memudar saat mendekati pill.
+     */
+    public static class TopFadeColumn extends LinearLayout {
+        private final int fadeBg;
+        private final int fadeLen;
+        private final Paint fadePaint =
+                new Paint(Paint.ANTI_ALIAS_FLAG);
+        private LinearGradient fadeShader;
+        private int shaderAlpha = -1;
+        private final Matrix shaderMatrix = new Matrix();
+
+        public TopFadeColumn(Context ctx, int bgColor) {
+            super(ctx);
+            setOrientation(VERTICAL);
+            fadeBg = bgColor;
+            fadeLen = dp(ctx, 32);
+        }
+
+        @Override
+        protected void dispatchDraw(Canvas canvas) {
+            super.dispatchDraw(canvas);
+            ScrollView scroll = null;
+            View current = getParent() instanceof View
+                    ? (View) getParent() : null;
+            while (current != null) {
+                if (current instanceof ScrollView) {
+                    scroll = (ScrollView) current;
+                    break;
+                }
+                current = current.getParent() instanceof View
+                        ? (View) current.getParent() : null;
+            }
+            if (scroll == null || getWidth() <= 0) return;
+            int y = Math.max(0, scroll.getScrollY());
+            if (y <= 0) return;
+
+            // Bawah tumpukan header menetap dalam koordinat
+            // kolom ini. Tanpa header di dalam kolom, itu
+            // bawah header cari: kolom mulai tepat di
+            // bawahnya, jadi garisnya di local y = scrollY.
+            int fadeComplete = y;
+            List<View> stickyInside = new ArrayList<>();
+            List<StickyHeaderBinding> bindings =
+                    STICKY_HEADERS.get(scroll);
+            if (bindings != null) {
+                for (StickyHeaderBinding binding : bindings) {
+                    View header = binding.header.get();
+                    if (header == null || header == this
+                            || !isDescendantOf(header, this)) {
+                        continue;
+                    }
+                    stickyInside.add(header);
+                    int bottom = offsetWithin(header, this, false)
+                            + Math.round(header.getTranslationY())
+                            + header.getHeight();
+                    if (bottom > fadeComplete) {
+                        fadeComplete = bottom;
+                    }
+                }
+            }
+
+            float factor = Math.min(1f, y / (float) fadeLen);
+            int alpha = Math.round(255f * factor);
+            if (alpha <= 0) return;
+            int rgb = fadeBg & 0x00FFFFFF;
+            // Zona di atas garis: isi sudah habis memudar,
+            // ditutup warna latar supaya tidak terbaca di
+            // celah samping/di belakang header menetap.
+            fadePaint.setShader(null);
+            fadePaint.setColor((alpha << 24) | rgb);
+            canvas.drawRect(0, 0, getWidth(), fadeComplete,
+                    fadePaint);
+            // Zona pudar di bawah garis header.
+            if (shaderAlpha != alpha) {
+                fadeShader = new LinearGradient(0, 0, 0,
+                        fadeLen, (alpha << 24) | rgb, rgb,
+                        Shader.TileMode.CLAMP);
+                shaderAlpha = alpha;
+            }
+            shaderMatrix.setTranslate(0, fadeComplete);
+            fadeShader.setLocalMatrix(shaderMatrix);
+            fadePaint.setShader(fadeShader);
+            canvas.drawRect(0, fadeComplete, getWidth(),
+                    fadeComplete + fadeLen, fadePaint);
+            fadePaint.setShader(null);
+
+            for (View header : stickyInside) {
+                redrawStickyParts(canvas, header,
+                        offsetWithin(header, this, true)
+                                + header.getTranslationX(),
+                        offsetWithin(header, this, false)
+                                + header.getTranslationY());
+            }
+        }
+
+        /** Offset layout view terhadap ancestor (tanpa
+         *  translasi view itu sendiri). */
+        private static int offsetWithin(View view, View ancestor,
+                                        boolean horizontal) {
+            int offset = 0;
+            View current = view;
+            while (current != null && current != ancestor) {
+                offset += horizontal
+                        ? current.getLeft() : current.getTop();
+                current = current.getParent() instanceof View
+                        ? (View) current.getParent() : null;
+                // Translasi wadah antara ikut menggeser asal
+                // tergambar header; translasi header sendiri
+                // ditambahkan pemanggil.
+                if (current != null && current != ancestor) {
+                    offset += Math.round(horizontal
+                            ? current.getTranslationX()
+                            : current.getTranslationY());
+                }
+            }
+            return offset;
+        }
+
+        private static boolean containsScrollAway(View view) {
+            if (STICKY_SCROLL_AWAY_TAG.equals(view.getTag())
+                    || STICKY_ANIMATED_TITLE_TAG.equals(
+                            view.getTag())) {
+                return true;
+            }
+            if (view instanceof ViewGroup) {
+                ViewGroup group = (ViewGroup) view;
+                for (int i = 0; i < group.getChildCount(); i++) {
+                    if (containsScrollAway(group.getChildAt(i))) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        /**
+         * Gambar ulang bagian header yang menetap (mis.
+         * tombol kembali) di atas gradasi pudar, tanpa
+         * judul scroll-away di dalamnya. offsetX/offsetY =
+         * asal tergambar view ini dalam koordinat kolom.
+         */
+        private void redrawStickyParts(Canvas canvas, View view,
+                                       float offsetX,
+                                       float offsetY) {
+            if (!(view instanceof ViewGroup)) {
+                drawPartAt(canvas, view,
+                        offsetX - view.getLeft()
+                                - view.getTranslationX(),
+                        offsetY - view.getTop()
+                                - view.getTranslationY());
+                return;
+            }
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                View child = group.getChildAt(i);
+                if (child.getVisibility() != View.VISIBLE
+                        || STICKY_SCROLL_AWAY_TAG.equals(
+                                child.getTag())
+                        || STICKY_ANIMATED_TITLE_TAG.equals(
+                                child.getTag())) {
+                    continue;
+                }
+                float childX = offsetX + child.getLeft()
+                        + child.getTranslationX();
+                float childY = offsetY + child.getTop()
+                        + child.getTranslationY();
+                if (child instanceof ViewGroup
+                        && containsScrollAway(child)) {
+                    redrawStickyParts(canvas, child,
+                            childX, childY);
+                } else {
+                    drawPartAt(canvas, child,
+                            childX - child.getLeft()
+                                    - child.getTranslationX(),
+                            childY - child.getTop()
+                                    - child.getTranslationY());
+                }
+            }
+        }
+
+        /** Gambar satu bagian pada asal induknya. Di
+         *  hardware canvas posisi node anak (left/top +
+         *  translasi) diterapkan RenderNode, jadi canvas
+         *  cukup digeser ke asal induk; di software canvas
+         *  digeser sampai asal tergambar anak itu. */
+        private void drawPartAt(Canvas canvas, View child,
+                                float parentX, float parentY) {
+            int save = canvas.save();
+            try {
+                if (canvas.isHardwareAccelerated()) {
+                    canvas.translate(parentX, parentY);
+                } else {
+                    canvas.translate(
+                            parentX + child.getLeft()
+                                    + child.getTranslationX(),
+                            parentY + child.getTop()
+                                    + child.getTranslationY());
+                }
+                child.draw(canvas);
+            } finally {
+                canvas.restoreToCount(save);
+            }
+        }
     }
 
     /**
@@ -2360,16 +2678,26 @@ public final class Ui {
                 }
                 return insets;
             });
+            // Logo di dalam lingkaran frosted yang sama
+            // dengan kaca tombol atas (topGlass), ukuran
+            // lingkaran sama persis avatar (40dp) dan
+            // sejajar tengah vertikal dengannya; garis
+            // logonya dikecilkan di dalam lingkaran (26dp)
+            // supaya tidak memenuhi lingkaran.
+            FrameLayout logoCircle = new FrameLayout(ctx);
+            logoCircle.setBackground(topGlass(ctx));
+            logoCircle.setImportantForAccessibility(
+                    View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             WaveBeatLogoView logo = new WaveBeatLogoView(ctx);
             logo.setBrandGradient(true);
             logo.setImportantForAccessibility(
                     View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            // Ukuran logo sama dengan avatar/tombol header
-            // (40dp) dan sejajar tengah vertikal dengannya.
+            logoCircle.addView(logo, centered(
+                    dp(ctx, 26), dp(ctx, 26)));
             FrameLayout.LayoutParams logoLp = new FrameLayout.LayoutParams(
                     dp(ctx, 40), dp(ctx, 40),
                     Gravity.LEFT | Gravity.CENTER_VERTICAL);
-            row.addView(logo, logoLp);
+            row.addView(logoCircle, logoLp);
             TextView t = text(ctx, title, 32, true, p.text);
             t.setTag(STICKY_ANIMATED_TITLE_TAG);
             t.setGravity(Gravity.CENTER);
