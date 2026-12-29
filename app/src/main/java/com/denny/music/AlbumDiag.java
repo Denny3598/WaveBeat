@@ -3,9 +3,15 @@ package com.denny.music;
 import android.content.Context;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Diagnostik album terakhir dibuka (Denny, 2026-12-29):
@@ -29,6 +35,8 @@ public final class AlbumDiag {
         public String videoId = "", type = "", durationRaw = "";
         public int durationSec = 0;
         public boolean video = false;
+        public String artistPlayCountRaw = "";
+        public String albumPlayCountRaw = "";
         public final List<String> lines = new ArrayList<>();
         public String outcome = "belum diproses";
     }
@@ -37,6 +45,7 @@ public final class AlbumDiag {
         long startedAt = System.currentTimeMillis();
         long finishedAt = 0;
         String title = "", artist = "", browseId = "", kind = "";
+        String artistPlayCountRaw = "";
         boolean loggedIn = false;
         String hl = "", gl = "";
         boolean pageCacheHit = false;
@@ -99,7 +108,11 @@ public final class AlbumDiag {
         session = new Session();
         session.kind = clean(kind);
         session.title = clean(title);
-        session.artist = clean(artist);
+        session.artistPlayCountRaw =
+                InnerTube.isPlayCountText(artist)
+                        ? clean(artist) : "";
+        session.artist = clean(
+                InnerTube.cleanArtistText(artist, ""));
         session.browseId = clean(browseId);
         session.loggedIn = loggedIn;
         session.hl = ContentLocale.hl();
@@ -125,7 +138,14 @@ public final class AlbumDiag {
         if (session == null) return;
         if (!nz(title).trim().isEmpty()) session.title = clean(title);
         if (!nz(artist).trim().isEmpty()) {
-            session.artist = clean(artist);
+            if (InnerTube.isPlayCountText(artist)) {
+                if (session.artist.isEmpty()) {
+                    session.artistPlayCountRaw = clean(artist);
+                }
+            } else {
+                session.artist = clean(artist);
+                session.artistPlayCountRaw = "";
+            }
         }
     }
 
@@ -136,14 +156,26 @@ public final class AlbumDiag {
         if (session.tracks.containsKey(key)) return;
         Track t = new Track();
         t.title = clean(i.title);
-        t.artist = clean(i.artist);
-        t.album = clean(i.album);
+        t.artistPlayCountRaw =
+                InnerTube.isPlayCountText(i.artist)
+                        && nz(i.artistId).isEmpty()
+                        ? clean(i.artist) : "";
+        t.albumPlayCountRaw =
+                InnerTube.isPlayCountText(i.album)
+                        && nz(i.albumId).isEmpty()
+                        ? clean(i.album) : "";
+        t.artist = clean(InnerTube.cleanArtistText(
+                i.artist, i.artistId));
+        t.album = clean(InnerTube.cleanAlbumText(
+                i.album, i.albumId));
         t.videoId = clean(i.videoId);
         t.type = clean(i.musicVideoType);
         t.durationRaw = clean(i.durationRaw);
         t.durationSec = i.durationSec;
         t.video = video;
-        t.outcome = video ? "video, menunggu penukaran audio"
+        t.outcome = i.audioSwapPending
+                ? "tampil belum tertukar: dari cache halaman"
+                : video ? "video, menunggu penukaran audio"
                 : "audio, tampil apa adanya";
         session.tracks.put(key, t);
     }
@@ -199,7 +231,17 @@ public final class AlbumDiag {
             String title, String outcome) {
         Track t = find(videoId, title);
         if (t == null) return;
-        t.outcome = clean(outcome);
+        String cleaned = clean(outcome);
+        // Hit cache negatif duplikat dalam pemuatan yang
+        // sama tidak menimpa hasil pencarian sebenarnya.
+        if (cleaned.startsWith(
+                        "tampil belum tertukar: cache negatif")
+                && !t.outcome.startsWith("video, menunggu")
+                && !t.outcome.startsWith(
+                        "tampil belum tertukar: cache")) {
+            return;
+        }
+        t.outcome = cleaned;
     }
 
     public static synchronized boolean isActiveTrack(
@@ -234,71 +276,538 @@ public final class AlbumDiag {
                 .format(new java.util.Date(ms));
     }
 
+    private static String cap(String s, int max) {
+        String out = nz(s).trim();
+        if (out.length() <= max) return out;
+        return out.substring(0, Math.max(0, max - 1)).trim()
+                + "…";
+    }
+
+    private static boolean problematic(Track t) {
+        return t.outcome.startsWith("tampil belum tertukar")
+                || t.outcome.startsWith("hilang")
+                || t.outcome.equals("belum diproses")
+                || t.outcome.startsWith("video, menunggu")
+                || !t.artistPlayCountRaw.isEmpty()
+                || !t.albumPlayCountRaw.isEmpty();
+    }
+
+    private static class Candidate {
+        String key = "";
+        String identity = "";
+        String result = "";
+        String reason = "";
+        int score = Integer.MIN_VALUE;
+        boolean relevant = false;
+        final Set<String> modes = new LinkedHashSet<>();
+    }
+
+    private static final Pattern CANDIDATE_RE = Pattern.compile(
+            "^kandidat \\[(akun|anonim)\\]\\s+(.*)$");
+    private static final Pattern SCORE_RE = Pattern.compile(
+            "skor(?: judul)?\\s+(-?\\d+)");
+    private static final Pattern ATTEMPT_RE = Pattern.compile(
+            "^pencarian (akun|anonim) percobaan (\\d+): "
+                    + "HTTP (-?\\d+) dalam (\\d+) ms"
+                    + "(?: \\((.*)\\))?$");
+    private static final Pattern SERVER_COUNT_RE =
+            Pattern.compile(
+                    "^kandidat dari server \\((akun|anonim)\\): "
+                            + "(\\d+)$");
+    private static final Pattern BEST_RE = Pattern.compile(
+            "^skor terbaik \\((akun|anonim)\\): (.*)$");
+
+    private static Candidate parseCandidate(String rawLine) {
+        String line = nz(rawLine).trim();
+        boolean last = line.startsWith("[terakhir]");
+        if (last) line = line.substring("[terakhir]".length())
+                .trim();
+        Matcher m = CANDIDATE_RE.matcher(line);
+        if (!m.matches()) return null;
+        Candidate c = new Candidate();
+        c.modes.add(m.group(1) + (last ? "/terakhir" : ""));
+        String rest = m.group(2).trim();
+        int arrow = rest.lastIndexOf(" -> ");
+        if (arrow >= 0) {
+            c.identity = rest.substring(0, arrow).trim();
+            c.result = rest.substring(arrow + 4).trim();
+        } else {
+            c.identity = rest;
+            c.result = "";
+        }
+        String videoId = c.identity;
+        int pipe = c.identity.lastIndexOf(" | ");
+        if (pipe >= 0) {
+            videoId = c.identity.substring(pipe + 3).trim();
+        }
+        c.key = !videoId.isEmpty() && !videoId.contains(" ")
+                ? "id:" + videoId
+                : "identity:" + c.identity.toLowerCase(
+                        java.util.Locale.ROOT);
+        Matcher sm = SCORE_RE.matcher(c.result);
+        if (sm.find()) {
+            try { c.score = Integer.parseInt(sm.group(1)); }
+            catch (Throwable ignored) {}
+        }
+        c.reason = c.result.replaceFirst("^ditolak:\\s*", "")
+                .replaceAll(",?\\s*skor judul\\s+-?\\d+", "")
+                .replaceAll("\\s*\\((?:di bawah|lolos) ambang "
+                        + "140\\)", "")
+                .trim();
+        if (c.reason.isEmpty()) c.reason = "tanpa alasan";
+        c.relevant = c.result.startsWith("skor ")
+                || c.reason.startsWith("varian lain")
+                || c.reason.startsWith("artis beda")
+                || c.reason.startsWith("artis kandidat kosong")
+                || c.reason.startsWith("tanpa artis asal");
+        return c;
+    }
+
+    private static List<Candidate> candidates(Track t) {
+        Map<String, Candidate> byKey = new LinkedHashMap<>();
+        for (String line : t.lines) {
+            Candidate c = parseCandidate(line);
+            if (c == null) continue;
+            Candidate old = byKey.get(c.key);
+            if (old == null) {
+                byKey.put(c.key, c);
+                continue;
+            }
+            old.modes.addAll(c.modes);
+            boolean better = c.score > old.score
+                    || (old.result.startsWith("ditolak:")
+                            && c.result.startsWith("skor "));
+            if (better) {
+                old.identity = c.identity;
+                old.result = c.result;
+                old.reason = c.reason;
+                old.score = c.score;
+                old.relevant = c.relevant;
+            } else {
+                old.relevant = old.relevant || c.relevant;
+            }
+        }
+        List<Candidate> out = new ArrayList<>(byKey.values());
+        out.sort(Comparator
+                .comparingInt((Candidate c) -> c.score)
+                .reversed());
+        return out;
+    }
+
+    private static String candidateSummary(Track t,
+                                           int maxRelevant) {
+        List<Candidate> all = candidates(t);
+        if (all.isEmpty()) {
+            return "   kandidat: tidak ada yang tercatat";
+        }
+        StringBuilder b = new StringBuilder();
+        int shown = 0;
+        int relevantHidden = 0;
+        Map<String, Integer> irrelevant = new LinkedHashMap<>();
+        for (Candidate c : all) {
+            if (c.relevant && shown < maxRelevant) {
+                if (shown > 0) b.append("\n");
+                b.append("   kandidat relevan [")
+                        .append(String.join("+", c.modes))
+                        .append("] ")
+                        .append(cap(c.identity, 330))
+                        .append(" -> ")
+                        .append(cap(c.result, 130));
+                shown++;
+            } else if (c.relevant) {
+                relevantHidden++;
+            } else {
+                irrelevant.put(c.reason,
+                        irrelevant.getOrDefault(c.reason, 0) + 1);
+            }
+        }
+        if (shown == 0) {
+            b.append("   kandidat relevan: tidak ada");
+        }
+        if (relevantHidden > 0) {
+            b.append("\n   kandidat relevan lain: ")
+                    .append(relevantHidden)
+                    .append(" diringkas");
+        }
+        if (!irrelevant.isEmpty()) {
+            int total = 0;
+            StringBuilder reasons = new StringBuilder();
+            for (Map.Entry<String, Integer> e
+                    : irrelevant.entrySet()) {
+                total += e.getValue();
+                if (reasons.length() > 0) reasons.append(", ");
+                reasons.append(cap(e.getKey(), 70))
+                        .append(" ").append(e.getValue());
+            }
+            b.append("\n   kandidat tidak relevan: ")
+                    .append(total).append(" unik (")
+                    .append(reasons).append(")");
+        }
+        return b.toString();
+    }
+
+    private static String attemptSummary(Track t) {
+        String query = "";
+        Set<String> variants = new LinkedHashSet<>();
+        Map<String, Integer> attempts = new LinkedHashMap<>();
+        Map<String, Long> attemptMs = new LinkedHashMap<>();
+        List<String> serverCounts = new ArrayList<>();
+        Map<String, String> best = new LinkedHashMap<>();
+        Set<String> notes = new LinkedHashSet<>();
+        for (String raw : t.lines) {
+            String line = nz(raw).trim();
+            if (line.startsWith("[terakhir]")) {
+                line = line.substring("[terakhir]".length())
+                        .trim();
+            }
+            if (line.startsWith("query swap:")) {
+                if (query.isEmpty()) query = line;
+            } else if (line.startsWith("query varian:")) {
+                variants.add(line.substring(
+                        "query varian:".length()).trim());
+            } else {
+                Matcher am = ATTEMPT_RE.matcher(line);
+                Matcher cm = SERVER_COUNT_RE.matcher(line);
+                Matcher bm = BEST_RE.matcher(line);
+                if (am.matches()) {
+                    String key = am.group(1) + " HTTP "
+                            + am.group(3)
+                            + (am.group(5) == null ? ""
+                                    : " (" + am.group(5) + ")");
+                    attempts.put(key,
+                            attempts.getOrDefault(key, 0) + 1);
+                    long ms = 0;
+                    try { ms = Long.parseLong(am.group(4)); }
+                    catch (Throwable ignored) {}
+                    attemptMs.put(key, Math.max(
+                            attemptMs.getOrDefault(key, 0L), ms));
+                } else if (cm.matches()) {
+                    serverCounts.add(cm.group(1) + " "
+                            + cm.group(2));
+                } else if (bm.matches()) {
+                    String old = best.get(bm.group(1));
+                    if (old == null
+                            || bm.group(2).compareTo(old) > 0) {
+                        best.put(bm.group(1), bm.group(2));
+                    }
+                } else if (line.startsWith("cache penukaran:")
+                        || line.startsWith("batas waktu swap")
+                        || line.startsWith("pengecualian")
+                        || line.startsWith("query kosong")
+                        || line.startsWith("jalur akun tidak")
+                        || line.startsWith("retry sesudah")) {
+                    notes.add(line);
+                }
+            }
+        }
+        StringBuilder b = new StringBuilder();
+        if (!query.isEmpty()) {
+            b.append("\n   ").append(cap(query, 300));
+        }
+        if (!variants.isEmpty()) {
+            List<String> list = new ArrayList<>(variants);
+            b.append("\n   query varian: ");
+            for (int i = 0; i < Math.min(3, list.size()); i++) {
+                if (i > 0) b.append("; ");
+                b.append(cap(list.get(i), 150));
+            }
+            if (list.size() > 3) {
+                b.append("; +").append(list.size() - 3)
+                        .append(" lagi");
+            }
+        }
+        if (!attempts.isEmpty()) {
+            b.append("\n   pencarian: ");
+            boolean first = true;
+            for (Map.Entry<String, Integer> e
+                    : attempts.entrySet()) {
+                if (!first) b.append("; ");
+                first = false;
+                b.append(e.getKey()).append(" x")
+                        .append(e.getValue())
+                        .append(" maks ")
+                        .append(attemptMs.getOrDefault(
+                                e.getKey(), 0L))
+                        .append(" ms");
+            }
+        }
+        if (!serverCounts.isEmpty()) {
+            b.append("\n   kandidat server per pencarian: ");
+            for (int i = 0;
+                    i < Math.min(6, serverCounts.size()); i++) {
+                if (i > 0) b.append(", ");
+                b.append(serverCounts.get(i));
+            }
+            if (serverCounts.size() > 6) {
+                b.append(", +").append(serverCounts.size() - 6)
+                        .append(" pencarian");
+            }
+        }
+        if (!best.isEmpty()) {
+            b.append("\n   skor terbaik: ");
+            boolean first = true;
+            for (Map.Entry<String, String> e : best.entrySet()) {
+                if (!first) b.append("; ");
+                first = false;
+                b.append(e.getKey()).append(" ")
+                        .append(cap(e.getValue(), 80));
+            }
+        }
+        int noteShown = 0;
+        for (String note : notes) {
+            if (noteShown >= 4) break;
+            // Cache tidak-hit adalah keadaan biasa; hanya
+            // tampilkan bila tidak ada bukti lain yang lebih
+            // penting.
+            if (note.equals("cache penukaran: tidak hit")
+                    && notes.size() > 1) {
+                continue;
+            }
+            b.append("\n   ").append(cap(note, 220));
+            noteShown++;
+        }
+        if (notes.size() > noteShown + 1) {
+            b.append("\n   catatan pencarian lain: ")
+                    .append(notes.size() - noteShown)
+                    .append(" diringkas");
+        }
+        return b.toString();
+    }
+
+    private static String trackDetail(int number, Track t,
+                                      int maxCandidates) {
+        StringBuilder b = new StringBuilder();
+        b.append("\n\n").append(number).append(". ")
+                .append(cap(t.title, 170));
+        if (!t.artist.isEmpty()) {
+            b.append(" — ").append(cap(t.artist, 110));
+        }
+        b.append("\n   album lagu: ")
+                .append(t.album.isEmpty() ? "(kosong)"
+                        : cap(t.album, 140))
+                .append(" | jenis: ")
+                .append(t.type.isEmpty()
+                        ? "(tidak ada dari server)" : t.type)
+                .append(t.video ? " [video]" : " [audio]")
+                .append(" | durasi: ")
+                .append(t.durationRaw.isEmpty()
+                        ? "(tidak ada)" : t.durationRaw)
+                .append("/").append(t.durationSec).append(" dtk")
+                .append(" | videoId: ").append(t.videoId);
+        if (!t.artistPlayCountRaw.isEmpty()) {
+            b.append("\n   artis terbaca jumlah pemutaran: ")
+                    .append(cap(t.artistPlayCountRaw, 90));
+        }
+        if (!t.albumPlayCountRaw.isEmpty()) {
+            b.append("\n   album terbaca jumlah pemutaran: ")
+                    .append(cap(t.albumPlayCountRaw, 90));
+        }
+        b.append("\n   hasil: ").append(cap(t.outcome, 240));
+        b.append(attemptSummary(t));
+        b.append("\n").append(candidateSummary(t, maxCandidates));
+        return b.toString();
+    }
+
+    private static String trackCompact(int number, Track t) {
+        List<Candidate> all = candidates(t);
+        String best = "kandidat tidak tercatat";
+        for (Candidate c : all) {
+            if (c.relevant) {
+                best = "kandidat terbaik "
+                        + (c.score == Integer.MIN_VALUE
+                                ? c.reason : "skor " + c.score
+                                        + ", " + c.reason);
+                break;
+            }
+        }
+        return "\n" + number + ". " + cap(t.title, 120)
+                + " — " + cap(t.outcome, 150)
+                + " | " + cap(best, 130);
+    }
+
+    /**
+     * Laporan ringkas (Denny, 2026-12-29): salinan lama
+     * terpotong saat ditempel ke chat karena semua lagu,
+     * semua percobaan akun/anonim/varian, dan semua kandidat
+     * ditulis berulang. Sekarang ringkasan + lagu bermasalah
+     * + kandidat relevan/terbaik dan alasan; kandidat tidak
+     * relevan hanya jumlah per alasan, duplikat antar jalur
+     * digabung. Bukti akar tetap ada, panjang jauh di bawah
+     * batas tempel chat.
+     */
     private static String render(Session s) {
         StringBuilder b = new StringBuilder();
-        b.append("Album terakhir dibuka: ").append(s.title);
-        if (!s.artist.isEmpty()) b.append(" — ").append(s.artist);
+        b.append("Album terakhir dibuka: ")
+                .append(cap(s.title, 180));
+        if (!s.artist.isEmpty()) {
+            b.append(" — ").append(cap(s.artist, 120));
+        }
+        if (!s.artistPlayCountRaw.isEmpty()) {
+            b.append(" (artis terbaca jumlah pemutaran: ")
+                    .append(cap(s.artistPlayCountRaw, 90))
+                    .append(")");
+        }
         b.append("\nJenis: ").append(s.kind.isEmpty()
-                ? "album" : s.kind);
-        b.append("\nbrowseId: ").append(s.browseId);
-        b.append("\nAkun: ").append(s.loggedIn
-                ? "masuk (tanpa email/token)" : "belum masuk");
-        b.append("\nBahasa/wilayah konten: hl=").append(s.hl)
-                .append(" gl=").append(s.gl);
-        b.append("\nWaktu dibuka: ").append(time(s.startedAt));
+                ? "album" : s.kind)
+                .append(" | browseId: ").append(s.browseId)
+                .append(" | akun: ").append(s.loggedIn
+                        ? "masuk" : "belum masuk")
+                .append(" | hl/gl: ").append(s.hl)
+                .append("/").append(s.gl)
+                .append(" | cache halaman: ")
+                .append(s.pageCacheHit ? "hit" : "tidak hit");
+        b.append("\nDibuka: ").append(time(s.startedAt));
         if (s.finishedAt > 0) {
-            b.append("\nSelesai dimuat: ")
-                    .append(time(s.finishedAt))
+            b.append(" | selesai: ").append(time(s.finishedAt))
                     .append(" (")
                     .append(Math.max(0,
                             s.finishedAt - s.startedAt))
                     .append(" ms)");
         }
-        b.append("\nCache halaman: ").append(s.pageCacheHit
-                ? "hit (tanpa pencarian penukaran baru)"
-                : "tidak hit");
-        b.append("\nLagu dari server: ")
-                .append(s.serverCount < 0 ? "?" : s.serverCount);
-        b.append("\nLagu tampil: ")
-                .append(s.shownCount < 0 ? "?" : s.shownCount);
-        b.append("\nLagu hilang/dibuang: ").append(s.dropped);
-        b.append("\nBelum lengkap: ")
-                .append(s.incomplete ? "ya" : "tidak");
-        if (!s.error.isEmpty()) {
-            b.append("\nError halaman: ").append(s.error);
-        }
+        int swapped = 0, pending = 0, audioAsIs = 0;
+        List<Integer> problemNumbers = new ArrayList<>();
+        List<Track> problems = new ArrayList<>();
         int n = 0;
         for (Track t : s.tracks.values()) {
             n++;
-            b.append("\n\n").append(n).append(". ")
-                    .append(t.title);
-            if (!t.artist.isEmpty()) {
-                b.append(" — ").append(t.artist);
+            if (t.outcome.startsWith("ditukar")) swapped++;
+            else if (t.outcome.startsWith(
+                    "tampil belum tertukar")) pending++;
+            else if (t.outcome.startsWith("audio,")) {
+                audioAsIs++;
             }
-            b.append("\n   videoId: ").append(t.videoId);
-            b.append("\n   jenis: ").append(t.type.isEmpty()
-                    ? "(tidak ada dari server)" : t.type)
-                    .append(t.video ? " [video]" : " [audio]");
-            b.append("\n   durasi mentah: ")
-                    .append(t.durationRaw.isEmpty()
-                            ? "(tidak ada)" : t.durationRaw)
-                    .append(" | terparse: ")
-                    .append(t.durationSec).append(" dtk");
-            if (!t.album.isEmpty()) {
-                b.append("\n   album lagu: ").append(t.album);
+            if (problematic(t)) {
+                problemNumbers.add(n);
+                problems.add(t);
             }
-            for (String line : t.lines) {
-                b.append("\n   ").append(line);
-            }
-            b.append("\n   hasil: ").append(t.outcome);
-            // Tidak ada batas panjang teks di sini: album besar
-            // tetap dirender sampai lagu terakhir. Batas aman
-            // clipboard Binder ditangani saat menyalin, dengan
-            // pemberitahuan jelas, bukan pemangkasan diam-diam.
+        }
+        b.append("\nServer: ")
+                .append(s.serverCount < 0 ? "?" : s.serverCount)
+                .append(" | tampil: ")
+                .append(s.shownCount < 0 ? "?" : s.shownCount)
+                .append(" | tertukar ke audio: ").append(swapped)
+                .append(" | audio apa adanya: ").append(audioAsIs)
+                .append(" | tampil belum tertukar: ")
+                .append(pending)
+                .append(" | hilang/dibuang: ").append(s.dropped)
+                .append(" | belum lengkap: ")
+                .append(s.incomplete ? "ya" : "tidak");
+        if (!s.error.isEmpty()) {
+            b.append("\nError halaman: ")
+                    .append(cap(s.error, 320));
         }
         if (s.tracks.isEmpty()) {
-            b.append("\n\nBelum ada daftar lagu server "
-                    + "yang tercatat.");
+            b.append("\nBelum ada daftar lagu server yang "
+                    + "tercatat.");
+            return b.toString();
+        }
+        if (problems.isEmpty()) {
+            b.append("\nSemua lagu server tampil; tidak ada "
+                    + "lagu bermasalah.");
+            return b.toString();
+        }
+        b.append("\nLagu bermasalah: ").append(problems.size())
+                .append(" (detail di bawah; lagu yang beres "
+                        + "tidak diulang)");
+        int detailMax = Math.min(5, problems.size());
+        int maxCandidates = problems.size() > 4 ? 2 : 3;
+        for (int i = 0; i < detailMax; i++) {
+            b.append(trackDetail(problemNumbers.get(i),
+                    problems.get(i), maxCandidates));
+        }
+        if (problems.size() > detailMax) {
+            b.append("\n\nLagu bermasalah lain diringkas:");
+            for (int i = detailMax; i < problems.size(); i++) {
+                b.append(trackCompact(problemNumbers.get(i),
+                        problems.get(i)));
+            }
+        }
+        return b.toString();
+    }
+
+    /** Diagnostik tersimpan format lama (sebelum laporan
+     *  ringkas) juga diringkas saat dibaca, supaya salinan
+     *  lama tidak tetap terpotong di chat. */
+    private static String compactLegacy(String raw) {
+        if (raw == null || raw.length() <= 7000) return nz(raw);
+        String[] lines = raw.split("\\n");
+        Pattern heading = Pattern.compile("^(\\d+)\\.\\s+(.*)$");
+        StringBuilder summary = new StringBuilder();
+        List<Track> problems = new ArrayList<>();
+        List<Integer> numbers = new ArrayList<>();
+        Track current = null;
+        int currentNumber = 0;
+        boolean inTracks = false;
+        for (String line : lines) {
+            Matcher hm = heading.matcher(line.trim());
+            if (hm.matches()) {
+                inTracks = true;
+                if (current != null && problematic(current)) {
+                    problems.add(current);
+                    numbers.add(currentNumber);
+                }
+                current = new Track();
+                try {
+                    currentNumber = Integer.parseInt(hm.group(1));
+                } catch (Throwable ignored) {
+                    currentNumber = numbers.size() + 1;
+                }
+                current.title = hm.group(2).trim();
+                continue;
+            }
+            if (!inTracks) {
+                if (!line.trim().isEmpty()
+                        && summary.length() < 1400) {
+                    if (summary.length() > 0) summary.append("\n");
+                    summary.append(cap(line.trim(), 260));
+                }
+                continue;
+            }
+            if (current == null) continue;
+            String t = line.trim();
+            if (t.startsWith("videoId:")) {
+                current.videoId = t.substring(8).trim();
+            } else if (t.startsWith("jenis:")) {
+                current.type = t.substring(6).trim();
+                current.video = t.contains("[video]");
+            } else if (t.startsWith("durasi mentah:")) {
+                current.durationRaw = t.substring(14).trim();
+            } else if (t.startsWith("album lagu:")) {
+                current.album = t.substring(11).trim();
+            } else if (t.startsWith("hasil:")) {
+                current.outcome = t.substring(6).trim();
+            } else if (!t.isEmpty()) {
+                current.lines.add(t);
+            }
+            if (InnerTube.isPlayCountText(current.artist)) {
+                current.artistPlayCountRaw = current.artist;
+                current.artist = "";
+            }
+        }
+        if (current != null && problematic(current)) {
+            problems.add(current);
+            numbers.add(currentNumber);
+        }
+        StringBuilder b = new StringBuilder(summary);
+        b.append("\nDiagnostik lama diringkas; buka album "
+                + "lagi untuk laporan format baru.");
+        if (problems.isEmpty()) {
+            b.append("\nTidak ada lagu bermasalah yang "
+                    + "tercatat.");
+            return b.toString();
+        }
+        int detailMax = Math.min(5, problems.size());
+        int maxCandidates = problems.size() > 4 ? 2 : 3;
+        for (int i = 0; i < detailMax; i++) {
+            b.append(trackDetail(numbers.get(i), problems.get(i),
+                    maxCandidates));
+        }
+        if (problems.size() > detailMax) {
+            b.append("\n\nLagu bermasalah lain diringkas:");
+            for (int i = detailMax; i < problems.size(); i++) {
+                b.append(trackCompact(numbers.get(i),
+                        problems.get(i)));
+            }
         }
         return b.toString();
     }
@@ -307,13 +816,13 @@ public final class AlbumDiag {
         if (session != null && session.finishedAt > 0) {
             return render(session);
         }
-        if (!lastText.isEmpty()) return lastText;
+        if (!lastText.isEmpty()) return compactLegacy(lastText);
         try {
             if (ctx != null) {
                 String saved = NativeData.getRaw(ctx, KEY, "");
                 if (saved != null && !saved.isEmpty()) {
                     lastText = saved;
-                    return saved;
+                    return compactLegacy(saved);
                 }
             }
         } catch (Throwable ignored) {}

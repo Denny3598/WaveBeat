@@ -2430,8 +2430,11 @@ public class PlayerActivity extends Activity {
                 artistView.setText(displayArtist(cur));
                 panelTitle.setText(cur.title);
                 panelArtist.setText(displayArtist(cur));
-                playingFrom.setText(cur.album == null
-                        || cur.album.isEmpty() ? " " : cur.album);
+                String cleanAlbum = InnerTube.cleanAlbumText(
+                        cur.album == null ? "" : cur.album,
+                        cur.albumId == null ? "" : cur.albumId);
+                playingFrom.setText(cleanAlbum.isEmpty()
+                        ? " " : cleanAlbum);
                 applyTitleGradient();
                 if (indexMoved && panelMode == MODE_QUEUE) {
                     buildQueue(true);
@@ -2567,8 +2570,9 @@ public class PlayerActivity extends Activity {
         clockPos = -1; clockAt = 0;
         titleView.setText(cur.title);
         artistView.setText(displayArtist(cur));
-        String from = cur.album != null && !cur.album.isEmpty()
-                ? cur.album : "";
+        String from = InnerTube.cleanAlbumText(
+                cur.album == null ? "" : cur.album,
+                cur.albumId == null ? "" : cur.albumId);
         // Label jujur: field album lagu, bukan sumber antrean
         // yang tidak diketahui pemutar (sapuan5 M17).
         playingFrom.setText(from.isEmpty() ? " " : from);
@@ -2577,8 +2581,8 @@ public class PlayerActivity extends Activity {
         lastIndexSeen = PlayerService.index;
         if (!first && root != null) {
             root.announceForAccessibility(cur.title
-                    + (cur.artist == null || cur.artist.isEmpty()
-                            ? "" : ", " + cur.artist));
+                    + (displayArtist(cur).isEmpty()
+                            ? "" : ", " + displayArtist(cur)));
         }
         applyTitleGradient();
         panelTitle.setText(cur.title);
@@ -4981,7 +4985,9 @@ public class PlayerActivity extends Activity {
         return s.replaceAll("[\\r\\n\\t\\p{Cc}]+", " ").trim();
     }
     private static String shareText(InnerTube.Song cur) {
-        String artist = cleanShare(cur.artist);
+        String artist = cleanShare(InnerTube.cleanArtistText(
+                cur.artist == null ? "" : cur.artist,
+                cur.artistId == null ? "" : cur.artistId));
         return cleanShare(cur.title)
                 + (artist.isEmpty() ? "" : " \u2014 " + artist)
                 + "\nhttps://music.youtube.com/watch?v="
@@ -6414,11 +6420,19 @@ public class PlayerActivity extends Activity {
             Api.Item item = new Api.Item();
             item.kind = artist ? "artist" : "album";
             item.browseId = id;
-            item.title = artist ? nz(cur.artist) : nz(cur.album);
-            item.artist = nz(cur.artist);
+            String cleanArtist = InnerTube.cleanArtistText(
+                    nz(cur.artist), nz(cur.artistId));
+            String cleanAlbum = InnerTube.cleanAlbumText(
+                    nz(cur.album), nz(cur.albumId));
+            item.title = artist ? cleanArtist : cleanAlbum;
+            item.artist = cleanArtist;
             item.artistId = nz(cur.artistId);
-            item.album = nz(cur.album);
+            item.album = cleanAlbum;
             item.albumId = nz(cur.albumId);
+            item.displayArtist =
+                    InnerTube.cleanDisplayArtistText(
+                            nz(cur.displayArtist),
+                            nz(cur.artistId));
             item.thumbnail = nz(cur.thumbnail);
             openDetailAndClosePlayer(item);
             return;
@@ -6462,10 +6476,16 @@ public class PlayerActivity extends Activity {
             i.putExtra("title", nz(item.title));
             i.putExtra("subtitle", nz(item.subtitle));
             i.putExtra("thumbnail", nz(item.thumbnail));
-            i.putExtra("artist", nz(item.artist));
+            i.putExtra("artist", InnerTube.cleanArtistText(
+                    nz(item.artist), nz(item.artistId)));
             i.putExtra("artistId", nz(item.artistId));
-            i.putExtra("album", nz(item.album));
+            i.putExtra("album", InnerTube.cleanAlbumText(
+                    nz(item.album), nz(item.albumId)));
             i.putExtra("albumId", nz(item.albumId));
+            i.putExtra("displayArtist",
+                    InnerTube.cleanDisplayArtistText(
+                            nz(item.displayArtist),
+                            nz(item.artistId)));
             if (originTab >= 0) i.putExtra("tab", originTab);
             startActivity(i);
             finishing = true;
@@ -6479,11 +6499,13 @@ public class PlayerActivity extends Activity {
     /** Artis tampilan lengkap bila ada (feat./kedua). */
     private static String displayArtist(InnerTube.Song s) {
         if (s == null) return "";
-        if (s.displayArtist != null
-                && !s.displayArtist.isEmpty()) {
-            return s.displayArtist;
-        }
-        return s.artist == null ? "" : s.artist;
+        String display = InnerTube.cleanDisplayArtistText(
+                s.displayArtist == null ? "" : s.displayArtist,
+                s.artistId == null ? "" : s.artistId);
+        if (!display.isEmpty()) return display;
+        return InnerTube.cleanArtistText(
+                s.artist == null ? "" : s.artist,
+                s.artistId == null ? "" : s.artistId);
     }
 
     private static String nz(String s) { return s == null ? "" : s; }

@@ -660,6 +660,18 @@ public final class NativeData {
             String vid = "";
             if (songJson != null && !songJson.isEmpty()) {
                 song = new JSONObject(songJson);
+                // Jumlah pemutaran lama tidak ditulis lagi
+                // sebagai artis/album riwayat/statistik.
+                song.put("artist", InnerTube.cleanArtistText(
+                        song.optString("artist"),
+                        song.optString("artistId")));
+                song.put("album", InnerTube.cleanAlbumText(
+                        song.optString("album"),
+                        song.optString("albumId")));
+                song.put("displayArtist",
+                        InnerTube.cleanDisplayArtistText(
+                                song.optString("displayArtist"),
+                                song.optString("artistId")));
                 vid = song.optString("videoId");
             }
             long now = System.currentTimeMillis();
@@ -839,7 +851,10 @@ public final class NativeData {
         JSONObject ev = new JSONObject();
         ev.put("videoId", vid);
         ev.put("title", cap(song.optString("title"), 300));
-        ev.put("artist", cap(song.optString("artist"), 300));
+        ev.put("artist", cap(InnerTube.cleanArtistText(
+                song.optString("artist"),
+                song.optString("artistId")), 300));
+        ev.put("artistId", cap(song.optString("artistId"), 300));
         ev.put("thumbnail", cap(song.optString("thumbnail"), 1000));
         ev.put("durationSec", Math.max(0,
                 Math.min(86400, song.optInt("durationSec"))));
@@ -912,7 +927,12 @@ public final class NativeData {
                     JSONObject ev = new JSONObject();
                     ev.put("videoId", o.optString("videoId"));
                     ev.put("title", o.optString("title"));
-                    ev.put("artist", o.optString("artist"));
+                    ev.put("artist",
+                            InnerTube.cleanArtistText(
+                                    o.optString("artist"),
+                                    o.optString("artistId")));
+                    ev.put("artistId",
+                            o.optString("artistId"));
                     ev.put("thumbnail", o.optString("thumbnail"));
                     ev.put("durationSec", o.optInt("durationSec"));
                     ev.put("ts", 0);

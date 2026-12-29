@@ -165,11 +165,67 @@ public final class Downloads {
                 : videoId.replaceAll("[^A-Za-z0-9_-]", "_");
     }
 
+    /** Alias baris video album -> videoId audio hasil swap,
+     *  supaya menu unduhan dan putar offline dari baris asal
+     *  menemukan file audio yang sama. */
+    private static String downloadAlias(Context ctx,
+                                        String videoId) {
+        try {
+            JSONObject a = new JSONObject(NativeData.getRaw(
+                    ctx, "__download_aliases__", "{}"));
+            String target = a.optString(videoId, "");
+            return target == null ? "" : target;
+        } catch (Throwable ignored) { return ""; }
+    }
+    private static void rememberDownloadAlias(Context ctx,
+            String originalId, String audioId) {
+        if (ctx == null || originalId == null
+                || audioId == null || originalId.isEmpty()
+                || audioId.isEmpty()
+                || originalId.equals(audioId)) return;
+        try {
+            JSONObject a = new JSONObject(NativeData.getRaw(
+                    ctx, "__download_aliases__", "{}"));
+            a.put(originalId, audioId);
+            NativeData.setRaw(ctx, "__download_aliases__",
+                    a.toString());
+        } catch (Throwable ignored) {}
+    }
+    private static void forgetDownloadAliases(Context ctx,
+            String videoId, String targetId) {
+        try {
+            JSONObject a = new JSONObject(NativeData.getRaw(
+                    ctx, "__download_aliases__", "{}"));
+            JSONArray names = a.names();
+            if (names != null) {
+                for (int i = 0; i < names.length(); i++) {
+                    String key = names.optString(i, "");
+                    if (key.equals(videoId)
+                            || key.equals(targetId)
+                            || a.optString(key, "")
+                                    .equals(targetId)) {
+                        a.remove(key);
+                    }
+                }
+            }
+            NativeData.setRaw(ctx, "__download_aliases__",
+                    a.toString());
+        } catch (Throwable ignored) {}
+    }
+
     /** File unduhan lagu ini, atau null bila belum diunduh. */
     public static File fileFor(Context ctx, String videoId) {
         if (ctx == null || videoId == null || videoId.isEmpty()) {
             return null;
         }
+        File direct = directFileFor(ctx, videoId);
+        if (direct != null) return direct;
+        String alias = downloadAlias(ctx, videoId);
+        return alias.isEmpty() || alias.equals(videoId)
+                ? null : directFileFor(ctx, alias);
+    }
+    private static File directFileFor(Context ctx,
+                                      String videoId) {
         for (String baseName : new String[]{safe(videoId),
                 legacySafe(videoId)}) {
             for (String ext : new String[]{".aac", ".prog"}) {
@@ -503,8 +559,28 @@ public final class Downloads {
         } catch (Throwable ignored) { return false; }
     }
 
+    private static boolean rememberDownloaded(Context ctx,
+                                              InnerTube.Song song) {
+        if (directFileFor(ctx, song.videoId) != null) {
+            return remember(ctx, song);
+        }
+        // File ditemukan lewat alias audio: metadata audio
+        // sudah tersimpan; jangan simpan baris video asal
+        // sebagai entri unduhan kedua.
+        return fileFor(ctx, song.videoId) != null;
+    }
+
     public static boolean delete(Context ctx, String videoId) {
         try {
+            String aliasTarget = downloadAlias(ctx, videoId);
+            if (!aliasTarget.isEmpty()
+                    && !aliasTarget.equals(videoId)) {
+                boolean ok = delete(ctx, aliasTarget);
+                forgetDownloadAliases(ctx, videoId,
+                        aliasTarget);
+                return ok;
+            }
+            forgetDownloadAliases(ctx, videoId, videoId);
             // Kedua format + tmp/bak, bukan hanya fileFor (D4).
             for (String baseName : new String[]{safe(videoId),
                     legacySafe(videoId)}) {
@@ -542,7 +618,7 @@ public final class Downloads {
         }
         final Context app = ctx.getApplicationContext();
         if (isDownloaded(app, song.videoId)) {
-            boolean remembered = remember(app, song);
+            boolean remembered = rememberDownloaded(app, song);
             if (cb != null) cb.onDone(remembered, remembered
                     ? "Sudah terunduh"
                     : "File ada tapi metadata gagal disimpan");
@@ -585,7 +661,7 @@ public final class Downloads {
                 // keburu terunduh jalur lain tidak diunduh
                 // ulang penuh.
                 if (isDownloaded(app, song.videoId)) {
-                    ok = remember(app, song);
+                    ok = rememberDownloaded(app, song);
                 } else {
                     ok = downloadBlocking(app, song, gen);
                 }
@@ -638,7 +714,7 @@ public final class Downloads {
             int skipped = 0;
             for (InnerTube.Song s : unique) {
                 if (isDownloaded(app, s.videoId)) {
-                    if (remember(app, s)) okCount++; else skipped++;
+                    if (rememberDownloaded(app, s)) okCount++; else skipped++;
                     continue;
                 }
                 // P11: cek ULANG tiap lagu, bukan hanya di
@@ -654,7 +730,7 @@ public final class Downloads {
                 if (!IN_PROGRESS.add(s.videoId)) { skipped++; continue; }
                 try {
                     if (isDownloaded(app, s.videoId)) {
-                        if (remember(app, s)) okCount++;
+                        if (rememberDownloaded(app, s)) okCount++;
                         else skipped++;
                     } else if (downloadBlocking(app, s, gen)) okCount++;
                     else skipped++;
@@ -709,6 +785,31 @@ public final class Downloads {
                                             InnerTube.Song song,
                                             int gen) {
         if (downloadBlockedReason(ctx, gen) != null) return false;
+        // Audio-only: baris album belum tertukar dicoba
+        // swap lagi di sini; gagal = tidak mengunduh
+        // stream video diam-diam.
+        if (PlayerService.needsAudioSwap(song)) {
+            InnerTube.clearNegativeSwapCache();
+            InnerTube.Song audio = null;
+            try {
+                audio = InnerTube.searchAudioVersion(
+                        song.title, song.artist, song.album,
+                        song.videoId, song.durationSec,
+                        song.artistId, song.albumId, 15000L);
+            } catch (Throwable ignored) {}
+            if (audio == null || audio.videoId == null
+                    || audio.videoId.isEmpty()) return false;
+            String originalId = song.videoId;
+            song = PlayerService.swappedSong(song, audio);
+            rememberDownloadAlias(ctx, originalId,
+                    song.videoId);
+            if (isDownloaded(ctx, song.videoId)) {
+                return remember(ctx, song);
+            }
+            if (downloadBlockedReason(ctx, gen) != null) {
+                return false;
+            }
+        }
         InnerTube.authCookie = Auth.cookie(ctx);
         List<InnerTube.Stream> cands = InnerTube
                 .resolveStreamCandidates(song.videoId, true, false);

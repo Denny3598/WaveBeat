@@ -490,8 +490,10 @@ public final class AppleArt {
                                                    String title,
                                                    String meta) {
         ReleaseIdentity id = new ReleaseIdentity();
-        id.album = album == null ? "" : album.trim();
-        id.artist = artist == null ? "" : artist.trim();
+        id.album = InnerTube.cleanAlbumText(
+                album == null ? "" : album.trim(), "");
+        id.artist = InnerTube.cleanArtistText(
+                artist == null ? "" : artist.trim(), "");
         id.title = title == null ? "" : title.trim();
         id.meta = meta == null ? "" : meta.trim();
         id.type = markerType(id.album);

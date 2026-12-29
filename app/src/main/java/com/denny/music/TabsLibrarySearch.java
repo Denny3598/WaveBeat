@@ -589,7 +589,9 @@ public final class TabsLibrarySearch {
                 StatEvent e = new StatEvent();
                 e.videoId = cleanStatText(o.optString("videoId"));
                 e.title = cleanStatText(o.optString("title"));
-                e.artist = cleanStatText(o.optString("artist"));
+                e.artist = InnerTube.cleanArtistText(
+                        cleanStatText(o.optString("artist")),
+                        o.optString("artistId"));
                 e.thumbnail = cleanStatText(
                         o.optString("thumbnail"));
                 e.ts = o.optLong("ts");
@@ -1102,8 +1104,16 @@ public final class TabsLibrarySearch {
                     item.title = m.optString("title");
                     item.subtitle = m.optString("subtitle");
                     item.thumbnail = m.optString("thumbnail");
-                    item.artist = m.optString("artist");
                     item.artistId = m.optString("artistId");
+                    item.artist = InnerTube.cleanArtistText(
+                            m.optString("artist"), item.artistId);
+                    item.albumId = m.optString("albumId");
+                    item.album = InnerTube.cleanAlbumText(
+                            m.optString("album"), item.albumId);
+                    item.displayArtist =
+                            InnerTube.cleanDisplayArtistText(
+                                    m.optString("displayArtist"),
+                                    item.artistId);
                     if (item.title.isEmpty()) continue;
                     if (item.browseId.isEmpty()
                             && item.playlistId.isEmpty()
@@ -2673,10 +2683,12 @@ public final class TabsLibrarySearch {
                     item.kind = j.optString("kind", "song");
                     item.title = j.optString("title");
                     item.subtitle = j.optString("subtitle");
-                    item.artist = j.optString("artist");
                     item.artistId = j.optString("artistId");
-                    item.album = j.optString("album");
                     item.albumId = j.optString("albumId");
+                    item.artist = InnerTube.cleanArtistText(
+                            j.optString("artist"), item.artistId);
+                    item.album = InnerTube.cleanAlbumText(
+                            j.optString("album"), item.albumId);
                     item.thumbnail = j.optString("thumbnail");
                     item.browseId = j.optString("browseId");
                     item.videoId = j.optString("videoId");
@@ -2692,7 +2704,15 @@ public final class TabsLibrarySearch {
                     item.trend = j.optString("trend");
                     item.setVideoId = j.optString("setVideoId");
                     item.displayArtist =
-                            j.optString("displayArtist");
+                            InnerTube.cleanDisplayArtistText(
+                                    j.optString("displayArtist"),
+                                    item.artistId);
+                    if (!"artist".equals(item.kind)) {
+                        item.subtitle =
+                                InnerTube
+                                        .cleanDisplayArtistText(
+                                                item.subtitle, "");
+                    }
                     item.explicit = j.optBoolean("explicit");
                 } else {
                     continue;
@@ -2730,14 +2750,21 @@ public final class TabsLibrarySearch {
             JSONObject entry = new JSONObject();
             entry.put("kind", nz(item.kind).isEmpty() ? "song" : item.kind);
             entry.put("title", item.title);
-            entry.put("subtitle", !nz(item.subtitle).isEmpty()
-                    ? item.subtitle : nz(item.artist));
-            entry.put("artist", nz(item.artist));
+            String cleanArtist = InnerTube.cleanArtistText(
+                    nz(item.artist), nz(item.artistId));
+            String cleanSubtitle = "artist".equals(item.kind)
+                    ? nz(item.subtitle)
+                    : InnerTube.cleanDisplayArtistText(
+                            nz(item.subtitle), "");
+            entry.put("subtitle", !cleanSubtitle.isEmpty()
+                    ? cleanSubtitle : cleanArtist);
+            entry.put("artist", cleanArtist);
             entry.put("thumbnail", nz(item.thumbnail));
             entry.put("browseId", nz(item.browseId));
             entry.put("videoId", nz(item.videoId));
             entry.put("artistId", nz(item.artistId));
-            entry.put("album", nz(item.album));
+            entry.put("album", InnerTube.cleanAlbumText(
+                    nz(item.album), nz(item.albumId)));
             entry.put("albumId", nz(item.albumId));
             entry.put("durationSec", item.durationSec);
             entry.put("params", nz(item.params));
@@ -2749,7 +2776,10 @@ public final class TabsLibrarySearch {
             entry.put("rank", nz(item.rank));
             entry.put("trend", nz(item.trend));
             entry.put("setVideoId", nz(item.setVideoId));
-            entry.put("displayArtist", nz(item.displayArtist));
+            entry.put("displayArtist",
+                    InnerTube.cleanDisplayArtistText(
+                            nz(item.displayArtist),
+                            nz(item.artistId)));
             entry.put("explicit", item.explicit);
             String key = recentKey(item);
 

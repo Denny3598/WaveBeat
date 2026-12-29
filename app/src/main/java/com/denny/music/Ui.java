@@ -2295,11 +2295,14 @@ public final class Ui {
      *  pencocokan lirik/cover. */
     static String displayArtistOf(Api.Item item) {
         if (item == null) return "";
-        if (item.displayArtist != null
-                && !item.displayArtist.isEmpty()) {
-            return item.displayArtist;
-        }
-        return item.artist == null ? "" : item.artist;
+        String display = InnerTube.cleanDisplayArtistText(
+                item.displayArtist == null ? ""
+                        : item.displayArtist,
+                item.artistId == null ? "" : item.artistId);
+        if (!display.isEmpty()) return display;
+        return InnerTube.cleanArtistText(
+                item.artist == null ? "" : item.artist,
+                item.artistId == null ? "" : item.artistId);
     }
 
     /** Penanda teks kecil: E eksplisit + posisi lanjut
@@ -2318,7 +2321,14 @@ public final class Ui {
     static String captionOf(Api.Item item) {
         if (item == null) return "";
         if (item.subtitle != null && !item.subtitle.isEmpty()) {
-            return item.subtitle + badgeSuffix(item);
+            String sub = item.subtitle;
+            if ("song".equals(item.kind)
+                    || "album".equals(item.kind)
+                    || "single".equals(item.kind)
+                    || "ep".equals(item.kind)) {
+                sub = InnerTube.cleanDisplayArtistText(sub, "");
+            }
+            if (!sub.isEmpty()) return sub + badgeSuffix(item);
         }
         String artist = displayArtistOf(item);
         String base;

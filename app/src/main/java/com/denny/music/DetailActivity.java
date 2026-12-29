@@ -375,10 +375,24 @@ public class DetailActivity extends Activity implements Host {
                 it.title = nz(intent.getStringExtra("title"));
                 it.subtitle = nz(intent.getStringExtra("subtitle"));
                 it.thumbnail = nz(intent.getStringExtra("thumbnail"));
-                it.artist = nz(intent.getStringExtra("artist"));
                 it.artistId = nz(intent.getStringExtra("artistId"));
-                it.album = nz(intent.getStringExtra("album"));
                 it.albumId = nz(intent.getStringExtra("albumId"));
+                it.artist = InnerTube.cleanArtistText(
+                        nz(intent.getStringExtra("artist")),
+                        it.artistId);
+                it.album = InnerTube.cleanAlbumText(
+                        nz(intent.getStringExtra("album")),
+                        it.albumId);
+                it.displayArtist =
+                        InnerTube.cleanDisplayArtistText(
+                                nz(intent.getStringExtra(
+                                        "displayArtist")),
+                                it.artistId);
+                if (!"artist".equals(it.kind)) {
+                    it.subtitle =
+                            InnerTube.cleanDisplayArtistText(
+                                    it.subtitle, "");
+                }
                 // Identitas navigasi asli tidak dibuang di
                 // batas Intent (params/pageType/kepemilikan/
                 // instance playlist/tipe video/durasi).
@@ -813,16 +827,57 @@ public class DetailActivity extends Activity implements Host {
                         && (isAlbum || isArtist)) {
                     s.thumbnail = cover;
                 }
+                s.artist = InnerTube.cleanArtistText(
+                        nz(s.artist), nz(s.artistId));
+                s.album = InnerTube.cleanAlbumText(
+                        nz(s.album), nz(s.albumId));
+                s.displayArtist =
+                        InnerTube.cleanDisplayArtistText(
+                                nz(s.displayArtist),
+                                nz(s.artistId));
                 if (isAlbum) {
+                    String albumArtist = firstNonEmpty(
+                            d == null ? "" : d.artist,
+                            item.artist);
+                    albumArtist = InnerTube.cleanArtistText(
+                            albumArtist, item.artistId);
+                    // Kolom artis yang isinya nama album
+                    // (mis. sesudah kolom jumlah pemutaran)
+                    // adalah album yang salah baca.
+                    if (!albumArtist.isEmpty()
+                            && nz(s.artist).equalsIgnoreCase(
+                                    title)
+                            && !albumArtist.equalsIgnoreCase(
+                                    title)) {
+                        s.album = title;
+                        s.artist = albumArtist;
+                        if (!nz(item.artistId).isEmpty()) {
+                            s.artistId = item.artistId;
+                        }
+                        s.displayArtist = albumArtist;
+                    }
                     if (nz(s.album).isEmpty()) s.album = title;
                     if (nz(s.artist).isEmpty()) {
-                        s.artist = firstNonEmpty(
-                                d == null ? "" : d.artist,
-                                item.artist);
+                        s.artist = albumArtist;
+                        if (!nz(item.artistId).isEmpty()) {
+                            s.artistId = item.artistId;
+                        }
+                    }
+                    if (nz(s.displayArtist).isEmpty()) {
+                        s.displayArtist = s.artist;
                     }
                     if (nz(s.albumId).isEmpty()) {
                         s.albumId = firstNonEmpty(item.albumId,
                                 item.browseId);
+                    }
+                } else if (isArtist && nz(s.artist).isEmpty()) {
+                    s.artist = InnerTube.cleanArtistText(
+                            firstNonEmpty(
+                                    d == null ? "" : d.artist,
+                                    item.artist, title),
+                            item.artistId);
+                    if (nz(s.displayArtist).isEmpty()) {
+                        s.displayArtist = s.artist;
                     }
                 }
             }
@@ -991,13 +1046,19 @@ public class DetailActivity extends Activity implements Host {
         }
         int droppedTotal = (d == null ? 0 : d.droppedCount)
                 + invalidTrackCount;
+        int pendingTotal = d == null ? 0 : d.pendingSwapCount;
         if (d != null && (d.incomplete || d.failed
-                || droppedTotal > 0)) {
+                || droppedTotal > 0 || pendingTotal > 0)) {
             content.addView(Ui.empty(this,
                     droppedTotal > 0
                             ? droppedTotal + " lagu belum bisa "
                                     + "ditampilkan. Yang tampil belum "
                                     + "tentu semuanya."
+                            : pendingTotal > 0
+                            ? pendingTotal + " lagu versi "
+                                    + "audionya belum ketemu. "
+                                    + "Lagunya tetap tampil; ketuk "
+                                    + "lagunya untuk coba lagi."
                             : "Sebagian halaman belum bisa dimuat. "
                                     + "Yang tampil belum tentu semuanya.",
                     () -> load(true)));
@@ -3597,7 +3658,12 @@ public class DetailActivity extends Activity implements Host {
         if (!song.videoId.equals(miniForVid)) {
             miniForVid = song.videoId;
             miniTitle.setText(song.title == null ? "" : song.title);
-            miniArtist.setText(song.artist == null ? "" : song.artist);
+            miniArtist.setText(InnerTube.cleanDisplayArtistText(
+                    song.displayArtist == null
+                            || song.displayArtist.isEmpty()
+                            ? nz(song.artist)
+                            : song.displayArtist,
+                    nz(song.artistId)));
             Img.load(miniCover, song.thumbnail, 120);
         }
         miniPlayIcon.setType(PlayerService.isPlaying()
@@ -3743,6 +3809,7 @@ public class DetailActivity extends Activity implements Host {
         copy.authExpired = s.authExpired;
         copy.errorKind = nz(s.errorKind);
         copy.droppedCount = s.droppedCount;
+        copy.pendingSwapCount = s.pendingSwapCount;
         copy.shelfKind = nz(s.shelfKind);
         return copy;
     }
@@ -3902,10 +3969,16 @@ public class DetailActivity extends Activity implements Host {
             i.putExtra("title", nz(target.title));
             i.putExtra("subtitle", nz(target.subtitle));
             i.putExtra("thumbnail", nz(target.thumbnail));
-            i.putExtra("artist", nz(target.artist));
+            i.putExtra("artist", InnerTube.cleanArtistText(
+                    nz(target.artist), nz(target.artistId)));
             i.putExtra("artistId", nz(target.artistId));
-            i.putExtra("album", nz(target.album));
+            i.putExtra("album", InnerTube.cleanAlbumText(
+                    nz(target.album), nz(target.albumId)));
             i.putExtra("albumId", nz(target.albumId));
+            i.putExtra("displayArtist",
+                    InnerTube.cleanDisplayArtistText(
+                            nz(target.displayArtist),
+                            nz(target.artistId)));
             i.putExtra("params", nz(target.params));
             i.putExtra("pageType", nz(target.pageType));
             i.putExtra("setVideoId", nz(target.setVideoId));

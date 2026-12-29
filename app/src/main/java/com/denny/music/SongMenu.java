@@ -332,7 +332,9 @@ public final class SongMenu {
                 return;
             }
             String title = cleanShareText(song.title);
-            String artist = cleanShareText(song.artist);
+            String artist = cleanShareText(
+                    InnerTube.cleanArtistText(
+                            nz(song.artist), nz(song.artistId)));
             String text = title
                     + (artist.isEmpty() ? "" : " — " + artist)
                     + "\nhttps://music.youtube.com/watch?v="
@@ -375,7 +377,10 @@ public final class SongMenu {
             Api.Item item = new Api.Item();
             item.kind = "artist";
             item.browseId = song.artistId;
-            item.title = nz(song.artist);
+            item.title = InnerTube.cleanArtistText(
+                    nz(song.artist), nz(song.artistId));
+            item.artist = item.title;
+            item.artistId = nz(song.artistId);
             host.openItem(item);
             return;
         }
@@ -397,9 +402,17 @@ public final class SongMenu {
             Api.Item item = new Api.Item();
             item.kind = "album";
             item.browseId = song.albumId;
-            item.title = nz(song.album);
-            item.artist = nz(song.artist);
+            item.title = InnerTube.cleanAlbumText(
+                    nz(song.album), nz(song.albumId));
+            item.artist = InnerTube.cleanArtistText(
+                    nz(song.artist), nz(song.artistId));
             item.artistId = nz(song.artistId);
+            item.album = item.title;
+            item.albumId = nz(song.albumId);
+            item.displayArtist =
+                    InnerTube.cleanDisplayArtistText(
+                            nz(song.displayArtist),
+                            nz(song.artistId));
             item.thumbnail = nz(song.thumbnail);
             host.openItem(item);
             return;

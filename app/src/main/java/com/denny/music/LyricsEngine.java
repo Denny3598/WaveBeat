@@ -340,8 +340,7 @@ public final class LyricsEngine {
         if (song == null) return "";
         return normText(cleanTitle(song.title)) + "|"
                 + normText(cleanArtist(song.artist)) + "|"
-                + normText(cleanTitle(song.album == null
-                        ? "" : song.album)) + "|"
+                + normText(cleanTitle(cleanAlbum(song))) + "|"
                 + song.durationSec;
     }
 
@@ -414,8 +413,7 @@ public final class LyricsEngine {
      *  seperti lagunya), lalu tanpa album. */
     private static List<String> albumHints(InnerTube.Song song) {
         List<String> out = new ArrayList<>();
-        String album = song.album == null
-                ? "" : cleanTitle(song.album);
+        String album = cleanTitle(cleanAlbum(song));
         if (!album.isEmpty()) out.add(album);
         String bare = stripBracketed(album).trim();
         if (!bare.isEmpty() && !out.contains(bare)) out.add(bare);
@@ -490,8 +488,11 @@ public final class LyricsEngine {
             String vid = song.videoId == null ? "" : song.videoId;
             StringBuilder sb = new StringBuilder();
             sb.append(sanitizeDisplay(song.title));
-            if (song.artist != null && !song.artist.isEmpty()) {
-                sb.append(" — ").append(sanitizeDisplay(song.artist));
+            String diagArtist = InnerTube.cleanArtistText(
+                    song.artist == null ? "" : song.artist,
+                    song.artistId);
+            if (!diagArtist.isEmpty()) {
+                sb.append(" — ").append(sanitizeDisplay(diagArtist));
             }
             sb.append("\n");
             for (String src : SOURCES) {
@@ -1417,14 +1418,17 @@ public final class LyricsEngine {
             ENRICH_IN_FLIGHT = new ConcurrentHashMap<>();
 
     private static InnerTube.Song copySong(InnerTube.Song s) {
-        InnerTube.Song c = new InnerTube.Song();
-        if (s == null) return c;
-        c.videoId = s.videoId; c.title = s.title; c.artist = s.artist;
-        c.artistId = s.artistId; c.album = s.album;
-        c.albumId = s.albumId; c.thumbnail = s.thumbnail;
-        c.durationSec = s.durationSec;
-        c.musicVideoType = s.musicVideoType;
-        return c;
+        if (s == null) return new InnerTube.Song();
+        // copySong InnerTube membersihkan artis/album jumlah
+        // pemutaran dan mempertahankan displayArtist/pending.
+        return InnerTube.copySong(s);
+    }
+
+    private static String cleanAlbum(InnerTube.Song song) {
+        if (song == null) return "";
+        return InnerTube.cleanAlbumText(
+                song.album == null ? "" : song.album,
+                song.albumId);
     }
 
     /** Isi album/durasi yang kosong dari pencarian lagu YTM
@@ -1435,8 +1439,7 @@ public final class LyricsEngine {
      *  sumber: provider tetap ditanya metadata aslinya. */
     private static InnerTube.Song enrichSong(InnerTube.Song song) {
         if (song == null) return null;
-        boolean needAlbum = song.album == null
-                || song.album.trim().isEmpty();
+        boolean needAlbum = cleanAlbum(song).isEmpty();
         if (!needAlbum && song.durationSec > 0) return song;
         String key = (song.videoId == null ? "" : song.videoId)
                 + "|" + metadataKey(song);
@@ -1499,12 +1502,17 @@ public final class LyricsEngine {
                         continue;
                     }
                 }
-                if ((it.album == null || it.album.isEmpty())
+                String hitAlbum = InnerTube.cleanAlbumText(
+                        it.album == null ? "" : it.album,
+                        it.albumId);
+                String hitArtist = InnerTube.cleanArtistText(
+                        it.artist == null ? "" : it.artist,
+                        it.artistId);
+                if (hitAlbum.isEmpty()
                         && it.durationSec <= 0) continue;
                 // mega#2: kandidat TERBAIK, bukan terakhir.
                 int score = (sameVideo ? 10000 : 0)
-                        + (it.album != null
-                            && !it.album.trim().isEmpty() ? 100 : 0)
+                        + (!hitAlbum.isEmpty() ? 100 : 0)
                         + (it.durationSec > 0 ? 50 : 0)
                         - (song.durationSec > 0
                             && it.durationSec > 0
@@ -1517,10 +1525,15 @@ public final class LyricsEngine {
                 if (sameVideo && bestScore >= 10150) break;
             }
             if (best != null) {
-                if ((out.album == null || out.album.trim().isEmpty())
-                        && best.album != null
-                        && !best.album.trim().isEmpty()) {
-                    out.album = best.album;
+                String bestAlbum = InnerTube.cleanAlbumText(
+                        best.album == null ? "" : best.album,
+                        best.albumId);
+                String bestArtist = InnerTube.cleanArtistText(
+                        best.artist == null ? "" : best.artist,
+                        best.artistId);
+                if (cleanAlbum(out).isEmpty()
+                        && !bestAlbum.isEmpty()) {
+                    out.album = bestAlbum;
                     out.albumId = best.albumId;
                     filled = true;
                 }
@@ -1528,18 +1541,20 @@ public final class LyricsEngine {
                     out.durationSec = best.durationSec;
                     filled = true;
                 }
-                if ((out.artist == null || out.artist.trim().isEmpty())
-                        && best.artist != null
-                        && !best.artist.trim().isEmpty()) {
-                    out.artist = best.artist;
+                if (InnerTube.cleanArtistText(
+                                out.artist == null ? ""
+                                        : out.artist,
+                                out.artistId).isEmpty()
+                        && !bestArtist.isEmpty()) {
+                    out.artist = bestArtist;
+                    out.artistId = best.artistId;
                     filled = true;
                 }
             }
         } catch (Throwable ignored) {}
         // Ketemu lengkap: simpan lama. Isian parsial hanya
         // 30 menit (mega#2). Tidak ketemu: 5 menit saja.
-        boolean complete = out.album != null
-                && !out.album.trim().isEmpty()
+        boolean complete = !cleanAlbum(out).isEmpty()
                 && out.durationSec > 0;
         long ttl = complete ? 6 * 60 * 60 * 1000L
                 : filled ? 30 * 60 * 1000L : 5 * 60 * 1000L;
@@ -1748,7 +1763,7 @@ public final class LyricsEngine {
             if (titles.size() > 1) queries.add(titles.get(1));
             if (!artist.isEmpty()) queries.add(artist);
             if (song.album != null && !song.album.trim().isEmpty()) {
-                queries.add(cleanTitle(song.album));
+                queries.add(cleanTitle(cleanAlbum(song)));
             }
             java.util.Set<String> seenQ = new java.util.HashSet<>();
             queries.removeIf(q -> !seenQ.add(q));
@@ -2066,7 +2081,7 @@ public final class LyricsEngine {
             return false;
         }
         String hit = normText(stripBracketed(cleanTitle(hitAlbum)));
-        String want = normText(stripBracketed(cleanTitle(song.album)));
+        String want = normText(stripBracketed(cleanTitle(cleanAlbum(song))));
         if (hit.isEmpty() || want.isEmpty()) return false;
         if (hit.equals(want)) return true;
         return hit.equals(want + " single")
@@ -3017,7 +3032,7 @@ public final class LyricsEngine {
         List<String> titles = titleForms(song);
         List<String> artists = artistForms(song);
         String album0 = song.album == null
-                ? "" : cleanTitle(song.album);
+                ? "" : cleanTitle(cleanAlbum(song));
         String dur = song.durationSec > 0
                 ? String.valueOf(song.durationSec) : "";
         // {judul, artis, album, durasi}
@@ -4487,6 +4502,7 @@ public final class LyricsEngine {
 
     public static String cleanArtist(String a) {
         if (a == null) return "";
+        if (InnerTube.isPlayCountText(a)) return "";
         return ARTIST_FEAT.matcher(
                 ARTIST_TOPIC.matcher(cleanSpaces(a)).replaceAll(""))
                 .replaceAll("").trim();

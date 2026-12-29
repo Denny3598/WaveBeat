@@ -1415,11 +1415,140 @@ public class PlayerService extends Service {
             updateSessionAndNotification();
             emit("state");
             return;
+        } else if (needsAudioSwap(song)) {
+            // Jaminan audio-only: baris album yang belum
+            // tertukar (atau video dari jalur mana pun)
+            // tidak pernah masuk resolve stream. Swap
+            // dicoba lagi sekarang; gagal = pesan + skip
+            // jujur, bukan memutar video diam-diam.
+            // Jalur resolve/HLS/Prince Ali tidak diubah.
+            cancelResolveWatchdog();
+            buffering = true;
+            emit("state");
+            final int gateGen = gen;
+            final int gateIdx = idx;
+            resolveIo.execute(() -> {
+                InnerTube.clearNegativeSwapCache();
+                InnerTube.Song audio = null;
+                try {
+                    audio = InnerTube.searchAudioVersion(
+                            song.title, song.artist, song.album,
+                            song.videoId, song.durationSec,
+                            song.artistId, song.albumId, 15000L);
+                } catch (Throwable ignored) {}
+                final InnerTube.Song found = audio;
+                main.post(() -> {
+                    if (gateGen != loadGeneration) return;
+                    if (!song.videoId.equals(currentVideoId)) {
+                        return;
+                    }
+                    if (found == null
+                            || found.videoId == null
+                            || found.videoId.isEmpty()) {
+                        failSkip("Versi audio lagu ini belum "
+                                + "ketemu. Ketuk putar untuk "
+                                + "coba lagi.");
+                        return;
+                    }
+                    InnerTube.Song swapped =
+                            swappedSong(song, found);
+                    synchronized (queue) {
+                        if (gateIdx < 0
+                                || gateIdx >= queue.size()
+                                || !queue.get(gateIdx).videoId
+                                        .equals(song.videoId)) {
+                            return;
+                        }
+                        queue.set(gateIdx, swapped);
+                        queueVersion++;
+                    }
+                    emit("queue");
+                    savePlayerState(false);
+                    if (stopped || !wantPlay) {
+                        buffering = false;
+                        playing = false;
+                        updateSessionAndNotification();
+                        emit("state");
+                        return;
+                    }
+                    loadAndPlay(gateIdx);
+                });
+            });
+            savePlayerState(false);
+            return;
         } else {
             resolveAndPlay(song, hasAuthSession(), false);
         }
         savePlayerState(false);
         maybeExtendRadio();
+    }
+
+    /** Lagu ini wajib ditukar ke ATV sebelum boleh bunyi. */
+    static boolean needsAudioSwap(InnerTube.Song song) {
+        if (song == null) return false;
+        if (song.audioSwapPending) return true;
+        String t = song.musicVideoType == null ? ""
+                : song.musicVideoType;
+        return !t.isEmpty()
+                && !"MUSIC_VIDEO_TYPE_ATV".equals(t)
+                && !"MUSIC_VIDEO_TYPE_PODCAST_EPISODE"
+                        .equals(t);
+    }
+
+    /** Metadata asal dipertahankan, identitas audio baru. */
+    static InnerTube.Song swappedSong(InnerTube.Song orig,
+            InnerTube.Song audio) {
+        InnerTube.Song out = new InnerTube.Song();
+        out.videoId = audio.videoId;
+        out.title = orig.title;
+        out.artistId = orig.artistId == null
+                || orig.artistId.isEmpty()
+                ? audio.artistId : orig.artistId;
+        out.albumId = orig.albumId == null
+                || orig.albumId.isEmpty()
+                ? audio.albumId : orig.albumId;
+        out.artist = InnerTube.cleanArtistText(
+                orig.artist == null ? "" : orig.artist,
+                out.artistId);
+        if (out.artist.isEmpty()) {
+            out.artist = InnerTube.cleanArtistText(
+                    audio.artist == null ? "" : audio.artist,
+                    audio.artistId);
+        }
+        out.album = InnerTube.cleanAlbumText(
+                orig.album == null ? "" : orig.album,
+                out.albumId);
+        if (out.album.isEmpty()) {
+            out.album = InnerTube.cleanAlbumText(
+                    audio.album == null ? "" : audio.album,
+                    audio.albumId);
+        }
+        out.thumbnail = orig.thumbnail != null
+                && !orig.thumbnail.isEmpty()
+                ? orig.thumbnail : audio.thumbnail;
+        out.durationSec = audio.durationSec > 0
+                ? audio.durationSec : orig.durationSec;
+        out.durationRaw = orig.durationRaw;
+        out.musicVideoType = "MUSIC_VIDEO_TYPE_ATV";
+        out.explicit = orig.explicit;
+        out.displayArtist =
+                InnerTube.cleanDisplayArtistText(
+                        orig.displayArtist == null ? ""
+                                : orig.displayArtist,
+                        out.artistId);
+        if (out.displayArtist.isEmpty()) {
+            out.displayArtist =
+                    InnerTube.cleanDisplayArtistText(
+                            audio.displayArtist == null ? ""
+                                    : audio.displayArtist,
+                            audio.artistId);
+        }
+        if (out.displayArtist.isEmpty()) {
+            out.displayArtist = out.artist;
+        }
+        out.playbackPositionSec = orig.playbackPositionSec;
+        out.audioSwapPending = false;
+        return out;
     }
 
     /** File ini unduhan offline pengguna? Tidak pernah
@@ -1858,6 +1987,9 @@ public class PlayerService extends Service {
         }
         if (nextSong == null || nextSong.videoId.isEmpty()
                 || nextSong.videoId.equals(currentVideoId)) return;
+        // Jangan preload stream video: swap di gerbang
+        // loadAndPlay saat gilirannya tiba.
+        if (needsAudioSwap(nextSong)) return;
         boolean useAuth = hasAuthSession();
         // v1.1.1 preload labelling: a signed-out-only "|u" pool is
         // NOT good enough when signed in — keep preloading so the
@@ -2032,8 +2164,28 @@ public class PlayerService extends Service {
                 }
                 // Keep Denny-facing metadata; only the playable id changes.
                 if (!song.title.isEmpty()) alt.title = song.title;
-                if (!song.artist.isEmpty()) alt.artist = song.artist;
-                if (!song.album.isEmpty()) alt.album = song.album;
+                String cleanArtist = InnerTube.cleanArtistText(
+                        song.artist == null ? "" : song.artist,
+                        song.artistId);
+                if (!cleanArtist.isEmpty()) {
+                    alt.artist = cleanArtist;
+                    alt.artistId = song.artistId;
+                }
+                String cleanAlbum = InnerTube.cleanAlbumText(
+                        song.album == null ? "" : song.album,
+                        song.albumId);
+                if (!cleanAlbum.isEmpty()) {
+                    alt.album = cleanAlbum;
+                    alt.albumId = song.albumId;
+                }
+                String cleanDisplay =
+                        InnerTube.cleanDisplayArtistText(
+                                song.displayArtist == null ? ""
+                                        : song.displayArtist,
+                                song.artistId);
+                if (!cleanDisplay.isEmpty()) {
+                    alt.displayArtist = cleanDisplay;
+                }
                 if (!song.thumbnail.isEmpty()) alt.thumbnail = song.thumbnail;
                 if (alt.durationSec <= 0) alt.durationSec = song.durationSec;
                 int idx;
@@ -2057,11 +2209,15 @@ public class PlayerService extends Service {
     }
 
     private void failSkip() {
+        failSkip("Lagu ini tidak bisa diputar");
+    }
+
+    private void failSkip(String message) {
         cancelResolveWatchdog();
         loadGeneration++; // hasil alternate telat gugur
         buffering = false;
         prepared = false;
-        lastError = "Lagu ini tidak bisa diputar";
+        lastError = message;
         emit("error");
         consecutiveFailures++;
         int qsize;

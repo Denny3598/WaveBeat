@@ -251,10 +251,21 @@ public class MainActivity extends Activity implements Host {
             i.putExtra("title", item.title);
             i.putExtra("subtitle", item.subtitle);
             i.putExtra("thumbnail", item.thumbnail);
-            i.putExtra("artist", item.artist);
+            i.putExtra("artist", InnerTube.cleanArtistText(
+                    item.artist == null ? "" : item.artist,
+                    item.artistId == null ? ""
+                            : item.artistId));
             i.putExtra("artistId", item.artistId);
-            i.putExtra("album", item.album);
+            i.putExtra("album", InnerTube.cleanAlbumText(
+                    item.album == null ? "" : item.album,
+                    item.albumId == null ? "" : item.albumId));
             i.putExtra("albumId", item.albumId);
+            i.putExtra("displayArtist",
+                    InnerTube.cleanDisplayArtistText(
+                            item.displayArtist == null ? ""
+                                    : item.displayArtist,
+                            item.artistId == null ? ""
+                                    : item.artistId));
             startActivity(i);
             overridePendingTransition(0, 0);
         } catch (Throwable t) {
@@ -1634,7 +1645,12 @@ public class MainActivity extends Activity implements Host {
             mini.setVisibility(View.VISIBLE);
         }
         String title = song.title == null ? "" : song.title;
-        String artist = song.artist == null ? "" : song.artist;
+        String artist = InnerTube.cleanDisplayArtistText(
+                song.displayArtist == null
+                        || song.displayArtist.isEmpty()
+                        ? (song.artist == null ? "" : song.artist)
+                        : song.displayArtist,
+                song.artistId == null ? "" : song.artistId);
         boolean buffering = PlayerService.isBuffering()
                 && !PlayerService.isPlaying();
         boolean playing = PlayerService.isPlaying();

@@ -136,6 +136,20 @@ public class MusicApp extends Application {
      * (exception + first WaveBeat frame) and the recorded trace.
      */
     public static String appDiagnostics(Context ctx) {
+        return appDiagnostics(ctx, true);
+    }
+
+    /** Bentuk ringkas untuk salinan "Semua": identitas,
+     *  waktu/thread crash, penyebab, dan frame WaveBeat
+     *  pertama. Stack trace lengkap tetap tersedia di
+     *  Diagnostik aplikasi terpisah, supaya laporan Semua
+     *  tidak terpotong saat ditempel ke chat. */
+    public static String appDiagnosticsCompact(Context ctx) {
+        return appDiagnostics(ctx, false);
+    }
+
+    private static String appDiagnostics(Context ctx,
+                                         boolean fullTrace) {
         StringBuilder sb = new StringBuilder();
         sb.append("WaveBeat");
         try {
@@ -185,7 +199,13 @@ public class MusicApp extends Application {
             if (!firstAppFrame.isEmpty()) {
                 sb.append("\n").append(firstAppFrame);
             }
-            sb.append("\n\nCatatan lengkap:\n").append(trace);
+            if (fullTrace) {
+                sb.append("\n\nCatatan lengkap:\n")
+                        .append(trace);
+            } else {
+                sb.append("\nStack trace lengkap ada di "
+                        + "Diagnostik aplikasi terpisah.");
+            }
             return sb.toString();
         } catch (Throwable t) {
             sb.append("Catatan crash tidak bisa dibaca.");

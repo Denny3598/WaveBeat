@@ -72,6 +72,11 @@ public final class Api {
         // artist tetap untuk pencocokan lirik/cover), dan
         // posisi dengar episode podcast (detik).
         public boolean explicit = false;
+        // Album/EP/Single: lagu server yang versi audionya
+        // belum ketemu TETAP tampil dengan metadata asal;
+        // flag ini mewajibkan swap ulang sebelum putar/
+        // antre/download, video asal tidak pernah diputar.
+        public boolean audioSwapPending = false;
         public String displayArtist = "";
         public int playbackPositionSec = 0;
 
@@ -79,16 +84,24 @@ public final class Api {
             InnerTube.Song s = new InnerTube.Song();
             s.videoId = nz(videoId);
             s.title = nz(title);
-            s.artist = nz(artist);
             s.artistId = nz(artistId);
-            s.album = nz(album);
             s.albumId = nz(albumId);
+            s.artist = InnerTube.cleanArtistText(
+                    nz(artist), s.artistId);
+            s.album = InnerTube.cleanAlbumText(
+                    nz(album), s.albumId);
             s.thumbnail = nz(thumbnail);
             s.durationSec = durationSec;
             s.durationRaw = nz(durationRaw);
             s.musicVideoType = nz(musicVideoType);
             s.explicit = explicit;
-            s.displayArtist = nz(displayArtist);
+            s.audioSwapPending = audioSwapPending;
+            s.displayArtist = InnerTube
+                    .cleanDisplayArtistText(
+                            nz(displayArtist), s.artistId);
+            if (s.displayArtist.isEmpty()) {
+                s.displayArtist = s.artist;
+            }
             s.playbackPositionSec =
                     Math.max(0, playbackPositionSec);
             return s;
@@ -100,16 +113,24 @@ public final class Api {
             i.kind = "song";
             i.videoId = nz(s.videoId);
             i.title = nz(s.title);
-            i.artist = nz(s.artist);
             i.artistId = nz(s.artistId);
-            i.album = nz(s.album);
             i.albumId = nz(s.albumId);
+            i.artist = InnerTube.cleanArtistText(
+                    nz(s.artist), i.artistId);
+            i.album = InnerTube.cleanAlbumText(
+                    nz(s.album), i.albumId);
             i.thumbnail = nz(s.thumbnail);
             i.durationSec = s.durationSec;
             i.durationRaw = nz(s.durationRaw);
             i.musicVideoType = nz(s.musicVideoType);
             i.explicit = s.explicit;
-            i.displayArtist = nz(s.displayArtist);
+            i.audioSwapPending = s.audioSwapPending;
+            i.displayArtist = InnerTube
+                    .cleanDisplayArtistText(
+                            nz(s.displayArtist), i.artistId);
+            if (i.displayArtist.isEmpty()) {
+                i.displayArtist = i.artist;
+            }
             i.playbackPositionSec =
                     Math.max(0, s.playbackPositionSec);
             return i;
@@ -132,6 +153,8 @@ public final class Api {
         public boolean authExpired = false;
         public String errorKind = "";
         public int droppedCount = 0;
+        /** Lagu tampil tapi versi audio belum tertukar. */
+        public int pendingSwapCount = 0;
         /** carousel|grid|shelf|playlistShelf|search|synthetic */
         public String shelfKind = "";
 
@@ -157,6 +180,7 @@ public final class Api {
         public boolean failed = false, authExpired = false;
         public String errorKind = "";
         public int droppedCount = 0;
+        public int pendingSwapCount = 0;
 
         public GridResult() {}
 
@@ -211,6 +235,8 @@ public final class Api {
         public boolean authExpired = false;
         public String errorKind = "";
         public int droppedCount = 0;
+        /** Lagu album tampil belum tertukar audio. */
+        public int pendingSwapCount = 0;
         // Keadaan simpan/subscribe di akun bila header
         // menyatakannya secara struktural (tombol toggle).
         public boolean savedKnown = false, saved = false;
@@ -328,14 +354,28 @@ public final class Api {
         i.kind = nz(i.kind).isEmpty() ? "song" : i.kind;
         i.videoId = nz(i.videoId);
         i.title = nz(i.title);
-        i.artist = nz(i.artist);
         i.artistId = nz(i.artistId);
-        i.album = nz(i.album);
         i.albumId = nz(i.albumId);
+        // Jumlah pemutaran/views bukan artis/album.
+        // Id endpoint membuktikan nama asli yang mirip
+        // hitungan, jadi hanya yang tanpa id dibuang.
+        i.artist = InnerTube.cleanArtistText(
+                nz(i.artist), i.artistId);
+        i.album = InnerTube.cleanAlbumText(
+                nz(i.album), i.albumId);
         i.thumbnail = nz(i.thumbnail);
         i.browseId = nz(i.browseId);
         i.playlistId = nz(i.playlistId);
         i.subtitle = nz(i.subtitle);
+        if ("song".equals(i.kind) || "album".equals(i.kind)
+                || "single".equals(i.kind)
+                || "ep".equals(i.kind)) {
+            // Segmen jumlah pemutaran di subtitle lagu/album
+            // bukan artis/album; halaman artis tetap boleh
+            // menampilkan pendengar bulanan sebagai subtitle.
+            i.subtitle = InnerTube.cleanDisplayArtistText(
+                    i.subtitle, "");
+        }
         i.musicVideoType = nz(i.musicVideoType);
         i.rank = nz(i.rank);
         i.trend = nz(i.trend);
@@ -344,7 +384,12 @@ public final class Api {
         i.pageType = nz(i.pageType);
         i.setVideoId = nz(i.setVideoId);
         i.tileKey = nz(i.tileKey);
-        i.displayArtist = nz(i.displayArtist);
+        i.displayArtist = InnerTube.cleanDisplayArtistText(
+                nz(i.displayArtist), i.artistId);
+        if (i.displayArtist.isEmpty()
+                && "song".equals(i.kind)) {
+            i.displayArtist = i.artist;
+        }
         if (i.playbackPositionSec < 0) i.playbackPositionSec = 0;
         i.durationRaw = nz(i.durationRaw);
         if (i.durationSec < 0) i.durationSec = 0;
@@ -786,6 +831,7 @@ public final class Api {
         c.ownedKnown = i.ownedKnown;
         c.tileKey = nz(i.tileKey);
         c.explicit = i.explicit;
+        c.audioSwapPending = i.audioSwapPending;
         c.displayArtist = nz(i.displayArtist);
         c.playbackPositionSec = i.playbackPositionSec;
         return c;
@@ -811,6 +857,7 @@ public final class Api {
         c.authExpired = s.authExpired;
         c.errorKind = nz(s.errorKind);
         c.droppedCount = s.droppedCount;
+        c.pendingSwapCount = s.pendingSwapCount;
         c.shelfKind = nz(s.shelfKind);
         return c;
     }
@@ -853,6 +900,7 @@ public final class Api {
         g.authExpired = in.authExpired;
         g.errorKind = nz(in.errorKind);
         g.droppedCount = in.droppedCount;
+        g.pendingSwapCount = in.pendingSwapCount;
         return g;
     }
 
@@ -900,7 +948,7 @@ public final class Api {
         c.description = nz(d.description);
         c.browseId = nz(d.browseId);
         c.playlistId = nz(d.playlistId);
-        c.artist = nz(d.artist);
+        c.artist = InnerTube.cleanArtistText(nz(d.artist), "");
         c.meta = nz(d.meta);
         c.songs = copyItems(d.songs);
         c.shelves = copySections(d.shelves);
@@ -909,6 +957,7 @@ public final class Api {
         c.authExpired = d.authExpired;
         c.errorKind = nz(d.errorKind);
         c.droppedCount = d.droppedCount;
+        c.pendingSwapCount = d.pendingSwapCount;
         c.savedKnown = d.savedKnown;
         c.saved = d.saved;
         c.subscribedKnown = d.subscribedKnown;
@@ -1232,13 +1281,17 @@ public final class Api {
         List<Item> items = new ArrayList<>();
         boolean incomplete = false;
         int dropped = 0;
+        int pending = 0;
     }
 
     /**
      * Album/playlist tracks that are videos: swap each to the
      * same recording's ATV audio version (strict search, cached
-     * in InnerTube); tracks with no audio version are dropped
-     * rather than played as video. Parallel, bounded.
+     * in InnerTube). Album/EP/Single (keepOriginal): lagu yang
+     * belum tertukar TETAP tampil metadata asal dengan
+     * audioSwapPending, tidak pernah dibuang dan tidak pernah
+     * diputar sebagai video. Di luar album, perilaku lama:
+     * dibuang. Parallel, bounded.
      *
      * v1.20 (P8): duplikat sah di playlist TIDAK diruntuhkan
      * (identitas = posisi/setVideoId, bukan videoId+judul),
@@ -1249,6 +1302,11 @@ public final class Api {
      * lagi. Urutan server dipertahankan persis.
      */
     private static SwapResult swapVideoSongsResult(List<Item> songs) {
+        return swapVideoSongsResult(songs, false);
+    }
+
+    private static SwapResult swapVideoSongsResult(
+            List<Item> songs, boolean keepOriginal) {
         SwapResult out = new SwapResult();
         if (songs == null || songs.isEmpty()) return out;
         // mega Api#2: konkurensi TERBATAS (maks 8 pencarian
@@ -1264,8 +1322,20 @@ public final class Api {
             if (isVideoSong(songs.get(i))) pending.add(i);
         }
         boolean retrySmall = pending.size() <= 50;
+        // Batas waktu keseluruhan swap halaman: timeout
+        // tidak beruntun per lagu/jalur/query. Album/EP/
+        // Single total 15 dtk untuk semua batch; lagu yang
+        // belum tertukar tetap tampil pending dan dicoba
+        // lagi saat diputar. Di luar album total 25 dtk.
+        // Satu lagu (TOO LATE) anggaran swap-nya 9 dtk,
+        // bukan 20,6 dtk timeout beruntun.
+        long totalBudgetMs = keepOriginal ? 15000L : 25000L;
+        int batches = Math.max(1,
+                (pending.size() + 7) / 8);
+        long perSongBudgetMs = Math.max(3000L,
+                Math.min(9000L, totalBudgetMs / batches));
         long hardDeadline = System.currentTimeMillis()
-                + Math.min(90000L, 20000L + pending.size() * 200L);
+                + totalBudgetMs;
         for (int attempt = 0; attempt < 2; attempt++) {
             List<Integer> todo = new ArrayList<>();
             Set<String> queued = new HashSet<>();
@@ -1280,9 +1350,17 @@ public final class Api {
             if (todo.isEmpty()) break;
             if (attempt > 0) {
                 if (!retrySmall
-                        || System.currentTimeMillis() > hardDeadline) {
+                        || hardDeadline
+                                - System.currentTimeMillis()
+                                < 2000L) {
                     break;
                 }
+                // Retry dalam pemuatan yang sama harus
+                // benar-benar mencari ulang: cache negatif
+                // 15 dtk dari percobaan pertama tidak boleh
+                // memblokirnya dan menimpa hasil diagnostik
+                // dengan "hit negatif" (Barbie v1.22.3).
+                InnerTube.clearNegativeSwapCache();
                 try { Thread.sleep(400); }
                 catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
@@ -1290,11 +1368,20 @@ public final class Api {
                 }
             }
             for (int base = 0; base < todo.size(); base += 8) {
+                if (hardDeadline - System.currentTimeMillis()
+                        < 700L) {
+                    break;
+                }
                 int end = Math.min(todo.size(), base + 8);
                 List<Future<Item>> futures = new ArrayList<>();
                 List<Integer> batch = new ArrayList<>();
+                final long batchBudgetMs = Math.max(700L,
+                        Math.min(perSongBudgetMs,
+                                hardDeadline
+                                        - System.currentTimeMillis()));
                 for (int j = base; j < end; j++) {
-                    final Item song = songs.get(todo.get(j));
+                    final Item song = sanitize(
+                            copyItem(songs.get(todo.get(j))));
                     batch.add(todo.get(j));
                     try {
                         futures.add(PARALLEL_POOL.submit(
@@ -1306,7 +1393,10 @@ public final class Api {
                                                 song.artist,
                                                 song.album,
                                                 song.videoId,
-                                                song.durationSec);
+                                                song.durationSec,
+                                                song.artistId,
+                                                song.albumId,
+                                                batchBudgetMs);
                                 if (audio == null
                                         || nz(audio.videoId)
                                                 .isEmpty()) {
@@ -1316,6 +1406,7 @@ public final class Api {
                                 swapped.videoId = audio.videoId;
                                 swapped.musicVideoType =
                                         "MUSIC_VIDEO_TYPE_ATV";
+                                swapped.audioSwapPending = false;
                                 if (audio.durationSec > 0) {
                                     swapped.durationSec =
                                             audio.durationSec;
@@ -1333,7 +1424,8 @@ public final class Api {
                     }
                 }
                 long batchDeadline = Math.min(hardDeadline,
-                        System.currentTimeMillis() + 20000);
+                        System.currentTimeMillis()
+                                + batchBudgetMs + 500L);
                 for (int j = 0; j < batch.size(); j++) {
                     Item song = songs.get(batch.get(j));
                     Future<Item> f = futures.get(j);
@@ -1361,21 +1453,44 @@ public final class Api {
                 }
             }
         }
+        return assembleSwapResult(songs, swappedByVideo,
+                keepOriginal);
+    }
+
+    /** Susun hasil akhir urutan server persis. keepOriginal
+     *  (Album/EP/Single): swap gagal total pun semua baris
+     *  tampil, pending ditandai untuk swap ulang saat
+     *  putar/antre/download. */
+    static SwapResult assembleSwapResult(List<Item> songs,
+            Map<String, Item> swappedByVideo,
+            boolean keepOriginal) {
+        SwapResult out = new SwapResult();
+        if (songs == null) return out;
         for (Item song : songs) {
+            if (song == null) continue;
             if (!isVideoSong(song)) {
-                out.items.add(song);
+                Item shown = sanitize(copyItem(song));
+                shown.audioSwapPending = false;
+                out.items.add(shown);
                 continue;
             }
-            Item proto = swappedByVideo.get(nz(song.videoId));
+            Item proto = swappedByVideo == null ? null
+                    : swappedByVideo.get(nz(song.videoId));
             if (proto == null) {
-                out.dropped++;
+                if (keepOriginal) {
+                    Item pending = sanitize(copyItem(song));
+                    pending.audioSwapPending = true;
+                    out.items.add(pending);
+                    out.pending++;
+                } else {
+                    out.dropped++;
+                }
                 out.incomplete = true;
             } else {
-                // Instance sendiri: setVideoId/posisi lagu ini,
-                // identitas audio hasil tukar.
-                Item swapped = copyItem(song);
+                Item swapped = sanitize(copyItem(song));
                 swapped.videoId = proto.videoId;
                 swapped.musicVideoType = "MUSIC_VIDEO_TYPE_ATV";
+                swapped.audioSwapPending = false;
                 swapped.durationSec = proto.durationSec;
                 if (nz(swapped.thumbnail).isEmpty()) {
                     swapped.thumbnail = proto.thumbnail;
@@ -1469,6 +1584,7 @@ public final class Api {
         // Judul = kolom pertama berisi; subtitle = kolom
         // berikutnya yang memuat pemisah/durasi/tautan.
         JSONObject col0 = null, col1 = null;
+        List<JSONObject> extraCols = new ArrayList<>();
         if (cols != null) {
             for (int i = 0; i < cols.length(); i++) {
                 JSONObject t = flexColumnText(cols, i);
@@ -1479,7 +1595,13 @@ public final class Api {
                     col0 = t;
                 } else if (col1 == null) {
                     col1 = t;
-                    break;
+                } else {
+                    // Kolom sesudah subtitle tetap diperiksa
+                    // untuk artis/album tertaut: baris album
+                    // bisa judul | jumlah pemutaran | artis.
+                    // Subtitle tampilan tetap kolom kedua
+                    // seperti sebelumnya.
+                    extraCols.add(t);
                 }
             }
         }
@@ -1553,6 +1675,61 @@ public final class Api {
                 }
             }
         }
+        List<String> extraParts = new ArrayList<>();
+        for (JSONObject extraCol : extraCols) {
+            JSONArray extraRuns = arr(extraCol, "runs");
+            if (extraRuns == null) {
+                String plain = runsText(extraCol);
+                for (String part : plain.split(
+                        "\\s*[\u2022\u00b7|]\\s*")) {
+                    if (!trimWs(part).isEmpty()) {
+                        extraParts.add(trimWs(part));
+                    }
+                }
+                continue;
+            }
+            for (int i = 0; i < extraRuns.length(); i++) {
+                JSONObject r = extraRuns.optJSONObject(i);
+                if (r == null) continue;
+                Nav info = navInfo(obj(r,
+                        "navigationEndpoint"));
+                String text = trimWs(str(r, "text"));
+                if (text.isEmpty() || "\u2022".equals(text)
+                        || "\u00b7".equals(text)
+                        || "|".equals(text)) continue;
+                if ("MUSIC_PAGE_TYPE_ARTIST"
+                        .equals(info.pageType)) {
+                    if (!artistRuns.contains(text)) {
+                        artistRuns.add(text);
+                    }
+                    if (item.artist.isEmpty()) {
+                        item.artist = text;
+                        item.artistId = info.browseId;
+                    }
+                } else if ("MUSIC_PAGE_TYPE_ALBUM"
+                        .equals(info.pageType)) {
+                    if (item.album.isEmpty()) {
+                        item.album = text;
+                        item.albumId = info.browseId;
+                    }
+                } else if (info.browseId.isEmpty()
+                        && info.videoId.isEmpty()) {
+                    for (String part : text.split(
+                            "\\s*[\u2022\u00b7|]\\s*")) {
+                        if (!trimWs(part).isEmpty()) {
+                            extraParts.add(trimWs(part));
+                        }
+                    }
+                }
+                if (item.durationSec == 0) {
+                    int dur = parseDurationText(text);
+                    if (dur > 0) {
+                        item.durationSec = dur;
+                        item.durationRaw = text;
+                    }
+                }
+            }
+        }
         JSONArray fixed = arr(it, "fixedColumns");
         if (fixed != null) {
             for (int i = 0; i < fixed.length(); i++) {
@@ -1595,23 +1772,49 @@ public final class Api {
             kind = "playlist";
         }
         item.kind = kind;
-        if ("song".equals(kind) && item.artist.isEmpty()) {
+        if ("song".equals(kind)) {
+            // Jumlah pemutaran/views bukan artis/album
+            // (iqro' "44 jt pemutaran", TOO LATE
+            // "1,6 jt pemutaran"). Bagian itu dilewati,
+            // bagian berikutnya yang menjadi artis/album;
+            // bila tidak ada, artis tetap kosong supaya
+            // fallback artis album bisa mengisinya.
             List<String> cand = new ArrayList<>();
-            for (String p : subParts) {
+            List<String> allParts = new ArrayList<>(subParts);
+            allParts.addAll(extraParts);
+            for (String p : allParts) {
                 if (SONG_TYPE_WORD_RE.matcher(p).matches()) continue;
                 if (DURATION_PREFIX_RE.matcher(p).find()) continue;
                 if (YEAR_RE.matcher(p).matches()) continue;
-                cand.add(p);
+                if (isDatePart(p)) continue;
+                if (InnerTube.isPlayCountText(p)) continue;
+                if (!cand.contains(p)) cand.add(p);
             }
-            if (!cand.isEmpty()) item.artist = cand.get(0);
-            if (item.album.isEmpty() && cand.size() > 1) item.album = cand.get(1);
+            if (item.artist.isEmpty() && !cand.isEmpty()) {
+                item.artist = cand.get(0);
+            }
+            if (item.album.isEmpty()) {
+                for (String p : cand) {
+                    if (!p.equals(item.artist)) {
+                        item.album = p;
+                        break;
+                    }
+                }
+            }
         }
         // P3: episode "16 Mei \u2022 NAMA ACARA" -- tanggal
         // bukan artis, acara adalah album/show-nya.
         if ("song".equals(kind) && subParts.size() >= 2
                 && isDatePart(subParts.get(0))) {
             if (item.album.isEmpty()) {
-                item.album = subParts.get(subParts.size() - 1);
+                for (int i = subParts.size() - 1; i >= 0; i--) {
+                    String p = subParts.get(i);
+                    if (!isDatePart(p)
+                            && !InnerTube.isPlayCountText(p)) {
+                        item.album = p;
+                        break;
+                    }
+                }
             }
             if (isDatePart(item.artist)) item.artist = "";
             if (item.artist.equals(item.album)) item.artist = "";
@@ -1747,25 +1950,41 @@ public final class Api {
         item.pageType = nav.pageType;
         item.playlistId = nav.playlistId;
         // Artis tak bertautan dari bagian subtitle (A16),
-        // tanggal episode bukan artis (P3).
-        if ("song".equals(kind) && item.artist.isEmpty()) {
+        // tanggal episode bukan artis (P3), dan jumlah
+        // pemutaran/views bukan artis/album.
+        if ("song".equals(kind)) {
             List<String> cand = new ArrayList<>();
             for (String p : parts) {
                 if (SONG_TYPE_WORD_RE.matcher(p).matches()) continue;
                 if (parseDurationText(p) > 0) continue;
                 if (YEAR_RE.matcher(p).matches()) continue;
                 if (isDatePart(p)) continue;
-                cand.add(p);
+                if (InnerTube.isPlayCountText(p)) continue;
+                if (!cand.contains(p)) cand.add(p);
             }
-            if (!cand.isEmpty()) item.artist = cand.get(0);
-            if (item.album.isEmpty() && cand.size() > 1) {
-                item.album = cand.get(1);
+            if (item.artist.isEmpty() && !cand.isEmpty()) {
+                item.artist = cand.get(0);
+            }
+            if (item.album.isEmpty()) {
+                for (String p : cand) {
+                    if (!p.equals(item.artist)) {
+                        item.album = p;
+                        break;
+                    }
+                }
             }
         }
         if ("song".equals(kind) && parts.size() >= 2
                 && isDatePart(parts.get(0))
                 && item.album.isEmpty()) {
-            item.album = parts.get(parts.size() - 1);
+            for (int i = parts.size() - 1; i >= 0; i--) {
+                String p = parts.get(i);
+                if (!isDatePart(p)
+                        && !InnerTube.isPlayCountText(p)) {
+                    item.album = p;
+                    break;
+                }
+            }
             if (item.artist.equals(item.album)) item.artist = "";
         }
         item.displayArtist = artistRuns.isEmpty()
@@ -1844,10 +2063,41 @@ public final class Api {
         item.params = nav.params;
         item.pageType = nav.pageType;
         item.title = textField(it, "title");
-        item.artist = textField(it, "secondTitle");
-        item.displayArtist = item.artist;
         item.thumbnail = thumbOf(it);
         item.subtitle = textField(it, "subtitle");
+        // secondTitle bisa jumlah pemutaran, bukan artis.
+        // Bila begitu, cari artis/album dari bagian
+        // subtitle yang bukan hitungan/tanggal/durasi.
+        item.artist = InnerTube.cleanArtistText(
+                textField(it, "secondTitle"), "");
+        if ("song".equals(item.kind)) {
+            List<String> cand = new ArrayList<>();
+            for (String part : item.subtitle.split(
+                    "\\s*[\u2022\u00b7|]\\s*")) {
+                String p = trimWs(part);
+                if (p.isEmpty()
+                        || SONG_TYPE_WORD_RE.matcher(p).matches()
+                        || YEAR_RE.matcher(p).matches()
+                        || isDatePart(p)
+                        || InnerTube.isPlayCountText(p)
+                        || parseDurationText(p) > 0) {
+                    continue;
+                }
+                if (!cand.contains(p)) cand.add(p);
+            }
+            if (item.artist.isEmpty() && !cand.isEmpty()) {
+                item.artist = cand.get(0);
+            }
+            if (item.album.isEmpty()) {
+                for (String p : cand) {
+                    if (!p.equals(item.artist)) {
+                        item.album = p;
+                        break;
+                    }
+                }
+            }
+        }
+        item.displayArtist = item.artist;
         item.musicVideoType = nz(nav.browseId).startsWith("MPED")
                 ? "MUSIC_VIDEO_TYPE_PODCAST_EPISODE"
                 : musicVideoTypeOf(it);
@@ -2896,7 +3146,10 @@ public final class Api {
     }
 
     /** All Item fields; empty strings / 0 duration omitted losslessly. */
-    private static JSONObject itemToCacheJson(Item i) throws Exception {
+    private static JSONObject itemToCacheJson(Item in) throws Exception {
+        // Cache lama/baru tidak menulis ulang artis/album
+        // yang sebenarnya jumlah pemutaran.
+        Item i = sanitize(copyItem(in));
         JSONObject o = new JSONObject();
         putCacheField(o, "kind", i.kind);
         putCacheField(o, "videoId", i.videoId);
@@ -2962,7 +3215,7 @@ public final class Api {
         i.explicit = o.optBoolean("explicit");
         i.playbackPositionSec = Math.max(0,
                 o.optInt("playbackPositionSec", 0));
-        return i;
+        return sanitize(i);
     }
 
     private static void putCacheField(JSONObject o, String key, String v)
@@ -3750,23 +4003,36 @@ public final class Api {
      * tukar ke ATV, tidak pernah memutar versi video.
      * Null bila tidak ada versi audio.
      */
-    public static Item audioVersion(Item item) {
+    public static Item audioVersion(Item itemIn) {
         try {
-            if (item == null) return null;
+            if (itemIn == null) return null;
+            Item item = sanitize(copyItem(itemIn));
             // Salinan, bukan referensi sama (mega Api#9);
             // setVideoId/identitas instance dipertahankan.
             if (!isVideoSong(item)) {
-                return sanitize(copyItem(item));
+                return item;
             }
             InnerTube.Song audio = InnerTube.searchAudioVersion(
                     item.title, item.artist, item.album,
-                    item.videoId, item.durationSec);
+                    item.videoId, item.durationSec,
+                    item.artistId, item.albumId, 12000L);
             if (audio == null || nz(audio.videoId).isEmpty()) return null;
             Item out = copyItem(item);
             out.kind = "song";
             out.videoId = audio.videoId;
             if (nz(out.artist).isEmpty()) {
-                out.artist = nz(audio.artist);
+                out.artist = InnerTube.cleanArtistText(
+                        nz(audio.artist), nz(audio.artistId));
+                out.artistId = nz(audio.artistId);
+                out.displayArtist = InnerTube
+                        .cleanDisplayArtistText(
+                                nz(audio.displayArtist),
+                                out.artistId);
+            }
+            if (nz(out.album).isEmpty()) {
+                out.album = InnerTube.cleanAlbumText(
+                        nz(audio.album), nz(audio.albumId));
+                out.albumId = nz(audio.albumId);
             }
             if (nz(out.thumbnail).isEmpty()) {
                 out.thumbnail = nz(audio.thumbnail);
@@ -3775,6 +4041,7 @@ public final class Api {
                 out.durationSec = audio.durationSec;
             }
             out.musicVideoType = "MUSIC_VIDEO_TYPE_ATV";
+            out.audioSwapPending = false;
             return sanitize(out);
         } catch (Throwable t) {
             return null;
@@ -5304,7 +5571,75 @@ public final class Api {
 
     private static class Header {
         String title = "", subtitle = "", second = "", description = "";
-        String thumbnail = "", strapline = "";
+        String thumbnail = "", strapline = "", straplineArtistId = "";
+    }
+
+    /** Nama artis header/item bersih dari teks pemutaran. */
+    private static String cleanArtistName(String name,
+            String artistId) {
+        return InnerTube.cleanArtistText(nz(name), nz(artistId));
+    }
+
+    /**
+     * Fallback metadata lagu Album/EP/Single dari header.
+     * Artis kosong (mis. kolom lagu hanya jumlah
+     * pemutaran) diisi artis album; album kosong diisi
+     * judul album. Bentuk ambigu "pemutaran • nama album"
+     * yang parser baca sebagai artis=nama album juga
+     * dibetulkan di sini karena konteks halamannya jelas.
+     */
+    private static void applyAlbumFallback(Item i,
+            String albumTitle, String albumArtist,
+            String albumArtistId, String albumId) {
+        if (i == null || !"song".equals(i.kind)) return;
+        sanitize(i);
+        String album = nz(albumTitle).trim();
+        String artist = cleanArtistName(albumArtist,
+                albumArtistId);
+        if (!album.isEmpty() && !artist.isEmpty()
+                && !artist.equalsIgnoreCase(album)
+                && nz(i.artist).equalsIgnoreCase(album)) {
+            i.album = album;
+            if (!nz(albumId).isEmpty()) i.albumId = albumId;
+            i.artist = artist;
+            if (!nz(albumArtistId).isEmpty()) {
+                i.artistId = albumArtistId;
+            }
+            i.displayArtist = artist;
+        }
+        if (nz(i.artist).isEmpty() && !artist.isEmpty()) {
+            i.artist = artist;
+            if (!nz(albumArtistId).isEmpty()) {
+                i.artistId = albumArtistId;
+            }
+            if (nz(i.displayArtist).isEmpty()) {
+                i.displayArtist = artist;
+            }
+        }
+        if (nz(i.album).isEmpty() && !album.isEmpty()) {
+            i.album = album;
+            if (!nz(albumId).isEmpty()) i.albumId = albumId;
+        }
+        sanitize(i);
+    }
+
+    /** Fallback lagu halaman artis dari nama artis header. */
+    private static void applyArtistFallback(Item i,
+            String artistName, String artistId) {
+        if (i == null || !"song".equals(i.kind)) return;
+        sanitize(i);
+        String artist = cleanArtistName(artistName, artistId);
+        if (!artist.isEmpty()
+                && (nz(i.artist).isEmpty()
+                    || (!nz(i.album).isEmpty()
+                        && nz(i.artist).equalsIgnoreCase(
+                                i.album)
+                        && !artist.equalsIgnoreCase(i.album)))) {
+            i.artist = artist;
+            if (!nz(artistId).isEmpty()) i.artistId = artistId;
+            i.displayArtist = artist;
+        }
+        sanitize(i);
     }
 
     private static JSONObject firstHeader(JSONObject root) {
@@ -5356,10 +5691,30 @@ public final class Api {
         head.title = runsText(obj(h, "title"));
         head.subtitle = runsText(obj(h, "subtitle"));
         head.second = runsText(obj(h, "secondSubtitle"));
-        head.strapline = runsText(obj(h, "straplineTextOne"));
-        if (head.strapline.isEmpty()) {
-            head.strapline = runsText(obj(h, "strapline"));
+        JSONObject straplineObj = obj(h, "straplineTextOne");
+        if (straplineObj == null
+                || runsText(straplineObj).trim().isEmpty()) {
+            straplineObj = obj(h, "strapline");
         }
+        head.strapline = runsText(straplineObj);
+        JSONArray straplineRuns = straplineObj == null ? null
+                : arr(straplineObj, "runs");
+        if (straplineRuns != null) {
+            for (int i = 0; i < straplineRuns.length(); i++) {
+                JSONObject r = straplineRuns.optJSONObject(i);
+                if (r == null) continue;
+                Nav info = navInfo(obj(r,
+                        "navigationEndpoint"));
+                if ("MUSIC_PAGE_TYPE_ARTIST"
+                        .equals(info.pageType)
+                        && !info.browseId.isEmpty()) {
+                    head.straplineArtistId = info.browseId;
+                    break;
+                }
+            }
+        }
+        head.strapline = cleanArtistName(head.strapline,
+                head.straplineArtistId);
         // v1.7.2: album/artist About lives nested in
         // description.musicDescriptionShelfRenderer.description
         // (probe DRIP) - plain runsText(description) was empty,
@@ -5755,9 +6110,7 @@ public final class Api {
                     List<Item> all = songsOf(
                             parseShelves(page.root));
                     for (Item i : all) {
-                        if (nz(i.artist).isEmpty()) {
-                            i.artist = nz(artistName);
-                        }
+                        applyArtistFallback(i, artistName, "");
                     }
                     if (all.size() > 24) {
                         all = new ArrayList<>(all.subList(0, 24));
@@ -5821,7 +6174,8 @@ public final class Api {
         d.subtitle = sub.isEmpty() ? nz(item.subtitle) : sub;
         d.thumbnail = cover;
         d.description = head == null ? "" : head.description;
-        d.artist = headArtist;
+        d.artist = cleanArtistName(headArtist,
+                nz(item.browseId));
         d.browseId = nz(item.browseId);
         d.playlistId = nz(item.playlistId);
         for (Section sh : shelves) {
@@ -5840,7 +6194,8 @@ public final class Api {
                 if ("song".equals(i.kind)
                         && !nz(i.videoId).isEmpty()) {
                     Item c = copyItem(i);
-                    if (nz(c.artist).isEmpty()) c.artist = headTitle;
+                    applyArtistFallback(c, headTitle,
+                            nz(item.browseId));
                     if (nz(c.thumbnail).isEmpty()) {
                         c.thumbnail = cover;
                     }
@@ -5875,8 +6230,10 @@ public final class Api {
      * hasil langsung kembali.
      */
     public static Detail detailProgressive(
-            Item item,
+            Item itemIn,
             java.util.function.Consumer<Detail> early) {
+        Item item = itemIn == null ? null
+                : sanitize(copyItem(itemIn));
         if (item == null || nz(item.browseId).isEmpty()) {
             Detail d = new Detail();
             d.failed = true;
@@ -5974,8 +6331,10 @@ public final class Api {
     }
 
     private static Detail detailUncached(
-            Item item,
+            Item itemIn,
             java.util.function.Consumer<Detail> early) {
+        Item item = itemIn == null ? null
+                : sanitize(copyItem(itemIn));
         Detail d = new Detail();
         d.kind = nz(item == null ? "" : item.kind);
         d.title = nz(item == null ? "" : item.title);
@@ -6043,14 +6402,20 @@ public final class Api {
                     ? head.title : nz(item.title);
             final boolean isAlbumPage = "album".equals(item.kind)
                     || nz(item.browseId).startsWith("MPRE");
-            final String headArtist = head != null
-                    && !head.strapline.isEmpty()
-                    ? head.strapline : nz(item.artist);
+            final String headArtistId = head != null
+                    && !head.straplineArtistId.isEmpty()
+                    ? head.straplineArtistId
+                    : nz(item.artistId);
+            final String headArtist = cleanArtistName(
+                    head != null && !head.strapline.isEmpty()
+                            ? head.strapline : nz(item.artist),
+                    headArtistId);
             if (isAlbumPage) {
                 for (Section sh : shelves) {
                     for (Item i : sh.items) {
-                        if (nz(i.artist).isEmpty()) i.artist = headArtist;
-                        if (nz(i.album).isEmpty()) i.album = headTitle;
+                        applyAlbumFallback(i, headTitle,
+                                headArtist, headArtistId,
+                                nz(item.browseId));
                     }
                 }
             }
@@ -6090,10 +6455,11 @@ public final class Api {
                     // klik ditukar versi audio oleh UI.
                     continue;
                 }
-                SwapResult swapped =
-                        swapVideoSongsResult(sh.items);
+                SwapResult swapped = swapVideoSongsResult(
+                        sh.items, isAlbumPage);
                 sh.items = swapped.items;
                 sh.droppedCount += swapped.dropped;
+                sh.pendingSwapCount += swapped.pending;
                 if (swapped.incomplete) sh.incomplete = true;
                 dropped += swapped.dropped;
                 swapIncomplete |= swapped.incomplete;
@@ -6152,16 +6518,22 @@ public final class Api {
                 } else if (nz(song.thumbnail).isEmpty()) {
                     song.thumbnail = cover;
                 }
-                if (nz(song.album).isEmpty() && !isArtist) {
-                    song.album = headTitle;
+                if (isAlbum) {
+                    applyAlbumFallback(song, headTitle,
+                            headArtist, headArtistId,
+                            nz(item.browseId));
+                } else if (isArtist) {
+                    applyArtistFallback(song, headTitle,
+                            nz(item.browseId));
+                } else {
+                    if (nz(song.album).isEmpty()) {
+                        song.album = headTitle;
+                    }
+                    if (nz(song.artist).isEmpty()) {
+                        song.artist = headArtist;
+                    }
+                    sanitize(song);
                 }
-                if (nz(song.artist).isEmpty() && isArtist) {
-                    song.artist = headTitle;
-                }
-                if (nz(song.artist).isEmpty() && !isArtist) {
-                    song.artist = headArtist;
-                }
-                sanitize(song);
             }
             d.kind = isArtist ? "artist" : nz(item.kind);
             d.title = headTitle;
@@ -6198,6 +6570,12 @@ public final class Api {
             d.songs = songs;
             d.shelves = shelves;
             d.droppedCount = dropped;
+            d.pendingSwapCount = 0;
+            for (Item song : songs) {
+                if (song != null && song.audioSwapPending) {
+                    d.pendingSwapCount++;
+                }
+            }
             d.incomplete = cont.incomplete || swapIncomplete
                     || topIncomplete;
             d.authExpired = cont.authExpired;
@@ -6273,7 +6651,9 @@ public final class Api {
         return out;
     }
 
-    private static GridResult browseSongsUncached(Item item) {
+    private static GridResult browseSongsUncached(Item itemIn) {
+        Item item = itemIn == null ? null
+                : sanitize(copyItem(itemIn));
         GridResult out = new GridResult();
         try {
             if (item == null) {
@@ -6314,17 +6694,25 @@ public final class Api {
             List<Item> raw = mainSongs(parseShelves(root));
             if ("album".equals(item.kind)
                     || browseId.startsWith("MPRE")) {
-                String ha = head != null
-                        && !head.strapline.isEmpty()
-                        ? head.strapline : nz(item.artist);
+                String haId = head != null
+                        && !head.straplineArtistId.isEmpty()
+                        ? head.straplineArtistId
+                        : nz(item.artistId);
+                String ha = cleanArtistName(
+                        head != null && !head.strapline.isEmpty()
+                                ? head.strapline
+                                : nz(item.artist), haId);
                 String ht = head != null && !head.title.isEmpty()
                         ? head.title : nz(item.title);
                 for (Item i : raw) {
-                    if (nz(i.artist).isEmpty()) i.artist = ha;
-                    if (nz(i.album).isEmpty()) i.album = ht;
+                    applyAlbumFallback(i, ht, ha, haId,
+                            browseId);
                 }
             }
-            SwapResult swapped = swapVideoSongsResult(raw);
+            boolean albumPage = "album".equals(item.kind)
+                    || browseId.startsWith("MPRE");
+            SwapResult swapped = swapVideoSongsResult(raw,
+                    albumPage);
             String cover = head != null
                     && !head.thumbnail.isEmpty()
                     ? head.thumbnail : nz(item.thumbnail);
@@ -6340,6 +6728,7 @@ public final class Api {
             }
             out.items = swapped.items;
             out.droppedCount = swapped.dropped;
+            out.pendingSwapCount = swapped.pending;
             out.incomplete = cont.incomplete
                     || swapped.incomplete;
             out.authExpired = cont.authExpired;
@@ -6917,17 +7306,19 @@ public final class Api {
     public static Item resolveArtist(InnerTube.Song s) {
         try {
             if (s == null) return null;
+            String artist = InnerTube.cleanArtistText(
+                    nz(s.artist), nz(s.artistId));
             if (artistIdSane(s.artistId)) {
                 Item i = new Item();
                 i.kind = "artist";
                 i.browseId = s.artistId;
-                i.title = nz(s.artist);
+                i.title = artist;
                 return sanitize(i);
             }
-            String want = normName(s.artist);
+            String want = normName(artist);
             if (want.isEmpty()) return null;
             List<Item> exact = new ArrayList<>();
-            for (Item a : searchGroup(2, s.artist)) {
+            for (Item a : searchGroup(2, artist)) {
                 if (artistIdSane(a.browseId)
                         && want.equals(normName(a.title))) {
                     exact.add(a);
@@ -6940,7 +7331,9 @@ public final class Api {
                 // lagu/album lagu ini.
                 List<Item> narrowed = new ArrayList<>();
                 String songNorm = normName(s.title);
-                String albumNorm = normName(s.album);
+                String albumNorm = normName(
+                        InnerTube.cleanAlbumText(
+                                nz(s.album), nz(s.albumId)));
                 for (Item a : exact) {
                     String sub = normName(a.subtitle);
                     if (containsPhrase(sub, songNorm)
@@ -6965,6 +7358,10 @@ public final class Api {
     public static Item resolveAlbum(InnerTube.Song s) {
         try {
             if (s == null) return null;
+            String album = InnerTube.cleanAlbumText(
+                    nz(s.album), nz(s.albumId));
+            String artist = InnerTube.cleanArtistText(
+                    nz(s.artist), nz(s.artistId));
             if (albumIdSane(s.albumId)) {
                 Item i = new Item();
                 i.kind = "album";
@@ -6972,16 +7369,16 @@ public final class Api {
                 if (s.albumId.startsWith("OLAK")) {
                     i.playlistId = s.albumId;
                 }
-                i.title = nz(s.album);
-                i.artist = nz(s.artist);
+                i.title = album;
+                i.artist = artist;
                 i.artistId = nz(s.artistId);
                 i.thumbnail = nz(s.thumbnail);
                 return sanitize(i);
             }
-            String wantAlbum = normName(s.album);
+            String wantAlbum = normName(album);
             if (wantAlbum.isEmpty()) return null;
-            String wantArtist = normName(s.artist);
-            String q = (s.album + " " + nz(s.artist)).trim();
+            String wantArtist = normName(artist);
+            String q = (album + " " + artist).trim();
             List<Item> exact = new ArrayList<>();
             for (Item a : searchGroup(1, q)) {
                 if (!wantAlbum.equals(normName(a.title))) continue;

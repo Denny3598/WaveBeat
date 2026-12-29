@@ -54,8 +54,18 @@ public class SettingsActivity extends Activity {
     private static final int PAGE_DOWNLOADS = 2;
     private static final int PAGE_APP_ICONS = 3;
     private int page = PAGE_MAIN;
+    private int displayedPage = -1;
     private ScrollView currentScroll;
-    private static int savedScrollY = 0;
+    // Denny, 2026-12-29: Pengaturan yang dibuka dari awal
+    // selalu scroll 0; membuka pilihan/halaman turunan lalu
+    // kembali mempertahankan posisi halaman sebelumnya.
+    // Posisi disimpan per halaman selama activity ini hidup
+    // dan lewat Bundle saat recreate (tema/bahasa/font/
+    // aksen/login/backup), bukan persisten antar bukaan.
+    private final int[] pageScrollY = new int[4];
+    private ScrollView pendingScroll;
+    private int pendingScrollPage = -1;
+    private int pendingScrollY = 0;
     private boolean resumedOnce = false;
     private android.app.Dialog activeDialog;
     private long lastUpdateCheckMs = 0;
@@ -87,13 +97,7 @@ public class SettingsActivity extends Activity {
             } else if (page == PAGE_EQUALIZER) {
                 showEqualizerPage();
             } else {
-                int y = currentScroll == null ? 0
-                        : currentScroll.getScrollY();
                 build();
-                if (currentScroll != null && y > 0) {
-                    final ScrollView sv = currentScroll;
-                    sv.post(() -> sv.scrollTo(0, y));
-                }
             }
         }
         resumedOnce = true;
@@ -119,20 +123,76 @@ public class SettingsActivity extends Activity {
         super.onDestroy();
     }
 
+    /** Simpan posisi halaman yang sedang tampil sebelum
+     *  diganti halaman turunan/refresh/recreate. Bila
+     *  pemulihan scroll belum sempat jalan, posisi tujuan
+     *  yang dipertahankan, bukan 0 sesaat. */
+    private void captureCurrentScroll() {
+        if (currentScroll == null || displayedPage < 0
+                || displayedPage >= pageScrollY.length) {
+            return;
+        }
+        pageScrollY[displayedPage] =
+                pendingScroll == currentScroll
+                        && pendingScrollPage == displayedPage
+                        ? pendingScrollY
+                        : currentScroll.getScrollY();
+    }
+
+    private void restorePageScroll(ScrollView scroll,
+                                   int forPage) {
+        if (scroll == null || forPage < 0
+                || forPage >= pageScrollY.length) {
+            return;
+        }
+        final int y = Math.max(0, pageScrollY[forPage]);
+        if (y == 0) {
+            if (pendingScroll == scroll) {
+                pendingScroll = null;
+                pendingScrollPage = -1;
+                pendingScrollY = 0;
+            }
+            return;
+        }
+        pendingScroll = scroll;
+        pendingScrollPage = forPage;
+        pendingScrollY = y;
+        scroll.post(() -> {
+            if (currentScroll != scroll
+                    || displayedPage != forPage) {
+                return;
+            }
+            scroll.scrollTo(0, y);
+            if (pendingScroll == scroll) {
+                pendingScroll = null;
+                pendingScrollPage = -1;
+                pendingScrollY = 0;
+            }
+        });
+    }
+
     /** recreate aman: simpan scroll, jangan setelah
      *  finishing/destroyed. */
     private void safeRecreate() {
         if (isFinishing() || isDestroyed()) return;
-        savedScrollY = currentScroll == null ? 0
-                : currentScroll.getScrollY();
+        captureCurrentScroll();
         recreate();
     }
 
     @Override
     public void recreate() {
-        savedScrollY = currentScroll == null ? savedScrollY
-                : currentScroll.getScrollY();
+        captureCurrentScroll();
         super.recreate();
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        captureCurrentScroll();
+        outState.putInt("settingsPage",
+                displayedPage >= 0 ? displayedPage : page);
+        outState.putIntArray("settingsScrollY",
+                pageScrollY.clone());
+        super.onSaveInstanceState(outState);
     }
 
     private String t(String id, String english) {
@@ -154,11 +214,36 @@ public class SettingsActivity extends Activity {
         langCode = Lang.code(this);
         p = Ui.palette(dark);
         setupWindow();
-        build();
-        // Arah mode offline: langsung ke daftar Unduhan.
-        if (getIntent() != null && "downloads".equals(
+        if (savedInstanceState != null) {
+            // Recreate/restore activity yang sama (pilihan
+            // tema, bahasa, font, aksen, login, backup):
+            // halaman dan scroll sebelumnya dipertahankan.
+            int[] saved = savedInstanceState
+                    .getIntArray("settingsScrollY");
+            if (saved != null) {
+                System.arraycopy(saved, 0, pageScrollY, 0,
+                        Math.min(saved.length,
+                                pageScrollY.length));
+            }
+            page = savedInstanceState.getInt("settingsPage",
+                    PAGE_MAIN);
+            if (page == PAGE_DOWNLOADS) {
+                showDownloadsPage();
+            } else if (page == PAGE_APP_ICONS) {
+                showAppIconsPage();
+            } else if (page == PAGE_EQUALIZER) {
+                showEqualizerPage();
+            } else {
+                build();
+            }
+        } else if (getIntent() != null && "downloads".equals(
                 getIntent().getStringExtra("page"))) {
+            // Arah mode offline: langsung ke daftar Unduhan;
+            // kembali ke Pengaturan utama tetap dari atas.
             showDownloadsPage();
+        } else {
+            // Dibuka dari awal: selalu scroll 0.
+            build();
         }
     }
 
@@ -193,10 +278,15 @@ public class SettingsActivity extends Activity {
      *  lebar konten dibatasi di layar lebar, scroll
      *  dipulihkan sesudah recreate. Mengembalikan kolom. */
     private LinearLayout pageRoot() {
+        // Halaman lama (utama/turunan) menyimpan posisinya;
+        // halaman tujuan memulihkan posisinya sendiri.
+        captureCurrentScroll();
+        final int forPage = page;
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(dark ? p.bg : 0xFFF5F5F7);
         ScrollView scroll = new ScrollView(this);
         currentScroll = scroll;
+        displayedPage = forPage;
         scroll.setVerticalScrollBarEnabled(false);
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
@@ -222,11 +312,7 @@ public class SettingsActivity extends Activity {
             return insets;
         });
         setContentView(root);
-        if (savedScrollY > 0) {
-            final int y = savedScrollY;
-            savedScrollY = 0;
-            scroll.post(() -> scroll.scrollTo(0, y));
-        }
+        restorePageScroll(scroll, forPage);
         return col;
     }
 
@@ -2650,13 +2736,42 @@ public class SettingsActivity extends Activity {
                     refreshTempoChips.run();
                 }));
         refreshTempoChips.run();
+        // Mock yang disetujui Denny: tombol bulat panah
+        // melingkar di kiri saklar. Sekali klik hanya
+        // mengembalikan Tempo 1,00x dan Nada 0 (preset
+        // menjadi Kustom); saklar dan pengaturan lain
+        // tidak diubah.
+        FrameLayout resetTempo = eqCircleBtn("\u21BB",
+                t("Reset Tempo & nada ke bawaan",
+                        "Reset tempo and pitch to defaults"),
+                v -> {
+                    prefs.edit()
+                            .putInt("fxTempoPreset", 0)
+                            .putInt("fxTempo", 100)
+                            .putInt("fxPitch", 0)
+                            .apply();
+                    if (tempoSliders[0] != null) {
+                        tempoSliders[0].setFraction(0.5f);
+                        tempoValueLabels[0].setText(
+                                tempoLabel(100));
+                    }
+                    if (tempoSliders[1] != null) {
+                        tempoSliders[1].setFraction(0.5f);
+                        tempoValueLabels[1].setText(
+                                pitchLabel(0));
+                    }
+                    refreshTempoChips.run();
+                    PlayerService.refreshAudioFx();
+                });
+        ((LinearLayout.LayoutParams) resetTempo
+                .getLayoutParams()).rightMargin = Ui.dp(this, 10);
         LinearLayout tempoCard = fxSectionCard(
                 t("Tempo & nada", "Tempo and pitch"),
                 t("Putar lagu lebih cepat/lambat, dan geser "
                                 + "nadanya",
                         "Play songs faster or slower, and shift "
                                 + "their key"),
-                "fxTempoOn", true, tempoBody);
+                "fxTempoOn", true, tempoBody, resetTempo);
         col.addView(tempoCard, topLp(14));
 
         // Peningkat stereo
@@ -3032,6 +3147,13 @@ public class SettingsActivity extends Activity {
     private LinearLayout fxSectionCard(String title, String sub,
                                        String key, boolean def,
                                        LinearLayout body) {
+        return fxSectionCard(title, sub, key, def, body, null);
+    }
+
+    private LinearLayout fxSectionCard(String title, String sub,
+                                       String key, boolean def,
+                                       LinearLayout body,
+                                       View headerAction) {
         LinearLayout card = group();
         LinearLayout inner = new LinearLayout(this);
         inner.setOrientation(LinearLayout.VERTICAL);
@@ -3059,6 +3181,7 @@ public class SettingsActivity extends Activity {
                     PlayerService.refreshAudioFx();
                 });
         sectionSwitch.setContentDescription(title);
+        if (headerAction != null) head.addView(headerAction);
         head.addView(sectionSwitch);
         Ui.ripple(head, 12, dark);
         head.setOnClickListener(v -> sectionSwitch
@@ -3901,6 +4024,7 @@ public class SettingsActivity extends Activity {
             inner.addView(emptySub, emptySubLp);
             card.addView(inner);
             col.addView(card, topLp(14));
+            restorePageScroll(currentScroll, PAGE_DOWNLOADS);
             return;
         }
 
@@ -3958,7 +4082,14 @@ public class SettingsActivity extends Activity {
                             : song.title,
                     16, true, p.text)));
             Long size = sizes.get(song.videoId);
-            String sub = (song.artist == null ? "" : song.artist)
+            String sub = InnerTube.cleanDisplayArtistText(
+                    song.displayArtist == null
+                            || song.displayArtist.isEmpty()
+                            ? (song.artist == null ? ""
+                                    : song.artist)
+                            : song.displayArtist,
+                    song.artistId == null ? ""
+                            : song.artistId)
                     + (song.durationSec > 0
                             ? " \u2022 " + durationLabel(
                                     song.durationSec)
@@ -4033,6 +4164,9 @@ public class SettingsActivity extends Activity {
             missLp.rightMargin = Ui.dp(this, 12);
             col.addView(miss, missLp);
         }
+        // Daftar dimuat async: pulihkan lagi sesudah isi
+        // penuh ada, bukan saat halaman masih "Memuat".
+        restorePageScroll(currentScroll, PAGE_DOWNLOADS);
     }
 
     private static String durationLabel(int durationSec) {
@@ -5902,6 +6036,11 @@ public class SettingsActivity extends Activity {
     /** Satu bagian laporan: 0 pemutaran lagu, 1 lirik,
      *  2 aplikasi, 3 album. */
     private String diagnosticsSection(int which) {
+        return diagnosticsSection(which, false);
+    }
+
+    private String diagnosticsSection(int which,
+                                      boolean compactApp) {
         switch (which) {
             case 0:
                 return t("Diagnostik pemutaran lagu",
@@ -5915,7 +6054,12 @@ public class SettingsActivity extends Activity {
             case 2:
                 return t("Diagnostik aplikasi",
                         "App diagnostics") + ":\n"
-                        + MusicApp.appDiagnostics(this);
+                        + (compactApp
+                                ? MusicApp
+                                        .appDiagnosticsCompact(
+                                                this)
+                                : MusicApp.appDiagnostics(
+                                        this));
             default:
                 return t("Diagnostik album",
                         "Album diagnostics") + ":\n"
@@ -5926,8 +6070,11 @@ public class SettingsActivity extends Activity {
     /**
      * Menyalin bagian terpilih (0-3) dengan header
      * versi/tanggal/perangkat, atau laporan lengkap
-     * (4 = Semua) persis format dan urutan sebelumnya:
-     * pemutaran lagu, aplikasi, lirik, album.
+     * (4 = Semua). Semua menaruh album ringkas di depan
+     * dan aplikasi bentuk ringkas di belakang, supaya
+     * bukti album tidak terpotong saat ditempel ke chat;
+     * stack trace lengkap tetap di Diagnostik aplikasi
+     * terpisah.
      */
     private void copyDiagnosticsReport(int which) {
         String madeAt = new java.text.SimpleDateFormat(
@@ -5940,10 +6087,10 @@ public class SettingsActivity extends Activity {
                 + Build.MANUFACTURER + " " + Build.MODEL
                 + " (Android " + Build.VERSION.RELEASE + ")";
         String report = header + "\n\n" + (which == 4
-                ? diagnosticsSection(0) + "\n\n"
-                        + diagnosticsSection(2) + "\n\n"
+                ? diagnosticsSection(3) + "\n\n"
+                        + diagnosticsSection(0) + "\n\n"
                         + diagnosticsSection(1) + "\n\n"
-                        + diagnosticsSection(3)
+                        + diagnosticsSection(2, true)
                 : diagnosticsSection(which));
         report = sanitizeDiagnostics(report);
         // Satu-satunya batas yang tersisa adalah batas aman
