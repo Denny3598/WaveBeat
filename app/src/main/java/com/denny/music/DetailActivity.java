@@ -158,6 +158,9 @@ public class DetailActivity extends Activity implements Host {
     private int songRowLimit = 100;
     private Runnable pendingPlaylistSearch;
     private EditText playlistSearchBox;
+    private FrameLayout playlistSaveBtn, playlistDownloadBtn;
+    private float playlistSearchExpand = 0f;
+    private ValueAnimator playlistSearchAnim;
     private int keyboardInsetPx = 0;
     private boolean searchScrollPosted = false;
 
@@ -317,6 +320,17 @@ public class DetailActivity extends Activity implements Host {
 
     @Override
     public void onBackPressed() {
+        if (playlistSearchBox != null
+                && playlistSearchBox.hasFocus()) {
+            playlistSearchBox.clearFocus();
+            try {
+                InputMethodManager imm = (InputMethodManager)
+                        getSystemService(INPUT_METHOD_SERVICE);
+                if (imm != null) imm.hideSoftInputFromWindow(
+                        playlistSearchBox.getWindowToken(), 0);
+            } catch (Throwable ignored) {}
+            return;
+        }
         if (explorePages != null && explorePages.handleBack()) return;
         super.onBackPressed();
     }
@@ -334,6 +348,9 @@ public class DetailActivity extends Activity implements Host {
         mainHandler.removeCallbacks(miniPoll);
         if (pendingPlaylistSearch != null) {
             mainHandler.removeCallbacks(pendingPlaylistSearch);
+        }
+        if (playlistSearchAnim != null) {
+            playlistSearchAnim.cancel();
         }
         if (compactSnap != null) {
             mainHandler.removeCallbacks(compactSnap);
@@ -984,10 +1001,11 @@ public class DetailActivity extends Activity implements Host {
         if (!originalSongs.isEmpty()) {
             content.addView(isAlbum || isArtist
                     ? playRowBitChord(p, isArtist) : playRow(p));
-            if (isPlaylist || isPodcast) {
+            if (isPlaylist) {
+                content.addView(playlistActionSearchRow(p));
+            } else if (isPodcast) {
                 content.addView(saveDownloadRow(p));
             }
-            if (isPlaylist) content.addView(playlistSearchView(p));
             if (isAlbum) {
                 String about = d == null ? "" : nz(d.description);
                 if (!about.isEmpty()) {
@@ -2646,6 +2664,84 @@ public class DetailActivity extends Activity implements Host {
         }
     }
 
+    /** Playlist (mock Denny 2026-12-29): + di kiri, cari
+     *  di tengah, download di kanan, satu baris. Fokus cari:
+     *  tombol menyusut hilang ke samping dan kolom melebar
+     *  penuh sambil naik di atas keyboard; lepas fokus
+     *  berbalik halus. Podcast/album/artis tidak diubah. */
+    private View playlistActionSearchRow(Ui.P p) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(Ui.dp(this, 20), 0, Ui.dp(this, 20),
+                Ui.dp(this, 14));
+        playlistSaveBtn = makeSaveButton(p, false);
+        row.addView(playlistSaveBtn, new LinearLayout.LayoutParams(
+                Ui.dp(this, 56), Ui.dp(this, 56)));
+        View box = playlistSearchView(p);
+        LinearLayout.LayoutParams boxLp =
+                new LinearLayout.LayoutParams(0, Ui.dp(this, 56), 1f);
+        boxLp.leftMargin = Ui.dp(this, 12);
+        boxLp.rightMargin = Ui.dp(this, 12);
+        row.addView(box, boxLp);
+        playlistDownloadBtn = makeDownloadButton(p);
+        row.addView(playlistDownloadBtn,
+                new LinearLayout.LayoutParams(
+                        Ui.dp(this, 56), Ui.dp(this, 56)));
+        applyPlaylistSearchExpand(searchWasFocused ? 1f : 0f);
+        return row;
+    }
+
+    private void applyPlaylistSearchExpand(float f) {
+        playlistSearchExpand = Math.max(0f, Math.min(1f, f));
+        float left = 1f - playlistSearchExpand;
+        for (FrameLayout b : new FrameLayout[]{
+                playlistSaveBtn, playlistDownloadBtn}) {
+            if (b == null) continue;
+            LinearLayout.LayoutParams lp =
+                    (LinearLayout.LayoutParams) b.getLayoutParams();
+            if (lp == null) continue;
+            lp.width = Math.round(Ui.dp(this, 56) * left);
+            lp.height = Ui.dp(this, 56);
+            b.setLayoutParams(lp);
+            b.setAlpha(left);
+            float scale = 0.55f + 0.45f * left;
+            b.setScaleX(scale);
+            b.setScaleY(scale);
+            b.setVisibility(playlistSearchExpand >= 0.999f
+                    ? View.GONE : View.VISIBLE);
+            b.setEnabled(playlistSearchExpand < 0.5f);
+        }
+        if (playlistSearchBox != null
+                && playlistSearchBox.getLayoutParams()
+                        instanceof LinearLayout.LayoutParams) {
+            LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams)
+                    playlistSearchBox.getLayoutParams();
+            int m = Math.round(Ui.dp(this, 12) * left);
+            lp.leftMargin = m;
+            lp.rightMargin = m;
+            playlistSearchBox.setLayoutParams(lp);
+        }
+    }
+
+    private void animatePlaylistSearchExpand(boolean expand) {
+        float target = expand ? 1f : 0f;
+        if (playlistSearchAnim != null) playlistSearchAnim.cancel();
+        if (Math.abs(playlistSearchExpand - target) < 0.001f) {
+            applyPlaylistSearchExpand(target);
+            return;
+        }
+        playlistSearchAnim = ValueAnimator.ofFloat(
+                playlistSearchExpand, target);
+        playlistSearchAnim.setDuration(Ui.animMs(this, 320));
+        playlistSearchAnim.setInterpolator(
+                new DecelerateInterpolator());
+        playlistSearchAnim.addUpdateListener(a ->
+                applyPlaylistSearchExpand(
+                        (Float) a.getAnimatedValue()));
+        playlistSearchAnim.start();
+    }
+
     /**
      * Kotak cari di playlist: bentuk sama seperti tombol Acak/Putar
      * (tinggi 52, oval penuh, latar surface2), tanpa ikon, tulisan
@@ -2694,6 +2790,7 @@ public class DetailActivity extends Activity implements Host {
         });
         box.setOnFocusChangeListener((v, hasFocus) -> {
             searchWasFocused = hasFocus;
+            animatePlaylistSearchExpand(hasFocus);
             if (hasFocus) scrollPlaylistSearchUp();
         });
         if (searchWasFocused) {
@@ -2713,12 +2810,6 @@ public class DetailActivity extends Activity implements Host {
             } catch (Throwable ignored) {}
             return true;
         });
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 52));
-        lp.leftMargin = Ui.dp(this, 20);
-        lp.rightMargin = Ui.dp(this, 20);
-        lp.bottomMargin = Ui.dp(this, 14);
-        box.setLayoutParams(lp);
         return box;
     }
 
@@ -2734,7 +2825,14 @@ public class DetailActivity extends Activity implements Host {
             if (destroyed || scroll == null
                     || playlistSearchBox == null
                     || !playlistSearchBox.hasFocus()) return;
-            int target = Math.max(0, playlistSearchBox.getTop()
+            int top = 0;
+            View v = playlistSearchBox;
+            while (v != null && v != content) {
+                top += v.getTop();
+                v = v.getParent() instanceof View
+                        ? (View) v.getParent() : null;
+            }
+            int target = Math.max(0, top
                     - insetTopPx - Ui.dp(this, 64));
             scroll.smoothScrollTo(0, target);
         }, 120);

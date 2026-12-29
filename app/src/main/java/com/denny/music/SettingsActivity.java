@@ -620,6 +620,12 @@ public class SettingsActivity extends Activity {
                         "Last song lyric service results"),
                 "", this::showLyricDiagnostics));
         g7.addView(divider());
+        g7.addView(valueRow(Ui.IconView.DISC, 0xFF0EA5E9, 0xFF7C3AED,
+                t("Diagnostik album", "Album diagnostics"),
+                t("Album terakhir dibuka dan lagu yang hilang",
+                        "Last opened album and missing songs"),
+                "", this::showAlbumDiagnostics));
+        g7.addView(divider());
         g7.addView(valueRow(Ui.IconView.WRENCH, 0xFFEF4444, 0xFFF97316,
                 t("Diagnostik aplikasi", "App diagnostics"),
                 t("Catatan crash terakhir dan penyebabnya",
@@ -5796,11 +5802,8 @@ public class SettingsActivity extends Activity {
                 "eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+"
                         + "\\.[A-Za-z0-9_-]+",
                 "<redacted>");
-        // ID video yang berlabel disamarkan.
-        out = out.replaceAll(
-                "(?i)\\b(videoId|video_id)\\b\\s*[:=]\\s*"
-                        + "[A-Za-z0-9_-]+",
-                "$1=<redacted>");
+        // videoId adalah ID publik lagu dan memang
+        // dibutuhkan diagnostik album; bukan rahasia.
         // Koordinat lokasi.
         out = out.replaceAll(
                 "(?i)\\b(lat|latitude|lng|lon|longitude)\\b"
@@ -5869,6 +5872,28 @@ public class SettingsActivity extends Activity {
                 "Lyrics diagnostics"), lyricDiagText());
     }
 
+    private String albumDiagText() {
+        String raw = AlbumDiag.text(this);
+        if (raw == null || raw.isEmpty()) {
+            return t("Belum ada album yang dibuka.",
+                    "No album has been opened yet.");
+        }
+        return sanitizeDiagnostics(raw);
+    }
+
+    private void showAlbumDiagnostics() {
+        TextView tv = Ui.text(this, albumDiagText(),
+                12.5f, false, p.text);
+        tv.setTextIsSelectable(true);
+        int pad = Ui.dp(this, 20);
+        tv.setPadding(pad, pad, pad, pad);
+        LinearLayout panel = SongMenu.newPanel(this, p);
+        panel.addView(popupTitle(t("Diagnostik album",
+                "Album diagnostics")));
+        panel.addView(tv);
+        frostedPanel(panel);
+    }
+
     private void copyDiagnosticsReport() {
         String madeAt = new java.text.SimpleDateFormat(
                 "d MMM yyyy HH:mm z",
@@ -5888,7 +5913,10 @@ public class SettingsActivity extends Activity {
                 + MusicApp.appDiagnostics(this)
                 + "\n\n" + t("Diagnostik lirik",
                         "Lyrics diagnostics") + ":\n"
-                + lyricDiagText();
+                + lyricDiagText()
+                + "\n\n" + t("Diagnostik album",
+                        "Album diagnostics") + ":\n"
+                + albumDiagText();
         report = sanitizeDiagnostics(report);
         try {
             android.content.ClipboardManager cm =

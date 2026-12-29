@@ -52,6 +52,7 @@ public final class Api {
         public String browseId = "", playlistId = "", subtitle = "";
         public String query = ""; // v1.6.7 kartu Radio harian
         public int durationSec = 0;
+        public String durationRaw = "";
         // v1.1.2 audio-only: MUSIC_VIDEO_TYPE_ATV = audio track;
         // OMV/UGC/etc = video. "" when the renderer carries none.
         public String musicVideoType = "";
@@ -84,6 +85,7 @@ public final class Api {
             s.albumId = nz(albumId);
             s.thumbnail = nz(thumbnail);
             s.durationSec = durationSec;
+            s.durationRaw = nz(durationRaw);
             s.musicVideoType = nz(musicVideoType);
             s.explicit = explicit;
             s.displayArtist = nz(displayArtist);
@@ -104,6 +106,7 @@ public final class Api {
             i.albumId = nz(s.albumId);
             i.thumbnail = nz(s.thumbnail);
             i.durationSec = s.durationSec;
+            i.durationRaw = nz(s.durationRaw);
             i.musicVideoType = nz(s.musicVideoType);
             i.explicit = s.explicit;
             i.displayArtist = nz(s.displayArtist);
@@ -343,6 +346,7 @@ public final class Api {
         i.tileKey = nz(i.tileKey);
         i.displayArtist = nz(i.displayArtist);
         if (i.playbackPositionSec < 0) i.playbackPositionSec = 0;
+        i.durationRaw = nz(i.durationRaw);
         if (i.durationSec < 0) i.durationSec = 0;
         return i;
     }
@@ -771,6 +775,7 @@ public final class Api {
         c.subtitle = nz(i.subtitle);
         c.query = nz(i.query);
         c.durationSec = i.durationSec;
+        c.durationRaw = nz(i.durationRaw);
         c.musicVideoType = nz(i.musicVideoType);
         c.rank = nz(i.rank);
         c.trend = nz(i.trend);
@@ -1542,7 +1547,10 @@ public final class Api {
                     item.albumId = info.browseId;
                 }
                 int dur = parseDurationText(text);
-                if (dur > 0) item.durationSec = dur;
+                if (dur > 0) {
+                    item.durationSec = dur;
+                    item.durationRaw = text;
+                }
             }
         }
         JSONArray fixed = arr(it, "fixedColumns");
@@ -1556,7 +1564,10 @@ public final class Api {
                 // durasi sah; tidak menimpa (E6).
                 if (item.durationSec == 0) {
                     int dur = parseDurationText(t);
-                    if (dur > 0) item.durationSec = dur;
+                    if (dur > 0) {
+                        item.durationSec = dur;
+                        item.durationRaw = t;
+                    }
                 }
             }
         }
@@ -1700,7 +1711,10 @@ public final class Api {
                     item.albumId = info.browseId;
                 }
                 int dur = parseDurationText(text);
-                if (dur > 0) item.durationSec = dur;
+                if (dur > 0) {
+                    item.durationSec = dur;
+                    item.durationRaw = text;
+                }
             }
         } else {
             // Subtitle simpleText/string polos (E5/H12).
@@ -1710,7 +1724,10 @@ public final class Api {
                 if (!trimWs(part).isEmpty()) {
                     parts.add(trimWs(part));
                     int dur = parseDurationText(part);
-                    if (dur > 0) item.durationSec = dur;
+                    if (dur > 0) {
+                        item.durationSec = dur;
+                        item.durationRaw = part;
+                    }
                 }
             }
         }
@@ -5867,13 +5884,17 @@ public final class Api {
             d.errorKind = "client";
             return d;
         }
+        final boolean[] diagLoaded = {false};
         Detail out = cachedPage(
                 "detail|" + joinKey(item.kind, item.browseId,
                         item.params, item.playlistId, item.title,
                         item.artist, item.thumbnail,
                         item.subtitle),
                 5 * 60 * 1000L,
-                () -> detailUncached(item, early),
+                () -> {
+                    diagLoaded[0] = true;
+                    return detailUncached(item, early);
+                },
                 Api::copyDetail,
                 // Kosong/sebagian/gagal tidak di-cache final.
                 v -> v != null && !v.incomplete && !v.failed
@@ -5888,6 +5909,18 @@ public final class Api {
             out.failed = true;
             out.incomplete = true;
             out.errorKind = "network";
+        }
+        // Diagnostik album: cache halaman hit berarti tidak
+        // ada pencarian penukaran baru yang bisa dicatat.
+        if (!diagLoaded[0]
+                && ("album".equals(item.kind)
+                    || nz(item.browseId).startsWith("MPRE"))) {
+            AlbumDiag.pageCacheHit(item.kind,
+                    nz(out.title).isEmpty()
+                            ? item.title : out.title,
+                    nz(out.artist).isEmpty()
+                            ? item.artist : out.artist,
+                    item.browseId, loggedIn(), out.songs);
         }
         return out;
     }
@@ -5948,6 +5981,14 @@ public final class Api {
         d.title = nz(item == null ? "" : item.title);
         d.browseId = nz(item == null ? "" : item.browseId);
         d.playlistId = nz(item == null ? "" : item.playlistId);
+        final boolean albumDiag = item != null
+                && ("album".equals(item.kind)
+                    || nz(item.browseId).startsWith("MPRE"));
+        int diagServerCount = -1;
+        if (albumDiag) {
+            AlbumDiag.start(item.kind, item.title, item.artist,
+                    item.browseId, loggedIn());
+        }
         try {
             if (item == null || nz(item.browseId).isEmpty()) {
                 d.failed = true;
@@ -5962,6 +6003,13 @@ public final class Api {
                 d.incomplete = true;
                 d.authExpired = page.authExpired;
                 d.errorKind = page.errorKind;
+                if (albumDiag) {
+                    AlbumDiag.finish(-1, 0, 0, true,
+                            "browse gagal: " + page.errorKind
+                                    + (page.authExpired
+                                        ? " (sesi kedaluwarsa)"
+                                        : ""));
+                }
                 return d;
             }
             JSONObject root = page.root;
@@ -6025,6 +6073,14 @@ public final class Api {
                 topFuture = PARALLEL_POOL.submit(() ->
                         artistTopSongsResult(rootF, shelvesF,
                                 headTitleF));
+            }
+            if (albumDiag) {
+                AlbumDiag.setHeader(headTitle, headArtist);
+                List<Item> rawMain =
+                        mainSongs(copySections(shelves));
+                diagServerCount = rawMain.size();
+                AlbumDiag.addServerTracks(rawMain,
+                        Api::isVideoSong);
             }
             int dropped = 0;
             boolean swapIncomplete = false;
@@ -6154,11 +6210,23 @@ public final class Api {
                 if (d.errorKind.isEmpty()) d.errorKind = "empty";
             }
             applyHeaderToggleState(d, root);
+            if (albumDiag) {
+                AlbumDiag.finish(diagServerCount,
+                        songs == null ? 0 : songs.size(),
+                        dropped, d.incomplete, d.errorKind);
+            }
             return d;
         } catch (Throwable t) {
             d.failed = true;
             d.incomplete = true;
             if (d.errorKind.isEmpty()) d.errorKind = "network";
+            if (albumDiag) {
+                AlbumDiag.finish(diagServerCount,
+                        d.songs == null ? 0 : d.songs.size(),
+                        d.droppedCount, true,
+                        "pengecualian: "
+                                + t.getClass().getSimpleName());
+            }
             return d;
         }
     }
