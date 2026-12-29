@@ -2501,12 +2501,59 @@ public class InnerTube {
                 || PLAY_COUNT_CJK_RE.matcher(t).matches();
     }
 
+    /** Teks hanya tanda baca/simbol, tanpa huruf/angka. */
+    public static boolean isPunctuationOnlyText(String raw) {
+        if (raw == null) return false;
+        String t = raw.trim();
+        if (t.isEmpty()) return false;
+        for (int i = 0; i < t.length();) {
+            int cp = t.codePointAt(i);
+            if (Character.isLetterOrDigit(cp)) return false;
+            i += Character.charCount(cp);
+        }
+        return true;
+    }
+
+    /** Pemisah artis gabungan yang bocor sebagai run sendiri. */
+    public static boolean isArtistJoinerText(String raw) {
+        if (raw == null) return false;
+        String t = raw.trim();
+        return t.matches("[&,+/\\\\|\\u2022\\u00b7\\-\\u2013\\u2014:;]+")
+                || t.equalsIgnoreCase("feat.")
+                || t.equalsIgnoreCase("feat")
+                || t.equalsIgnoreCase("ft.")
+                || t.equalsIgnoreCase("ft")
+                || t.equalsIgnoreCase("featuring")
+                || t.equalsIgnoreCase("with")
+                || t.equalsIgnoreCase("x");
+    }
+
+    /** Segmen diawali pemisah artis: "& Arijit Singh". */
+    public static boolean startsWithArtistJoiner(String raw) {
+        if (raw == null) return false;
+        String t = raw.trim();
+        return t.matches("(?i)^([&,+/\\\\|\\u2022\\u00b7]|"
+                + "feat\\.?|ft\\.?|featuring|with)\\s+\\S.*$");
+    }
+
+    private static boolean invalidMetadataText(String text,
+            String id) {
+        if (text.isEmpty() || isArtistJoinerText(text)) {
+            return true;
+        }
+        boolean noId = id == null || id.trim().isEmpty();
+        return noId && (isPlayCountText(text)
+                || isPunctuationOnlyText(text));
+    }
+
     /** Nama artis bersih; id endpoint membuktikan nama asli. */
     public static String cleanArtistText(String artist,
             String artistId) {
         String a = artist == null ? "" : artist.trim();
-        if ((artistId == null || artistId.trim().isEmpty())
-                && isPlayCountText(a)) return "";
+        // "&" / "," adalah pemisah artis gabungan yang
+        // bocor dari parser, bukan nama artis. Album/artis
+        // tanda-baca-saja tanpa id juga tidak sah.
+        if (invalidMetadataText(a, artistId)) return "";
         return a;
     }
 
@@ -2514,8 +2561,11 @@ public class InnerTube {
     public static String cleanAlbumText(String album,
             String albumId) {
         String a = album == null ? "" : album.trim();
-        if ((albumId == null || albumId.trim().isEmpty())
-                && isPlayCountText(a)) return "";
+        // Ae Dil v1.22.4: album lagu terbaca "&" / ","
+        // dari artis gabungan, sehingga album asal salah
+        // dan kandidat From berhenti di skor 115. Kosongkan
+        // supaya fallback judul halaman album berjalan.
+        if (invalidMetadataText(a, albumId)) return "";
         return a;
     }
 
@@ -2523,17 +2573,23 @@ public class InnerTube {
     public static String cleanDisplayArtistText(String display,
             String artistId) {
         String d = display == null ? "" : display.trim();
-        if (d.isEmpty()) return "";
-        if (artistId != null && !artistId.trim().isEmpty()) {
+        if (d.isEmpty() || isArtistJoinerText(d)) return "";
+        if (artistId != null && !artistId.trim().isEmpty()
+                && !isPunctuationOnlyText(d)) {
             return d;
         }
-        if (isPlayCountText(d)) return "";
+        if (isPlayCountText(d)
+                || isPunctuationOnlyText(d)) return "";
         String[] parts = d.split("\\s*[\\u2022\\u00b7|]\\s*");
-        if (parts.length <= 1) return d;
         StringBuilder out = new StringBuilder();
         for (String part : parts) {
-            String p = part.trim();
-            if (p.isEmpty() || isPlayCountText(p)) continue;
+            String p = part.trim()
+                    .replaceAll("^[&,+/\\\\\\s]+", "")
+                    .replaceAll("[&,+/\\\\\\s]+$", "")
+                    .trim();
+            if (p.isEmpty() || isPlayCountText(p)
+                    || isArtistJoinerText(p)
+                    || isPunctuationOnlyText(p)) continue;
             if (out.length() > 0) out.append(", ");
             out.append(p);
         }
@@ -2581,11 +2637,24 @@ public class InnerTube {
      * lolos di jalur pertama langsung kembali, tanpa anonim
      * atau varian.
      */
+    public static final int SWAP_ACCOUNT_ONLY = 1;
+    public static final int SWAP_FULL = 2;
+
     public static Song searchAudioVersion(String title, String artist,
                                           String album, String excludeVideoId,
                                           int durationSec,
                                           String artistId, String albumId,
                                           long budgetMs) {
+        return searchAudioVersion(title, artist, album,
+                excludeVideoId, durationSec, artistId, albumId,
+                budgetMs, SWAP_FULL);
+    }
+
+    public static Song searchAudioVersion(String title, String artist,
+                                          String album, String excludeVideoId,
+                                          int durationSec,
+                                          String artistId, String albumId,
+                                          long budgetMs, int mode) {
         long budget = Math.max(1000L,
                 Math.min(30000L, budgetMs));
         long deadlineMs = System.currentTimeMillis() + budget;
@@ -2669,7 +2738,7 @@ public class InnerTube {
                 outcome = searchAudioVersionUncached(
                         title, artist, album, excludeVideoId,
                         durationSec, artistId, albumId,
-                        deadlineMs);
+                        deadlineMs, mode);
             } finally {
                 outcomeDiagLines = AlbumDiag.endCapture();
             }
@@ -2678,7 +2747,11 @@ public class InnerTube {
             // Status ok per panggilan (bukan variabel bersama:
             // 8 penukaran paralel dulu bisa saling menimpa
             // statusnya dan mengunci kegagalan sebagai kosong).
-            if (found != null || outcome.searchOk) {
+            // Pass akun saja tidak boleh mengunci negatif:
+            // pass anonim latar belakang harus tetap bisa
+            // mencari sesudahnya.
+            if (found != null || (mode == SWAP_FULL
+                    && outcome.searchOk)) {
                 AUDIO_SWAP_CACHE.put(key, new SwapEntry(
                         copySong(found), outcomeDiagLines));
             }
@@ -2700,7 +2773,7 @@ public class InnerTube {
             String title, String artist, String album,
             String excludeVideoId, int durationSec,
             String artistId, String albumId,
-            long deadlineMs) {
+            long deadlineMs, int mode) {
         SwapOutcome out = new SwapOutcome();
         try {
             String cleanTitle = title == null ? "" : title
@@ -2746,7 +2819,9 @@ public class InnerTube {
                 hasAuth = true;
             }
             boolean[] modes = hasAuth
-                    ? new boolean[]{true, false}
+                    ? (mode == SWAP_ACCOUNT_ONLY
+                            ? new boolean[]{true}
+                            : new boolean[]{true, false})
                     : new boolean[]{false};
             for (boolean useAuth : modes) {
                 if (swapRemainingMs(deadlineMs) < 700) {
@@ -2779,8 +2854,9 @@ public class InnerTube {
             // pertama query persis (judul feat/with, album
             // Various Artists): coba varian query inti --
             // tanpa kredit feat/with, dan dengan nama album --
-            // jalur anonim saja, berhenti begitu ada yang
-            // lolos ambang yang sama. Skor tidak dilonggarkan.
+            // Pass akun: varian juga akun. Pass penuh:
+            // varian anonim sesudah exact akun+anonim.
+            // Skor tidak dilonggarkan.
             if (out.searchOk) {
                 String coreTitle = stripFeatCreditRaw(cleanTitle);
                 java.util.LinkedHashSet<String> variants =
@@ -2811,7 +2887,8 @@ public class InnerTube {
                             "query varian: \"" + variant + "\"");
                     SwapOutcome one = searchAudioOnce(variant,
                             cleanTitle, cleanArtist, album,
-                            excludeVideoId, durationSec, false,
+                            excludeVideoId, durationSec,
+                            mode == SWAP_ACCOUNT_ONLY && hasAuth,
                             title, deadlineMs);
                     out.searchOk = out.searchOk || one.searchOk;
                     out.timedOut = out.timedOut || one.timedOut;
@@ -4010,34 +4087,55 @@ public class InnerTube {
                     continue;
                 }
                 if ("MUSIC_PAGE_TYPE_ARTIST".equals(pageType)) {
+                    if (isArtistJoinerText(part)
+                            || isPunctuationOnlyText(part)) {
+                        continue;
+                    }
                     if (!artistRuns.contains(part)) {
                         artistRuns.add(part);
                     }
                     if (s.artist.isEmpty()) {
                         s.artist = part;
                         s.artistId = browseId;
+                    } else if (s.album.isEmpty()
+                            && (isArtistJoinerText(
+                                    s.artist.substring(
+                                            s.artist.lastIndexOf(' ')
+                                                    + 1))
+                                || artistRuns.size() > 1)
+                            && !s.artist.contains(part)) {
+                        // Run artis kedua sesudah "&" / ","
+                        // tetap artis gabungan, bukan album.
+                        s.artist += " " + part;
                     }
                     continue;
                 }
                 if ("MUSIC_PAGE_TYPE_ALBUM".equals(pageType)) {
-                    if (s.album.isEmpty()) {
+                    if (s.album.isEmpty()
+                            && !isArtistJoinerText(part)
+                            && !isPunctuationOnlyText(part)) {
                         s.album = part;
                         s.albumId = browseId;
                     }
                     continue;
                 }
-                if ((part.equals("&") || part.equals(",")
-                        || part.startsWith("& ")
-                        || part.startsWith(", ")
-                        || part.equalsIgnoreCase("feat.")
-                        || part.equalsIgnoreCase("ft.")
-                        || part.equalsIgnoreCase("featuring"))
+                if (isPunctuationOnlyText(part)
+                        && !isArtistJoinerText(part)) {
+                    continue;
+                }
+                if ((isArtistJoinerText(part)
+                        || startsWithArtistJoiner(part))
                         && !s.artist.isEmpty() && s.album.isEmpty()) {
                     // Artis gabungan: pemisah bisa menempel
                     // di run berikutnya ("& Aldo Ranks"),
                     // bukan run sendiri; tanpa ini artis
                     // kedua terbaca sebagai album.
                     s.artist += " " + part;
+                } else if (isArtistJoinerText(part)
+                        || startsWithArtistJoiner(part)) {
+                    // Pemisah tanpa artis sebelumnya dibuang,
+                    // tidak menjadi artis/album tanda baca.
+                    continue;
                 } else if (s.artist.isEmpty()) {
                     s.artist = part;
                 } else if (!s.artist.isEmpty()
@@ -4269,6 +4367,10 @@ public class InnerTube {
                         }
                     }
                     if ("MUSIC_PAGE_TYPE_ARTIST".equals(pageType)) {
+                        if (isArtistJoinerText(text)
+                                || isPunctuationOnlyText(text)) {
+                            continue;
+                        }
                         if (!artistRuns.contains(text)) {
                             artistRuns.add(text);
                         }
@@ -4278,7 +4380,9 @@ public class InnerTube {
                         }
                     } else if ("MUSIC_PAGE_TYPE_ALBUM"
                             .equals(pageType)) {
-                        if (s.album.isEmpty()) {
+                        if (s.album.isEmpty()
+                                && !isArtistJoinerText(text)
+                                && !isPunctuationOnlyText(text)) {
                             s.album = text;
                             s.albumId = browseId;
                         }
@@ -4295,12 +4399,27 @@ public class InnerTube {
                     break;
                 }
             }
+            boolean nextIsCoArtist = false;
             for (String part : plainParts) {
                 if (isPlayCountText(part)
+                        || isPunctuationOnlyText(part)
                         || part.matches("\\d{4}")
                         || parseDuration(part) > 0
                         || part.matches(
                                 "(?i)lagu|video|album|single|ep|song")) {
+                    if (isArtistJoinerText(part)) {
+                        nextIsCoArtist = true;
+                    }
+                    continue;
+                }
+                if (isArtistJoinerText(part)) {
+                    nextIsCoArtist = true;
+                    continue;
+                }
+                if (startsWithArtistJoiner(part)
+                        || nextIsCoArtist
+                        || artistRuns.contains(part)) {
+                    nextIsCoArtist = false;
                     continue;
                 }
                 if (s.artist.isEmpty()) {

@@ -273,13 +273,15 @@ public final class TabsExploreRadio {
 
             column = columnOf(ctx);
             column.setPadding(0, 0, 0, bottomPad(h));
-            column.addView(Ui.header(h, "Jelajahi", null));
+            View exploreHeader = Ui.header(h, "Jelajahi", null);
+            column.addView(exploreHeader);
             body = columnOf(ctx);
             body.setAccessibilityLiveRegion(
                     View.ACCESSIBILITY_LIVE_REGION_POLITE);
             column.addView(body);
             ScrollView scroll = scrollOf(ctx, column);
             root.addView(scroll, Ui.matchParent());
+            Ui.stickyHeaderButtons(exploreHeader);
             h.registerScroll(scroll);
             Ui.pullRefresh(h, scroll, () -> refresh(true));
 
@@ -383,7 +385,9 @@ public final class TabsExploreRadio {
         private void replaceHeader() {
             lastPhoto = nz(host.accountPhoto());
             column.removeViewAt(0);
-            column.addView(Ui.header(host, "Jelajahi", null), 0);
+            View header = Ui.header(host, "Jelajahi", null);
+            column.addView(header, 0);
+            Ui.stickyHeaderButtons(header);
         }
 
         private void showLoading() {
@@ -701,8 +705,10 @@ public final class TabsExploreRadio {
                     ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
             tlp.leftMargin = Ui.dp(ctx, 14);
             heading(title);
+            title.setTag(Ui.STICKY_SCROLL_AWAY_TAG);
             head.addView(title, tlp);
             moodColumn.addView(head);
+            Ui.stickyHeaderButtons(head);
             moodColumn.addView(moodBody);
         }
 
@@ -851,6 +857,7 @@ public final class TabsExploreRadio {
         private String lastPhoto;
         private String lastAccount = null;
         private int tileGen = 0;
+        private int autoRetryCount = 0;
         private String renderedShelfSig = "";
 
         RadioPage(Host h) {
@@ -864,7 +871,8 @@ public final class TabsExploreRadio {
             root.setBackgroundColor(Ui.palette(h.dark()).bg);
             column = columnOf(ctx);
             column.setPadding(0, 0, 0, bottomPad(h));
-            column.addView(Ui.header(h, "Radio", null));
+            View radioHeader = Ui.header(h, "Radio", null);
+            column.addView(radioHeader);
             tilesBox = columnOf(ctx);
             column.addView(tilesBox);
             body = columnOf(ctx);
@@ -873,6 +881,7 @@ public final class TabsExploreRadio {
             column.addView(body);
             ScrollView scroll = scrollOf(ctx, column);
             root.addView(scroll, Ui.matchParent());
+            Ui.stickyHeaderButtons(radioHeader);
             h.registerScroll(scroll);
             Ui.pullRefresh(h, scroll, () -> refresh(true));
 
@@ -896,6 +905,7 @@ public final class TabsExploreRadio {
                 tilesDone = false;
                 shelvesDone = false;
                 shelvesFailed = false;
+                autoRetryCount = 0;
                 renderedShelfSig = "";
                 tilesBox.removeAllViews();
                 body.removeAllViews();
@@ -925,6 +935,7 @@ public final class TabsExploreRadio {
                 gen++;
                 loading = false;
                 loaded = false;
+                autoRetryCount = 0;
                 Api.invalidatePageCache("radio");
             }
             if (loading) return;
@@ -935,7 +946,9 @@ public final class TabsExploreRadio {
         private void replaceHeader() {
             lastPhoto = nz(host.accountPhoto());
             column.removeViewAt(0);
-            column.addView(Ui.header(host, "Radio", null), 0);
+            View header = Ui.header(host, "Radio", null);
+            column.addView(header, 0);
+            Ui.stickyHeaderButtons(header);
         }
 
         private void load() {
@@ -945,7 +958,7 @@ public final class TabsExploreRadio {
             shelvesDone = false;
             shelvesFailed = false;
             shelvesAuthExpired = false;
-            if (!loaded) {
+            if (!loaded && (shelves == null || shelves.isEmpty())) {
                 body.removeAllViews();
                 body.addView(Ui.loading(host, "Memuat mix untukmu…"));
             }
@@ -1012,8 +1025,25 @@ public final class TabsExploreRadio {
             // Berhasil sebagian bukan final: bagian yang
             // gagal dicoba lagi saat tab dibuka kembali.
             loaded = hasTiles && !shelvesFailed;
+            if (!shelvesFailed) autoRetryCount = 0;
             renderTiles();
             renderShelves();
+            if (shelvesFailed && hasShelves
+                    && autoRetryCount < 2) {
+                // Isi yang sudah ada tetap tampil; sumber
+                // yang gagal dicoba lagi otomatis di latar
+                // tanpa error berulang di tiap section.
+                // Hasil incomplete tidak masuk cache final,
+                // jadi retry benar-benar memuat ulang.
+                autoRetryCount++;
+                long delay = autoRetryCount == 1 ? 5000 : 15000;
+                body.postDelayed(() -> {
+                    if (myGen == gen && !loading && shelvesFailed
+                            && root.isAttachedToWindow()) {
+                        load();
+                    }
+                }, delay);
+            }
             if (!hasTiles && !hasShelves) {
                 body.removeAllViews();
                 body.addView(Ui.empty(host,
@@ -1330,8 +1360,15 @@ public final class TabsExploreRadio {
             }
             renderedShelfSig = shelfSig(shelves);
             for (Api.Section s : shelves) {
+                boolean hasItems = s.items != null
+                        && !s.items.isEmpty();
                 String dropped = droppedNote(s);
-                if (Ui.incompleteFlag(s) || !dropped.isEmpty()) {
+                // Section yang isinya sudah ada tidak
+                // diberi error berulang; retry otomatis
+                // berjalan di latar.
+                if (!hasItems
+                        && (Ui.incompleteFlag(s)
+                        || !dropped.isEmpty())) {
                     body.addView(Ui.empty(host,
                             (Ui.incompleteFlag(s)
                                     ? "Sebagian mix belum bisa "
@@ -1340,7 +1377,7 @@ public final class TabsExploreRadio {
                             Ui.incompleteFlag(s)
                                     ? () -> refresh(true) : null));
                 }
-                if (s.items != null && !s.items.isEmpty()) {
+                if (hasItems) {
                     body.addView(Ui.sectionView(host, s, true));
                 }
             }

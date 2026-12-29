@@ -349,6 +349,51 @@ public final class Api {
         return o;
     }
 
+    /**
+     * Kandidat artis/album dari segmen subtitle.
+     * Pemisah artis gabungan ("&", ",", "feat.") dan nama
+     * sesudahnya adalah artis kedua, bukan album. Ae Dil
+     * v1.22.4 membuktikan kegagalannya: subtitle
+     * "Pritam & Arijit Singh" membuat album terbaca "&",
+     * lalu fallback judul halaman tidak berjalan.
+     */
+    private static List<String> metadataCandidates(
+            List<String> parts, List<String> artistRuns) {
+        List<String> cand = new ArrayList<>();
+        boolean nextIsCoArtist = false;
+        for (String raw : parts) {
+            String p = trimWs(raw);
+            if (p.isEmpty()
+                    || SONG_TYPE_WORD_RE.matcher(p).matches()
+                    || DURATION_PREFIX_RE.matcher(p).find()
+                    || parseDurationText(p) > 0
+                    || YEAR_RE.matcher(p).matches()
+                    || isDatePart(p)
+                    || InnerTube.isPlayCountText(p)
+                    || InnerTube.isPunctuationOnlyText(p)) {
+                continue;
+            }
+            if (InnerTube.isArtistJoinerText(p)) {
+                nextIsCoArtist = true;
+                continue;
+            }
+            if (InnerTube.startsWithArtistJoiner(p)) {
+                nextIsCoArtist = false;
+                continue;
+            }
+            if (nextIsCoArtist) {
+                nextIsCoArtist = false;
+                continue;
+            }
+            if (artistRuns != null
+                    && artistRuns.contains(p)) {
+                continue;
+            }
+            if (!cand.contains(p)) cand.add(p);
+        }
+        return cand;
+    }
+
     private static Item sanitize(Item i) {
         if (i == null) return new Item();
         i.kind = nz(i.kind).isEmpty() ? "song" : i.kind;
@@ -499,7 +544,9 @@ public final class Api {
             if (sec.incomplete || sec.failed) {
                 out.incomplete = true;
             }
-            if (out.incomplete) sec.incomplete = true;
+            // Kegagalan satu sumber global tidak menandai
+            // semua section yang berhasil sebagai gagal;
+            // flag section hanya dari section itu sendiri.
             if (authExpired) sec.authExpired = true;
             if (sec.errorKind == null || sec.errorKind.isEmpty()) {
                 sec.errorKind = out.errorKind;
@@ -1282,6 +1329,7 @@ public final class Api {
         boolean incomplete = false;
         int dropped = 0;
         int pending = 0;
+        Map<String, Item> swappedByVideo = new HashMap<>();
     }
 
     /**
@@ -1307,6 +1355,14 @@ public final class Api {
 
     private static SwapResult swapVideoSongsResult(
             List<Item> songs, boolean keepOriginal) {
+        return swapVideoSongsResult(songs, keepOriginal,
+                null, false);
+    }
+
+    private static SwapResult swapVideoSongsResult(
+            List<Item> songs, boolean keepOriginal,
+            java.util.function.Consumer<SwapResult> progress,
+            boolean progressive) {
         SwapResult out = new SwapResult();
         if (songs == null || songs.isEmpty()) return out;
         // mega Api#2: konkurensi TERBATAS (maks 8 pencarian
@@ -1329,7 +1385,12 @@ public final class Api {
         // lagi saat diputar. Di luar album total 25 dtk.
         // Satu lagu (TOO LATE) anggaran swap-nya 9 dtk,
         // bukan 20,6 dtk timeout beruntun.
-        long totalBudgetMs = keepOriginal ? 15000L : 25000L;
+        // Album besar progresif: halaman sudah tampil,
+        // jadi tidak ada deadline halaman 15 dtk yang
+        // dibagi ke semua lagu. Pass 1 akun saja, pass 2
+        // penuh (anonim/varian) di latar belakang.
+        long totalBudgetMs = progressive ? 120000L
+                : keepOriginal ? 15000L : 25000L;
         int batches = Math.max(1,
                 (pending.size() + 7) / 8);
         long perSongBudgetMs = Math.max(3000L,
@@ -1349,7 +1410,8 @@ public final class Api {
             }
             if (todo.isEmpty()) break;
             if (attempt > 0) {
-                if (!retrySmall
+                if (progressive && todo.isEmpty()) break;
+                if (!progressive && !retrySmall
                         || hardDeadline
                                 - System.currentTimeMillis()
                                 < 2000L) {
@@ -1376,9 +1438,15 @@ public final class Api {
                 List<Future<Item>> futures = new ArrayList<>();
                 List<Integer> batch = new ArrayList<>();
                 final long batchBudgetMs = Math.max(700L,
-                        Math.min(perSongBudgetMs,
+                        Math.min(progressive
+                                        ? (attempt == 0
+                                                ? 6000L : 9000L)
+                                        : perSongBudgetMs,
                                 hardDeadline
                                         - System.currentTimeMillis()));
+                final int swapMode = progressive && attempt == 0
+                        ? InnerTube.SWAP_ACCOUNT_ONLY
+                        : InnerTube.SWAP_FULL;
                 for (int j = base; j < end; j++) {
                     final Item song = sanitize(
                             copyItem(songs.get(todo.get(j))));
@@ -1396,7 +1464,8 @@ public final class Api {
                                                 song.durationSec,
                                                 song.artistId,
                                                 song.albumId,
-                                                batchBudgetMs);
+                                                batchBudgetMs,
+                                                swapMode);
                                 if (audio == null
                                         || nz(audio.videoId)
                                                 .isEmpty()) {
@@ -1448,6 +1517,13 @@ public final class Api {
                         failedVideos.add(nz(song.videoId));
                     }
                 }
+                if (progress != null) {
+                    SwapResult snap = assembleSwapResult(
+                            songs, swappedByVideo,
+                            keepOriginal);
+                    try { progress.accept(snap); }
+                    catch (Throwable ignored) {}
+                }
                 if (System.currentTimeMillis() > hardDeadline) {
                     break;
                 }
@@ -1465,6 +1541,9 @@ public final class Api {
             Map<String, Item> swappedByVideo,
             boolean keepOriginal) {
         SwapResult out = new SwapResult();
+        if (swappedByVideo != null) {
+            out.swappedByVideo.putAll(swappedByVideo);
+        }
         if (songs == null) return out;
         for (Item song : songs) {
             if (song == null) continue;
@@ -1779,17 +1858,10 @@ public final class Api {
             // bagian berikutnya yang menjadi artis/album;
             // bila tidak ada, artis tetap kosong supaya
             // fallback artis album bisa mengisinya.
-            List<String> cand = new ArrayList<>();
             List<String> allParts = new ArrayList<>(subParts);
             allParts.addAll(extraParts);
-            for (String p : allParts) {
-                if (SONG_TYPE_WORD_RE.matcher(p).matches()) continue;
-                if (DURATION_PREFIX_RE.matcher(p).find()) continue;
-                if (YEAR_RE.matcher(p).matches()) continue;
-                if (isDatePart(p)) continue;
-                if (InnerTube.isPlayCountText(p)) continue;
-                if (!cand.contains(p)) cand.add(p);
-            }
+            List<String> cand = metadataCandidates(
+                    allParts, artistRuns);
             if (item.artist.isEmpty() && !cand.isEmpty()) {
                 item.artist = cand.get(0);
             }
@@ -1810,7 +1882,9 @@ public final class Api {
                 for (int i = subParts.size() - 1; i >= 0; i--) {
                     String p = subParts.get(i);
                     if (!isDatePart(p)
-                            && !InnerTube.isPlayCountText(p)) {
+                            && !InnerTube.isPlayCountText(p)
+                            && !InnerTube.isPunctuationOnlyText(p)
+                            && !InnerTube.isArtistJoinerText(p)) {
                         item.album = p;
                         break;
                     }
@@ -1953,15 +2027,8 @@ public final class Api {
         // tanggal episode bukan artis (P3), dan jumlah
         // pemutaran/views bukan artis/album.
         if ("song".equals(kind)) {
-            List<String> cand = new ArrayList<>();
-            for (String p : parts) {
-                if (SONG_TYPE_WORD_RE.matcher(p).matches()) continue;
-                if (parseDurationText(p) > 0) continue;
-                if (YEAR_RE.matcher(p).matches()) continue;
-                if (isDatePart(p)) continue;
-                if (InnerTube.isPlayCountText(p)) continue;
-                if (!cand.contains(p)) cand.add(p);
-            }
+            List<String> cand = metadataCandidates(
+                    parts, artistRuns);
             if (item.artist.isEmpty() && !cand.isEmpty()) {
                 item.artist = cand.get(0);
             }
@@ -1980,7 +2047,9 @@ public final class Api {
             for (int i = parts.size() - 1; i >= 0; i--) {
                 String p = parts.get(i);
                 if (!isDatePart(p)
-                        && !InnerTube.isPlayCountText(p)) {
+                        && !InnerTube.isPlayCountText(p)
+                        && !InnerTube.isPunctuationOnlyText(p)
+                        && !InnerTube.isArtistJoinerText(p)) {
                     item.album = p;
                     break;
                 }
@@ -2071,20 +2140,13 @@ public final class Api {
         item.artist = InnerTube.cleanArtistText(
                 textField(it, "secondTitle"), "");
         if ("song".equals(item.kind)) {
-            List<String> cand = new ArrayList<>();
+            List<String> subParts = new ArrayList<>();
             for (String part : item.subtitle.split(
                     "\\s*[\u2022\u00b7|]\\s*")) {
-                String p = trimWs(part);
-                if (p.isEmpty()
-                        || SONG_TYPE_WORD_RE.matcher(p).matches()
-                        || YEAR_RE.matcher(p).matches()
-                        || isDatePart(p)
-                        || InnerTube.isPlayCountText(p)
-                        || parseDurationText(p) > 0) {
-                    continue;
-                }
-                if (!cand.contains(p)) cand.add(p);
+                subParts.add(trimWs(part));
             }
+            List<String> cand = metadataCandidates(
+                    subParts, null);
             if (item.artist.isEmpty() && !cand.isEmpty()) {
                 item.artist = cand.get(0);
             }
@@ -4705,8 +4767,7 @@ public final class Api {
                         return sectionsResult(new ArrayList<>(),
                                 true, true, false, "empty", null);
                     }
-                    boolean truncated = items.size() > 100;
-                    if (truncated) {
+                    if (items.size() > 100) {
                         items = new ArrayList<>(
                                 items.subList(0, 100));
                     }
@@ -4714,7 +4775,10 @@ public final class Api {
                             "id".equals(ContentLocale.hl())
                                     ? name : mood.title,
                             "", items);
-                    sec.incomplete = truncated;
+                    // Batas kurasi rak Radio bukan kegagalan
+                    // muat; jangan tandai incomplete, kalau
+                    // tidak semua mix tampil error dan hasil
+                    // tidak pernah bisa masuk cache final.
                     sec.shelfKind = "synthetic";
                     List<Section> one = new ArrayList<>();
                     one.add(sec);
@@ -6330,6 +6394,84 @@ public final class Api {
         } catch (Throwable ignored) {}
     }
 
+
+    private static void pushSwapUpdatesToQueue(
+            Map<String, Item> swappedByVideo) {
+        if (swappedByVideo == null
+                || swappedByVideo.isEmpty()) return;
+        Map<String, InnerTube.Song> byOriginal =
+                new HashMap<>();
+        for (Map.Entry<String, Item> e
+                : swappedByVideo.entrySet()) {
+            if (e.getValue() != null) {
+                byOriginal.put(e.getKey(),
+                        e.getValue().toSong());
+            }
+        }
+        PlayerService.applyAlbumSwapUpdates(byOriginal);
+    }
+
+    /** Snapshot album untuk tampil dulu + pembaruan
+     *  progresif: semua lagu server tampil urutan persis,
+     *  yang belum tertukar ditandai pending. */
+    private static Detail albumSnapshot(Item item,
+            List<Section> shelves, Header head,
+            String headTitle, String headArtist,
+            String cover) {
+        Detail d = new Detail();
+        d.kind = nz(item.kind);
+        d.title = headTitle;
+        d.artist = headArtist;
+        d.thumbnail = cover;
+        d.browseId = nz(item.browseId);
+        d.playlistId = nz(item.playlistId);
+        if (head != null) {
+            d.subtitle = head.subtitle;
+            if (!head.second.isEmpty()) {
+                d.subtitle = d.subtitle.isEmpty()
+                        ? head.second
+                        : d.subtitle + "\n" + head.second;
+            }
+            d.description = head.description;
+            d.meta = head.subtitle;
+            if (!head.second.isEmpty()) {
+                String first = head.second
+                        .split("\\u2022")[0].trim();
+                if (!first.isEmpty()) {
+                    d.meta = d.meta.isEmpty() ? first
+                            : d.meta + " \u2022 " + first;
+                }
+            }
+        }
+        d.shelves = copySections(shelves);
+        for (Section sh : d.shelves) {
+            for (Item i : sh.items) {
+                if (isVideoSong(i)
+                        && !"MUSIC_VIDEO_TYPE_ATV".equals(
+                                nz(i.musicVideoType))) {
+                    i.audioSwapPending = true;
+                }
+                if (!cover.isEmpty()
+                        && "song".equals(i.kind)) {
+                    i.thumbnail = cover;
+                }
+            }
+            sh.pendingSwapCount = 0;
+            for (Item i : sh.items) {
+                if (i.audioSwapPending) {
+                    sh.pendingSwapCount++;
+                }
+            }
+        }
+        d.songs = mainSongs(d.shelves);
+        d.pendingSwapCount = 0;
+        for (Item i : d.songs) {
+            if (i.audioSwapPending) d.pendingSwapCount++;
+        }
+        d.incomplete = d.pendingSwapCount > 0;
+        return d;
+    }
+
     private static Detail detailUncached(
             Item itemIn,
             java.util.function.Consumer<Detail> early) {
@@ -6449,14 +6591,49 @@ public final class Api {
             }
             int dropped = 0;
             boolean swapIncomplete = false;
+            List<Item> mainBefore = mainSongs(shelves);
+            int pendingBefore = 0;
+            for (Item i : mainBefore) {
+                if (isVideoSong(i)) pendingBefore++;
+            }
+            final boolean progressiveAlbum = isAlbumPage
+                    && early != null
+                    && (mainBefore.size() > 20
+                            || pendingBefore > 12);
+            if (progressiveAlbum) {
+                try {
+                    early.accept(albumSnapshot(item, shelves,
+                            head, headTitle, headArtist,
+                            cover));
+                } catch (Throwable ignored) {}
+            }
             for (Section sh : shelves) {
                 if (sh.videoShelf && !isArtist) {
                     // Rak video album/playlist tetap tampil;
                     // klik ditukar versi audio oleh UI.
                     continue;
                 }
-                SwapResult swapped = swapVideoSongsResult(
-                        sh.items, isAlbumPage);
+                SwapResult swapped = progressiveAlbum
+                        ? swapVideoSongsResult(sh.items, true,
+                                snap -> {
+                                    sh.items = snap.items;
+                                    sh.pendingSwapCount =
+                                            snap.pending;
+                                    pushSwapUpdatesToQueue(
+                                            snap.swappedByVideo);
+                                    try {
+                                        early.accept(
+                                                albumSnapshot(
+                                                        item,
+                                                        shelves,
+                                                        head,
+                                                        headTitle,
+                                                        headArtist,
+                                                        cover));
+                                    } catch (Throwable ignored) {}
+                                }, true)
+                        : swapVideoSongsResult(
+                                sh.items, isAlbumPage);
                 sh.items = swapped.items;
                 sh.droppedCount += swapped.dropped;
                 sh.pendingSwapCount += swapped.pending;
@@ -6711,8 +6888,29 @@ public final class Api {
             }
             boolean albumPage = "album".equals(item.kind)
                     || browseId.startsWith("MPRE");
-            SwapResult swapped = swapVideoSongsResult(raw,
-                    albumPage);
+            int pendingRaw = 0;
+            for (Item i : raw) {
+                if (isVideoSong(i)) pendingRaw++;
+            }
+            SwapResult swapped;
+            if (albumPage && (raw.size() > 20
+                    || pendingRaw > 12)) {
+                // Putar langsung album besar tidak menunggu
+                // swap: antrean berisi baris pending (gerbang
+                // putar menukar sebelum bunyi), swap latar
+                // belakang memperbarui antrean progresif.
+                swapped = assembleSwapResult(raw,
+                        new HashMap<>(), true);
+                final List<Item> rawF = copyItems(raw);
+                PARALLEL_POOL.submit(() ->
+                        swapVideoSongsResult(rawF, true,
+                                snap -> pushSwapUpdatesToQueue(
+                                        snap.swappedByVideo),
+                                true));
+            } else {
+                swapped = swapVideoSongsResult(raw,
+                        albumPage);
+            }
             String cover = head != null
                     && !head.thumbnail.isEmpty()
                     ? head.thumbnail : nz(item.thumbnail);

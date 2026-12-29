@@ -2325,7 +2325,10 @@ public class MainActivity extends Activity implements Host {
             java.util.Map<String, Integer> shelfX =
                     captureShelfScroll.get();
             col.removeAllViews();
-            col.addView(Ui.header(MainActivity.this, "Beranda", null));
+            View homeHeader = Ui.header(
+                    MainActivity.this, "Beranda", null);
+            col.addView(homeHeader);
+            Ui.stickyHeaderButtons(homeHeader);
             if (homeIncomplete[0]) {
                 col.addView(Ui.empty(MainActivity.this,
                         "Sebagian Beranda belum bisa dimuat. "
@@ -2435,8 +2438,10 @@ public class MainActivity extends Activity implements Host {
                 loading[0] = true;
                 if (!loaded[0]) {
                     col.removeAllViews();
-                    col.addView(Ui.header(MainActivity.this,
-                            "Beranda", null));
+                    View homeHeader = Ui.header(
+                            MainActivity.this, "Beranda", null);
+                    col.addView(homeHeader);
+                    Ui.stickyHeaderButtons(homeHeader);
                     col.addView(Ui.loading(MainActivity.this,
                             "Memuat Beranda\u2026"));
                 }
@@ -2531,9 +2536,12 @@ public class MainActivity extends Activity implements Host {
                                 if (done && !loaded[0]) {
                                     homeIncomplete[0] = true;
                                     col.removeAllViews();
-                                    col.addView(Ui.header(
+                                    View homeHeader = Ui.header(
                                             MainActivity.this,
-                                            "Beranda", null));
+                                            "Beranda", null);
+                                    col.addView(homeHeader);
+                                    Ui.stickyHeaderButtons(
+                                            homeHeader);
                                     col.addView(Ui.empty(
                                             MainActivity.this,
                                             "Beranda belum bisa dimuat. "

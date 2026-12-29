@@ -272,6 +272,7 @@ public final class TabsLibrarySearch {
         head.addView(avatarView(host, 38));
         wrap.addView(head);
         TextView t = Ui.oneLine(Ui.text(ctx, title, titleSp, true, p.text));
+        t.setTag(Ui.STICKY_SCROLL_AWAY_TAG);
         heading(t);
         t.setPadding(dp(host, 20), dp(host, 4), dp(host, 20), dp(host, 14));
         wrap.addView(t);
@@ -844,6 +845,7 @@ public final class TabsLibrarySearch {
             historyBtn.setLayoutParams(historyLp);
             headerView = Ui.header(host, "Perpustakaan", historyBtn);
             content.addView(headerView);
+            Ui.stickyHeaderButtons(headerView);
 
             loginWrap = col(ctx);
             content.addView(loginWrap);
@@ -1389,6 +1391,7 @@ public final class TabsLibrarySearch {
                     historyBtn);
             contentCol.removeViewAt(idx);
             contentCol.addView(headerView, idx);
+            Ui.stickyHeaderButtons(headerView);
         }
 
         // ---- Lihat semua ------------------------------------------------
@@ -1449,6 +1452,7 @@ public final class TabsLibrarySearch {
                             ? v -> showCreatePlaylist(sec, body, sorted)
                             : null);
             content.addView(header);
+            Ui.stickyHeaderButtons(header);
             updateSortLabel(header, sorted[0]);
             content.addView(body);
 
@@ -2102,12 +2106,14 @@ public final class TabsLibrarySearch {
             head.addView(statsBack);
             TextView title = Ui.text(ctx, "Statistik dengar", 26,
                     true, p.text);
+            title.setTag(Ui.STICKY_SCROLL_AWAY_TAG);
             LinearLayout.LayoutParams titleLp = lp(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT);
             titleLp.leftMargin = dp(host, 14);
             head.addView(title, titleLp);
             content.addView(head);
+            Ui.stickyHeaderButtons(head);
             LinearLayout body = col(ctx);
             content.addView(body);
             renderStatsBody(body, 0);
@@ -2610,8 +2616,10 @@ public final class TabsLibrarySearch {
 
         private void openHistory() {
             LinearLayout content = overlay.show();
-            content.addView(subPageHeader(host, "Riwayat", 32,
-                    v -> overlay.hide(), null));
+            View header = subPageHeader(host, "Riwayat", 32,
+                    v -> overlay.hide(), null);
+            content.addView(header);
+            Ui.stickyHeaderButtons(header);
             final List<InnerTube.Song> songs = parseSongs(
                     NativeData.historyJson(host.ctx()));
             if (songs.isEmpty()) {
@@ -2935,6 +2943,7 @@ public final class TabsLibrarySearch {
             avatarSlot = avatarView(host, 40);
             top.addView(avatarSlot);
             content.addView(top);
+            Ui.stickyHeaderButtons(top);
 
             results = col(ctx);
             content.addView(results);
@@ -3534,10 +3543,12 @@ public final class TabsLibrarySearch {
             Ui.a11y(allBack, "Kembali ke hasil pencarian", null);
             head.addView(allBack);
             TextView t = Ui.oneLine(Ui.text(ctx, title, 28, true, p.text));
+            t.setTag(Ui.STICKY_SCROLL_AWAY_TAG);
             LinearLayout.LayoutParams tlp = weightLp();
             tlp.leftMargin = dp(host, 14);
             head.addView(t, tlp);
             results.addView(head);
+            Ui.stickyHeaderButtons(head);
             LinearLayout body = col(ctx);
             results.addView(body);
             renderAllBody(body, section.items, songSection,

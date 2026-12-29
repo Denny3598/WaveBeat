@@ -1483,6 +1483,38 @@ public class PlayerService extends Service {
         maybeExtendRadio();
     }
 
+    /** Swap album latar belakang memperbarui antrean yang
+     *  sudah dibuat dari baris pending. Lagu yang sedang
+     *  diputar/digerbang tidak diganti di tengah jalan:
+     *  gerbangnya sendiri akan memakai cache positif. */
+    public static void applyAlbumSwapUpdates(
+            java.util.Map<String, InnerTube.Song> byOriginal) {
+        if (byOriginal == null || byOriginal.isEmpty()) return;
+        boolean changed = false;
+        synchronized (queue) {
+            for (int i = 0; i < queue.size(); i++) {
+                if (i == index) continue;
+                InnerTube.Song cur = queue.get(i);
+                if (cur == null || !needsAudioSwap(cur)) continue;
+                InnerTube.Song audio = byOriginal.get(
+                        cur.videoId == null ? "" : cur.videoId);
+                if (audio == null || audio.videoId == null
+                        || audio.videoId.isEmpty()
+                        || audio.videoId.equals(cur.videoId)) {
+                    continue;
+                }
+                queue.set(i, swappedSong(cur, audio));
+                changed = true;
+            }
+            if (changed) queueVersion++;
+        }
+        if (changed) {
+            emit("queue");
+            PlayerService svc = instance;
+            if (svc != null) svc.savePlayerState(false);
+        }
+    }
+
     /** Lagu ini wajib ditukar ke ATV sebelum boleh bunyi. */
     static boolean needsAudioSwap(InnerTube.Song song) {
         if (song == null) return false;

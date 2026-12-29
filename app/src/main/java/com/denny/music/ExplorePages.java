@@ -139,6 +139,7 @@ public final class ExplorePages {
         Ui.a11y(back, "Kembali", null);
         head.addView(back);
         TextView t = Ui.text(ctx, title, 32, true, p.text);
+        t.setTag(Ui.STICKY_SCROLL_AWAY_TAG);
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -146,6 +147,7 @@ public final class ExplorePages {
         head.addView(t, tlp);
         if (!nz(subtitle).isEmpty()) {
             TextView sub = Ui.text(ctx, subtitle, 14, false, p.muted);
+            sub.setTag(Ui.STICKY_SCROLL_AWAY_TAG);
             LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -153,6 +155,7 @@ public final class ExplorePages {
             head.addView(sub, slp);
         }
         col.addView(head);
+        Ui.stickyHeaderButtons(head);
 
         overlay.addView(page, Ui.matchParent());
         overlay.setVisibility(View.VISIBLE);

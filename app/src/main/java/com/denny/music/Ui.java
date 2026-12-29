@@ -20,12 +20,14 @@ import android.os.Looper;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.graphics.Outline;
 import android.graphics.Rect;
 import android.os.Build;
 import android.view.MotionEvent;
 import android.view.TouchDelegate;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewOutlineProvider;
 import android.view.ViewTreeObserver;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
@@ -2154,10 +2156,256 @@ public final class Ui {
         return b;
     }
 
-    /** Big title left + optional extra view + avatar right. */
+    /** Penanda judul/subjudul header yang tetap ikut
+     *  scroll pergi, sementara tombol header menetap. */
+    public static final String STICKY_SCROLL_AWAY_TAG =
+            "wavebeat-sticky-scroll-away";
+
+    /** Judul Beranda/Jelajahi/Radio: selain scroll pergi,
+     *  mengecil, memudar, dan naik mengikuti scroll. */
+    public static final String STICKY_ANIMATED_TITLE_TAG =
+            "wavebeat-sticky-animated-title";
+
+    private static class StickyHeaderBinding {
+        final java.lang.ref.WeakReference<View> header;
+        final List<java.lang.ref.WeakReference<View>> scrollAway =
+                new ArrayList<>();
+
+        StickyHeaderBinding(View header, List<View> away) {
+            this.header = new java.lang.ref.WeakReference<>(header);
+            for (View view : away) {
+                scrollAway.add(
+                        new java.lang.ref.WeakReference<>(view));
+            }
+        }
+    }
+
+    private static final WeakHashMap<ScrollView,
+            List<StickyHeaderBinding>> STICKY_HEADERS =
+            new WeakHashMap<>();
+
+    private static void collectStickyScrollAway(View view,
+                                                List<View> out) {
+        if (STICKY_SCROLL_AWAY_TAG.equals(view.getTag())
+                || STICKY_ANIMATED_TITLE_TAG.equals(view.getTag())) {
+            out.add(view);
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                collectStickyScrollAway(group.getChildAt(i), out);
+            }
+        }
+    }
+
+    private static boolean isDescendantOf(View view, View ancestor) {
+        View current = view;
+        while (current != null) {
+            if (current == ancestor) return true;
+            current = current.getParent() instanceof View
+                    ? (View) current.getParent() : null;
+        }
+        return false;
+    }
+
+    private static void applyStickyHeaders(
+            java.lang.ref.WeakReference<ScrollView> scrollRef,
+            List<StickyHeaderBinding> bindings) {
+        ScrollView scroll = scrollRef.get();
+        if (scroll == null) return;
+        int y = Math.max(0, scroll.getScrollY());
+        for (int i = bindings.size() - 1; i >= 0; i--) {
+            StickyHeaderBinding binding = bindings.get(i);
+            View header = binding.header.get();
+            if (header == null || !isDescendantOf(header, scroll)) {
+                bindings.remove(i);
+                continue;
+            }
+            header.setTranslationY(y);
+            for (java.lang.ref.WeakReference<View> ref
+                    : binding.scrollAway) {
+                View view = ref.get();
+                if (view == null) continue;
+                if (STICKY_ANIMATED_TITLE_TAG.equals(view.getTag())
+                        && !reduceAnimations(view.getContext())) {
+                    // Terikat langsung ke posisi scroll (bukan
+                    // animasi berdurasi), jadi gerakannya halus
+                    // mengikuti jari dan berbalik persis saat
+                    // scroll ke atas. Logo+avatar tetap menetap.
+                    float progress = Math.min(1f,
+                            y / (float) Math.max(1,
+                                    dp(view.getContext(), 56)));
+                    float eased = progress * progress
+                            * (3f - 2f * progress);
+                    view.setTranslationY(-y
+                            - eased * dp(view.getContext(), 14));
+                    view.setAlpha(1f - eased);
+                    float scale = 1f - 0.18f * eased;
+                    view.setScaleX(scale);
+                    view.setScaleY(scale);
+                } else {
+                    view.setTranslationY(-y);
+                    view.setAlpha(1f);
+                    view.setScaleX(1f);
+                    view.setScaleY(1f);
+                }
+            }
+            if (header.getParent() instanceof ViewGroup) {
+                ViewGroup parent = (ViewGroup) header.getParent();
+                parent.setClipChildren(false);
+                parent.setClipToPadding(false);
+            }
+        }
+    }
+
+    /**
+     * Denny: tombol header halaman tab dan Lihat Semua
+     * tetap terlihat mengikuti saat scroll ke bawah,
+     * dengan tampilan persis seperti semula. Header
+     * digeser sebesar scroll vertikal; judul/subjudul
+     * berpenanda STICKY_SCROLL_AWAY_TAG digeser balik
+     * sehingga tetap pergi bersama isi. Tombol aslinya
+     * yang dipakai, jadi fungsi, ukuran, dan posisinya
+     * tidak berubah dan tidak ada tombol duplikat.
+     * Satu halaman boleh punya lebih dari satu header
+     * menetap, misalnya kolom Cari dan tombol kembali
+     * semua hasil pencarian di bawahnya.
+     */
+    public static void stickyHeaderButtons(View header) {
+        if (header == null) return;
+        ScrollView scroll = null;
+        View current = header;
+        while (current != null) {
+            if (current instanceof ScrollView) {
+                scroll = (ScrollView) current;
+                break;
+            }
+            current = current.getParent() instanceof View
+                    ? (View) current.getParent() : null;
+        }
+        if (scroll == null) return;
+        final List<View> scrollAway = new ArrayList<>();
+        collectStickyScrollAway(header, scrollAway);
+        if (header instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) header;
+            group.setClipChildren(false);
+            group.setClipToPadding(false);
+        }
+        // Di atas isi yang scroll di bawahnya tanpa
+        // mengubah urutan layout LinearLayout dan tanpa
+        // bayangan baru: z tinggi, outline kosong.
+        // Denny: logo/tombol melayang seperti tombol
+        // halaman album, tanpa garis/bar putih di
+        // belakangnya; wadah header wajib transparan.
+        header.setBackground(null);
+        header.setElevation(0f);
+        header.setStateListAnimator(null);
+        header.setTranslationZ(dp(header.getContext(), 32));
+        header.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View view, Outline outline) {
+                outline.setEmpty();
+            }
+        });
+        List<StickyHeaderBinding> bindings =
+                STICKY_HEADERS.get(scroll);
+        boolean register = bindings == null;
+        if (register) {
+            bindings = new ArrayList<>();
+            STICKY_HEADERS.put(scroll, bindings);
+        }
+        for (int i = bindings.size() - 1; i >= 0; i--) {
+            View bound = bindings.get(i).header.get();
+            if (bound == null || bound == header
+                    || !isDescendantOf(bound, scroll)) {
+                bindings.remove(i);
+            }
+        }
+        bindings.add(new StickyHeaderBinding(header, scrollAway));
+        final java.lang.ref.WeakReference<ScrollView> scrollRef =
+                new java.lang.ref.WeakReference<>(scroll);
+        final List<StickyHeaderBinding> boundList = bindings;
+        if (register) {
+            scroll.getViewTreeObserver()
+                    .addOnScrollChangedListener(() ->
+                            applyStickyHeaders(scrollRef, boundList));
+        }
+        applyStickyHeaders(scrollRef, boundList);
+        header.post(() -> applyStickyHeaders(scrollRef, boundList));
+    }
+
+    /**
+     * Header tab. Beranda/Jelajahi/Radio mengikuti mock
+     * Denny: logo garis WaveBeat di kiri, judul tepat di
+     * tengah layar, avatar di kanan. Saat scroll, sticky
+     * menahan logo+avatar; judul berpenanda scroll-away
+     * pergi bersama isi. Tab lain tetap judul kiri.
+     */
     public static View header(Host host, String title, View extraRight) {
         Context ctx = host.ctx();
         P p = palette(host.dark());
+        boolean logoHeader = extraRight == null && title != null
+                && (title.equals("Beranda")
+                || title.equals("Jelajahi")
+                || title.equals("Radio"));
+        if (logoHeader) {
+            FrameLayout row = new FrameLayout(ctx);
+            row.setPadding(dp(ctx, 20), host.insetTop() + dp(ctx, 14),
+                    dp(ctx, 20), dp(ctx, 8));
+            row.setOnApplyWindowInsetsListener((v, insets) -> {
+                int top = insets.getSystemWindowInsetTop();
+                if (top > 0) {
+                    v.setPadding(v.getPaddingLeft(), top + dp(ctx, 14),
+                            v.getPaddingRight(), v.getPaddingBottom());
+                }
+                return insets;
+            });
+            WaveBeatLogoView logo = new WaveBeatLogoView(ctx);
+            logo.setBrandGradient(true);
+            logo.setImportantForAccessibility(
+                    View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            // Ukuran logo sama dengan avatar/tombol header
+            // (40dp) dan sejajar tengah vertikal dengannya.
+            FrameLayout.LayoutParams logoLp = new FrameLayout.LayoutParams(
+                    dp(ctx, 40), dp(ctx, 40),
+                    Gravity.LEFT | Gravity.CENTER_VERTICAL);
+            row.addView(logo, logoLp);
+            TextView t = text(ctx, title, 32, true, p.text);
+            t.setTag(STICKY_ANIMATED_TITLE_TAG);
+            t.setGravity(Gravity.CENTER);
+            t.setSingleLine(true);
+            if (Build.VERSION.SDK_INT >= 28) {
+                t.setAccessibilityHeading(true);
+            }
+            // Judul dipusatkan terhadap lebar penuh header,
+            // bukan sisa ruang antara logo dan avatar.
+            FrameLayout.LayoutParams titleLp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.CENTER);
+            // Margin simetris supaya pusat judul = pusat layar.
+            titleLp.leftMargin = dp(ctx, 64);
+            titleLp.rightMargin = dp(ctx, 64);
+            row.addView(t, titleLp);
+            RoundImage avatar = new RoundImage(ctx, 999);
+            avatar.setBackgroundColor(p.surface2);
+            String photo = host.accountPhoto();
+            if (photo != null && photo.startsWith("http")) {
+                Img.load(avatar, photo, 96);
+            }
+            ripple(avatar, 999, host.dark());
+            avatar.setOnClickListener(v -> host.avatarClicked());
+            String accName = host.accountName();
+            a11y(avatar, accName == null || accName.isEmpty()
+                    ? "Akun dan Pengaturan"
+                    : "Akun " + accName + ", buka Pengaturan", null);
+            FrameLayout.LayoutParams avatarLp = new FrameLayout.LayoutParams(
+                    dp(ctx, 40), dp(ctx, 40),
+                    Gravity.RIGHT | Gravity.CENTER_VERTICAL);
+            row.addView(avatar, avatarLp);
+            expandTouch(avatar);
+            return row;
+        }
         LinearLayout row = new LinearLayout(ctx);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
@@ -2175,6 +2423,7 @@ public final class Ui {
             return insets;
         });
         TextView t = text(ctx, title, 32, true, p.text);
+        t.setTag(STICKY_SCROLL_AWAY_TAG);
         if (Build.VERSION.SDK_INT >= 28) {
             t.setAccessibilityHeading(true);
         }
