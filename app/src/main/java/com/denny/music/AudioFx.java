@@ -62,6 +62,9 @@ public final class AudioFx {
     public static final String KEY_EQ_PRESET = "eqPreset";
     public static final String KEY_EQ_BANDS = "eqBands";
     public static final String KEY_OFFLINE_MODE = "offlineMode";
+    /** Hemat data: di data seluler streaming lebih ringan
+     *  (lihat PlayerService), Wi-Fi normal. */
+    public static final String KEY_DATA_SAVER = "dataSaver";
     public static final String KEY_CACHE_LIMIT_MB = "cacheLimitMb";
 
     public static final int BAND_COUNT = 5;
@@ -124,6 +127,23 @@ public final class AudioFx {
         } catch (Throwable t) {
             return false;
         }
+    }
+
+    /** Hemat data aktif di Pengaturan? */
+    public static boolean isDataSaver(Context ctx) {
+        try {
+            return ctx != null
+                    && prefs(ctx).getBoolean(KEY_DATA_SAVER, false);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** Hemat data DAN sedang di data seluler (bukan Wi-Fi):
+     *  hanya keadaan ini yang meringankan streaming/prefetch.
+     *  Di Wi-Fi perilaku persis seperti hemat data mati. */
+    public static boolean dataSaverOnMobile(Context ctx) {
+        return isDataSaver(ctx) && Downloads.onMobileData(ctx);
     }
 
     /** Batas cache lagu dalam MB; 0 = otomatis (12 lagu). */
@@ -254,6 +274,7 @@ public final class AudioFx {
             return false;
         }
         fxPlayer = mp;
+        fxContext = ctx.getApplicationContext();
         return attachSession(ctx, sessionId);
     }
 
@@ -485,6 +506,34 @@ public final class AudioFx {
     private static LoudnessEnhancer loudness;
     private static EnvironmentalReverb reverb;
     private static MediaPlayer fxPlayer;
+    private static Context fxContext;
+    // P7: gain gabungan. PlayerService memiliki volume dasar
+    // (crossfade/duck), AudioFx memiliki gain per kanal
+    // (pan 8D + pelemahan sisi tunda Offset). Volume akhir
+    // SELALU dasar x kanal; tidak ada yang menimpa yang lain.
+    private static float baseVolume = 1f;
+    private static float gainLeft = 1f;
+    private static float gainRight = 1f;
+
+    /** Volume dasar dari PlayerService (crossfade/duck). */
+    public static synchronized void setBaseVolume(float v) {
+        baseVolume = Math.max(0f, Math.min(1f, v));
+        applyChannelGainsLocked();
+    }
+
+    public static synchronized float baseVolume() {
+        return baseVolume;
+    }
+
+    private static void applyChannelGainsLocked() {
+        if (fxPlayer == null) return;
+        try {
+            fxPlayer.setVolume(
+                    Math.max(0f, Math.min(1f, baseVolume * gainLeft)),
+                    Math.max(0f, Math.min(1f,
+                            baseVolume * gainRight)));
+        } catch (Throwable ignored) {}
+    }
     private static final Handler fxHandler =
             new Handler(Looper.getMainLooper());
     private static boolean panRunning = false;
@@ -516,39 +565,71 @@ public final class AudioFx {
                 bassBoost.setEnabled(soundFx && pct > 0);
             } catch (Throwable ignored) {}
         }
-        // Virtualizer: crossfeed (Efek suara) / lebar stereo
-        // (Peningkat stereo) / lebar reverb, ambil terkuat.
+        // Virtualizer HANYA pelebar stereo Android; ia tidak
+        // bisa crossfeed (memadukan telinga = menyempitkan,
+        // arah berlawanan) dan tidak bisa mono/delay/bass
+        // tengah sungguhan. Pemetaan jujur (Audit34):
+        //  - lebar 0 -> strength 0, efek mati (netral);
+        //  - lebar negatif -> mati (penyempitan sungguhan
+        //    tidak ada API sesi; lihat fxSupportStatus);
+        //  - crossfeed MENYEMPITKAN lebar efektif (bukan
+        //    menaikkan strength), diskala Head shadow
+        //    (Hz rendah = lebih halus = lebih sedikit
+        //    yang menyilang);
+        //  - Bass tetap di tengah menyempitkan lebar efektif
+        //    (bass tidak ikut melebar; pendekatan);
+        //  - Audio mono mematikan pelebaran (pendekatan
+        //    tersempit; campuran L+R sungguhan tidak bisa
+        //    lewat setVolume/effect sesi);
+        //  - lebar reverb hanya ikut bila jumlah reverb > 0,
+        //    diskala jumlahnya (amount 0 = tanpa efek).
         if (virtualizer == null) {
             virtualizer = makeEffect(
                     () -> new Virtualizer(0, sessionId));
         }
         if (virtualizer != null) {
             try {
-                int strength = 0;
+                int width = stereo ? Math.max(-100, Math.min(100,
+                        fxInt(ctx, "fxStereoWidth", 50))) : 0;
+                double effWidth = Math.max(0, width);
                 if (soundFx) {
-                    strength = Math.max(strength, Math.max(0,
-                            Math.min(100, fxInt(ctx,
-                                    "fxCrossfeed", 100))) * 10);
+                    int crossfeed = Math.max(0, Math.min(100,
+                            fxInt(ctx, "fxCrossfeed", 100)));
+                    int headHz = Math.max(100, Math.min(2000,
+                            fxInt(ctx, "fxHeadShadow", 700)));
+                    double headFactor = 0.5
+                            + 0.5 * (headHz - 100) / 1900.0;
+                    effWidth *= 1.0 - (crossfeed / 100.0)
+                            * 0.85 * headFactor;
+                    if (fxBool(ctx, "fxMono", false)) {
+                        effWidth = 0;
+                    }
                 }
-                if (stereo) {
-                    int width = Math.max(-100, Math.min(100,
-                            fxInt(ctx, "fxStereoWidth", 50)));
-                    strength = Math.max(strength,
-                            (width + 100) * 5);
+                if (stereo && fxBool(ctx, "fxBassCentre", true)) {
+                    effWidth *= 0.5;
                 }
+                int strength = (int) Math.round(effWidth * 10);
                 if (reverbOn) {
-                    strength = Math.max(strength, Math.max(0,
-                            Math.min(100, fxInt(ctx,
-                                    "fxReverbWidth", 100))) * 5);
+                    int amount = Math.max(0, Math.min(100,
+                            fxInt(ctx, "fxReverbAmount", 0)));
+                    int revWidth = Math.max(0, Math.min(100,
+                            fxInt(ctx, "fxReverbWidth", 100)));
+                    if (amount > 0) {
+                        strength = Math.max(strength,
+                                amount * revWidth / 20);
+                    }
                 }
-                virtualizer.setStrength((short) Math.min(1000,
-                        strength));
+                strength = Math.max(0, Math.min(1000, strength));
+                virtualizer.setStrength((short) strength);
                 virtualizer.setEnabled(strength > 0);
             } catch (Throwable ignored) {}
         }
         // LoudnessEnhancer: volume boost + kompresi +
-        // normalisasi (pendekatan gain; ReplayGain/mono tidak
-        // ada API sesi Android, pengaturannya tersimpan saja).
+        // normalisasi (pendekatan gain). ReplayGain tidak
+        // diterapkan: stream/unduhan tidak membawa tag
+        // kekerasan yang bisa dibaca API sesi Android, jadi
+        // statusnya "unsupported" untuk Pengaturan (lihat
+        // fxSupportStatus), bukan sukses palsu.
         if (loudness == null) {
             loudness = makeEffect(
                     () -> new LoudnessEnhancer(sessionId));
@@ -619,44 +700,78 @@ public final class AudioFx {
         } catch (Throwable ignored) {}
     }
 
+    /** Gain statis per kanal dari Offset/Tunda sisi kiri:
+     *  delay sungguhan per kanal tidak ada API sesi Android,
+     *  jadi sisi yang ditunda dilemahkan sedikit (isyarat
+     *  level Haas) sebanding offset 0-10 ms. Pendekatan,
+     *  dilabeli "approx" di fxSupportStatus. */
+    private static float[] offsetGainsLocked(Context ctx) {
+        float left = 1f, right = 1f;
+        if (eqEnabled(ctx) && fxBool(ctx, "fxStereoOn", true)) {
+            int offset = Math.max(0, Math.min(100,
+                    fxInt(ctx, "fxStereoOffset", 30)));
+            if (offset > 0) {
+                float delayed = 1f - 0.35f * (offset / 100f);
+                if (fxBool(ctx, "fxDelayLeft", false)) {
+                    left = delayed;
+                } else {
+                    right = delayed;
+                }
+            }
+        }
+        return new float[]{left, right};
+    }
+
     /** Audio 8D: pan kiri-kanan bergerak sesuai pilihan
      *  Orbit/Bounce/Figure-8/Drift, kecepatan & kedalaman
-     *  dari pengaturan. Volume dasar pemutar 1 (volume bar
-     *  pemutar adalah volume sistem). */
+     *  dari pengaturan. Gain pan DIKALIKAN dengan volume
+     *  dasar crossfade/duck dan gain Offset (P7), tidak
+     *  pernah menimpanya ke 1. */
     private static void updatePanLocked(final Context ctx) {
+        fxContext = ctx.getApplicationContext();
         boolean on = eqEnabled(ctx)
                 && fxBool(ctx, "fx8dOn", true)
                 && fxPlayer != null;
         if (!on) {
             panRunning = false;
             fxHandler.removeCallbacksAndMessages(null);
-            if (fxPlayer != null) {
-                try { fxPlayer.setVolume(1f, 1f); }
-                catch (Throwable ignored) {}
-            }
+            float[] og = offsetGainsLocked(ctx);
+            gainLeft = og[0];
+            gainRight = og[1];
+            applyChannelGainsLocked();
             return;
         }
-        if (panRunning) return;
+        if (panRunning) {
+            // Pengaturan berubah selagi ticker jalan: ticker
+            // membaca prefs tiap langkah, cukup terapkan
+            // gain saat ini dengan dasar terbaru.
+            applyChannelGainsLocked();
+            return;
+        }
         panRunning = true;
         panLastMs = System.currentTimeMillis();
         fxHandler.post(new Runnable() {
             @Override public void run() {
                 if (!panRunning || fxPlayer == null) return;
                 try {
-                    if (!eqEnabled(ctx)
-                            || !fxBool(ctx, "fx8dOn", true)) {
+                    Context c = fxContext != null ? fxContext : ctx;
+                    if (!eqEnabled(c)
+                            || !fxBool(c, "fx8dOn", true)) {
                         panRunning = false;
-                        fxPlayer.setVolume(1f, 1f);
+                        float[] og = offsetGainsLocked(c);
+                        gainLeft = og[0];
+                        gainRight = og[1];
+                        applyChannelGainsLocked();
                         return;
                     }
                     long now = System.currentTimeMillis();
                     int lapSec = Math.max(4, Math.min(30,
-                            fxInt(ctx, "fx8dSpeed", 13)));
+                            fxInt(c, "fx8dSpeed", 13)));
                     panPhase += (now - panLastMs) / 1000.0
                             / lapSec * Math.PI * 2;
                     panLastMs = now;
                     int mode = Math.max(0, Math.min(3,
-                            fxInt(ctx, "fx8dMode", 2)));
+                            fxInt(c, "fx8dMode", 2)));
                     double pan;
                     switch (mode) {
                         case 0: // Orbit
@@ -679,27 +794,99 @@ public final class AudioFx {
                             break;
                     }
                     double depth = Math.max(0, Math.min(100,
-                            fxInt(ctx, "fx8dDepth", 85))) / 100.0;
-                    float left = (float) (1 - depth
+                            fxInt(c, "fx8dDepth", 85))) / 100.0;
+                    float[] og = offsetGainsLocked(c);
+                    gainLeft = og[0] * (float) (1 - depth
                             * Math.max(0, pan));
-                    float right = (float) (1 - depth
+                    gainRight = og[1] * (float) (1 - depth
                             * Math.max(0, -pan));
-                    if (fxPlayer.isPlaying()) {
-                        fxPlayer.setVolume(left, right);
-                    }
+                    applyChannelGainsLocked();
                 } catch (Throwable ignored) {}
                 fxHandler.postDelayed(this, 50);
             }
         });
     }
 
+    // ---- status dukungan efek (P6, untuk Pengaturan) -----------------------
+    // "ok" = efek Android sungguhan, "approx" = pendekatan
+    // terdengar tapi bukan DSP persisnya, "unsupported" =
+    // tidak bisa dilakukan API sesi Android untuk sumber ini,
+    // "off" = mati/tidak relevan saat ini. Pengaturan WAJIB
+    // menampilkan approx/unsupported apa adanya, bukan
+    // mengklaim efeknya jalan penuh.
+
+    public static String fxSupportStatus(Context ctx, String key) {
+        if (ctx == null || key == null) return "off";
+        boolean master = eqEnabled(ctx);
+        boolean soundFx = master && fxBool(ctx, "fxSoundOn", true);
+        boolean stereo = master && fxBool(ctx, "fxStereoOn", true);
+        switch (key) {
+            case "fxReplayGain":
+                // Tidak ada tag kekerasan di stream/unduhan
+                // yang bisa dibaca; normalisasi adalah fitur
+                // terpisah, bukan ReplayGain.
+                return soundFx && fxBool(ctx, key, false)
+                        ? "unsupported" : "off";
+            case "fxMono":
+                return soundFx && fxBool(ctx, key, false)
+                        ? "approx" : "off";
+            case "fxCrossfeed":
+            case "fxHeadShadow":
+                return soundFx
+                        && fxInt(ctx, "fxCrossfeed", 100) > 0
+                        ? "approx" : "off";
+            case "fxStereoOffset":
+            case "fxDelayLeft":
+                return stereo
+                        && fxInt(ctx, "fxStereoOffset", 30) > 0
+                        ? "approx" : "off";
+            case "fxBassCentre":
+                return stereo && fxBool(ctx, key, true)
+                        ? "approx" : "off";
+            case "fxStereoWidth":
+                if (!stereo) return "off";
+                return fxInt(ctx, key, 50) < 0 ? "approx" : "ok";
+            default:
+                return master ? "ok" : "off";
+        }
+    }
+
+    /** Kunci efek aktif yang TIDAK bisa diterapkan sungguhan. */
+    public static java.util.List<String> unsupportedFx(Context ctx) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        String[] keys = {"fxReplayGain", "fxMono", "fxCrossfeed",
+                "fxHeadShadow", "fxStereoOffset", "fxDelayLeft",
+                "fxBassCentre", "fxStereoWidth"};
+        for (String k : keys) {
+            if ("unsupported".equals(fxSupportStatus(ctx, k))) {
+                out.add(k);
+            }
+        }
+        return out;
+    }
+
+    /** Kunci efek aktif yang hanya pendekatan (approx). */
+    public static java.util.List<String> approximatedFx(Context ctx) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        String[] keys = {"fxReplayGain", "fxMono", "fxCrossfeed",
+                "fxHeadShadow", "fxStereoOffset", "fxDelayLeft",
+                "fxBassCentre", "fxStereoWidth"};
+        for (String k : keys) {
+            if ("approx".equals(fxSupportStatus(ctx, k))) {
+                out.add(k);
+            }
+        }
+        return out;
+    }
+
     private static void releaseFxLocked() {
         panRunning = false;
         fxHandler.removeCallbacksAndMessages(null);
-        if (fxPlayer != null) {
-            try { fxPlayer.setVolume(1f, 1f); }
-            catch (Throwable ignored) {}
-        }
+        // Pemutar lama dilepas PlayerService; jangan tinggalkan
+        // gain/dasar basi untuk pemutar berikut.
+        baseVolume = 1f;
+        gainLeft = 1f;
+        gainRight = 1f;
         fxPlayer = null;
         android.media.audiofx.AudioEffect[] effects = {
                 bassBoost, virtualizer, loudness, reverb};

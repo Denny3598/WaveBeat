@@ -120,10 +120,14 @@ public class DetailActivity extends Activity implements Host {
     private boolean heroAlbum = false;
     private final android.os.Handler mainHandler =
             new android.os.Handler(android.os.Looper.getMainLooper());
+    private boolean resumed = false;
     private final Runnable miniPoll = new Runnable() {
         @Override public void run() {
+            // Poll hanya saat halaman benar-benar terlihat;
+            // di bawah pemutar/tab lain tidak jalan.
+            if (destroyed || !resumed) return;
             refreshDetailMini();
-            if (!destroyed) mainHandler.postDelayed(this, 700);
+            mainHandler.postDelayed(this, 700);
         }
     };
 
@@ -133,6 +137,8 @@ public class DetailActivity extends Activity implements Host {
     // Cari di playlist (bukan album/artis): query + kotak + tinggi
     // keyboard, supaya daftar bisa naik mengikuti keyboard.
     private String playlistQuery = "";
+    private int songRowLimit = 100;
+    private Runnable pendingPlaylistSearch;
     private EditText playlistSearchBox;
     private int keyboardInsetPx = 0;
     private boolean searchScrollPosted = false;
@@ -164,12 +170,14 @@ public class DetailActivity extends Activity implements Host {
             render(null, true);
             load();
         }
-        mainHandler.post(miniPoll);
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        resumed = true;
+        mainHandler.removeCallbacks(miniPoll);
+        mainHandler.post(miniPoll);
         // v1.7.6: tema/bahasa diganti di Pengaturan -> halaman
         // ini ikut berubah saat kembali, bukan tema lama.
         boolean nowDark = "dark".equals(NativeData.theme(this));
@@ -189,6 +197,13 @@ public class DetailActivity extends Activity implements Host {
             load();
         }
         refreshDetailMini();
+    }
+
+    @Override
+    protected void onPause() {
+        resumed = false;
+        mainHandler.removeCallbacks(miniPoll);
+        super.onPause();
     }
 
     /** Pesan simple mode offline + arah ke unduhan/Perpus. */
@@ -528,6 +543,7 @@ public class DetailActivity extends Activity implements Host {
         icon.setStrokeUnits(2f);
         b.addView(icon, Ui.centered(Ui.dp(this, 22),
                 Ui.dp(this, 22)));
+        Ui.a11y(b, Ui.iconLabel(iconType), null);
         b.setOnClickListener(click);
         return b;
     }
@@ -593,11 +609,34 @@ public class DetailActivity extends Activity implements Host {
         songListBox = null;
 
         boolean isArtist = "artist".equals(kindOf(d));
+        // Album/EP/Single satu perlakuan: latar dinamis dari
+        // cover + melt 92/8. EP/Single kadang datang sebagai
+        // kind playlist/album dengan meta "EP • tahun" /
+        // "Single • tahun", jadi meta/subtitle ikut dibaca.
+        String metaProbe = (nz(d == null ? "" : d.meta) + " "
+                + nz(d == null ? "" : d.subtitle) + " "
+                + nz(item.subtitle)).trim().toLowerCase(Locale.ROOT);
+        boolean isReleaseMeta = metaProbe.startsWith("album")
+                || metaProbe.startsWith("ep ")
+                || metaProbe.startsWith("ep \u2022")
+                || metaProbe.startsWith("single")
+                || metaProbe.contains("\u2022 ep")
+                || metaProbe.contains("\u2022 single");
         boolean isAlbum = "album".equals(kindOf(d))
-                || nz(item.browseId).startsWith("MPRE");
+                || nz(item.browseId).startsWith("MPRE")
+                || nz(item.albumId).startsWith("MPRE")
+                || isReleaseMeta;
         if (isArtist) isAlbum = false;
         String cover = firstNonEmpty(d == null ? "" : d.thumbnail,
                 item.thumbnail);
+        if (cover.isEmpty() && d != null && d.songs != null) {
+            for (Api.Item song : d.songs) {
+                if (song != null && !nz(song.thumbnail).isEmpty()) {
+                    cover = song.thumbnail;
+                    break;
+                }
+            }
+        }
         String title = firstNonEmpty(d == null ? "" : d.title, item.title);
         if (title.isEmpty()) title = "Music";
         String subtitle = firstNonEmpty(d == null ? "" : d.subtitle,
@@ -770,11 +809,17 @@ public class DetailActivity extends Activity implements Host {
                 && rilis.isEmpty();
         if (empty) {
             content.addView(Ui.empty(this,
-                    d == null
+                    d == null || Ui.incompleteFlag(d)
                             ? "Gagal memuat. Periksa koneksi lalu coba lagi."
                             : "Tidak ada isi di halaman ini.",
                     () -> load(true)));
             return;
+        }
+        if (Ui.incompleteFlag(d)) {
+            content.addView(Ui.empty(this,
+                    "Sebagian halaman belum bisa dimuat. "
+                            + "Yang tampil belum tentu semuanya.",
+                    () -> load(true)));
         }
 
         if (!originalSongs.isEmpty()) {
@@ -826,7 +871,7 @@ public class DetailActivity extends Activity implements Host {
 
         for (Api.Section s : ordered) {
             content.addView(isArtist ? artistSectionView(s)
-                    : Ui.sectionView(this, s, !isPureSongShelf(s)));
+                    : detailSectionView(s));
         }
 
         String bio = d == null ? "" : nz(d.description);
@@ -838,7 +883,7 @@ public class DetailActivity extends Activity implements Host {
 
         for (Api.Section s : rilis) {
             content.addView(isArtist ? artistSectionView(s)
-                    : Ui.sectionView(this, s, !isPureSongShelf(s)));
+                    : detailSectionView(s));
         }
     }
 
@@ -860,6 +905,8 @@ public class DetailActivity extends Activity implements Host {
         a.setGravity(Gravity.CENTER_VERTICAL);
         a.setIncludeFontPadding(false);
         a.setPadding(Ui.dp(this, 16), 0, 0, 0);
+        Ui.a11y(a, "Lihat semua " + heading, null);
+        Ui.expandTouch(a);
         a.setOnClickListener(v -> seeAll.run());
         row.addView(a, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 34)));
@@ -886,6 +933,18 @@ public class DetailActivity extends Activity implements Host {
                     }
                 } : null,
                 front);
+    }
+
+    /** Section detail non-artis + Lihat Semua bila banyak /
+     *  ada halaman lanjutan server. */
+    private View detailSectionView(Api.Section s) {
+        boolean many = s.items != null && s.items.size() > 20
+                || !nz(s.moreBrowseId).isEmpty();
+        final Api.Section sec = s;
+        return Ui.sectionView(this, s, !isPureSongShelf(s),
+                many && explorePages != null
+                        ? () -> explorePages.openSectionAll(sec)
+                        : null, 1);
     }
 
     private void openArtistAll(String heading, List<Api.Item> items) {
@@ -1109,8 +1168,39 @@ public class DetailActivity extends Activity implements Host {
 
     /** Cover memudar di bawah + latar blur, diproses off-main. */
     private void loadHeroBitmaps(final String cover, final boolean shortFade) {
+        loadHeroBitmaps(cover, shortFade, 800);
+    }
+
+    private void loadHeroBitmaps(final String cover,
+                                 final boolean shortFade,
+                                 final int size) {
         final int gen = ++heroGen;
-        Img.load(Img.thumb(cover, 800), 800, bmp -> {
+        Img.load(Img.thumb(cover, size), size, bmp -> {
+            if (destroyed || gen != heroGen) return;
+            if (bmp == null) {
+                // URL ukuran besar gagal: coba ukuran lain /
+                // URL asli sebelum menyerah, supaya latar
+                // dinamis Album/EP/Single tidak kosong.
+                if (size > 400) {
+                    loadHeroBitmaps(cover, shortFade, 400);
+                } else if (!cover.equals(Img.thumb(cover, size))) {
+                    Img.load(cover, 400, raw -> {
+                        if (raw != null && !destroyed
+                                && gen == heroGen) {
+                            applyHeroBitmap(raw, shortFade, gen);
+                        }
+                    });
+                }
+                return;
+            }
+            applyHeroBitmap(bmp, shortFade, gen);
+        });
+    }
+
+    private void applyHeroBitmap(final Bitmap bmp,
+                                 final boolean shortFade,
+                                 final int gen) {
+        {
             if (bmp == null || destroyed) return;
             Ui.io(() -> {
                 // Halaman Album/EP/Single: cover diam
@@ -1131,17 +1221,21 @@ public class DetailActivity extends Activity implements Host {
                     if (hero != null && faded != null) {
                         hero.setImageBitmap(faded);
                     }
+                    applyDynamicContrast(bmp);
                     if (blurred != null) {
-                        applyDynamicContrast(bmp);
                         heroBackdrop = blurred; // v1.8.1
                         updateHeroFade();
                         bgBlur.setImageBitmap(blurred);
                         bgBlur.animate().alpha(1f)
                                 .setDuration(350).start();
+                    } else if (heroFadeColor != 0) {
+                        // Blur gagal: latar tetap dinamis dari
+                        // warna cover, bukan tema polos.
+                        root.setBackgroundColor(heroFadeColor);
                     }
                 });
             });
-        });
+        }
     }
 
     private ImageView findHeroImage() {
@@ -1303,6 +1397,7 @@ public class DetailActivity extends Activity implements Host {
             artistPlayBtn = play;
             artistPlayIcon = playIcon;
             applyArtistPlayColor();
+            Ui.a11y(play, "Putar", null);
             play.setOnClickListener(v -> playItems(displayedSongs, 0));
             LinearLayout.LayoutParams playLp =
                     new LinearLayout.LayoutParams(
@@ -1327,6 +1422,7 @@ public class DetailActivity extends Activity implements Host {
                     ViewGroup.LayoutParams.WRAP_CONTENT);
             ptLp.leftMargin = Ui.dp(this, 8);
             play.addView(playTv, ptLp);
+            Ui.a11y(play, "Putar", null);
             play.setOnClickListener(v -> playItems(displayedSongs, 0));
             LinearLayout.LayoutParams playLp = new LinearLayout.LayoutParams(
                     0, Ui.dp(this, 56), 1f);
@@ -1338,14 +1434,91 @@ public class DetailActivity extends Activity implements Host {
                 ? Ui.IconView.STAR : Ui.IconView.PLUS;
         final FrameLayout save = circleBtn(p, null, null);
         final Ui.IconView saveIcon = new Ui.IconView(this, iconType);
-        saveIcon.setIconColor(savedPage() ? Ui.ACCENT : p.text);
+        final boolean[] saveState = {savedPage()};
+        if (Auth.isLoggedIn(this) && detail != null) {
+            if (isArtist && detail.subscribedKnown) {
+                saveState[0] = detail.subscribed;
+            } else if (!isArtist && detail.savedKnown) {
+                saveState[0] = detail.saved;
+            }
+        }
+        Runnable paintSave = () -> {
+            saveIcon.setIconColor(saveState[0] ? Ui.ACCENT : p.text);
+            saveIcon.invalidate();
+            String what = isArtist ? "artis" : "album";
+            Ui.a11y(save, saveState[0]
+                    ? "Tersimpan, ketuk untuk menghapus "
+                            + what + " dari simpanan"
+                    : "Simpan " + what, saveState[0]);
+        };
         save.addView(saveIcon,
                 Ui.centered(Ui.dp(this, 24), Ui.dp(this, 24)));
+        paintSave.run();
         save.setOnClickListener(v -> {
+            boolean want = !saveState[0];
+            if (Auth.isLoggedIn(this)) {
+                save.setAlpha(0.55f);
+                Ui.io(() -> {
+                    Api.MutationResult r;
+                    try {
+                        if (isArtist) {
+                            r = Api.setArtistSubscribed(item, want);
+                        } else if ("playlist".equals(nz(item.kind))
+                                || "mix".equals(nz(item.kind))) {
+                            String pid = firstNonEmpty(
+                                    nz(item.playlistId),
+                                    detail == null ? ""
+                                            : nz(detail.likePlaylistId),
+                                    nz(item.browseId));
+                            r = Api.setPlaylistSaved(pid, want);
+                        } else {
+                            Api.Item album = item;
+                            if (detail != null
+                                    && !nz(detail.likePlaylistId)
+                                            .isEmpty()
+                                    && nz(item.playlistId).isEmpty()) {
+                                album = new Api.Item();
+                                album.kind = item.kind;
+                                album.browseId = item.browseId;
+                                album.playlistId =
+                                        detail.likePlaylistId;
+                                album.title = item.title;
+                            }
+                            r = Api.setAlbumSaved(album, want);
+                        }
+                    } catch (Throwable t) {
+                        r = new Api.MutationResult();
+                    }
+                    final Api.MutationResult result = r;
+                    Ui.main(() -> {
+                        save.setAlpha(1f);
+                        if (result.ok) {
+                            saveState[0] = want;
+                            setSavedPageLocal(want);
+                            paintSave.run();
+                            toast(want
+                                    ? (isArtist
+                                            ? "Berlangganan artis ini"
+                                            : "Disimpan ke akunmu")
+                                    : (isArtist
+                                            ? "Berhenti berlangganan"
+                                            : "Dihapus dari akunmu"));
+                        } else {
+                            toast(result.authExpired
+                                    ? "Sesi berakhir. Masuk lagi lalu coba lagi"
+                                    : "Belum bisa menyimpan ke akun. "
+                                            + "Coba lagi.");
+                        }
+                    });
+                });
+                return;
+            }
             boolean now = toggleSavedPage();
-            saveIcon.setIconColor(now ? Ui.ACCENT : p.text);
-            saveIcon.invalidate();
-            toast(now ? "Disimpan di HP ini"
+            saveState[0] = now;
+            paintSave.run();
+            toast(now
+                    ? "Disimpan di HP ini. Masuk untuk "
+                            + "menyimpan ke akun"
                     : "Dihapus dari simpanan HP ini");
         });
         // v1.7.6 (Denny): tombol unduh di halaman ALBUM
@@ -1358,6 +1531,7 @@ public class DetailActivity extends Activity implements Host {
             dlIcon.setIconColor(p.text);
             dl.addView(dlIcon, Ui.centered(Ui.dp(this, 24),
                     Ui.dp(this, 24)));
+            Ui.a11y(dl, "Unduh lagu di halaman ini", null);
             dl.setOnClickListener(v -> {
                 List<InnerTube.Song> songs = new ArrayList<>();
                 for (Api.Item it : displayedSongs) {
@@ -1397,23 +1571,33 @@ public class DetailActivity extends Activity implements Host {
         return b;
     }
 
+    private String savedPageKey() {
+        String key = firstNonEmpty(nz(item.browseId),
+                nz(item.playlistId), nz(item.albumId));
+        return key.isEmpty() ? nz(item.title) : key;
+    }
+
     private boolean savedPage() {
         try {
             JSONObject o = new JSONObject(NativeData.getRaw(this,
                     "__saved_pages__", "{}"));
-            return o.optBoolean(nz(item.browseId), false);
+            return o.optBoolean(savedPageKey(), false);
         } catch (Throwable t) { return false; }
     }
 
-    private boolean toggleSavedPage() {
+    private void setSavedPageLocal(boolean now) {
         try {
             JSONObject o = new JSONObject(NativeData.getRaw(this,
                     "__saved_pages__", "{}"));
-            boolean now = !o.optBoolean(nz(item.browseId), false);
-            o.put(nz(item.browseId), now);
+            o.put(savedPageKey(), now);
             NativeData.setRaw(this, "__saved_pages__", o.toString());
-            return now;
-        } catch (Throwable t) { return false; }
+        } catch (Throwable ignored) {}
+    }
+
+    private boolean toggleSavedPage() {
+        boolean now = !savedPage();
+        setSavedPageLocal(now);
+        return now;
     }
 
     /** About + More/Lebih sedikit, teks awal 3 baris. */
@@ -1676,8 +1860,18 @@ public class DetailActivity extends Activity implements Host {
                     int a, int b, int c) {}
             @Override public void afterTextChanged(Editable s) {
                 playlistQuery = s == null ? "" : s.toString();
-                displayedSongs = filteredSongs(sortedSongs());
-                renderSongList();
+                // Debounce: ketikan cepat tidak me-render
+                // ratusan baris setiap huruf.
+                if (pendingPlaylistSearch != null) {
+                    mainHandler.removeCallbacks(
+                            pendingPlaylistSearch);
+                }
+                pendingPlaylistSearch = () -> {
+                    songRowLimit = 100;
+                    displayedSongs = filteredSongs(sortedSongs());
+                    renderSongList();
+                };
+                mainHandler.postDelayed(pendingPlaylistSearch, 180);
             }
         });
         box.setOnFocusChangeListener((v, hasFocus) -> {
@@ -1750,8 +1944,10 @@ public class DetailActivity extends Activity implements Host {
             return;
         }
         int shown = 0;
+        int limit = Math.min(MAX_ROWS, songRowLimit);
         for (Api.Item song : displayedSongs) {
-            if (shown++ >= MAX_ROWS) break;
+            if (shown >= limit) break;
+            shown++;
             // Konteks = daftar yang tampil (hasil sortir), jadi
             // antrean mengikuti urutan ini persis.
             if (albumNumbered) {
@@ -1760,6 +1956,24 @@ public class DetailActivity extends Activity implements Host {
                 songListBox.addView(Ui.songRow(this, song,
                         displayedSongs, true));
             }
+        }
+        if (displayedSongs.size() > shown) {
+            Ui.P p = Ui.palette(darkTheme);
+            TextView more = Ui.text(this,
+                    "Tampilkan lebih banyak ("
+                            + shown + " dari "
+                            + displayedSongs.size() + ")",
+                    15, true, Ui.ACCENT);
+            more.setGravity(Gravity.CENTER);
+            more.setMinHeight(Ui.dp(this, 48));
+            more.setPadding(Ui.dp(this, 20), Ui.dp(this, 14),
+                    Ui.dp(this, 20), Ui.dp(this, 14));
+            Ui.a11y(more, "Tampilkan lebih banyak lagu", null);
+            more.setOnClickListener(v -> {
+                songRowLimit += 100;
+                renderSongList();
+            });
+            songListBox.addView(more);
         }
     }
 
@@ -1796,9 +2010,14 @@ public class DetailActivity extends Activity implements Host {
         Ui.IconView icon = new Ui.IconView(this, Ui.IconView.DOTS);
         icon.setIconColor(p.muted);
         dots.addView(icon, Ui.centered(Ui.dp(this, 20), Ui.dp(this, 20)));
+        Ui.a11y(dots, "Menu lagu " + nz(song.title), null);
+        Ui.expandTouch(dots);
         dots.setOnClickListener(v -> songMenu(song.toSong()));
         row.addView(dots, new LinearLayout.LayoutParams(
                 Ui.dp(this, 40), Ui.dp(this, 44)));
+        Ui.a11y(row, number + ". " + nz(song.title)
+                + (nz(song.artist).isEmpty() ? ""
+                        : ", " + song.artist), null);
         row.setOnClickListener(v -> playItem(song, displayedSongs));
         // Ada titik tiga: popup hanya dari titik tiga (v1.7.0).
         return row;
@@ -1869,6 +2088,7 @@ public class DetailActivity extends Activity implements Host {
                         sortMode = mode;
                         NativeData.setPlaylistSort(
                                 DetailActivity.this, sortKey(), mode);
+                        songRowLimit = 100;
                         displayedSongs = filteredSongs(sortedSongs());
                         renderSongList();
                         toast(label);
@@ -1928,6 +2148,8 @@ public class DetailActivity extends Activity implements Host {
         FrameLayout playBtn = new FrameLayout(this);
         playBtn.addView(miniPlayIcon, Ui.centered(Ui.dp(this, 27),
                 Ui.dp(this, 27)));
+        Ui.a11y(playBtn, "Putar atau jeda", null);
+        Ui.expandTouch(playBtn);
         playBtn.setOnClickListener(v -> {
             startService(new Intent(this, PlayerService.class)
                     .setAction(PlayerService.ACTION_TOGGLE));
@@ -1941,6 +2163,8 @@ public class DetailActivity extends Activity implements Host {
         miniNextBtn = nextBtn;
         nextBtn.addView(nextIcon, Ui.centered(Ui.dp(this, 27),
                 Ui.dp(this, 27)));
+        Ui.a11y(nextBtn, "Lagu berikutnya", null);
+        Ui.expandTouch(nextBtn);
         nextBtn.setOnClickListener(v -> {
             startService(new Intent(this, PlayerService.class)
                     .setAction(PlayerService.ACTION_NEXT));
@@ -2014,6 +2238,30 @@ public class DetailActivity extends Activity implements Host {
             label.setGravity(Gravity.CENTER);
             item.addView(label);
             dockItemsArr[i] = item;
+            Ui.a11y(item, tabLabel(i), i == originTab);
+            final int tabIdx = i;
+            item.setAccessibilityDelegate(
+                    new View.AccessibilityDelegate() {
+                @Override
+                public boolean performAccessibilityAction(
+                        View host, int action,
+                        android.os.Bundle args) {
+                    if (action == android.view.accessibility
+                            .AccessibilityNodeInfo.ACTION_CLICK) {
+                        Intent in = new Intent(
+                                DetailActivity.this,
+                                MainActivity.class);
+                        in.putExtra("tab", tabIdx);
+                        in.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP
+                                | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                        startActivity(in);
+                        finish();
+                        return true;
+                    }
+                    return super.performAccessibilityAction(
+                            host, action, args);
+                }
+            });
             // v1.7.4: tap+seret oval ditangani dockHolder.
             dock.addView(item, new LinearLayout.LayoutParams(0,
                     Ui.dp(this, 52), 1f));
@@ -2024,7 +2272,7 @@ public class DetailActivity extends Activity implements Host {
         FrameLayout dockHolder = new FrameLayout(this);
         detailDockHolder = dockHolder;
         dockHolder.setElevation(Ui.dp(this, 10));
-        View dockBgView = new View(this);
+        FrameLayout dockBgView = new FrameLayout(this);
         dockBgView.setBackground(Ui.liquidGlass(this, p, false));
         // v1.3.6: NO elevation here -- elevated bg draws
         // above pill/icons (Z-order), washing the whole
@@ -2094,6 +2342,8 @@ public class DetailActivity extends Activity implements Host {
                 tabIcons[originTab]);
         ((Ui.IconView) compactActiveCircle.getChildAt(0))
                 .setIconColor(Ui.tabColor(originTab));
+        Ui.a11y(compactActiveCircle,
+                "Tab aktif, ketuk untuk membuka bottom bar", null);
         compactActiveCircle.setOnClickListener(v -> setCompact(false));
         FrameLayout.LayoutParams cacLp = new FrameLayout.LayoutParams(
                 Ui.dp(this, 58), Ui.dp(this, 58));
@@ -2106,6 +2356,7 @@ public class DetailActivity extends Activity implements Host {
                 Ui.IconView.SEARCH);
         ((Ui.IconView) compactSearchCircle.getChildAt(0))
                 .setIconColor(Ui.tabColor(4));
+        Ui.a11y(compactSearchCircle, "Cari", null);
         compactSearchCircle.setOnClickListener(v -> {
             Intent in = new Intent(this, MainActivity.class);
             in.putExtra("tab", 4);
@@ -2121,6 +2372,18 @@ public class DetailActivity extends Activity implements Host {
         cscLp.bottomMargin = insetBottomPx + Ui.dp(this, 14);
         compactSearchCircle.setVisibility(View.GONE);
         root.addView(compactSearchCircle, cscLp);
+        Ui.installFrosted(detailMini, darkTheme, bgBlur, scroll,
+                explorePages == null ? null
+                        : explorePages.overlayView());
+        if (detailDockHolder != null
+                && detailDockHolder.getChildCount() > 0) {
+            Ui.installFrosted(detailDockHolder.getChildAt(0),
+                    darkTheme, bgBlur, scroll,
+                    explorePages == null ? null
+                            : explorePages.overlayView());
+        }
+        Ui.installFrosted(compactActiveCircle, darkTheme, bgBlur, scroll);
+        Ui.installFrosted(compactSearchCircle, darkTheme, bgBlur, scroll);
         if (scroll != null) {
             scroll.setOnScrollChangeListener((v, x, y, ox, oy) -> {
                 int dy = y - oy;
@@ -2151,6 +2414,13 @@ public class DetailActivity extends Activity implements Host {
                 mainHandler.postDelayed(compactSnap, 160);
             });
         }
+    }
+
+    private String tabLabel(int tab) {
+        String[] labels = {"Beranda", "Jelajahi", "Radio",
+                "Perpustakaan", "Cari"};
+        return tab >= 0 && tab < labels.length
+                ? labels[tab] : "Tab";
     }
 
     private FrameLayout buildCompactCircle(Ui.P p, int iconType) {
@@ -2582,9 +2852,54 @@ public class DetailActivity extends Activity implements Host {
 
     @Override public String accountName() { return accountField("name"); }
 
+    @Override
+    public String accountKey() {
+        try {
+            if (!Auth.isLoggedIn(this)) return "";
+            String cookie = Auth.cookie(this);
+            return "akun:" + (cookie == null ? 0 : cookie.hashCode())
+                    + ":" + accountName();
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    @Override
+    public String playlistContextId() {
+        String kind = item == null ? "" : nz(item.kind);
+        if (("playlist".equals(kind) || "mix".equals(kind))
+                && Auth.isLoggedIn(this)) {
+            return nz(item.playlistId);
+        }
+        return "";
+    }
+
+    @Override
+    public String setVideoIdFor(InnerTube.Song song) {
+        if (song == null) return "";
+        for (Api.Item it : originalSongs) {
+            if (it != null
+                    && nz(it.videoId).equals(nz(song.videoId))
+                    && nz(it.title).equals(nz(song.title))
+                    && !nz(it.setVideoId).isEmpty()) {
+                return it.setVideoId;
+            }
+        }
+        return "";
+    }
+
+    @Override
+    public String playlistContextTitle() {
+        return playlistContextId().isEmpty() ? ""
+                : firstNonEmpty(
+                        detail == null ? "" : detail.title,
+                        item == null ? "" : item.title);
+    }
+
     @Override public String accountPhoto() { return accountField("photo"); }
 
     private String accountField(String key) {
+        if (!Auth.isLoggedIn(this)) return "";
         try {
             String raw = NativeData.accountJson(this);
             if (raw == null || raw.isEmpty() || "null".equals(raw)) return "";
@@ -2616,8 +2931,9 @@ public class DetailActivity extends Activity implements Host {
 
     private static String nz(String s) { return s == null ? "" : s; }
 
-    private static String firstNonEmpty(String a, String b) {
-        return !nz(a).isEmpty() ? a : nz(b);
+    private static String firstNonEmpty(String... values) {
+        for (String v : values) if (v != null && !v.isEmpty()) return v;
+        return "";
     }
 
     private static int withAlpha(int color, int alpha) {

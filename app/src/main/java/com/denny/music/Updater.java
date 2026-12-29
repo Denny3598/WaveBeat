@@ -4,6 +4,9 @@ import android.app.Activity;
 import android.app.Dialog;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.Signature;
+import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
@@ -29,6 +32,7 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.security.MessageDigest;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
@@ -52,6 +56,13 @@ public final class Updater {
     private static volatile long lastCheckMs = 0;
     private static volatile boolean dialogShowing = false;
     private static volatile String dismissedVersion = "";
+    private static volatile boolean downloadCancelled = false;
+    private static volatile HttpURLConnection downloadConn;
+    private static volatile boolean pendingResumeTried = false;
+
+    private static String tr(Activity a, String id) {
+        return Lang.t(a, id);
+    }
 
     private Updater() {
     }
@@ -94,7 +105,78 @@ public final class Updater {
     public static void checkManual(Activity activity) {
         if (activity == null) return;
         dismissedVersion = ""; // manual abaikan Nanti saja
+        pendingResumeTried = false;
+        if (resumePendingInstall(activity)) return;
         check(activity, true);
+    }
+
+    /**
+     * APK yang sudah terunduh + tervalidasi dipakai ulang
+     * sesudah izin pasang diberikan (kembali dari Pengaturan
+     * sistem / buka lagi aplikasi): tidak unduh ulang.
+     * Mengembalikan true bila installer dibuka.
+     */
+    public static boolean resumePendingInstall(Activity activity) {
+        if (activity == null || dialogShowing
+                || pendingResumeTried) return false;
+        try {
+            SharedPreferences prefs = activity
+                    .getSharedPreferences(SettingsActivity.PREFS,
+                            Activity.MODE_PRIVATE);
+            String version = prefs.getString(
+                    "updaterPendingVersion", "");
+            String name = prefs.getString(
+                    "updaterPendingApk", "");
+            if (version == null || version.isEmpty()
+                    || name == null || name.isEmpty()) return false;
+            if (Build.VERSION.SDK_INT >= 26
+                    && !activity.getPackageManager()
+                            .canRequestPackageInstalls()) {
+                return false;
+            }
+            File apk = pendingApkFile(activity, name);
+            if (apk == null || !apk.isFile()
+                    || !validateApk(activity, apk, version)) {
+                clearPending(activity);
+                return false;
+            }
+            pendingResumeTried = true;
+            install(activity, apk);
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static File pendingApkFile(Activity activity,
+                                       String name) {
+        // Hanya nama file polos di cache/updates.
+        if (name.contains("/") || name.contains("\\")
+                || !name.matches("WaveBeat-v[0-9]+(\\.[0-9]+)*\\.apk")) {
+            return null;
+        }
+        return new File(new File(activity.getCacheDir(),
+                "updates"), name);
+    }
+
+    private static void savePending(Activity activity,
+                                    String version, File apk) {
+        try {
+            activity.getSharedPreferences(SettingsActivity.PREFS,
+                    Activity.MODE_PRIVATE).edit()
+                    .putString("updaterPendingVersion", version)
+                    .putString("updaterPendingApk", apk.getName())
+                    .apply();
+        } catch (Throwable ignored) {}
+    }
+
+    private static void clearPending(Activity activity) {
+        try {
+            activity.getSharedPreferences(SettingsActivity.PREFS,
+                    Activity.MODE_PRIVATE).edit()
+                    .remove("updaterPendingVersion")
+                    .remove("updaterPendingApk").apply();
+        } catch (Throwable ignored) {}
     }
     private static void reportManual(Activity a, boolean manual, String msg) {
         if (!manual) return;
@@ -108,7 +190,7 @@ public final class Updater {
 
     private static void check(Activity activity, boolean manual) {
         if (inFlight || dialogShowing) {
-            reportManual(activity, manual, "Cek pembaruan sedang berjalan…");
+            reportManual(activity, manual, tr(activity, "Cek pembaruan sedang berjalan…"));
             return;
         }
         inFlight = true;
@@ -122,16 +204,23 @@ public final class Updater {
                 if ((code != 301 && code != 302 && code != 307 && code != 308)
                         || loc == null) {
                     reportManual(activity, manual,
-                            "Cek pembaruan gagal (HTTP " + code + ")");
+                            tr(activity, "Cek pembaruan gagal")
+                                    + " (HTTP " + code + ")");
                     return;
                 }
                 String tag = loc.substring(loc.lastIndexOf('/') + 1).trim();
-                String latest = tag.startsWith("v") ? tag.substring(1) : tag;
+                if (!tag.matches("v[0-9]+(\\.[0-9]+){1,3}")) {
+                    reportManual(activity, manual,
+                            tr(activity, "Cek pembaruan gagal"));
+                    return;
+                }
+                String latest = tag.substring(1);
                 String current = currentVersion(activity);
                 if (latest.isEmpty() || compareVersions(latest, current) <= 0
                         || (!manual && latest.equals(dismissedVersion))) {
                     reportManual(activity, manual,
-                            "Sudah versi terbaru (v" + current + ")");
+                            tr(activity, "Sudah versi terbaru")
+                                    + " (v" + current + ")");
                     return;
                 }
                 String apkName = "WaveBeat-v" + latest + ".apk";
@@ -146,7 +235,8 @@ public final class Updater {
                 activity.runOnUiThread(() -> {
                     if (activity.isFinishing() || activity.isDestroyed()) {
                         reportManual(activity, manual,
-                                "Pembaruan v" + latest + " tersedia");
+                                tr(activity, "Pembaruan tersedia")
+                                        + " v" + latest);
                         return;
                     }
                     showUpdateDialog(activity, current, latest, notes,
@@ -154,7 +244,7 @@ public final class Updater {
                 });
             } catch (Throwable t) {
                 reportManual(activity, manual,
-                        "Cek pembaruan gagal: " + t.getClass().getSimpleName());
+                        tr(activity, "Cek pembaruan gagal"));
             } finally {
                 inFlight = false;
             }
@@ -251,7 +341,10 @@ public final class Updater {
         card.addView(title, titleLp);
         // Version right below the title.
         TextView version = Ui.text(activity,
-                "Versi " + latest + " sudah tersedia  •  versi kamu " + current,
+                tr(activity, "Versi") + " " + latest + " "
+                        + tr(activity, "sudah tersedia")
+                        + "  \u2022  "
+                        + tr(activity, "versi kamu") + " " + current,
                 14, false, pal.muted);
         version.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(
@@ -292,7 +385,7 @@ public final class Updater {
         card.addView(bar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(activity, 10)));
         TextView progressLabel = Ui.text(activity,
-                "Siap diunduh 🎧", 13, false, pal.muted);
+                tr(activity, "Siap diunduh") + " 🎧", 13, false, pal.muted);
         LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -309,15 +402,15 @@ public final class Updater {
         card.addView(divider2, d2lp);
 
         // Changelog below the divider, scrollable when long.
-        TextView logTitle = Ui.text(activity, "Yang baru", 15, true, pal.text);
+        TextView logTitle = Ui.text(activity, tr(activity, "Yang baru"), 15, true, pal.text);
         LinearLayout.LayoutParams ltlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         ltlp.topMargin = Ui.dp(activity, 14);
         card.addView(logTitle, ltlp);
         String log = notes == null || notes.trim().isEmpty()
-                ? "Perbaikan dan peningkatan untuk WaveBeat."
-                : prettifyChangelog(notes.trim());
+                ? tr(activity, "Perbaikan dan peningkatan untuk WaveBeat.")
+                : prettifyChangelog(activity, notes.trim());
         TextView logText = Ui.text(activity, log, 14, false, pal.muted);
         logText.setLineSpacing(0, 1.25f);
         ScrollView scroll = new ScrollView(activity);
@@ -344,9 +437,9 @@ public final class Updater {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         rlp.topMargin = Ui.dp(activity, 20);
-        TextView later = pillButton(activity, "Nanti saja", pal.text,
+        TextView later = pillButton(activity, tr(activity, "Nanti saja"), pal.text,
                 Ui.rounded(pal.surface2, Ui.dp(activity, 999)));
-        TextView update = pillButton(activity, "Update sekarang", Color.WHITE,
+        TextView update = pillButton(activity, tr(activity, "Update sekarang"), Color.WHITE,
                 gradientPill(activity));
         int btnH = Ui.dp(activity, 48);
         LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(
@@ -384,16 +477,47 @@ public final class Updater {
                         Ui.dp(activity, 28));
             }
         }
-        later.setOnClickListener(v -> { dismissedVersion = latest; dialog.dismiss(); });
+        final boolean[] downloading = {false};
+        later.setOnClickListener(v -> {
+            if (downloading[0]) {
+                // Batal unduhan: putus koneksi, file parsial
+                // dihapus di thread unduhan, dialog tutup.
+                downloadCancelled = true;
+                HttpURLConnection c = downloadConn;
+                if (c != null) c.disconnect();
+                dialog.dismiss();
+            } else {
+                dismissedVersion = latest;
+                dialog.dismiss();
+            }
+        });
+        dialog.setOnCancelListener(d -> {
+            if (downloading[0]) {
+                downloadCancelled = true;
+                HttpURLConnection c = downloadConn;
+                if (c != null) c.disconnect();
+            }
+        });
         update.setOnClickListener(v -> {
+            // APK versi ini sudah terunduh + sah? Pakai ulang.
+            File cached = pendingApkFile(activity, apkName);
+            if (cached != null && cached.isFile()
+                    && validateApk(activity, cached, latest)) {
+                savePending(activity, latest, cached);
+                dialog.dismiss();
+                install(activity, cached);
+                return;
+            }
+            downloading[0] = true;
+            downloadCancelled = false;
             update.setEnabled(false);
-            later.setEnabled(false);
             update.setAlpha(0.6f);
-            later.setAlpha(0.6f);
-            dialog.setCancelable(false);
-            progressLabel.setText("Mengunduh update… 0%");
-            downloadAndInstall(activity, apkUrl, apkName, dialog, bar,
-                    progressLabel);
+            later.setText(tr(activity, "Batal"));
+            dialog.setCancelable(true);
+            progressLabel.setText(
+                    tr(activity, "Mengunduh update…") + " 0%");
+            downloadAndInstall(activity, apkUrl, apkName, latest,
+                    dialog, bar, progressLabel);
         });
         dialog.setOnDismissListener(d -> dialogShowing = false);
         dialogShowing = true;
@@ -420,7 +544,7 @@ public final class Updater {
      * Changelog disebutkan apa saja dengan ikon lucu (emoji),
      * tanpa link (Denny v1.5.7).
      */
-    private static String prettifyChangelog(String text) {
+    private static String prettifyChangelog(Activity activity, String text) {
         String clean = stripLinks(text == null ? "" : text);
         String[] cycle = {"\u2728", "\uD83C\uDFB5", "\uD83C\uDF0A",
                 "\u2B50", "\uD83D\uDC96", "\uD83C\uDF88"};
@@ -481,7 +605,7 @@ public final class Updater {
             out.append(hasEmoji ? line : icon + " " + line);
         }
         return out.length() == 0
-                ? "\u2728 Perbaikan dan peningkatan untuk WaveBeat."
+                ? "\u2728 " + tr(activity, "Perbaikan dan peningkatan untuk WaveBeat.")
                 : out.toString();
     }
 
@@ -582,77 +706,205 @@ public final class Updater {
         try { dialog.show(); } catch (Throwable ignored) {}
     }
 
-    private static void downloadAndInstall(Activity activity, String apkUrl,
-                                           String apkName, Dialog dialog,
+    private static void downloadAndInstall(Activity activity,
+                                           String apkUrl,
+                                           String apkName,
+                                           String latest,
+                                           Dialog dialog,
                                            ProgressBar bar,
                                            TextView progressLabel) {
         new Thread(() -> {
-            File out = null;
+            File part = null;
             try {
-                File dir = new File(activity.getCacheDir(), "updates");
+                File dir = new File(activity.getCacheDir(),
+                        "updates");
                 if (!dir.exists()) dir.mkdirs();
-                out = new File(dir, apkName);
+                File out = new File(dir, apkName);
+                part = new File(dir, apkName + ".part");
                 HttpURLConnection conn = open(apkUrl);
-                int total = conn.getContentLength();
+                downloadConn = conn;
+                int code = conn.getResponseCode();
+                if (code != 200) {
+                    throw new Exception("http " + code);
+                }
+                String type = conn.getContentType();
+                if (type != null && !type.isEmpty()
+                        && !type.contains("octet-stream")
+                        && !type.contains("android.package-archive")
+                        && !type.contains("application/zip")) {
+                    throw new Exception("bad type");
+                }
+                long total = conn.getContentLengthLong();
+                if (total <= 0 || total > 200L * 1024 * 1024) {
+                    throw new Exception("bad length");
+                }
+                long done = 0;
                 try (InputStream in = conn.getInputStream();
-                     FileOutputStream fos = new FileOutputStream(out)) {
+                     FileOutputStream fos =
+                             new FileOutputStream(part)) {
                     byte[] buf = new byte[64 * 1024];
-                    long done = 0;
                     int n;
                     int lastPct = -1;
                     while ((n = in.read(buf)) > 0) {
+                        if (downloadCancelled) {
+                            throw new Exception("cancelled");
+                        }
                         fos.write(buf, 0, n);
                         done += n;
-                        if (total > 0) {
-                            int pct = (int) (done * 100 / total);
-                            if (pct != lastPct) {
-                                lastPct = pct;
-                                activity.runOnUiThread(() -> {
-                                    bar.setProgress(pct);
-                                    progressLabel.setText(
-                                            "Mengunduh update… " + pct + "%");
-                                });
-                            }
+                        if (done > total) {
+                            throw new Exception("too many bytes");
+                        }
+                        int pct = (int) (done * 100 / total);
+                        if (pct != lastPct) {
+                            lastPct = pct;
+                            final int shown = pct;
+                            activity.runOnUiThread(() -> {
+                                bar.setProgress(shown);
+                                progressLabel.setText(tr(activity,
+                                        "Mengunduh update…")
+                                        + " " + shown + "%");
+                            });
                         }
                     }
+                    fos.flush();
+                } finally {
+                    downloadConn = null;
                 }
+                if (downloadCancelled) {
+                    throw new Exception("cancelled");
+                }
+                // Byte harus persis Content-Length: parsial/
+                // rusak tidak pernah sampai installer.
+                if (done != total || part.length() != total) {
+                    throw new Exception("partial");
+                }
+                if (out.exists()) out.delete();
+                if (!part.renameTo(out)) {
+                    throw new Exception("rename");
+                }
+                part = null;
+                if (!validateApk(activity, out, latest)) {
+                    out.delete();
+                    clearPending(activity);
+                    throw new Exception("invalid apk");
+                }
+                savePending(activity, latest, out);
                 final File apk = out;
                 activity.runOnUiThread(() -> {
                     bar.setProgress(100);
-                    progressLabel.setText("Selesai diunduh, memasang… 🎉");
+                    progressLabel.setText(tr(activity,
+                            "Selesai diunduh, memasang…")
+                            + " 🎉");
                     dialog.dismiss();
                     install(activity, apk);
                 });
             } catch (Throwable t) {
+                if (part != null) {
+                    try { part.delete(); } catch (Throwable ignored) {}
+                }
+                if (downloadCancelled) return;
                 activity.runOnUiThread(() -> {
                     dialog.dismiss();
-                    showFrostedAlert(activity, "Update gagal diunduh",
-                            "Coba lagi nanti ya, Denny. "
-                                    + "Periksa koneksi internet kamu.",
-                            "Oke", null, null);
+                    showFrostedAlert(activity,
+                            tr(activity, "Update gagal diunduh"),
+                            tr(activity, "Coba lagi nanti ya, Denny. Periksa koneksi internet kamu."),
+                            tr(activity, "Oke"), null, null);
                 });
             }
         }, "wavebeat-download").start();
     }
 
+    /**
+     * APK sah hanya bila: paket sama, versionName persis
+     * versi rilis, versionCode lebih baru dari terpasang,
+     * dan tanda tangan sama dengan aplikasi terpasang.
+     */
+    private static boolean validateApk(Activity activity, File apk,
+                                       String latest) {
+        try {
+            if (apk == null || !apk.isFile() || apk.length() <= 0) {
+                return false;
+            }
+            PackageManager pm = activity.getPackageManager();
+            int flags = Build.VERSION.SDK_INT >= 28
+                    ? PackageManager.GET_SIGNING_CERTIFICATES
+                    : PackageManager.GET_SIGNATURES;
+            PackageInfo archive = pm.getPackageArchiveInfo(
+                    apk.getAbsolutePath(), flags);
+            if (archive == null
+                    || !activity.getPackageName()
+                            .equals(archive.packageName)
+                    || !latest.equals(archive.versionName)) {
+                return false;
+            }
+            PackageInfo installed = pm.getPackageInfo(
+                    activity.getPackageName(), flags);
+            long archiveCode = Build.VERSION.SDK_INT >= 28
+                    ? archive.getLongVersionCode()
+                    : archive.versionCode;
+            long installedCode = Build.VERSION.SDK_INT >= 28
+                    ? installed.getLongVersionCode()
+                    : installed.versionCode;
+            if (archiveCode <= installedCode) return false;
+            java.util.Set<String> a = signatureDigests(archive);
+            java.util.Set<String> b = signatureDigests(installed);
+            return !a.isEmpty() && a.equals(b);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static java.util.Set<String> signatureDigests(
+            PackageInfo info) {
+        java.util.Set<String> out = new java.util.HashSet<>();
+        try {
+            Signature[] sigs;
+            if (Build.VERSION.SDK_INT >= 28
+                    && info.signingInfo != null) {
+                sigs = info.signingInfo
+                        .getApkContentsSigners();
+            } else {
+                sigs = info.signatures;
+            }
+            if (sigs == null) return out;
+            for (Signature sig : sigs) {
+                byte[] digest = MessageDigest
+                        .getInstance("SHA-256")
+                        .digest(sig.toByteArray());
+                StringBuilder sb = new StringBuilder();
+                for (byte by : digest) {
+                    sb.append(String.format(
+                            java.util.Locale.US, "%02x", by));
+                }
+                out.add(sb.toString());
+            }
+        } catch (Throwable ignored) {}
+        return out;
+    }
+
     private static void install(Activity activity, File apk) {
         // Android 8+: the app needs the user's one-time permission
         // to install packages before the installer will open.
+        // APK tetap disimpan sebagai pending: kembali dari
+        // Pengaturan sistem langsung memasang file yang sama
+        // (resumePendingInstall), tanpa unduh ulang.
         if (Build.VERSION.SDK_INT >= 26
-                && !activity.getPackageManager().canRequestPackageInstalls()) {
-            showFrostedAlert(activity, "Izinkan pasang update",
-                    "Sekali saja ya: izinkan WaveBeat memasang "
-                            + "update, lalu kembali ke sini dan ketuk "
-                            + "\"Update sekarang\" lagi.",
-                    "Buka pengaturan", () -> {
+                && !activity.getPackageManager()
+                        .canRequestPackageInstalls()) {
+            showFrostedAlert(activity,
+                    tr(activity, "Izinkan pasang update"),
+                    tr(activity, "Sekali saja ya: izinkan WaveBeat memasang update, lalu kembali ke sini dan update langsung dipasang tanpa unduh ulang."),
+                    tr(activity, "Buka pengaturan"), () -> {
                         try {
                             Intent i = new Intent(
                                     Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                                    Uri.parse("package:" + activity.getPackageName()));
+                                    Uri.parse("package:"
+                                            + activity
+                                                    .getPackageName()));
                             activity.startActivity(i);
                         } catch (Throwable ignored) {
                         }
-                    }, "Nanti saja");
+                    }, tr(activity, "Nanti saja"));
             return;
         }
         try {
@@ -663,10 +915,10 @@ public final class Updater {
                     | Intent.FLAG_ACTIVITY_NEW_TASK);
             activity.startActivity(i);
         } catch (Throwable t) {
-            showFrostedAlert(activity, "Installer tidak bisa dibuka",
-                    "File update sudah terunduh, tapi installer "
-                            + "tidak bisa dibuka. Coba lagi nanti ya.",
-                    "Oke", null, null);
+            showFrostedAlert(activity,
+                    tr(activity, "Installer tidak bisa dibuka"),
+                    tr(activity, "File update sudah terunduh, tapi installer tidak bisa dibuka. Coba lagi nanti ya."),
+                    tr(activity, "Oke"), null, null);
         }
     }
 

@@ -33,9 +33,18 @@ public interface Host {
     default void playVideoAsAudio(Api.Item item) {
         if (item == null) return;
         toast("Memuat versi audio\u2026");
+        InnerTube.Song before = PlayerService.currentSong();
+        String beforeId = before == null ? "" : before.videoId;
         Ui.io(() -> {
             Api.Item audio = Api.audioVersion(item);
             Ui.main(() -> {
+                // Pilihan terbaru menang: bila lagu lain sudah
+                // diputar selama versi audio dicari, jangan
+                // menimpa antrean pilihan terbaru itu.
+                InnerTube.Song now = PlayerService.currentSong();
+                String nowId = now == null ? "" : now.videoId;
+                if (!nowId.equals(beforeId == null ? "" : beforeId)
+                        && !nowId.equals(item.videoId)) return;
                 if (audio == null || audio.videoId.isEmpty()) {
                     toast("Versi audio tidak ditemukan");
                 } else {
@@ -58,6 +67,32 @@ public interface Host {
     String accountName();
 
     String accountPhoto();
+
+    /** Identitas akun untuk invalidasi UI/cache: berubah
+     *  saat keluar/ganti akun, kosong bila belum masuk.
+     *  Bawaan dari nama+foto; shell utama menimpanya
+     *  dengan tanda sesi yang lebih kuat. */
+    default String accountKey() {
+        String name = accountName();
+        String photo = accountPhoto();
+        if ((name == null || name.isEmpty())
+                && (photo == null || photo.isEmpty())) return "";
+        return (name == null ? "" : name) + "|"
+                + (photo == null ? "" : photo);
+    }
+
+    /** Playlist yang sedang dibuka (halaman detail
+     *  playlist), untuk aksi "Hapus dari playlist ini"
+     *  di menu lagu. Kosong di luar halaman playlist. */
+    default String playlistContextId() { return ""; }
+
+    default String playlistContextTitle() { return ""; }
+
+    /** setVideoId instance lagu di playlist konteks
+     *  (hapus instance yang tepat bila duplikat). */
+    default String setVideoIdFor(InnerTube.Song song) {
+        return "";
+    }
 
     void avatarClicked();
 

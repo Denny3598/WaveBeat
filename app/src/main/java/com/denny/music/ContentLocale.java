@@ -9,6 +9,14 @@ import android.location.Geocoder;
 import android.location.Location;
 import android.location.LocationManager;
 import android.os.Build;
+import android.os.CancellationSignal;
+import android.os.Handler;
+import android.os.Looper;
+
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import java.util.List;
 import java.util.Locale;
@@ -87,10 +95,29 @@ public final class ContentLocale {
         try {
             String v = prefs(ctx).getString(
                     "contentAutoCountry", "");
-            return v == null ? "" : v;
+            if (v == null || v.length() != 2) return "";
+            return v.toUpperCase(Locale.US);
         } catch (Throwable ignored) {
             return "";
         }
+    }
+
+    /** Umur negara otomatis terakhir (ms), -1 bila belum ada. */
+    public static long autoCountryAgeMs(Context ctx) {
+        try {
+            long at = prefs(ctx).getLong(
+                    "contentAutoCountryAt", 0);
+            if (at <= 0 || autoCountry(ctx).isEmpty()) return -1;
+            return Math.max(0, System.currentTimeMillis() - at);
+        } catch (Throwable ignored) {
+            return -1;
+        }
+    }
+
+    /** Negara otomatis dianggap lama sesudah 7 hari. */
+    public static boolean autoCountryStale(Context ctx) {
+        long age = autoCountryAgeMs(ctx);
+        return age < 0 || age > 7L * 24 * 60 * 60 * 1000;
     }
 
     /** Bahasa utama lazim untuk sebuah negara. */
@@ -171,57 +198,54 @@ public final class ContentLocale {
     }
 
     /**
-     * Cek negara dari lokasi perkiraan terakhir.
-     * Dipanggil saat mode otomatis diaktifkan dan saat
-     * aplikasi dibuka; tidak ada pelacakan berkelanjutan.
-     * Bila negara berubah: cache konten dibuang dan
-     * onChanged dijalankan di thread utama. Izin belum
-     * ada / lokasi tidak tersedia -> diam, pilihan
-     * manual/bawaan tetap dipakai.
+     * Cek negara dari lokasi perkiraan SAAT INI (bukan hanya
+     * lokasi terakhir yang bisa sangat lama): minta lokasi
+     * terkini sekali dengan batas waktu, jatuh ke lokasi
+     * terakhir hanya bila umurnya <= 6 jam. Dipanggil saat
+     * mode otomatis diaktifkan dan saat aplikasi dibuka;
+     * tidak ada pelacakan berkelanjutan. Negara berubah ->
+     * cache konten dibuang + onChanged di thread utama.
+     * Izin ditolak / lokasi gagal -> onChanged tetap
+     * dijalankan supaya label UI menunjukkan fallback
+     * manual/bawaan, bukan tetap mengaku otomatis.
      */
     public static void refreshFromLocation(
             final Context ctx, final Runnable onChanged) {
         try {
             if (ctx == null || !usesAuto(ctx)) return;
-            if (!hasLocationPermission(ctx)) return;
             final Context app = ctx.getApplicationContext();
+            if (!hasLocationPermission(ctx)) {
+                if (onChanged != null) Ui.main(onChanged);
+                return;
+            }
             Ui.io(() -> {
                 String country = detectCountry(app);
-                if (country == null || country.isEmpty()) return;
+                if (country == null || country.isEmpty()) {
+                    if (onChanged != null) Ui.main(onChanged);
+                    return;
+                }
                 String before = autoCountry(app);
-                if (country.equals(before)) return;
                 prefs(app).edit()
                         .putString("contentAutoCountry", country)
+                        .putLong("contentAutoCountryAt",
+                                System.currentTimeMillis())
                         .apply();
-                Api.clearContentCaches(app);
+                if (!country.equals(before)) {
+                    Api.clearContentCaches(app);
+                }
                 if (onChanged != null) Ui.main(onChanged);
             });
         } catch (Throwable ignored) {}
     }
 
     private static String detectCountry(Context ctx) {
+        Location loc = currentLocation(ctx);
+        if (loc == null) return "";
         try {
-            LocationManager lm = (LocationManager)
-                    ctx.getSystemService(Context.LOCATION_SERVICE);
-            if (lm == null) return "";
-            Location best = null;
-            String[] providers = {
-                    LocationManager.NETWORK_PROVIDER,
-                    LocationManager.PASSIVE_PROVIDER};
-            for (String provider : providers) {
-                try {
-                    Location loc = lm.getLastKnownLocation(provider);
-                    if (loc != null && (best == null
-                            || loc.getTime() > best.getTime())) {
-                        best = loc;
-                    }
-                } catch (Throwable ignored) {}
-            }
-            if (best == null) return "";
             if (!Geocoder.isPresent()) return "";
             Geocoder geo = new Geocoder(ctx, Locale.US);
             List<Address> list = geo.getFromLocation(
-                    best.getLatitude(), best.getLongitude(), 1);
+                    loc.getLatitude(), loc.getLongitude(), 1);
             if (list != null && !list.isEmpty()) {
                 String code = list.get(0).getCountryCode();
                 if (code != null && code.length() == 2) {
@@ -230,5 +254,106 @@ public final class ContentLocale {
             }
         } catch (Throwable ignored) {}
         return "";
+    }
+
+    /** Lokasi perkiraan terkini sekali (maks ~8 detik). */
+    private static Location currentLocation(Context ctx) {
+        try {
+            LocationManager lm = (LocationManager)
+                    ctx.getSystemService(Context.LOCATION_SERVICE);
+            if (lm == null) return null;
+            String[] providers = {
+                    LocationManager.NETWORK_PROVIDER,
+                    LocationManager.PASSIVE_PROVIDER};
+            // Lokasi terakhir yang masih segar boleh dipakai.
+            Location best = null;
+            for (String provider : providers) {
+                try {
+                    if (!lm.isProviderEnabled(provider)) continue;
+                    Location loc = lm.getLastKnownLocation(provider);
+                    if (loc != null && (best == null
+                            || loc.getTime() > best.getTime())) {
+                        best = loc;
+                    }
+                } catch (Throwable ignored) {}
+            }
+            long now = System.currentTimeMillis();
+            if (best != null && now - best.getTime()
+                    <= 30L * 60 * 1000) {
+                return best;
+            }
+            // Minta lokasi saat ini sekali, dengan batas waktu.
+            for (String provider : providers) {
+                try {
+                    if (!lm.isProviderEnabled(provider)) continue;
+                    Location fresh = requestOnce(lm, provider);
+                    if (fresh != null) return fresh;
+                } catch (Throwable ignored) {}
+            }
+            // Terakhir: lokasi lama hanya bila <= 6 jam;
+            // lebih lama dari itu jangan dipercaya (negara
+            // bisa sudah berubah) -> fallback manual/bawaan.
+            if (best != null && now - best.getTime()
+                    <= 6L * 60 * 60 * 1000) {
+                return best;
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    private static Location requestOnce(LocationManager lm,
+                                        String provider) {
+        final AtomicReference<Location> ref =
+                new AtomicReference<>();
+        final CountDownLatch latch = new CountDownLatch(1);
+        try {
+            if (Build.VERSION.SDK_INT >= 30) {
+                CancellationSignal cancel = new CancellationSignal();
+                lm.getCurrentLocation(provider, cancel,
+                        Executors.newSingleThreadExecutor(),
+                        loc -> {
+                            ref.set(loc);
+                            latch.countDown();
+                        });
+                if (!latch.await(8, TimeUnit.SECONDS)) {
+                    cancel.cancel();
+                    return null;
+                }
+            } else {
+                final android.location.LocationListener listener =
+                        new android.location.LocationListener() {
+                    @Override
+                    public void onLocationChanged(Location loc) {
+                        ref.set(loc);
+                        latch.countDown();
+                    }
+                    @Override
+                    public void onProviderDisabled(String p) {
+                        latch.countDown();
+                    }
+                    @Override
+                    public void onProviderEnabled(String p) {}
+                    @Override
+                    @Deprecated
+                    public void onStatusChanged(String p,
+                            int status, android.os.Bundle extras) {}
+                };
+                Handler main = new Handler(Looper.getMainLooper());
+                main.post(() -> {
+                    try {
+                        lm.requestLocationUpdates(provider, 0, 0,
+                                listener, Looper.getMainLooper());
+                    } catch (Throwable t) {
+                        latch.countDown();
+                    }
+                });
+                latch.await(8, TimeUnit.SECONDS);
+                main.post(() -> {
+                    try { lm.removeUpdates(listener); }
+                    catch (Throwable ignored) {}
+                });
+            }
+        } catch (Throwable ignored) {}
+        return ref.get();
     }
 }

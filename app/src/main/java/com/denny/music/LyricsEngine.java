@@ -488,9 +488,24 @@ public final class LyricsEngine {
      *  ada), bukan gagal jaringan. Hanya untuk melewati
      *  tanya-ulang sesaat di rantai otomatis; picker
      *  memakai TTL-nya sendiri yang lebih panjang. */
-    private static boolean emptyProbedFresh(String key) {
-        if (Boolean.TRUE.equals(SOURCE_ERROR.get(key))) return false;
-        Long at = SOURCE_PROBE_AT.get(key);
+    private static boolean emptyProbedFresh(
+            InnerTube.Song song, String source) {
+        // Audit v1.20-21 ROOT: SOURCE_ERROR dikunci
+        // errorKey (vid|sumber), SOURCE_PROBE_AT dikunci
+        // sourceKey (vid|sumber|metadata). Versi lama
+        // memeriksa SOURCE_ERROR dengan sourceKey, tidak
+        // pernah kena, jadi sumber yang gagal jaringan
+        // diperlakukan "baru terbukti kosong" dan dilewati
+        // rantai otomatis = terkunci kosong. Sekarang
+        // error diperiksa dengan kuncinya sendiri:
+        // gagal jaringan TIDAK pernah empty-locked.
+        String vid = song == null || song.videoId == null
+                ? "" : song.videoId;
+        if (Boolean.TRUE.equals(
+                SOURCE_ERROR.get(errorKey(vid, source)))) {
+            return false;
+        }
+        Long at = SOURCE_PROBE_AT.get(sourceKey(song, source));
         return at != null
                 && System.currentTimeMillis() - at < 2 * 60 * 1000L;
     }
@@ -601,7 +616,7 @@ public final class LyricsEngine {
             String key = sourceKey(song, src);
             boolean cachedHit = SOURCE_CACHE.containsKey(key)
                     || SOURCE_CACHE.containsKey(vid + "|" + src);
-            if (!cachedHit && emptyProbedFresh(key)) {
+            if (!cachedHit && emptyProbedFresh(song, src)) {
                 skippedEmpty[i] = true;
                 fs.add(null);
                 continue;
@@ -2980,10 +2995,23 @@ public final class LyricsEngine {
             Pattern.compile("\\[(\\d+):(\\d{2})(?:[.:](\\d{1,3}))?\\]");
     private static final Pattern LRC_WORD =
             Pattern.compile("<(\\d+):(\\d{2})(?:[.:](\\d{1,3}))?>([^<]*)");
+    private static final Pattern LRC_OFFSET =
+            Pattern.compile("(?i)\\[offset:\\s*([+-]?\\d+)\\s*\\]");
 
     public static List<Line> parseLrc(String text) {
         List<Line> lines = new ArrayList<>();
         if (text == null) return lines;
+        // Audit v1.20-24: tag [offset:+/-ms] dulu dibuang.
+        // Konvensi LRC: waktu efektif = tag - offset
+        // (+500 = lirik tampil 500ms LEBIH AWAL, -500 =
+        // lebih lambat), dijepit >= 0. Tag terakhir menang
+        // dan berlaku untuk semua baris/kata.
+        int offsetMs = 0;
+        Matcher om = LRC_OFFSET.matcher(text);
+        while (om.find()) {
+            try { offsetMs = Integer.parseInt(om.group(1)); }
+            catch (NumberFormatException ignored) {}
+        }
         for (String raw : text.split("\\r?\\n")) {
             Matcher stamps = LRC_STAMP.matcher(raw);
             List<Integer> times = new ArrayList<>();
@@ -2997,10 +3025,11 @@ public final class LyricsEngine {
                 if (!w.isEmpty()) words.add(new Word(stampMs(wm), 0, w));
             }
             if (!words.isEmpty()) rest = joinWords(words);
+            int firstStamp = times.get(0);
             for (int t : times) {
                 if (rest.isEmpty()) continue;
                 Line line = new Line();
-                line.startMs = t;
+                line.startMs = Math.max(0, t - offsetMs);
                 // Word-tagged LRC: rest was rebuilt by joining the
                 // timed fragments, which may be syllables; keep the
                 // untagged text as ground truth when available.
@@ -3008,11 +3037,22 @@ public final class LyricsEngine {
                         .replaceAll("<[^>]*>", "").trim()
                         .replaceAll("\\s+", " ");
                 line.text = untagged.isEmpty() ? rest : untagged;
-                // Deep-copy words per stamp so end-fixing stays per line.
+                // Deep-copy words per stamp so end-fixing stays
+                // per line. Audit v1.20-24: chorus berulang
+                // [00:10][01:10] dengan tag kata <00:10.x>
+                // dulu menyalin timing kata apa adanya untuk
+                // pengulangan kedua (kata menyala di waktu
+                // chorus pertama). Geser timing kata sebesar
+                // selisih stamp pengulangan ini dari stamp
+                // pertama, lalu terapkan offset yang sama.
                 if (!words.isEmpty()) {
+                    int shift = t - firstStamp;
                     line.words = new ArrayList<>();
                     for (Word w : words) {
-                        line.words.add(new Word(w.startMs, 0, w.text));
+                        line.words.add(new Word(
+                                Math.max(0,
+                                        w.startMs + shift - offsetMs),
+                                0, w.text));
                     }
                 }
                 line.singer = 1;

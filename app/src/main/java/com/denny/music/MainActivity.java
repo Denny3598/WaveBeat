@@ -99,6 +99,8 @@ public class MainActivity extends Activity implements Host {
     private String miniForVid = "";
 
     private JSONObject account;
+    private int accountGen = 0;
+    private String lastAccountSig = null;
     private ExplorePages explorePages;
     private WebView exportWeb;
     private View splashOverlay;
@@ -109,6 +111,7 @@ public class MainActivity extends Activity implements Host {
         public void run() {
             try { refreshMini(); } catch (Throwable ignored) {}
             try { updateOfflineOverlay(); } catch (Throwable ignored) {}
+            try { checkAccountChanged(); } catch (Throwable ignored) {}
             main.postDelayed(this, 500);
         }
     };
@@ -143,11 +146,27 @@ public class MainActivity extends Activity implements Host {
             List<InnerTube.Song> songs = new ArrayList<>();
             int index = 0;
             if (context != null && !context.isEmpty()) {
+                int firstMatch = -1;
                 for (Api.Item c : context) {
                     if ("song".equals(c.kind) && !c.videoId.isEmpty()) {
-                        if (c.videoId.equals(item.videoId)) index = songs.size();
+                        if (c == item) index = songs.size();
+                        else if (firstMatch < 0
+                                && c.videoId.equals(item.videoId)) {
+                            firstMatch = songs.size();
+                        }
                         songs.add(c.toSong());
                     }
+                }
+                if (index == 0 && firstMatch > 0
+                        && (context.isEmpty()
+                                || context.get(0) != item)) {
+                    // Ketukan duplikat: identitas objek menang;
+                    // tanpa identitas, kemunculan pertama.
+                    boolean identityFound = false;
+                    for (Api.Item c : context) {
+                        if (c == item) identityFound = true;
+                    }
+                    if (!identityFound) index = firstMatch;
                 }
             }
             if (songs.isEmpty()) songs.add(item.toSong());
@@ -223,12 +242,54 @@ public class MainActivity extends Activity implements Host {
 
     @Override
     public String accountName() {
+        if (!Auth.isLoggedIn(this)) return "";
         return account == null ? "" : account.optString("name");
     }
 
     @Override
     public String accountPhoto() {
+        if (!Auth.isLoggedIn(this)) return "";
         return account == null ? "" : account.optString("photo");
+    }
+
+    /** Tanda sesi akun: berubah saat keluar/ganti akun.
+     *  Cookie di-hash, tidak pernah ditampilkan/disimpan
+     *  apa adanya di UI. */
+    private String accountSig() {
+        try {
+            if (!Auth.isLoggedIn(this)) return "";
+            String cookie = Auth.cookie(this);
+            return "akun:" + (cookie == null ? 0 : cookie.hashCode())
+                    + ":" + accountName();
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    @Override
+    public String accountKey() { return accountSig(); }
+
+    /** Akun berubah (keluar/ganti/masuk): UI + cache akun
+     *  lama dibuang, tab dimuat ulang untuk akun sekarang. */
+    private void checkAccountChanged() {
+        String sig = accountSig();
+        if (lastAccountSig == null) {
+            lastAccountSig = sig;
+            return;
+        }
+        if (sig.equals(lastAccountSig)) return;
+        lastAccountSig = sig;
+        accountGen++;
+        if (sig.isEmpty()) {
+            account = null;
+            NativeData.setRaw(this, NativeData.KEY_ACCOUNT, "null");
+        }
+        Api.clearContentCaches(this);
+        getSharedPreferences("native_ui", MODE_PRIVATE).edit()
+                .remove("homeCacheAccountSig").apply();
+        rebuildShellForTheme();
+        refreshAllTabs();
+        if (!sig.isEmpty()) fetchAccount();
     }
 
     @Override
@@ -301,6 +362,7 @@ public class MainActivity extends Activity implements Host {
                 SettingsActivity.PREFS, MODE_PRIVATE)
                 .getInt("contentVersion", 0);
         loadAccountCache();
+        lastAccountSig = accountSig();
         setupWindow();
         buildShell();
         // Tab awal dari Pengaturan; extra intent (dari
@@ -421,6 +483,8 @@ public class MainActivity extends Activity implements Host {
             applyBarColors();
             rebuildShellForTheme();
         }
+        checkAccountChanged();
+        Updater.resumePendingInstall(this);
         // v1.5.7 (Denny): dialog pembaruan hanya saat aplikasi
         // baru dibuka, jangan setiap saat -- tidak cek di resume.
         main.removeCallbacks(poll);
@@ -439,7 +503,8 @@ public class MainActivity extends Activity implements Host {
 
     @Override
     public void onBackPressed() {
-        if (explorePages != null && explorePages.handleBack()) return;
+        if (activeTab == TAB_HOME && explorePages != null
+                && explorePages.handleBack()) return;
         // Kembali mengikuti riwayat tab satu langkah.
         while (!tabHistory.isEmpty()) {
             int prev = tabHistory.pop();
@@ -458,7 +523,11 @@ public class MainActivity extends Activity implements Host {
             boolean ok = resultCode == RESULT_OK && Auth.isLoggedIn(this);
             if (ok) {
                 InnerTube.authCookie = Auth.cookie(this);
+                accountGen++;
+                lastAccountSig = accountSig();
+                Api.clearContentCaches(this);
                 fetchAccount();
+                rebuildShellForTheme();
                 refreshAllTabs();
                 toast("Berhasil masuk ke YouTube Music");
             } else {
@@ -516,6 +585,10 @@ public class MainActivity extends Activity implements Host {
 
     private void loadAccountCache() {
         try {
+            if (!Auth.isLoggedIn(this)) {
+                account = null;
+                return;
+            }
             String raw = NativeData.accountJson(this);
             if (raw != null && raw.startsWith("{")) account = new JSONObject(raw);
         } catch (Throwable t) {
@@ -524,6 +597,8 @@ public class MainActivity extends Activity implements Host {
     }
 
     private void fetchAccount() {
+        final int gen = ++accountGen;
+        final String sigAtStart = accountSig();
         Ui.io(() -> {
             try {
                 JSONObject root = InnerTube.postYtm("account/account_menu",
@@ -531,6 +606,8 @@ public class MainActivity extends Activity implements Host {
                 JSONObject head = root == null ? null
                         : findObject(root, "activeAccountHeaderRenderer");
                 if (head == null) return;
+                if (gen != accountGen
+                        || !sigAtStart.equals(accountSig())) return;
                 JSONObject photo = head.optJSONObject("accountPhoto");
                 String url = "";
                 if (photo != null) {
@@ -551,10 +628,20 @@ public class MainActivity extends Activity implements Host {
                 }
                 acc.put("handle", handle);
                 acc.put("photo", Img.thumb(url, 160));
+                if (gen != accountGen
+                        || !sigAtStart.equals(accountSig())) return;
                 NativeData.setRaw(this, NativeData.KEY_ACCOUNT, acc.toString());
                 Ui.main(() -> {
+                    if (gen != accountGen
+                            || !sigAtStart.equals(accountSig())) return;
+                    boolean changed = account == null
+                            || !acc.optString("name").equals(
+                                    account.optString("name"))
+                            || !acc.optString("photo").equals(
+                                    account.optString("photo"));
                     account = acc;
-                    rebuildShellForTheme();
+                    lastAccountSig = accountSig();
+                    if (changed) rebuildShellForTheme();
                 });
             } catch (Throwable ignored) {}
         });
@@ -639,6 +726,8 @@ public class MainActivity extends Activity implements Host {
             TextView b = Ui.text(this, label, 16.5f, false, p.text);
             b.setPadding(Ui.dp(this, 4), Ui.dp(this, 15),
                     Ui.dp(this, 4), Ui.dp(this, 15));
+            b.setMinHeight(Ui.dp(this, 48));
+            Ui.a11y(b, label, null);
             b.setOnClickListener(v -> {
                 if (dialogBox[0] != null) dialogBox[0].dismiss();
                 fn.run();
@@ -687,12 +776,17 @@ public class MainActivity extends Activity implements Host {
         });
         if (loggedIn) {
             add.accept("Keluar dari Akun", () -> {
+                accountGen++;
                 Auth.clear(this);
                 InnerTube.authCookie = "";
                 CookieManager.getInstance().removeAllCookies(null);
                 CookieManager.getInstance().flush();
                 account = null;
+                lastAccountSig = "";
                 NativeData.setRaw(this, NativeData.KEY_ACCOUNT, "null");
+                Api.clearContentCaches(this);
+                getSharedPreferences("native_ui", MODE_PRIVATE)
+                        .edit().remove("homeCacheAccountSig").apply();
                 rebuildShellForTheme();
                 refreshAllTabs();
                 toast("Sudah keluar dari akun");
@@ -964,6 +1058,8 @@ public class MainActivity extends Activity implements Host {
         compactActiveCircle = buildCompactCircle(p, TAB_ICONS[activeTab]);
         compactActiveIcon = (Ui.IconView) compactActiveCircle.getChildAt(0);
         compactActiveIcon.setIconColor(Ui.tabColor(activeTab));
+        Ui.a11y(compactActiveCircle,
+                "Tab aktif, ketuk untuk membuka bottom bar", null);
         compactActiveCircle.setOnClickListener(v -> setCompact(false));
         FrameLayout.LayoutParams cacLp = new FrameLayout.LayoutParams(
                 Ui.dp(this, 58), Ui.dp(this, 58));
@@ -976,6 +1072,7 @@ public class MainActivity extends Activity implements Host {
         compactSearchCircle = buildCompactCircle(p, Ui.IconView.SEARCH);
         ((Ui.IconView) compactSearchCircle.getChildAt(0))
                 .setIconColor(Ui.tabColor(TAB_SEARCH));
+        Ui.a11y(compactSearchCircle, "Cari", null);
         compactSearchCircle.setOnClickListener(v -> {
             setCompact(false);
             selectTab(TAB_SEARCH, true);
@@ -995,7 +1092,7 @@ public class MainActivity extends Activity implements Host {
         // transparent tab row on top, with stronger contrast
         // in both themes like the YT Music reference.
         FrameLayout dockHolder = new FrameLayout(this);
-        View dockBgView = new View(this);
+        FrameLayout dockBgView = new FrameLayout(this);
         dockBgView.setBackground(Ui.liquidGlass(this, p, false));
         // v1.3.6: NO elevation here -- elevated bg draws
         // above pill/icons (Z-order), washing the whole
@@ -1035,6 +1132,22 @@ public class MainActivity extends Activity implements Host {
             label.setGravity(Gravity.CENTER);
             item.addView(label);
             // v1.7.4: tap+seret oval ditangani dockHolder.
+            Ui.a11y(item, TAB_LABELS[i], i == activeTab);
+            item.setAccessibilityDelegate(
+                    new View.AccessibilityDelegate() {
+                @Override
+                public boolean performAccessibilityAction(
+                        View host, int action,
+                        android.os.Bundle args) {
+                    if (action == android.view.accessibility
+                            .AccessibilityNodeInfo.ACTION_CLICK) {
+                        selectTab(tab, true);
+                        return true;
+                    }
+                    return super.performAccessibilityAction(
+                            host, action, args);
+                }
+            });
             dockItems[i] = item;
             dockIcons[i] = icon;
             dockLabels[i] = label;
@@ -1077,6 +1190,13 @@ public class MainActivity extends Activity implements Host {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT);
         root.addView(dockWrap, wrapLp);
+        // Kaca frosted sungguhan (mock): backdrop konten
+        // diburamkan + lapisan susu + tepi terang di dalam
+        // mini/bottom/lingkaran menyusut. Geometri tetap.
+        Ui.installFrosted(mini, dark, tabContainer);
+        Ui.installFrosted(dockBgView, dark, tabContainer);
+        Ui.installFrosted(compactActiveCircle, dark, tabContainer);
+        Ui.installFrosted(compactSearchCircle, dark, tabContainer);
 
         root.setOnApplyWindowInsetsListener((v, insets) -> {
             insetTop = insets.getSystemWindowInsetTop();
@@ -1172,6 +1292,8 @@ public class MainActivity extends Activity implements Host {
         miniSpinner = new Ui.Spinner(this, p.muted);
         miniSpinner.setVisibility(View.GONE);
         playBtn.addView(miniSpinner, Ui.centered(Ui.dp(this, 22), Ui.dp(this, 22)));
+        Ui.a11y(playBtn, "Putar atau jeda", null);
+        Ui.expandTouch(playBtn);
         playBtn.setOnClickListener(v -> sendService(PlayerService.ACTION_TOGGLE));
         row.addView(playBtn, new LinearLayout.LayoutParams(
                 Ui.dp(this, 44), Ui.dp(this, 44)));
@@ -1181,6 +1303,8 @@ public class MainActivity extends Activity implements Host {
         Ui.IconView nextIcon = new Ui.IconView(this, Ui.IconView.NEXT2);
         nextIcon.setIconColor(p.text);
         nextBtn.addView(nextIcon, Ui.centered(Ui.dp(this, 25), Ui.dp(this, 25)));
+        Ui.a11y(nextBtn, "Lagu berikutnya", null);
+        Ui.expandTouch(nextBtn);
         nextBtn.setOnClickListener(v -> sendService(PlayerService.ACTION_NEXT));
         row.addView(nextBtn, new LinearLayout.LayoutParams(
                 Ui.dp(this, 40), Ui.dp(this, 44)));
@@ -1299,6 +1423,11 @@ public class MainActivity extends Activity implements Host {
             miniForVid = song.videoId;
             miniTitle.setText(song.title == null ? "" : song.title);
             miniArtist.setText(song.artist == null ? "" : song.artist);
+            Ui.a11y(mini, "Sedang diputar: "
+                    + (song.title == null ? "" : song.title)
+                    + (song.artist == null || song.artist.isEmpty()
+                            ? "" : ", " + song.artist)
+                    + ". Ketuk untuk membuka pemutar", null);
             Img.load(miniCover, song.thumbnail, 120);
         }
         boolean buffering = PlayerService.isBuffering()
@@ -1307,6 +1436,16 @@ public class MainActivity extends Activity implements Host {
         miniPlayIcon.setVisibility(buffering ? View.GONE : View.VISIBLE);
         miniPlayIcon.setType(PlayerService.isPlaying()
                 ? Ui.IconView.PAUSE : Ui.IconView.PLAY);
+        if (mini != null && mini.getChildCount() > 2) {
+            // Baris isi mini sesudah lapisan frosted.
+            View row = mini.getChildAt(mini.getChildCount() - 1);
+            if (row instanceof ViewGroup
+                    && ((ViewGroup) row).getChildCount() > 2) {
+                Ui.a11y(((ViewGroup) row).getChildAt(2),
+                        PlayerService.isPlaying()
+                                ? "Jeda" : "Putar", null);
+            }
+        }
     }
 
     // ---- dock animation ---------------------------------------------------------
@@ -1379,6 +1518,17 @@ public class MainActivity extends Activity implements Host {
             dockIcons[i].setIconColor(Ui.tabColor(i));
             dockLabels[i].setTextColor(active ? p.text : inactive);
             dockLabels[i].setTypeface(Ui.font(this, active ? 700 : 400));
+            if (dockItems[i] != null) {
+                Ui.a11y(dockItems[i], TAB_LABELS[i], active);
+            }
+        }
+        Ui.refreshFrosted(mini);
+        View dockHolderView = dockWrap == null ? null
+                : dockWrap.findViewWithTag("dockHolder");
+        if (dockHolderView instanceof ViewGroup
+                && ((ViewGroup) dockHolderView).getChildCount() > 0) {
+            Ui.refreshFrosted(
+                    ((ViewGroup) dockHolderView).getChildAt(0));
         }
         if (compactActiveIcon != null) {
             compactActiveIcon.setType(TAB_ICONS[tab]);
@@ -1502,19 +1652,34 @@ public class MainActivity extends Activity implements Host {
                 default: return homePage();
             }
         } catch (Throwable t) {
-            return fallbackPage(TAB_LABELS[tab]);
+            return fallbackPage(TAB_LABELS[tab], tab);
         }
     }
 
     private Host.TabPage fallbackPage(String title) {
+        return fallbackPage(title, activeTab);
+    }
+
+    private Host.TabPage fallbackPage(String title, final int tab) {
         FrameLayout wrap = new FrameLayout(this);
         wrap.setBackgroundColor(Ui.palette(dark).bg);
-        wrap.addView(Ui.empty(this, title + " gagal dimuat.", null),
+        // Fallback tidak permanen: Coba lagi membangun
+        // ulang halaman tab ini dari awal.
+        wrap.addView(Ui.empty(this, title + " gagal dimuat.",
+                () -> {
+                    pages[tab] = null;
+                    if (activeTab == tab) selectTab(tab, false);
+                }),
                 Ui.centered(ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT));
         return new Host.TabPage() {
             @Override public View view() { return wrap; }
-            @Override public void refresh(boolean force) {}
+            @Override public void refresh(boolean force) {
+                if (force) {
+                    pages[tab] = null;
+                    if (activeTab == tab) selectTab(tab, false);
+                }
+            }
             @Override public void onShow() {}
         };
     }
@@ -1676,6 +1841,64 @@ public class MainActivity extends Activity implements Host {
 
     // ---- Beranda ----------------------------------------------------------------
 
+    private void collectShelfScroll(View v,
+            java.util.Map<String, Integer> map) {
+        if (v instanceof android.widget.HorizontalScrollView
+                && v.getParent() instanceof View) {
+            Object tag = ((View) v.getParent()).getTag();
+            // Rak berada di dalam sectionView bertanda judul;
+            // cari tanda di leluhur terdekat.
+            View cur = (View) v.getParent();
+            while (cur != null) {
+                Object t = cur.getTag();
+                if (t instanceof String
+                        && ((String) t).startsWith("shelf:")) {
+                    map.put((String) t,
+                            ((android.widget.HorizontalScrollView) v)
+                                    .getScrollX());
+                    break;
+                }
+                cur = cur.getParent() instanceof View
+                        ? (View) cur.getParent() : null;
+            }
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                collectShelfScroll(g.getChildAt(i), map);
+            }
+        }
+    }
+
+    private void restoreShelfScroll(View v,
+            java.util.Map<String, Integer> map) {
+        if (map == null || map.isEmpty()) return;
+        if (v instanceof android.widget.HorizontalScrollView) {
+            View cur = v.getParent() instanceof View
+                    ? (View) v.getParent() : null;
+            while (cur != null) {
+                Object t = cur.getTag();
+                if (t instanceof String
+                        && map.containsKey(t)) {
+                    int x = map.get(t);
+                    if (x > 0) {
+                        ((android.widget.HorizontalScrollView) v)
+                                .scrollTo(x, 0);
+                    }
+                    break;
+                }
+                cur = cur.getParent() instanceof View
+                        ? (View) cur.getParent() : null;
+            }
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                restoreShelfScroll(g.getChildAt(i), map);
+            }
+        }
+    }
+
     private Host.TabPage homePage() {
         Ui.P p = Ui.palette(dark);
         FrameLayout wrap = new FrameLayout(this);
@@ -1696,13 +1919,42 @@ public class MainActivity extends Activity implements Host {
 
         final boolean[] loaded = {false};
         final boolean[] loading = {false};
+        final int[] homeGen = {0};
+        final long[] lastLoadAt = {0};
+        final boolean[] homeIncomplete = {false};
+
+        // Posisi scroll rak samping dipertahankan per judul
+        // section saat suplemen tiba / segarkan diam-diam,
+        // supaya Beranda tidak melompat ke awal.
+        java.util.function.Supplier<java.util.Map<String, Integer>>
+                captureShelfScroll = () -> {
+            java.util.Map<String, Integer> map =
+                    new java.util.HashMap<>();
+            collectShelfScroll(col, map);
+            return map;
+        };
 
         // v1.5.7 (Denny): buka app jangan loading, langsung
         // keluar semuanya -- render cache Beranda seketika,
         // segarkan diam-diam di belakang.
         java.util.function.Consumer<List<Api.Section>> render = sections -> {
+            int keepY = scroll.getScrollY();
+            java.util.Map<String, Integer> shelfX =
+                    captureShelfScroll.get();
             col.removeAllViews();
             col.addView(Ui.header(MainActivity.this, "Beranda", null));
+            if (homeIncomplete[0]) {
+                col.addView(Ui.empty(MainActivity.this,
+                        "Sebagian Beranda belum bisa dimuat. "
+                                + "Yang tampil belum tentu semuanya.",
+                        () -> {
+                            Api.invalidatePageCache("home");
+                            homeGen[0]++;
+                            loading[0] = false;
+                            lastLoadAt[0] = 0;
+                            pages[TAB_HOME].refresh(true);
+                        }));
+            }
             int i = 0;
             for (Api.Section section : sections) {
                 if (section == null || section.items == null
@@ -1710,46 +1962,66 @@ public class MainActivity extends Activity implements Host {
                 boolean cards = i == 0
                         || section.title.toLowerCase()
                         .contains("dengarkan lagi");
-                // Section kartu: tulisan Lihat Semua membuka
-                // halaman semua kartunya. Section lagu paged
-                // tidak diberi tulisan itu. Denny: tulisan hanya
-                // tampil bila memang ada isi tambahan -- server
-                // memberi halaman Selengkapnya, atau kartu section
-                // lebih banyak dari 20 yang dirender rak Beranda.
-                // Section personal tanpa halaman lanjutan tidak
-                // lagi menjanjikan isi yang tidak ada.
                 long songCount = 0;
                 for (Api.Item it : section.items) {
-                    if ("song".equals(it.kind)) songCount++;
+                    if (Ui.isSongItem(it)) songCount++;
                 }
-                boolean songShelf = !cards && songCount
-                        >= Math.max(1, section.items.size() * 3 / 4);
+                boolean songShelf = !cards
+                        && songCount == section.items.size();
                 boolean hasMore = section.moreBrowseId != null
                         && !section.moreBrowseId.isEmpty()
                         || section.items.size() > 20;
                 final Api.Section sec = section;
-                col.addView(Ui.sectionView(MainActivity.this, section,
-                        cards,
+                View sectionView = Ui.sectionView(
+                        MainActivity.this, section, cards,
                         songShelf || !hasMore ? null
                                 : () -> explorePages.openSectionAll(sec),
-                        1));
+                        1);
+                sectionView.setTag("shelf:" + section.title);
+                col.addView(sectionView);
                 i++;
             }
             // Eksplorasi paling bawah Beranda.
             col.addView(explorePages.explorationSection());
+            // Kembalikan posisi scroll vertikal + rak samping
+            // persis seperti sebelum render ulang.
+            scroll.post(() -> {
+                restoreShelfScroll(col, shelfX);
+                if (keepY > 0) scroll.scrollTo(0, keepY);
+            });
+            Ui.refreshFrosted(mini);
         };
         try {
+            // Cache Beranda hanya untuk akun yang sama:
+            // penanda tanda-akun disimpan UI karena envelope
+            // cache data belum membawa kunci akun.
+            String marker = getSharedPreferences(
+                    "native_ui", MODE_PRIVATE)
+                    .getString("homeCacheAccountSig", null);
             List<Api.Section> cached = Api.cachedHomeSections(this);
-            if (cached != null && !cached.isEmpty()) {
+            if (cached != null && !cached.isEmpty()
+                    && marker != null
+                    && marker.equals(accountSig())) {
                 render.accept(cached);
                 loaded[0] = true;
+            } else if (cached != null && !cached.isEmpty()) {
+                Api.clearContentCaches(this);
             }
         } catch (Throwable ignored) {}
 
-        Runnable load = new Runnable() {
-            @Override
-            public void run() {
-                if (loading[0]) return;
+        java.util.function.Consumer<Boolean>[] loadForceBox = new java.util.function.Consumer[1];
+        java.util.function.Consumer<Boolean> loadForce = force -> {
+                long now = System.currentTimeMillis();
+                // Kesegaran: buka tab berulang tidak menembak
+                // lima sumber lagi bila baru saja dimuat;
+                // pull-to-refresh/force selalu memuat.
+                if (!force && loaded[0] && lastLoadAt[0] > 0
+                        && now - lastLoadAt[0] < 5 * 60 * 1000L) {
+                    return;
+                }
+                if (loading[0] && !force) return;
+                final int gen = ++homeGen[0];
+                final String sigAtStart = accountSig();
                 loading[0] = true;
                 if (!loaded[0]) {
                     col.removeAllViews();
@@ -1759,37 +2031,95 @@ public class MainActivity extends Activity implements Host {
                             "Memuat Beranda\u2026"));
                 }
                 if (loaded[0]) {
-                    // Sudah ada isi di layar: segarkan diam-diam
-                    // sekali jalan seperti dulu.
                     Ui.io(() -> {
-                        List<Api.Section> sections = Api.homeSections();
-                        if (sections != null && !sections.isEmpty()) {
-                            Api.saveHomeCache(MainActivity.this, sections);
+                        Api.SectionsResult result =
+                                Api.homeSectionsResult();
+                        List<Api.Section> sections = result.sections;
+                        boolean incomplete = result.incomplete
+                                || result.failed
+                                || sections == null
+                                || sections.isEmpty();
+                        if (sections != null) {
+                            for (Api.Section sec : sections) {
+                                if (Ui.incompleteFlag(sec)) {
+                                    incomplete = true;
+                                }
+                            }
                         }
+                        if (!incomplete && sections != null
+                                && !sections.isEmpty()
+                                && gen == homeGen[0]
+                                && sigAtStart.equals(accountSig())) {
+                            Api.saveHomeCache(MainActivity.this, sections);
+                            getSharedPreferences("native_ui",
+                                    MODE_PRIVATE).edit()
+                                    .putString("homeCacheAccountSig",
+                                            sigAtStart).apply();
+                        }
+                        final boolean inc = incomplete;
                         Ui.main(() -> {
+                            if (gen != homeGen[0]
+                                    || !sigAtStart.equals(
+                                            accountSig())) return;
                             loading[0] = false;
+                            lastLoadAt[0] =
+                                    System.currentTimeMillis();
                             if (sections != null
                                     && !sections.isEmpty()) {
+                                homeIncomplete[0] = inc;
                                 render.accept(sections);
+                            } else {
+                                homeIncomplete[0] = true;
+                                // Isi lama tetap tampil + keterangan
+                                // gagal di atasnya, bukan kosong.
+                                col.addView(Ui.empty(
+                                        MainActivity.this,
+                                        "Beranda belum bisa "
+                                                + "disegarkan. Periksa "
+                                                + "koneksi lalu coba lagi.",
+                                        () -> loadForceBox[0].accept(true)), 1);
                             }
                         });
                     });
                 } else {
-                    // Muat pertama tanpa cache: tampil progresif
-                    // begitu feed akun tiba, jangan tunggu sumber
-                    // suplemen paling lambat.
-                    Ui.io(() -> Api.homeSectionsProgressive(
-                            (sections, done) -> {
-                        if (done && sections != null
-                                && !sections.isEmpty()) {
+                    Ui.io(() -> Api.homeSectionsProgressiveResult(
+                            (result, done) -> {
+                        List<Api.Section> sections = result.sections;
+                        boolean incomplete = done
+                                && (result.incomplete
+                                        || result.failed);
+                        if (sections != null) {
+                            for (Api.Section sec : sections) {
+                                if (Ui.incompleteFlag(sec)) {
+                                    incomplete = true;
+                                }
+                            }
+                        }
+                        if (done && !incomplete && sections != null
+                                && !sections.isEmpty()
+                                && gen == homeGen[0]
+                                && sigAtStart.equals(accountSig())) {
                             Api.saveHomeCache(MainActivity.this,
                                     sections);
+                            getSharedPreferences("native_ui",
+                                    MODE_PRIVATE).edit()
+                                    .putString("homeCacheAccountSig",
+                                            sigAtStart).apply();
                         }
+                        final boolean inc = incomplete;
                         Ui.main(() -> {
-                            if (done) loading[0] = false;
+                            if (gen != homeGen[0]
+                                    || !sigAtStart.equals(
+                                            accountSig())) return;
+                            if (done) {
+                                loading[0] = false;
+                                lastLoadAt[0] =
+                                        System.currentTimeMillis();
+                            }
                             if (sections == null
                                     || sections.isEmpty()) {
                                 if (done && !loaded[0]) {
+                                    homeIncomplete[0] = true;
                                     col.removeAllViews();
                                     col.addView(Ui.header(
                                             MainActivity.this,
@@ -1798,18 +2128,20 @@ public class MainActivity extends Activity implements Host {
                                             MainActivity.this,
                                             "Beranda belum bisa dimuat. "
                                                     + "Periksa koneksi lalu coba lagi.",
-                                            this));
+                                            () -> loadForceBox[0].accept(true)));
                                 }
                                 return;
                             }
                             loaded[0] = true;
+                            if (done) homeIncomplete[0] = inc;
                             render.accept(sections);
                         });
                     }));
                 }
-            }
         };
-        Ui.pullRefresh(this, scroll, load);
+        loadForceBox[0] = loadForce;
+        Runnable load = () -> loadForce.accept(false);
+        Ui.pullRefresh(this, scroll, () -> loadForceBox[0].accept(true));
 
         return new Host.TabPage() {
             @Override public View view() { return wrap; }
@@ -1817,8 +2149,10 @@ public class MainActivity extends Activity implements Host {
             @Override
             public void refresh(boolean force) {
                 if (force) {
-                    loaded[0] = false;
-                    load.run();
+                    homeGen[0]++;
+                    loading[0] = false;
+                    lastLoadAt[0] = 0;
+                    loadForce.accept(true);
                 }
             }
 

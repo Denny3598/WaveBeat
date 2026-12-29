@@ -7,7 +7,6 @@ import android.app.Activity;
 import android.app.Dialog;
 import android.content.Intent;
 import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.LinearGradient;
@@ -40,6 +39,8 @@ import android.view.Choreographer;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
+import android.view.TouchDelegate;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
@@ -57,15 +58,11 @@ import android.widget.Toast;
 
 import org.json.JSONObject;
 
-import java.io.InputStream;
-import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
 /**
  * Native full-screen player (stage-1 migration), replacing the WebView
@@ -117,6 +114,8 @@ public class PlayerActivity extends Activity {
     // (pref "lyric_font"); dipakai onResume untuk menerapkan
     // perubahan dari Pengaturan tanpa membuka ulang pemutar.
     private String appliedLyricFont = null;
+    private String appliedLyricSize = null;
+    private String appliedRomanisation = null;
     private RoundedImageView bigCover, smallCover, flyCover;
     // v1.7.1 (Denny): Apple Music motion artwork over big cover.
     private TextureView motionView;
@@ -125,11 +124,16 @@ public class PlayerActivity extends Activity {
     private Bitmap motionBackdrop; // v1.8.1 overlay fade = backdrop
     private int motionCoverH = 0;
     private MediaPlayer motionPlayer;
+    private Surface motionSurface;
     private String motionForVid = "";
+    private boolean motionDataSaverBlocked = false;
     private LinearLayout content, lower, panel, metaWrap, panelHead;
     private int metaOverlapPx = 0; // v1.8.0 preview overlap fade cover
     private TextView titleView, artistView, panelTitle, panelArtist;
     private TextView playingFrom, infoView, deviceView;
+    private TextView queuePick;
+    private boolean queueSelectMode;
+    private final java.util.Set<Integer> queueSelected = new java.util.HashSet<>();
     private final List<TextView> actionLabels = new ArrayList<>();
     private IconView prevIcon, nextIcon, volLoIcon, volHiIcon, dotsIcon;
     // v1.6.7 warna dinamis dari cover (dua aksen).
@@ -209,6 +213,7 @@ public class PlayerActivity extends Activity {
     private TextView autoplayLabel;
     private ScrubberView scrubber, volumeSlider;
     private CurvedTextView lyricsSourceChip;
+    private View chipRowView;
     private TextView tCur, tRem;
     private FrameLayout playBtn;
     private IconView playIcon;
@@ -283,6 +288,8 @@ public class PlayerActivity extends Activity {
     private boolean queueBuiltForOpen = false;
     private boolean scrubbing = false, volumeDragging = false;
     private boolean lastFav = false, lastPlaying = false, lastBuffering = false;
+    private int lastTimeSec = -1, lastRemSec = -1;
+    private String lastThumbRaw = null, lastThumb800 = "";
     private boolean lastShuffle = false, lastAutoplay = true;
     private int lastRepeat = 0;
     private boolean finishing = false;
@@ -511,6 +518,8 @@ public class PlayerActivity extends Activity {
         stage.addView(bigCover, coverLp);
         motionView = new TextureView(this);
         motionView.setOpaque(false);
+        motionView.setImportantForAccessibility(
+                View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         motionView.setAlpha(0f);
         FrameLayout.LayoutParams motionLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(300), Gravity.TOP);
@@ -673,6 +682,7 @@ public class PlayerActivity extends Activity {
         smallCover.setRadius(dp(9));
         smallCover.setScaleType(ImageView.ScaleType.CENTER_CROP);
         smallCover.setBackgroundColor(0xFF2A2A2C);
+        smallCover.setContentDescription("Kembali ke pemutar");
         smallCover.setOnClickListener(v -> closePanel());
         head.addView(smallCover, new LinearLayout.LayoutParams(dp(52), dp(52)));
 
@@ -693,12 +703,14 @@ public class PlayerActivity extends Activity {
 
         panelStarIcon = new IconView(this, IconView.STAR);
         panelStarBtn = glassButton(panelStarIcon, v -> toggleFavorite());
+        panelStarBtn.setContentDescription("Tambah ke favorit");
         panelStarBtn.setLayoutParams(
                 new LinearLayout.LayoutParams(dp(42), dp(42)));
         head.addView(panelStarBtn);
         // Lyrics reference header: star + share glass circles.
         panelShareBtn = glassButton(new IconView(this, IconView.SHARE),
                 v -> shareCurrent());
+        panelShareBtn.setContentDescription("Bagikan lagu");
         LinearLayout.LayoutParams shareLp =
                 new LinearLayout.LayoutParams(dp(42), dp(42));
         shareLp.leftMargin = dp(10);
@@ -706,6 +718,7 @@ public class PlayerActivity extends Activity {
         head.addView(panelShareBtn);
         panelDotsBtn = glassButton(new IconView(this, IconView.DOTS),
                 v -> showSongMenu());
+        panelDotsBtn.setContentDescription("Menu lagu");
         LinearLayout.LayoutParams dotsLp = new LinearLayout.LayoutParams(dp(42), dp(42));
         dotsLp.leftMargin = dp(10);
         panelDotsBtn.setLayoutParams(dotsLp);
@@ -714,6 +727,8 @@ public class PlayerActivity extends Activity {
         panel.addView(head, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
+        expandTouchTargets(head, panelStarBtn, panelShareBtn,
+                panelDotsBtn);
 
         // v1.2.9: interlude dots are inline in the lyrics
         // list (InterludeDotsView), not a fixed row here.
@@ -813,17 +828,35 @@ public class PlayerActivity extends Activity {
         TextView qTitle = text("Antrean", 22, true, Color.WHITE);
         titleRow.addView(qTitle, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        TextView pilih = text("Pilih", 15.5f, false, argb(0.85f));
-        pilih.setPadding(dp(8), dp(4), dp(8), dp(4));
-        pilih.setOnClickListener(v ->
-                toast("Ketuk lagu untuk memutarnya, tahan untuk menggeser urutan"));
-        titleRow.addView(pilih);
+        queuePick = text("Pilih", 15.5f, false, argb(0.85f));
+        queuePick.setPadding(dp(8), dp(12), dp(8), dp(12));
+        queuePick.setContentDescription("Pilih lagu antrean");
+        queuePick.setOnClickListener(v -> {
+            queueSelectMode = !queueSelectMode;
+            queueSelected.clear();
+            queuePick.setText(queueSelectMode ? "Selesai" : "Pilih");
+            queuePick.setSelected(queueSelectMode);
+            buildQueue(false);
+        });
+        titleRow.addView(queuePick);
         autoplayPill = buildAutoplayPill();
         titleRow.addView(autoplayPill);
         queueBox.addView(titleRow, trLp);
         queueSub = text("", 14, false, argb(0.58f));
         queueSub.setSingleLine(true);
         queueSub.setEllipsize(TextUtils.TruncateAt.END);
+        queueSub.setOnClickListener(v -> {
+            if (!queueSelectMode || queueSelected.isEmpty()) return;
+            java.util.List<Integer> at = new ArrayList<>(queueSelected);
+            at.sort(java.util.Collections.reverseOrder());
+            int removed = 0;
+            for (int i : at) if (PlayerService.removeQueueItem(i)) removed++;
+            queueSelected.clear();
+            queueSelectMode = false;
+            if (queuePick != null) queuePick.setText("Pilih");
+            toast(removed + " lagu dihapus dari antrean");
+            buildQueue(false);
+        });
         LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -897,6 +930,9 @@ public class PlayerActivity extends Activity {
         int fg = on ? 0xFF111111 : argb(0.55f);
         autoplayIcon.setIconColor(fg);
         autoplayLabel.setTextColor(fg);
+        autoplayPill.setSelected(on);
+        autoplayPill.setContentDescription(
+                on ? "Autoplay: aktif" : "Autoplay: mati");
     }
 
     // v1.1.1 (D): Denny asked for the lyric line, seekbar and
@@ -967,14 +1003,17 @@ public class PlayerActivity extends Activity {
         sideBtns.setGravity(Gravity.CENTER_VERTICAL);
         starIcon = new IconView(this, IconView.STAR);
         starBtn = glassButton(starIcon, v -> toggleFavorite());
+        starBtn.setContentDescription("Tambah ke favorit");
         starBtn.setLayoutParams(new LinearLayout.LayoutParams(dp(46), dp(46)));
         sideBtns.addView(starBtn);
         dotsIcon = new IconView(this, IconView.DOTS);
         dotsBtn = glassButton(dotsIcon, v -> showSongMenu());
+        dotsBtn.setContentDescription("Menu lagu");
         LinearLayout.LayoutParams dotsLp =
                 new LinearLayout.LayoutParams(dp(46), dp(46));
         dotsLp.leftMargin = dp(10);
         sideBtns.addView(dotsBtn, dotsLp);
+        expandTouchTargets(sideBtns, starBtn, dotsBtn);
         LinearLayout.LayoutParams sideLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1043,6 +1082,7 @@ public class PlayerActivity extends Activity {
         chipRow.setElevation(dp(32));
         chipRow.setTranslationY(-dp(8)); // naik lagi, seekbar tak geser // di atas seekWrap/panel
         chipRow.setMinimumHeight(dp(36)); // chipRow 36dp terpisah
+        chipRowView = chipRow;
         chipRow.setContentDescription("Lirik oleh");
         chipRow.setOnClickListener(v -> {
             if (panelMode == MODE_LYRICS) showLyricsSourcePicker();
@@ -1083,6 +1123,7 @@ public class PlayerActivity extends Activity {
         seekWrap.setClipToPadding(false);
         scrubber = new ScrubberView(this, 6.2f, 0.62f, 0.95f); // tebal+terang arc sama mock (alpha rendah bikin arc tipis di HP)
         scrubber.setArc(true);
+        scrubber.setContentDescription("Posisi lagu");
         seekWrap.addView(scrubber, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
@@ -1177,14 +1218,17 @@ public class PlayerActivity extends Activity {
         prevIcon.setIconColor(Color.WHITE);
         FrameLayout prevBtn = transportButton(prevIcon, dp(58), dp(38),
                 v -> { bounceTransport(v, -1); prev(); });
+        prevBtn.setContentDescription("Lagu sebelumnya");
         transport.addView(prevBtn, new LinearLayout.LayoutParams(dp(76), dp(60)));
         playIcon = new IconView(this, IconView.PAUSE);
         playIcon.setIconColor(Color.WHITE);
         spinner = new SpinnerView(this);
         spinner.setVisibility(View.GONE);
+        spinner.setContentDescription("Memuat");
         playBtn = new FrameLayout(this);
         playBtn.addView(playIcon, centered(dp(54), dp(54)));
         playBtn.addView(spinner, centered(dp(54), dp(54)));
+        playBtn.setContentDescription("Jeda");
         playBtn.setOnClickListener(v -> togglePlay());
         addPressAnimation(playBtn);
         LinearLayout.LayoutParams playLp = new LinearLayout.LayoutParams(dp(76), dp(60));
@@ -1195,6 +1239,7 @@ public class PlayerActivity extends Activity {
         nextIcon.setIconColor(Color.WHITE);
         FrameLayout nextBtn = transportButton(nextIcon, dp(58), dp(38),
                 v -> { bounceTransport(v, 1); next(); });
+        nextBtn.setContentDescription("Lagu berikutnya");
         transport.addView(nextBtn, new LinearLayout.LayoutParams(dp(76), dp(60)));
         lower.addView(transport, trLp);
         // v1.7.9: jarak tetap besar di bawah transport =
@@ -1221,6 +1266,11 @@ public class PlayerActivity extends Activity {
         volHiIcon.setIconColor(argb(0.85f));
         volRow.addView(volHiIcon, new LinearLayout.LayoutParams(dp(19), dp(19)));
         volumeSlider.setThumbVisible(false); // tanpa buletan cahaya
+        volumeSlider.setContentDescription("Volume");
+        volLoIcon.setImportantForAccessibility(
+                View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        volHiIcon.setImportantForAccessibility(
+                View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         lower.addView(volRow, volLp);
         volumeSlider.setListener(new ScrubberView.Listener() {
             @Override public void onScrub(float p) {
@@ -1284,6 +1334,8 @@ public class PlayerActivity extends Activity {
         deviceView = text("Denny's Phone", 13.5f, false, argb(0.62f));
         deviceView.setGravity(Gravity.CENTER);
         deviceView.setPadding(dp(16), dp(7), dp(16), dp(11)); // v1.8.5 Denny: bawah seperti kepotong, naik 4dp
+        deviceView.setContentDescription(
+                "Pilih keluaran audio: Denny's Phone");
         deviceView.setOnClickListener(v -> showAudioOutput());
         LinearLayout.LayoutParams devLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1609,6 +1661,73 @@ public class PlayerActivity extends Activity {
         return b;
     }
 
+    /** Label + state TalkBack tombol favorit (audit 38). */
+    private void updateFavoriteA11y(boolean fav) {
+        String label = fav ? "Hapus dari favorit"
+                : "Tambah ke favorit";
+        if (starBtn != null) {
+            starBtn.setContentDescription(label);
+            starBtn.setSelected(fav);
+        }
+        if (panelStarBtn != null) {
+            panelStarBtn.setContentDescription(label);
+            panelStarBtn.setSelected(fav);
+        }
+    }
+
+    /**
+     * Target sentuh ikon kaca 42/46dp diperluas ke 48dp
+     * lewat TouchDelegate TANPA mengubah ukuran visual/
+     * layout pemutar yang terkunci (audit 38).
+     */
+    private void expandTouchTargets(final ViewGroup parent,
+                                    final View... views) {
+        parent.post(() -> {
+            final int min = dp(48);
+            final List<Rect> rects = new ArrayList<>();
+            for (View v : views) {
+                Rect r = new Rect();
+                v.getHitRect(r);
+                int dx = Math.max(0, (min - r.width()) / 2);
+                int dy = Math.max(0, (min - r.height()) / 2);
+                r.inset(-dx, -dy);
+                rects.add(r);
+            }
+            if (rects.isEmpty()) return;
+            parent.setTouchDelegate(
+                    new TouchDelegate(rects.get(0), views[0]) {
+                private View target;
+                @Override public boolean onTouchEvent(MotionEvent e) {
+                    if (e.getActionMasked()
+                            == MotionEvent.ACTION_DOWN) {
+                        target = null;
+                        for (int i = 0; i < views.length; i++) {
+                            if (rects.get(i).contains(
+                                    (int) e.getX(), (int) e.getY())) {
+                                target = views[i];
+                                break;
+                            }
+                        }
+                        if (target == null) return false;
+                    }
+                    if (target == null) return false;
+                    MotionEvent copy = MotionEvent.obtain(e);
+                    copy.offsetLocation(-target.getLeft(),
+                            -target.getTop());
+                    boolean handled = target.dispatchTouchEvent(copy);
+                    copy.recycle();
+                    if (e.getActionMasked()
+                            == MotionEvent.ACTION_UP
+                            || e.getActionMasked()
+                                    == MotionEvent.ACTION_CANCEL) {
+                        target = null;
+                    }
+                    return handled;
+                }
+            });
+        });
+    }
+
     private FrameLayout glassButton(IconView icon, View.OnClickListener click) {
         FrameLayout b = new FrameLayout(this);
         GradientDrawable bg = new GradientDrawable();
@@ -1657,10 +1776,31 @@ public class PlayerActivity extends Activity {
 
     @Override
     protected void onResume() {
-        SettingsActivity.romanisationMode(this);
+        String romMode = SettingsActivity.romanisationMode(this);
         super.onResume();
         applyKeepScreen();
         applyLyricFontIfChanged(); // font lirik dari Pengaturan
+        applyLyricPrefsIfChanged(romMode);
+        // P4: hemat data / jaringan berubah selagi di
+        // Pengaturan: motion berhenti di seluler, jalan
+        // lagi di Wi-Fi, tanpa membuka ulang pemutar.
+        boolean blocked = AppleArt.motionBlockedByDataSaver(this);
+        if (blocked != motionDataSaverBlocked) {
+            motionDataSaverBlocked = blocked;
+            if (blocked) stopMotion();
+            else if (song != null && !finishing) loadMotionCover(song);
+        }
+        // Favorit bisa berubah di luar pemutar; cek sekali
+        // di sini, bukan tiap poll 250ms (audit 43).
+        if (songVid != null && !songVid.isEmpty()) {
+            boolean fav = NativeData.isFavorite(this, songVid);
+            if (fav != lastFav) {
+                lastFav = fav;
+                if (starIcon != null) starIcon.setFilled(fav);
+                if (panelStarIcon != null) panelStarIcon.setFilled(fav);
+                updateFavoriteA11y(fav);
+            }
+        }
         if (shadeView != null) applyShade(shadeView);
         updateMotionFade(); // v1.8.1 shade overlay ikut tema
         if (motionPlayer != null && panelMode == MODE_NONE) {
@@ -1688,6 +1828,19 @@ public class PlayerActivity extends Activity {
         handler.removeCallbacks(hideControlsRunnable);
         lyricFrameRunning = false;
         super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        // Audit v1.20-41: dulu tidak ada onDestroy sama
+        // sekali; MediaPlayer motion + Surface tidak pernah
+        // dilepas saat pemutar ditutup.
+        finishing = true;
+        lyricFrameRunning = false;
+        handler.removeCallbacksAndMessages(null);
+        morphDeferred.clear();
+        stopMotion();
+        super.onDestroy();
     }
 
     @Override
@@ -2123,8 +2276,14 @@ public class PlayerActivity extends Activity {
             song = cur;
             // Cover bisa berubah tanpa ganti videoId (swap
             // album/audio): latar harus ikut berubah.
-            String u = thumbUrl(cur.thumbnail, 800);
-            if (!u.equals(coverForUrl)) loadCover(cur);
+            // thumbUrl = regex; jangan dihitung tiap poll.
+            if (cur.thumbnail == null
+                    ? lastThumbRaw != null
+                    : !cur.thumbnail.equals(lastThumbRaw)) {
+                lastThumbRaw = cur.thumbnail;
+                lastThumb800 = thumbUrl(cur.thumbnail, 800);
+            }
+            if (!lastThumb800.equals(coverForUrl)) loadCover(cur);
         }
 
         boolean playing = PlayerService.playing;
@@ -2135,6 +2294,10 @@ public class PlayerActivity extends Activity {
             boolean playingChanged = playing != lastPlaying;
             lastPlaying = playing;
             lastBuffering = buffering;
+            if (playBtn != null) {
+                playBtn.setContentDescription(buffering
+                        ? "Memuat" : playing ? "Jeda" : "Putar");
+            }
             spinner.setVisibility(buffering ? View.VISIBLE : View.GONE);
             playIcon.setVisibility(buffering ? View.GONE : View.VISIBLE);
             if (buffering || !playingChanged) {
@@ -2154,8 +2317,18 @@ public class PlayerActivity extends Activity {
         int dur = PlayerService.durationMs();
         if (!scrubbing) {
             scrubber.setProgress(dur > 0 ? Math.min(1f, (float) pos / dur) : 0f);
-            tCur.setText(fmt(pos / 1000));
-            tRem.setText("-" + fmt(Math.max(0, dur - pos) / 1000));
+            // setText tiap 250ms memicu layout ulang label
+            // miring; hanya saat detiknya berubah.
+            int sec = pos / 1000;
+            int rem = Math.max(0, dur - pos) / 1000;
+            if (sec != lastTimeSec) {
+                lastTimeSec = sec;
+                tCur.setText(fmt(sec));
+            }
+            if (rem != lastRemSec) {
+                lastRemSec = rem;
+                tRem.setText("-" + fmt(rem));
+            }
         }
         if (PlayerService.shuffle != lastShuffle
                 || PlayerService.repeat != lastRepeat) {
@@ -2167,16 +2340,22 @@ public class PlayerActivity extends Activity {
             lastAutoplay = PlayerService.autoplay;
             updateAutoplayPill(lastAutoplay);
         }
-        boolean fav = NativeData.isFavorite(this, songVid);
-        if (fav != lastFav) {
-            lastFav = fav;
-            starIcon.setFilled(fav);
-            panelStarIcon.setFilled(fav);
-        }
+        // Favorit TIDAK dicek tiap poll: isFavorite mem-parse
+        // JSON favorit tiap panggilan di main thread.
+        // Dicek saat ganti lagu, toggle, dan onResume.
         if (!volumeDragging) {
             int max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
             int vol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC);
             volumeSlider.setProgress(max > 0 ? (float) vol / max : 0f);
+        }
+        if (deviceView != null && PlayerService.instance != null) {
+            String routed = PlayerService.instance.routedDeviceName();
+            if (routed != null && !routed.isEmpty()
+                    && !routed.equals(deviceView.getText().toString())) {
+                deviceView.setText(routed);
+                deviceView.setContentDescription(
+                        "Pilih keluaran audio: " + routed);
+            }
         }
         updateLyricsProgress(pos, false);
         if (panelMode == MODE_QUEUE && dragRow == null
@@ -2203,8 +2382,13 @@ public class PlayerActivity extends Activity {
         lastFav = NativeData.isFavorite(this, songVid);
         starIcon.setFilled(lastFav);
         panelStarIcon.setFilled(lastFav);
+        updateFavoriteA11y(lastFav);
         activeLine = -1;
         previewIdx = -2;
+        lastTimeSec = -1;
+        lastRemSec = -1;
+        lastThumbRaw = cur.thumbnail;
+        lastThumb800 = thumbUrl(cur.thumbnail, 800);
         loadCover(cur);
         // Lyrics load even in cover mode: the preview line needs them.
         lyricsForVid = songVid;
@@ -2266,21 +2450,31 @@ public class PlayerActivity extends Activity {
     private void loadMotionCover(InnerTube.Song cur) {
         stopMotion();
         motionForVid = cur.videoId;
+        motionDataSaverBlocked =
+                AppleArt.motionBlockedByDataSaver(this);
         final String vid = cur.videoId;
         AppleArt.motionFile(this, cur.album, cur.artist, cur.title, url -> {
             if (finishing || url.isEmpty() || !vid.equals(motionForVid)) return;
             try {
+                // Callback dobel lagu yang sama tidak boleh
+                // menimpa player lama tanpa melepasnya.
+                stopMotion();
+                motionForVid = vid;
                 motionPlayer = new MediaPlayer();
-                motionPlayer.setVolume(0f, 0f);
-                motionPlayer.setLooping(true);
-                motionPlayer.setDataSource(url);
-                motionPlayer.setOnPreparedListener(mp -> {
-                    if (finishing || !vid.equals(motionForVid)) return;
+                final MediaPlayer mp = motionPlayer;
+                mp.setVolume(0f, 0f);
+                mp.setLooping(true);
+                mp.setDataSource(url);
+                mp.setOnPreparedListener(player -> {
+                    if (finishing || player != motionPlayer
+                            || !vid.equals(motionForVid)) return;
                     if (motionView.isAvailable()) {
-                        mp.setSurface(new Surface(
-                                motionView.getSurfaceTexture()));
+                        setMotionSurface(
+                                motionView.getSurfaceTexture());
                     }
-                    mp.start();
+                    // Panel terbuka: jangan jalan tak terlihat;
+                    // closePanel yang memulai lagi.
+                    if (panelMode == MODE_NONE) player.start();
                     if (motionFade != null && panelMode == MODE_NONE)
                         motionFade.setVisibility(View.VISIBLE);
                     // v1.7.5: selama morph buka/tutup video
@@ -2291,7 +2485,8 @@ public class PlayerActivity extends Activity {
                                 .setDuration(500).start();
                     }
                 });
-                motionPlayer.setOnErrorListener((mp, w, e) -> {
+                mp.setOnErrorListener((player, w, e) -> {
+                    if (player != motionPlayer) return true;
                     AppleArt.invalidateMotion(url);
                     stopMotion();
                     return true;
@@ -2300,23 +2495,52 @@ public class PlayerActivity extends Activity {
                         new TextureView.SurfaceTextureListener() {
                     @Override public void onSurfaceTextureAvailable(
                             SurfaceTexture st, int w, int h) {
-                        if (motionPlayer != null) {
-                            try { motionPlayer.setSurface(new Surface(st)); }
-                            catch (Throwable ignored) {}
+                        if (motionPlayer == mp
+                                && vid.equals(motionForVid)) {
+                            setMotionSurface(st);
                         }
                     }
                     @Override public void onSurfaceTextureSizeChanged(
                             SurfaceTexture st, int w, int h) {}
                     @Override public boolean onSurfaceTextureDestroyed(
-                            SurfaceTexture st) { return true; }
+                            SurfaceTexture st) {
+                        // Lepas Surface kita dan cabut dari
+                        // player sebelum tekstur dihancurkan
+                        // sistem (return false); dulu return
+                        // true tanpa release = bocor tekstur.
+                        if (motionPlayer == mp) {
+                            try { mp.setSurface(null); }
+                            catch (Throwable ignored) {}
+                        }
+                        releaseMotionSurface();
+                        return false;
+                    }
                     @Override public void onSurfaceTextureUpdated(
                             SurfaceTexture st) {}
                 });
-                motionPlayer.prepareAsync();
+                mp.prepareAsync();
             } catch (Throwable t) {
                 stopMotion();
             }
         });
+    }
+
+    private void setMotionSurface(SurfaceTexture st) {
+        if (st == null || motionPlayer == null) return;
+        try {
+            Surface next = new Surface(st);
+            motionPlayer.setSurface(next);
+            if (motionSurface != null) motionSurface.release();
+            motionSurface = next;
+        } catch (Throwable ignored) {}
+    }
+
+    private void releaseMotionSurface() {
+        if (motionSurface != null) {
+            try { motionSurface.release(); }
+            catch (Throwable ignored) {}
+            motionSurface = null;
+        }
     }
 
     private void stopMotion() {
@@ -2326,11 +2550,16 @@ public class PlayerActivity extends Activity {
         if (motionView != null) {
             motionView.animate().cancel();
             motionView.setAlpha(0f);
+            motionView.setSurfaceTextureListener(null);
         }
         if (motionPlayer != null) {
+            try { motionPlayer.setSurface(null); }
+            catch (Throwable ignored) {}
             try { motionPlayer.release(); } catch (Throwable ignored) {}
             motionPlayer = null;
         }
+        releaseMotionSurface();
+        motionForVid = "";
     }
 
     private void loadCover(InnerTube.Song cur) {
@@ -2850,8 +3079,63 @@ public class PlayerActivity extends Activity {
         }
     }
 
+    private String lyricSizePref() {
+        try {
+            String v = getSharedPreferences(SettingsActivity.PREFS,
+                    MODE_PRIVATE).getString("lyricSize", "medium");
+            return "small".equals(v) || "large".equals(v)
+                    ? v : "medium";
+        } catch (Throwable t) {
+            return "medium";
+        }
+    }
+
+    private float lyricSizeScale() {
+        String v = lyricSizePref();
+        return "small".equals(v) ? 0.85f
+                : "large".equals(v) ? 1.15f : 1f;
+    }
+
+    /**
+     * Audit v1.20-22: romanisasi/ukuran lirik diubah di
+     * Pengaturan harus langsung berlaku untuk lagu yang
+     * sedang terbuka. Dulu keduanya hanya dibaca saat
+     * LyricLineView dibuat, jadi lagu terbuka tidak
+     * berubah sampai ganti lagu/buka ulang.
+     */
+    private void applyLyricPrefsIfChanged(String romMode) {
+        String size = lyricSizePref();
+        if (size.equals(appliedLyricSize)
+                && romMode != null
+                && romMode.equals(appliedRomanisation)) {
+            return;
+        }
+        boolean first = appliedLyricSize == null
+                && appliedRomanisation == null;
+        appliedLyricSize = size;
+        appliedRomanisation = romMode;
+        if (first) return; // render awal sudah memakai pref ini
+        for (LyricLineView v : lineViews) v.applyLyricPrefs();
+        if (lineViews.isEmpty() && lyrics != null
+                && !lyrics.hasLines() && lyrics.plain != null
+                && lyricsBox != null) {
+            renderLyrics(); // lirik polos ikut ukuran baru
+        }
+        // Preview: paksa setLine ulang supaya romanisasi
+        // preview dibangun dengan mode baru.
+        previewIdx = -2;
+        if (preview != null) updatePreview(lyricClockPos());
+        if (panelMode == MODE_LYRICS) {
+            lyricFocusKey = Integer.MIN_VALUE;
+            snapLyricsToActive();
+        }
+    }
+
     private void renderLyrics() {
         appliedLyricFont = lyricFontName();
+        appliedLyricSize = lyricSizePref();
+        appliedRomanisation =
+                SettingsActivity.romanisationMode(this);
         lyricsBox.removeAllViews();
         lineViews.clear();
         dotsViews.clear();
@@ -2932,7 +3216,8 @@ public class PlayerActivity extends Activity {
         } else if (lyrics.plain != null) {
             TextView tv = new TextView(this);
             tv.setText(lyrics.plain);
-            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 19);
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP,
+                    19 * lyricSizeScale());
             tv.setTypeface(lyricTypeface(700));
             tv.setTextColor(argb(0.85f));
             tv.setLineSpacing(0, 1.6f);
@@ -2948,6 +3233,8 @@ public class PlayerActivity extends Activity {
         creditView.setPadding(0, dp(18), 0, dp(6));
         if (lyrics.sourceUrl != null && !lyrics.sourceUrl.isEmpty()) {
             final String url = lyrics.sourceUrl;
+            creditView.setContentDescription(
+                    credit + ". Ketuk untuk membuka sumber lirik");
             creditView.setOnClickListener(v -> {
                 try {
                     startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
@@ -3001,7 +3288,8 @@ public class PlayerActivity extends Activity {
             idx = Math.min(idx, lines.size() - 1);
             previewLine = lines.get(idx);
             next = previewLine.text;
-        } else if (lyrics != null && lyrics.plain != null) {
+        } else if (lyrics != null && lyrics.plain != null
+                && !lyrics.plain.trim().isEmpty()) {
             idx = -1;
             next = "";
             for (String l : lyrics.plain.split("\n")) {
@@ -3009,7 +3297,13 @@ public class PlayerActivity extends Activity {
             }
         } else {
             idx = -1;
-            next = "Menelusuri buku lagu";
+            // Audit v1.20-23: "Menelusuri buku lagu" hanya
+            // selagi benar-benar memuat; selesai tanpa
+            // lirik harus jujur, bukan loading selamanya.
+            next = lyricsLoading
+                    ? "Menelusuri buku lagu"
+                    : Lang.t(this,
+                            "Lirik untuk lagu ini tidak ditemukan.");
         }
         // Mode dikunci per lagu/sumber: mayoritas baris
         // bertiming kata = kata perkata sepanjang lagu;
@@ -3459,8 +3753,13 @@ public class PlayerActivity extends Activity {
         String from = cur == null ? ""
                 : (cur.album != null && !cur.album.isEmpty() ? cur.album
                     : cur.artist == null ? "" : cur.artist);
-        queueSub.setText(from.isEmpty() ? "" : "Berikutnya dari: " + from);
-        queueSub.setVisibility(from.isEmpty() ? View.GONE : View.VISIBLE);
+        queueSub.setText(queueSelectMode
+                ? (queueSelected.isEmpty()
+                        ? "Ketuk lagu untuk memilih"
+                        : queueSelected.size() + " dipilih \u2022 ketuk di sini untuk menghapus")
+                : (from.isEmpty() ? "" : "Berikutnya dari: " + from));
+        queueSub.setVisibility(queueSelectMode || !from.isEmpty()
+                ? View.VISIBLE : View.GONE);
         int keepScroll = queueScroll.getScrollY();
         queueRows.removeAllViews();
         if (snapshot.isEmpty()) {
@@ -3530,18 +3829,36 @@ public class PlayerActivity extends Activity {
         TextView dur = text(s.durationSec > 0 ? fmt(s.durationSec) : "",
                 13, false, argb(0.45f));
         row.addView(dur);
-        TextView handle = text("≡", 19, false, argb(0.4f));
+        boolean selected = queueSelectMode && queueSelected.contains(index);
+        if (selected) row.setBackgroundColor(0x33FF2D55);
+        TextView handle = text(queueSelectMode ? (selected ? "\u2713" : "\u25cb") : "\u2261", 19, false, selected ? ACCENT : argb(0.4f));
         handle.setPadding(dp(10), dp(6), dp(2), dp(6));
         row.addView(handle);
 
+        row.setContentDescription(
+                (current ? "Sedang diputar: " : "")
+                        + s.title
+                        + (s.artist == null || s.artist.isEmpty()
+                                ? "" : ", " + s.artist));
+        row.setSelected(current);
+        cover.setImportantForAccessibility(
+                View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        handle.setImportantForAccessibility(
+                View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         row.setOnClickListener(v -> {
             if (dragRow != null) return;
+            if (queueSelectMode) {
+                if (!queueSelected.remove(index)) queueSelected.add(index);
+                buildQueue(false);
+                return;
+            }
             Intent i = new Intent(this, PlayerService.class)
                     .setAction(PlayerService.ACTION_JUMP)
                     .putExtra("index", index);
             startService(i);
         });
         row.setOnLongClickListener(v -> {
+            if (queueSelectMode) return true;
             startQueueDrag(row, index);
             return true;
         });
@@ -3612,20 +3929,7 @@ public class PlayerActivity extends Activity {
         dragRow = null;
         dragFrom = -1;
         dragTarget = -1;
-        if (from != to && from >= 0 && to >= 0) {
-            synchronized (PlayerService.queue) {
-                if (from < PlayerService.queue.size()
-                        && to < PlayerService.queue.size()) {
-                    InnerTube.Song moved = PlayerService.queue.remove(from);
-                    PlayerService.queue.add(to, moved);
-                    int idx = PlayerService.index;
-                    if (idx == from) PlayerService.index = to;
-                    else if (from < idx && to >= idx) PlayerService.index = idx - 1;
-                    else if (from > idx && to <= idx) PlayerService.index = idx + 1;
-                }
-            }
-            PlayerService.notifyQueueChanged();
-        }
+        if (from != to) PlayerService.moveQueueItem(from, to);
         buildQueue(false);
     }
 
@@ -3689,6 +3993,9 @@ public class PlayerActivity extends Activity {
             motionView.setVisibility(View.INVISIBLE);
         }
         if (motionFade != null) motionFade.setVisibility(View.INVISIBLE);
+        if (motionPlayer != null) {
+            try { motionPlayer.pause(); } catch (Throwable ignored) {}
+        }
         // v1.5.9: final panel layout applied ONCE here, before
         // the first animated frame (panel alpha 0, meta drawn
         // translated up by exactly its height, seekbar at the
@@ -4284,11 +4591,21 @@ public class PlayerActivity extends Activity {
         lastRepeat = repeat;
         setActionState(actShuffle, icoShuffle, shuffle, 0.20f);
         setActionState(actRepeat, icoRepeat, repeat > 0, 0.20f);
+        if (actRepeat != null) {
+            actRepeat.setContentDescription(repeat == 0
+                    ? "Ulangi: mati" : repeat == 1
+                            ? "Ulangi: semua" : "Ulangi: lagu ini");
+        }
+        if (actShuffle != null) {
+            actShuffle.setContentDescription(
+                    shuffle ? "Acak: aktif" : "Acak: mati");
+        }
         repeatOne.setVisibility(repeat == 2 ? View.VISIBLE : View.GONE);
     }
 
     private void setActionState(FrameLayout btn, IconView icon, boolean on,
                                 float bgAlpha) {
+        if (btn != null) btn.setSelected(on);
         if (on) {
             GradientDrawable bg = new GradientDrawable();
             bg.setColor(argb(bgAlpha));
@@ -4461,6 +4778,7 @@ public class PlayerActivity extends Activity {
         lastFav = fav;
         starIcon.setFilled(fav);
         panelStarIcon.setFilled(fav);
+        updateFavoriteA11y(fav);
         try {
             JSONObject action = new JSONObject()
                     .put("type", "favorite")
@@ -4476,6 +4794,10 @@ public class PlayerActivity extends Activity {
         String src = lyrics != null && lyrics.source != null
                 && !lyrics.source.isEmpty() ? lyrics.source : "otomatis";
         lyricsSourceChip.setText("Lirik oleh " + src);
+        if (chipRowView != null) {
+            chipRowView.setContentDescription(
+                    "Lirik oleh " + src + ". Ketuk untuk ganti sumber");
+        }
     }
 
     /**
@@ -4544,6 +4866,10 @@ public class PlayerActivity extends Activity {
         offRow.addView(offLabel, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         TextView minus = text("\u2212", 22, true, pal.text);
+        minus.setContentDescription("Offset lirik kurang 0,1 detik");
+        minus.setMinimumWidth(dp(48));
+        minus.setMinimumHeight(dp(48));
+        minus.setGravity(Gravity.CENTER);
         minus.setPadding(dp(16), dp(4), dp(16), dp(4));
         minus.setOnClickListener(v -> {
             lyricOffsetMs = Math.max(-5000, lyricOffsetMs - 100);
@@ -4551,6 +4877,10 @@ public class PlayerActivity extends Activity {
             showOff.accept(lyricOffsetMs);
         });
         TextView plus = text("+", 22, true, pal.text);
+        plus.setContentDescription("Offset lirik tambah 0,1 detik");
+        plus.setMinimumWidth(dp(48));
+        plus.setMinimumHeight(dp(48));
+        plus.setGravity(Gravity.CENTER);
         plus.setPadding(dp(16), dp(4), dp(16), dp(4));
         plus.setOnClickListener(v -> {
             lyricOffsetMs = Math.min(5000, lyricOffsetMs + 100);
@@ -4895,18 +5225,9 @@ public class PlayerActivity extends Activity {
         int routedId = PlayerService.instance == null ? -1
                 : PlayerService.instance.routedDeviceId();
         java.util.List<android.media.AudioDeviceInfo> outputs =
-                new ArrayList<>();
-        try {
-            android.media.AudioDeviceInfo[] devs = audioManager
-                    .getDevices(AudioManager.GET_DEVICES_OUTPUTS);
-            java.util.Set<String> seen = new java.util.HashSet<>();
-            for (android.media.AudioDeviceInfo d : devs) {
-                if (!d.isSink()) continue;
-                String key = d.getType() + "|"
-                        + d.getProductName();
-                if (seen.add(key)) outputs.add(d);
-            }
-        } catch (Throwable ignored) {}
+                PlayerService.instance == null
+                        ? new ArrayList<>()
+                        : PlayerService.instance.availableOutputs();
         if (outputs.isEmpty()) {
             panelView.addView(audioRow(pal, IconView.PHONE,
                     "Denny's Phone", "Playing here", true, true,
@@ -4926,8 +5247,10 @@ public class PlayerActivity extends Activity {
                                 && PlayerService.instance
                                         .setPreferredOutput(dev);
                         toast(ok ? "Output: " + outputName(dev)
-                                : "Output dipilih: "
-                                        + outputName(dev));
+                                : "Output gagal diganti");
+                        if (ok && deviceView != null) {
+                            deviceView.setText(outputName(dev));
+                        }
                         if (dialogBox[0] != null) {
                             dialogBox[0].dismiss();
                         }
@@ -4998,16 +5321,7 @@ public class PlayerActivity extends Activity {
 
     private String outputName(android.media.AudioDeviceInfo dev) {
         int type = dev.getType();
-        if (type == android.media.AudioDeviceInfo
-                .TYPE_BUILTIN_SPEAKER) {
-            return "Denny's Phone";
-        }
-        CharSequence name = dev.getProductName();
-        if (name != null && name.toString().trim().length() > 0
-                && !name.toString().equalsIgnoreCase("unknown")) {
-            return name.toString();
-        }
-        return outputKind(type);
+        return PlayerService.outputLabel(dev);
     }
 
     private String outputKind(int type) {
@@ -5638,6 +5952,7 @@ public class PlayerActivity extends Activity {
             if (l != line) backingF = 0f; // v1.8.2 baris baru
             line = l;
             text = t == null ? "" : t;
+            setContentDescription(text);
             layout = null;
             romLayout = null;
             backingLayout = null;
@@ -6027,8 +6342,8 @@ public class PlayerActivity extends Activity {
                 new TextPaint(Paint.ANTI_ALIAS_FLAG);
         private final TextPaint backingRomPaint =
                 new TextPaint(Paint.ANTI_ALIAS_FLAG);
-        private final String romText, backingRomText;
-        private final List<LyricsEngine.Word> romWords, backingRomWords;
+        private String romText, backingRomText;
+        private List<LyricsEngine.Word> romWords, backingRomWords;
         private final Paint maskPaint = new Paint();
         private StaticLayout mainLayout, backingLayout;
         private StaticLayout romLayout, backingRomLayout;
@@ -6056,10 +6371,7 @@ public class PlayerActivity extends Activity {
             mainPaint.setTypeface(lyricTypeface(800));
             // v1.3.0 (Denny): smaller, words were clipped.
             // v1.5.7: ukuran lirik dari Pengaturan.
-            String ls = getSharedPreferences(SettingsActivity.PREFS,
-                    MODE_PRIVATE).getString("lyricSize", "medium");
-            float lscale = "small".equals(ls) ? 0.85f
-                    : "large".equals(ls) ? 1.15f : 1f;
+            float lscale = lyricSizeScale();
             mainPaint.setTextSize(26f * lscale * sp);
             backingPaint.setTypeface(lyricTypeface(700));
             backingPaint.setTextSize(15f * lscale * sp);
@@ -6075,6 +6387,7 @@ public class PlayerActivity extends Activity {
                     : null;
             backingRomText = brom == null ? null : brom.text;
             backingRomWords = brom == null ? null : brom.words;
+            setContentDescription(line.text);
             setOnClickListener(v -> {
                 if (windowF > 0.5f) seekToMs(Math.max(0, line.startMs - lyricOffsetMs)); // v1.8.0
             });
@@ -6083,6 +6396,36 @@ public class PlayerActivity extends Activity {
         /** Font lirik berubah di Pengaturan: ganti typeface
          *  semua paint baris ini dan buang layout lama supaya
          *  lebar/tinggi diukur ulang dengan font baru. */
+        /** Romanisasi/ukuran berubah: bangun ulang baris
+         *  romanisasi + ukuran paint lagu terbuka ini. */
+        void applyLyricPrefs() {
+            float sp = getResources().getDisplayMetrics().scaledDensity;
+            float lscale = lyricSizeScale();
+            mainPaint.setTextSize(26f * lscale * sp);
+            backingPaint.setTextSize(15f * lscale * sp);
+            romPaint.setTextSize(15.5f * lscale * sp);
+            backingRomPaint.setTextSize(12.5f * lscale * sp);
+            Rom rom = buildRom(line.text, line.words);
+            romText = rom == null ? null : rom.text;
+            romWords = rom == null ? null : rom.words;
+            Rom brom = line.hasBacking()
+                    ? buildRom(line.backingText, line.backingWords)
+                    : null;
+            backingRomText = brom == null ? null : brom.text;
+            backingRomWords = brom == null ? null : brom.words;
+            if (romText == null) {
+                romF = 0f;
+                lastRomLayoutF = 0f;
+            }
+            mainLayout = null;
+            backingLayout = null;
+            romLayout = null;
+            backingRomLayout = null;
+            layoutWidth = -1;
+            requestLayout();
+            invalidate();
+        }
+
         void applyLyricFont() {
             mainPaint.setTypeface(lyricTypeface(800));
             backingPaint.setTypeface(lyricTypeface(700));
@@ -7081,6 +7424,60 @@ public class PlayerActivity extends Activity {
             this.trackDp = trackDp;
             this.bgAlpha = bgAlpha;
             this.fgAlpha = fgAlpha;
+            // Audit v1.20-39: semantics SeekBar saja --
+            // geometri arc, gambar, dan sentuhan tidak
+            // berubah sama sekali. TalkBack bisa fokus,
+            // membaca persen, dan menggeser naik/turun.
+            setFocusable(true);
+            setImportantForAccessibility(
+                    IMPORTANT_FOR_ACCESSIBILITY_YES);
+            setAccessibilityDelegate(new AccessibilityDelegate() {
+                @Override public void onInitializeAccessibilityNodeInfo(
+                        View host, AccessibilityNodeInfo info) {
+                    super.onInitializeAccessibilityNodeInfo(host, info);
+                    info.setClassName("android.widget.SeekBar");
+                    info.setRangeInfo(
+                            AccessibilityNodeInfo.RangeInfo.obtain(
+                                    AccessibilityNodeInfo.RangeInfo
+                                            .RANGE_TYPE_PERCENT,
+                                    0f, 100f, progress * 100f));
+                    info.addAction(AccessibilityNodeInfo
+                            .AccessibilityAction.ACTION_SCROLL_FORWARD);
+                    info.addAction(AccessibilityNodeInfo
+                            .AccessibilityAction.ACTION_SCROLL_BACKWARD);
+                    info.addAction(AccessibilityNodeInfo
+                            .AccessibilityAction.ACTION_SET_PROGRESS);
+                }
+
+                @Override public boolean performAccessibilityAction(
+                        View host, int action, Bundle args) {
+                    float next = -1f;
+                    if (action == AccessibilityNodeInfo
+                            .ACTION_SCROLL_FORWARD) {
+                        next = progress + 0.05f;
+                    } else if (action == AccessibilityNodeInfo
+                            .ACTION_SCROLL_BACKWARD) {
+                        next = progress - 0.05f;
+                    } else if (action == android.R.id.accessibilityActionSetProgress && args != null) {
+                        next = args.getFloat(AccessibilityNodeInfo
+                                .ACTION_ARGUMENT_PROGRESS_VALUE,
+                                progress * 100f) / 100f;
+                    }
+                    if (next < 0f) {
+                        return super.performAccessibilityAction(
+                                host, action, args);
+                    }
+                    next = Math.max(0f, Math.min(1f, next));
+                    progress = next;
+                    invalidate();
+                    if (listener != null) {
+                        listener.onScrub(next);
+                        listener.onRelease(next);
+                    }
+                    host.sendAccessibilityEvent(android.view.accessibility.AccessibilityEvent.TYPE_VIEW_SELECTED);
+                    return true;
+                }
+            });
         }
 
         void setListener(Listener l) { listener = l; }
@@ -7397,78 +7794,20 @@ public class PlayerActivity extends Activity {
     static class ImageLoader {
         interface Callback { void onBitmap(Bitmap bmp); }
 
-        private static final ExecutorService IO = Executors.newCachedThreadPool();
-        private static final Handler MAIN = new Handler(Looper.getMainLooper());
-        private static final Map<String, Bitmap> CACHE =
-                new LinkedHashMap<String, Bitmap>(64, 0.75f, true) {
-                    @Override
-                    protected boolean removeEldestEntry(
-                            Map.Entry<String, Bitmap> eldest) {
-                        return size() > 80;
-                    }
-                };
-
+        // Audit v1.20-42: dulu cache 80 ENTRI (bukan byte:
+        // 80 cover 800px bisa ratusan MB), executor cached
+        // tak terbatas, dan unduhan sama tidak di-dedupe.
+        // Sekarang delegasi penuh ke Img bersama: cache
+        // LRU byte-bounded 24MB, executor tetap 6 thread,
+        // in-flight dedupe per URL.
         static Bitmap peek(String url) {
-            synchronized (CACHE) { return CACHE.get(url); }
+            return Img.peek(url);
         }
 
         static void load(String url, int targetPx, Callback cb) {
-            synchronized (CACHE) {
-                Bitmap hit = CACHE.get(url);
-                if (hit != null) {
-                    MAIN.post(() -> cb.onBitmap(hit));
-                    return;
-                }
-            }
-            IO.execute(() -> {
-                Bitmap bmp = download(url, targetPx);
-                if (bmp != null) {
-                    synchronized (CACHE) { CACHE.put(url, bmp); }
-                }
-                MAIN.post(() -> { try { cb.onBitmap(bmp); } catch (Throwable ignored) {} });
+            Img.load(url, targetPx, bmp -> {
+                try { cb.onBitmap(bmp); } catch (Throwable ignored) {}
             });
-        }
-
-        private static Bitmap download(String url, int targetPx) {
-            HttpURLConnection c = null;
-            try {
-                c = (HttpURLConnection) new URL(url).openConnection();
-                c.setConnectTimeout(8000);
-                c.setReadTimeout(12000);
-                c.setRequestProperty("User-Agent", "MusicDenny/1.0");
-                try (InputStream in = c.getInputStream()) {
-                    byte[] bytes = readAll(in);
-                    BitmapFactory.Options bounds = new BitmapFactory.Options();
-                    bounds.inJustDecodeBounds = true;
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.length, bounds);
-                    int sample = 1;
-                    int maxDim = Math.max(bounds.outWidth, bounds.outHeight);
-                    if (maxDim <= 0) return null;
-                    while (maxDim / (sample * 2) >= Math.max(48, targetPx)) {
-                        sample *= 2;
-                    }
-                    BitmapFactory.Options opts = new BitmapFactory.Options();
-                    opts.inSampleSize = sample;
-                    return BitmapFactory.decodeByteArray(
-                            bytes, 0, bytes.length, opts);
-                }
-            } catch (Throwable t) {
-                return null;
-            } finally {
-                if (c != null) try { c.disconnect(); } catch (Throwable ignored) {}
-            }
-        }
-
-        private static byte[] readAll(InputStream in) throws Exception {
-            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
-            byte[] buf = new byte[16384];
-            int n, total = 0;
-            while ((n = in.read(buf)) > 0) {
-                total += n;
-                if (total > 3 * 1024 * 1024) throw new Exception("too large");
-                out.write(buf, 0, n);
-            }
-            return out.toByteArray();
         }
     }
 }

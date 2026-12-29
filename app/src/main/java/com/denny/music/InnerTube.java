@@ -31,6 +31,80 @@ public class InnerTube {
     /** Application context for auth headers (set by MusicApp). */
     public static volatile android.content.Context appContext;
 
+    // ---- sesi kedaluwarsa (audit v1.20 #3) -----------------------------
+    // Hanya jalur konten WEB_REMIX (postYtm) yang memberi sinyal ini.
+    // Client playback, params 2AMB, dan konteks hl=id/gl=ID pemutaran
+    // TIDAK disentuh: kegagalan resolve lagu tidak pernah menandai
+    // sesi mati, dan sinyal ini tidak mengubah permintaan playback.
+
+    /** Hasil satu panggilan konten: sukses/gagal dibedakan jujur. */
+    public static class YtmResult {
+        public JSONObject json = null;
+        public int status = -1;
+        public boolean ok = false;
+        /** Sesi login ditolak server (401/UNAUTHENTICATED) padahal
+         *  kredensial terkirim: UI harus menawarkan masuk ulang,
+         *  bukan menampilkan kosong. */
+        public boolean authExpired = false;
+        /** "" | auth | network | server | rate | client | invalid */
+        public String errorKind = "";
+    }
+
+    public interface SessionListener {
+        void onSessionExpired();
+    }
+
+    private static volatile boolean sessionExpired = false;
+    private static volatile long sessionExpiredAtMs = 0;
+    private static volatile int authGeneration = 0;
+    private static volatile SessionListener sessionListener = null;
+
+    public static void setSessionListener(SessionListener l) {
+        sessionListener = l;
+    }
+
+    public static boolean isSessionExpired() { return sessionExpired; }
+
+    public static long sessionExpiredAtMs() { return sessionExpiredAtMs; }
+
+    /** Naik tiap transisi kedaluwarsa/pulih: guard hasil async lama. */
+    public static int authGeneration() { return authGeneration; }
+
+    /** Dipanggil sesudah login ulang berhasil (domain akun). */
+    public static void clearSessionExpired() {
+        if (!sessionExpired) return;
+        sessionExpired = false;
+        authGeneration++;
+    }
+
+    private static void noteSessionExpired() {
+        boolean was = sessionExpired;
+        sessionExpired = true;
+        sessionExpiredAtMs = System.currentTimeMillis();
+        if (!was) {
+            authGeneration++;
+            SessionListener l = sessionListener;
+            if (l != null) {
+                try { l.onSessionExpired(); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    private static String jsonErrorStatus(JSONObject root) {
+        try {
+            JSONObject err = root == null ? null
+                    : root.optJSONObject("error");
+            if (err == null) return "";
+            String st = err.optString("status");
+            if (!st.isEmpty()) return st;
+            int code = err.optInt("code", 0);
+            return code == 401 ? "UNAUTHENTICATED"
+                    : code == 403 ? "PERMISSION_DENIED" : "";
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
     /**
      * POST a WEB_REMIX InnerTube call (browse/search/next/playlist-edit)
      * exactly like the old JS innertube(): client context merged in,
@@ -38,6 +112,21 @@ public class InnerTube {
      * Blocking; call off-main. Never throws.
      */
     public static JSONObject postYtm(String endpoint, JSONObject payload) {
+        YtmResult r = postYtmResult(endpoint, payload);
+        return r.ok ? r.json : null;
+    }
+
+    /**
+     * Sama persis postYtm (permintaan tidak berubah), tapi hasil
+     * membedakan gagal auth/jaringan/server dari respons kosong
+     * yang sah. Pemanggil yang menampilkan data harus memakai
+     * ini supaya kegagalan tidak tampil sebagai "tidak ada isi"
+     * dan hasil sebagian tidak di-cache sebagai final.
+     */
+    public static YtmResult postYtmResult(String endpoint,
+                                          JSONObject payload) {
+        YtmResult out = new YtmResult();
+        boolean authSent = false;
         try {
             JSONObject client = obj("clientName", "WEB_REMIX",
                     "clientVersion", "1.20250101.01.00",
@@ -87,14 +176,51 @@ public class InnerTube {
                     }
                 }
             } catch (Throwable ignored) {}
+            authSent = headers.has("Cookie")
+                    || headers.has("Authorization");
             HttpResult r = http("POST",
                     "https://music.youtube.com/youtubei/v1/" + endpoint
                             + "?prettyPrint=false",
                     headers, body.toString(), 5000, 12000);
-            if (r.status != 200) return null;
-            return new JSONObject(r.body);
+            out.status = r.status;
+            JSONObject root = null;
+            if (r.body != null && !r.body.trim().isEmpty()) {
+                try { root = new JSONObject(r.body); }
+                catch (Throwable ignored) {}
+            }
+            String errStatus = jsonErrorStatus(root);
+            boolean unauthenticated = r.status == 401
+                    || "UNAUTHENTICATED".equals(errStatus);
+            if (unauthenticated) {
+                out.errorKind = "auth";
+                // Hanya sesi yang benar-benar terkirim yang bisa
+                // kedaluwarsa; anonim 401 bukan sesi mati.
+                out.authExpired = authSent;
+                if (authSent) noteSessionExpired();
+                return out;
+            }
+            if (r.status == 200 && root != null
+                    && errStatus.isEmpty()) {
+                out.ok = true;
+                out.json = root;
+                // Permintaan terautentikasi yang berhasil lagi
+                // berarti sesi pulih (mis. sesudah login ulang).
+                if (authSent && sessionExpired) clearSessionExpired();
+                return out;
+            }
+            if (r.status < 0) out.errorKind = "network";
+            else if (r.status == 429) out.errorKind = "rate";
+            else if (r.status >= 500) out.errorKind = "server";
+            else if (r.status == 200) out.errorKind = "invalid";
+            else out.errorKind = "client";
+            // 403 PERMISSION_DENIED dengan sesi terkirim pada
+            // endpoint akun juga tanda sesi dicabut; pada konten
+            // publik 403 bisa berarti lain, jadi hanya ditandai
+            // bila status error-nya eksplisit di atas (401).
+            return out;
         } catch (Throwable t) {
-            return null;
+            out.errorKind = "network";
+            return out;
         }
     }
 

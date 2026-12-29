@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Auto Backup + transfer perangkat (API 31+): sama
+     seperti backup_rules.xml, sesi/akun dan unduhan
+     dikecualikan di kedua jalur. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="auth.xml" />
+        <exclude domain="sharedpref" path="native_data.xml" />
+        <exclude domain="sharedpref" path="crash_log.xml" />
+        <exclude domain="sharedpref" path="apple_art.xml" />
+        <exclude domain="file" path="downloads/" />
+        <exclude domain="root" path="app_webview/" />
+        <exclude domain="external" path="." />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="auth.xml" />
+        <exclude domain="sharedpref" path="native_data.xml" />
+        <exclude domain="sharedpref" path="crash_log.xml" />
+        <exclude domain="sharedpref" path="apple_art.xml" />
+        <exclude domain="file" path="downloads/" />
+        <exclude domain="root" path="app_webview/" />
+        <exclude domain="external" path="." />
+    </device-transfer>
+</data-extraction-rules>

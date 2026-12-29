@@ -646,6 +646,22 @@ public final class AppleArt {
         motionFile(ctx, album, artist, title, "", cb);
     }
 
+    /**
+     * True bila pref "dataSaver" aktif dan sedang di
+     * data seluler (bukan Wi-Fi/ethernet).
+     */
+    public static boolean motionBlockedByDataSaver(Context ctx) {
+        // Semantik sama persis streaming hemat data:
+        // pref "dataSaver" aktif DAN di data seluler.
+        // Wi-Fi/ethernet normal; tanpa jaringan file
+        // cache yang sudah ada tetap boleh jalan.
+        try {
+            return AudioFx.dataSaverOnMobile(ctx);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
     public static void motionFile(Context ctx, String album,
                                   String artist, String title,
                                   String meta, Callback cb) {
@@ -653,6 +669,15 @@ public final class AppleArt {
         // saja di pemutar + hero album (identitas rilisan
         // persis tidak berubah saat Aktif).
         if (!SettingsActivity.coverMotionEnabled(ctx)) {
+            deliver(cb, "");
+            return;
+        }
+        // P4 v1.20: Hemat data aktif + bukan Wi-Fi/ethernet
+        // (data seluler) = cover bergerak mati, cover diam
+        // saja; tidak ada unduhan/lookup motion sama sekali.
+        // Di Wi-Fi perilaku normal persis, identitas
+        // rilisan persis tidak berubah.
+        if (motionBlockedByDataSaver(ctx)) {
             deliver(cb, "");
             return;
         }

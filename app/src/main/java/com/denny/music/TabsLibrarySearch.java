@@ -105,6 +105,8 @@ public final class TabsLibrarySearch {
                     dp(host, sizeDp * 0.58f)));
         }
         wrap.setLayoutParams(lp(dp(host, sizeDp), dp(host, sizeDp)));
+        Ui.a11y(wrap, "Akun dan Pengaturan", null);
+        Ui.expandTouch(wrap);
         wrap.setOnClickListener(v -> host.avatarClicked());
         return wrap;
     }
@@ -134,8 +136,10 @@ public final class TabsLibrarySearch {
         // Denny: tombol atas kembali/sortir/+ header lebih
         // kecil (visual 44dp) dan kacanya lebih frosted
         // seperti foto referensi; acak/+ baris Putar tetap.
-        head.addView(Ui.topGlassCircle(host,
-                Ui.IconView.CHEVRON_LEFT, onBack));
+        View back = Ui.topGlassCircle(host,
+                Ui.IconView.CHEVRON_LEFT, onBack);
+        Ui.a11y(back, "Kembali", null);
+        head.addView(back);
         head.addView(new View(ctx), weightLp());
         if (onPlus != null) {
             // Denny: Playlist baru bukan kartu lagi; tombol +
@@ -151,8 +155,10 @@ public final class TabsLibrarySearch {
             head.addView(spacer, lp(dp(host, 5), 1));
         }
         if (onSort != null) {
-            head.addView(Ui.topGlassCircle(host,
-                    Ui.IconView.SORT, onSort));
+            View sort = Ui.topGlassCircle(host,
+                    Ui.IconView.SORT, onSort);
+            Ui.a11y(sort, "Urutkan", null);
+            head.addView(sort);
             View spacer = new View(ctx);
             head.addView(spacer, lp(dp(host, 10), 1));
         }
@@ -189,6 +195,9 @@ public final class TabsLibrarySearch {
                 true, Color.WHITE);
         btn.setBackground(Ui.rounded(Ui.ACCENT, dp(host, 999)));
         btn.setPadding(dp(host, 26), dp(host, 11), dp(host, 26), dp(host, 11));
+        btn.setMinHeight(dp(host, 48));
+        btn.setGravity(Gravity.CENTER);
+        Ui.a11y(btn, "Masuk dengan Akun Google", null);
         btn.setOnClickListener(v -> host.avatarClicked());
         LinearLayout.LayoutParams btnLp = lp(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -222,8 +231,11 @@ public final class TabsLibrarySearch {
         if (action != null && onAction != null) {
             TextView a = Ui.text(ctx, action, 16, false, p.text);
             a.setPadding(dp(host, 12), dp(host, 4), 0, dp(host, 4));
+            a.setGravity(Gravity.CENTER_VERTICAL);
+            Ui.a11y(a, action + " " + title, null);
             a.setOnClickListener(onAction);
             head.addView(a);
+            Ui.expandTouch(a);
         }
         return head;
     }
@@ -542,6 +554,10 @@ public final class TabsLibrarySearch {
         private Boolean lastLoggedIn = null;
         private List<Api.Section> podcastShelves = null; // v1.8.2
         private boolean podcastLoading = false;
+        private boolean podcastFailed = false;
+        private final List<Runnable> podcastWaiters =
+                new ArrayList<>();
+        private String lastAccount = null;
         private Api.Item newPlaylistItem = null;
         private int generation = 0;
 
@@ -662,13 +678,24 @@ public final class TabsLibrarySearch {
                     return;
                 }
                 if (podcastShelves == null) {
-                    body.addView(mutedBlock(host,
-                            AudioFx.isOfflineMode(host.ctx())
-                                    ? "Mode offline aktif."
-                                    : "Memuat podcast…"));
-                    fetchPodcast();
+                    if (podcastFailed
+                            && !AudioFx.isOfflineMode(host.ctx())) {
+                        body.addView(Ui.empty(host,
+                                "Podcast belum bisa dimuat. "
+                                        + "Periksa koneksi lalu coba lagi.",
+                                () -> retryPodcast()));
+                    } else {
+                        body.addView(mutedBlock(host,
+                                AudioFx.isOfflineMode(host.ctx())
+                                        ? "Mode offline aktif."
+                                        : "Memuat podcast…"));
+                        fetchPodcast();
+                    }
                 } else if (podcastShelves.isEmpty()) {
-                    body.addView(mutedBlock(host, sec.empty));
+                    body.addView(Ui.empty(host,
+                            "Podcast belum bisa dimuat, atau "
+                                    + sec.empty.toLowerCase(),
+                            () -> retryPodcast()));
                 } else {
                     int shown = 0;
                     for (Api.Section sh : podcastShelves) {
@@ -744,26 +771,71 @@ public final class TabsLibrarySearch {
             favoritesWrap.addView(wrap);
         }
 
-        private void fetchPodcast() {
+        private void retryPodcast() {
+            podcastFailed = false;
+            podcastShelves = null;
+            Api.invalidatePageCache("podcast");
+            for (LibSection sec : LIB_SECTIONS)
+                if ("podcast".equals(sec.key)) renderSection(sec);
+            fetchPodcast();
+        }
+
+        private void fetchPodcast() { fetchPodcast(null); }
+
+        /** Penunggu Lihat Semua podcast dijalankan begitu
+         *  hasil tiba (bukan cek sekali setelah 1200ms yang
+         *  meninggalkan halaman loading selamanya). */
+        private void fetchPodcast(Runnable done) {
+            if (done != null) podcastWaiters.add(done);
             // Mode offline: jangan muat podcast jaringan.
-            if (AudioFx.isOfflineMode(host.ctx())) return;
-            if (podcastLoading || podcastShelves != null) return;
+            if (AudioFx.isOfflineMode(host.ctx())) {
+                runPodcastWaiters();
+                return;
+            }
+            if (podcastLoading) return;
+            if (podcastShelves != null && !podcastShelves.isEmpty()) {
+                runPodcastWaiters();
+                return;
+            }
             podcastLoading = true;
+            podcastFailed = false;
             final int gen = generation;
             Ui.io(() -> {
-                List<Api.Section> got;
-                try { got = Api.podcastSections(); }
-                catch (Throwable t) { got = new ArrayList<>(); }
-                final List<Api.Section> result = got;
+                Api.SectionsResult got;
+                try { got = Api.podcastSectionsResult(); }
+                catch (Throwable t) {
+                    got = new Api.SectionsResult();
+                    got.failed = true;
+                    got.incomplete = true;
+                }
+                final List<Api.Section> result = got.sections;
+                final boolean failed = got.failed
+                        || got.incomplete;
                 Ui.main(() -> {
                     podcastLoading = false;
-                    if (gen != generation) return;
+                    if (gen != generation) {
+                        // Generasi lama: penunggu dibersihkan,
+                        // bukan dibiarkan menggantung.
+                        podcastWaiters.clear();
+                        return;
+                    }
                     podcastShelves = result;
+                    podcastFailed = failed || result == null
+                            || result.isEmpty();
                     for (LibSection sec : LIB_SECTIONS)
                         if ("podcast".equals(sec.key))
                             renderSection(sec);
+                    runPodcastWaiters();
                 });
             });
+        }
+
+        private void runPodcastWaiters() {
+            List<Runnable> list = new ArrayList<>(podcastWaiters);
+            podcastWaiters.clear();
+            for (Runnable r : list) {
+                try { r.run(); } catch (Throwable ignored) {}
+            }
         }
 
         private void ensureLoad() {
@@ -817,7 +889,14 @@ public final class TabsLibrarySearch {
                         cleanItems(result.items);
                 Ui.main(() -> {
                     loading.remove(sec.key);
-                    if (gen != generation) return;
+                    if (gen != generation) {
+                        // Hasil generasi lama dibuang DAN
+                        // penunggunya dibersihkan, supaya tidak
+                        // dijalankan oleh muatan berikutnya
+                        // dengan halaman basi.
+                        waiters.remove(sec.key);
+                        return;
+                    }
                     cache.put(sec.key, items);
                     if (finalResult.incomplete) {
                         incompleteKeys.add(sec.key);
@@ -840,12 +919,15 @@ public final class TabsLibrarySearch {
             if (force) {
                 generation++;
                 loading.clear();
+                waiters.clear();
+                podcastWaiters.clear();
                 cache.clear();
                 incompleteKeys.clear();
                 Api.invalidatePageCache("library|");
                 Api.invalidatePageCache("podcast");
                 podcastShelves = null; // v1.8.2
                 podcastLoading = false;
+                podcastFailed = false;
                 renderAll();
                 ensureLoad();
             } else {
@@ -861,11 +943,22 @@ public final class TabsLibrarySearch {
                 build(); // theme/account changed: rebuild, cache kept
                 return;
             }
-            if (lastLoggedIn == null || lastLoggedIn != loggedIn()) {
+            String acc = nz(host.accountKey());
+            boolean accountChanged = lastAccount != null
+                    && !acc.equals(lastAccount);
+            lastAccount = acc;
+            if (lastLoggedIn == null || lastLoggedIn != loggedIn()
+                    || accountChanged) {
+                // Keluar/ganti akun (termasuk akun lain yang
+                // sama-sama masuk): cache akun lama dibuang.
                 generation++;
                 loading.clear();
+                waiters.clear();
+                podcastWaiters.clear();
                 cache.clear();
                 incompleteKeys.clear();
+                podcastShelves = null;
+                podcastFailed = false;
                 renderAll();
                 ensureLoad();
             } else {
@@ -902,24 +995,7 @@ public final class TabsLibrarySearch {
                 if ((saved == null || saved.isEmpty())
                         && !incompleteKeys.contains(sec.key)
                         && !loading.contains(sec.key)) {
-                    if (podcastShelves == null) {
-                        body.addView(Ui.loading(host, "Memuat Podcast…"));
-                        fetchPodcast();
-                        // render ulang saat tiba lewat polling ringan
-                        body.postDelayed(() -> {
-                            if (podcastShelves != null
-                                    && overlay.open) openSection(sec);
-                        }, 1200);
-                    } else if (podcastShelves.isEmpty()) {
-                        body.addView(Ui.empty(host, sec.empty, null));
-                    } else {
-                        for (Api.Section sh : podcastShelves) {
-                            body.addView(sectionHead(host, sh.title,
-                                    null, null));
-                            body.addView(cardShelf(host, sh.items,
-                                    false, null, 24));
-                        }
-                    }
+                    renderPodcastAll(sec, body);
                     return;
                 }
             }
@@ -944,6 +1020,85 @@ public final class TabsLibrarySearch {
             }
         }
 
+
+        /** Lihat Semua Podcast: semua rak discovery, semua
+         *  item tiap rak (grid, bukan rak terpotong 24),
+         *  menunggu hasil lewat waiter, gagal = coba lagi. */
+        private void renderPodcastAll(final LibSection sec,
+                                      final LinearLayout body) {
+            body.removeAllViews();
+            if (AudioFx.isOfflineMode(host.ctx())) {
+                body.addView(Ui.empty(host,
+                        "Mode offline aktif. Podcast butuh internet.",
+                        null));
+                return;
+            }
+            if (podcastShelves == null
+                    || podcastShelves.isEmpty()) {
+                if (podcastFailed && !podcastLoading) {
+                    body.addView(Ui.empty(host,
+                            "Podcast belum bisa dimuat. "
+                                    + "Periksa koneksi lalu coba lagi.",
+                            () -> {
+                                podcastFailed = false;
+                                podcastShelves = null;
+                                Api.invalidatePageCache("podcast");
+                                renderPodcastAll(sec, body);
+                            }));
+                    return;
+                }
+                body.addView(Ui.loading(host, "Memuat Podcast…"));
+                fetchPodcast(() -> {
+                    if (overlay.open) renderPodcastAll(sec, body);
+                });
+                return;
+            }
+            for (Api.Section sh : podcastShelves) {
+                body.addView(sectionHead(host, sh.title, null, null));
+                if (Ui.incompleteFlag(sh)) {
+                    body.addView(Ui.empty(host,
+                            "Sebagian podcast belum bisa dimuat.",
+                            () -> {
+                                podcastShelves = null;
+                                podcastFailed = false;
+                                Api.invalidatePageCache("podcast");
+                                renderPodcastAll(sec, body);
+                            }));
+                }
+                body.addView(podcastGrid(sh.items));
+            }
+        }
+
+        private View podcastGrid(List<Api.Item> items) {
+            LinearLayout grid = col(host.ctx());
+            grid.setPadding(dp(host, 20), dp(host, 4), dp(host, 20), 0);
+            int screenDp = Math.round(host.ctx().getResources()
+                    .getDisplayMetrics().widthPixels
+                    / host.ctx().getResources()
+                            .getDisplayMetrics().density);
+            int cellDp = Math.max(80, (screenDp - 40 - 16) / 2);
+            List<Api.Item> list = cleanItems(items);
+            for (int i = 0; i < list.size(); i += 2) {
+                LinearLayout gridRow = row(host.ctx());
+                gridRow.setGravity(Gravity.TOP);
+                LinearLayout.LayoutParams rlp = lp(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT);
+                if (i > 0) rlp.topMargin = dp(host, 20);
+                gridRow.setLayoutParams(rlp);
+                gridRow.addView(gridCell(list.get(i), false, cellDp));
+                if (i + 1 < list.size()) {
+                    View cell = gridCell(list.get(i + 1), false, cellDp);
+                    LinearLayout.LayoutParams clp =
+                            (LinearLayout.LayoutParams)
+                                    cell.getLayoutParams();
+                    clp.leftMargin = dp(host, 16);
+                    gridRow.addView(cell);
+                }
+                grid.addView(gridRow);
+            }
+            return grid;
+        }
 
         /** Tombol +: dialog buat playlist, bukan halaman baru. */
         private void showCreatePlaylist(final LibSection sec,
@@ -979,11 +1134,15 @@ public final class TabsLibrarySearch {
             final android.app.Dialog[] dlg = new android.app.Dialog[1];
             TextView cancel = Ui.text(ctx, "Batal", 15.5f, true, pal.muted);
             cancel.setGravity(Gravity.CENTER);
+            cancel.setMinHeight(dp(host, 48));
+            Ui.a11y(cancel, "Batal", null);
             cancel.setPadding(dp(host, 22), dp(host, 11), dp(host, 22), dp(host, 11));
             cancel.setOnClickListener(v -> { if (dlg[0] != null) dlg[0].dismiss(); });
             TextView create = Ui.text(ctx, "Buat", 15.5f, true, Color.WHITE);
             create.setGravity(Gravity.CENTER);
             create.setBackground(Ui.rounded(Ui.ACCENT, dp(host, 999)));
+            create.setMinHeight(dp(host, 48));
+            Ui.a11y(create, "Buat playlist", null);
             create.setPadding(dp(host, 26), dp(host, 11), dp(host, 26), dp(host, 11));
             LinearLayout.LayoutParams clp = lp(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -999,25 +1158,59 @@ public final class TabsLibrarySearch {
                     return;
                 }
                 create.setEnabled(false);
+                cancel.setEnabled(false);
                 create.setText("Membuat…");
                 Ui.io(() -> {
-                    boolean ok = false;
-                    try { ok = Api.createPlaylist(title); }
-                    catch (Throwable ignored) {}
-                    final boolean done = ok;
+                    Api.MutationResult mut;
+                    try { mut = Api.createPlaylistResult(title); }
+                    catch (Throwable t) {
+                        mut = new Api.MutationResult();
+                    }
+                    final boolean done = mut.ok;
+                    final boolean authExpired = mut.authExpired;
                     Ui.main(() -> {
-                        if (dlg[0] != null) dlg[0].dismiss();
-                        if (done) {
-                            host.toast("Playlist \u201c" + title + "\u201d dibuat");
-                            cache.remove(sec.key);
-                            incompleteKeys.remove(sec.key);
-                            fetch(sec, () -> {
-                                renderSection(sec);
-                                renderGrid(sec, body, sorted[0]);
-                            });
-                        } else {
-                            host.toast("Gagal membuat playlist");
+                        if (!done) {
+                            // Gagal: dialog TETAP terbuka dan
+                            // judul yang diketik tidak hilang,
+                            // bisa langsung coba lagi.
+                            create.setEnabled(true);
+                            cancel.setEnabled(true);
+                            create.setText("Buat");
+                            host.toast(authExpired
+                                    ? "Sesi berakhir. Masuk lagi, "
+                                            + "judulmu tetap di sini"
+                                    : "Gagal membuat playlist. "
+                                            + "Judulmu tetap di sini, "
+                                            + "coba lagi ya");
+                            return;
                         }
+                        if (dlg[0] != null) dlg[0].dismiss();
+                        cache.remove(sec.key);
+                        incompleteKeys.remove(sec.key);
+                        Api.invalidatePageCache("library|");
+                        fetch(sec, () -> {
+                            renderSection(sec);
+                            renderGrid(sec, body, sorted[0]);
+                            // Sukses hanya diklaim bila playlist
+                            // benar-benar muncul di akun.
+                            boolean appears = false;
+                            List<Api.Item> items = cache.get(sec.key);
+                            if (items != null) {
+                                for (Api.Item i : items) {
+                                    if (title.equalsIgnoreCase(
+                                            nz(i.title).trim())) {
+                                        appears = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            host.toast(appears
+                                    ? "Playlist \u201c" + title
+                                            + "\u201d dibuat"
+                                    : "Playlist belum muncul di "
+                                            + "akunmu. Muat ulang "
+                                            + "Perpus untuk memeriksa");
+                        });
                     });
                 });
             });
@@ -1055,6 +1248,9 @@ public final class TabsLibrarySearch {
             btn.setGravity(Gravity.CENTER);
             btn.setPadding(dp(host, 18), dp(host, 12),
                     dp(host, 18), dp(host, 12));
+            btn.setMinHeight(dp(host, 48));
+            btn.setGravity(Gravity.CENTER);
+            Ui.a11y(btn, "Coba lagi", null);
             btn.setOnClickListener(v -> {
                 body.removeAllViews();
                 body.addView(Ui.loading(host,
@@ -1171,11 +1367,17 @@ public final class TabsLibrarySearch {
             cell.addView(cap, lp(w, ViewGroup.LayoutParams.WRAP_CONTENT));
             cell.setLayoutParams(lp(w, ViewGroup.LayoutParams.WRAP_CONTENT));
             cell.setOnClickListener(v -> host.openItem(item));
-            // v1.3.0: long-press pop-up on cards too.
-            cell.setOnLongClickListener(v -> {
-                host.songMenuLong(item.toSong());
-                return true;
-            });
+            Ui.a11y(cell, nz(item.title) + ", "
+                    + Ui.captionOf(item), null);
+            // Long-press menu lagu hanya untuk lagu sungguhan;
+            // album/artis/playlist/podcast membuka halamannya
+            // dengan ketuk biasa, bukan menu rusak.
+            if (Ui.isSongItem(item)) {
+                cell.setOnLongClickListener(v -> {
+                    host.songMenuLong(item.toSong());
+                    return true;
+                });
+            }
             return cell;
         }
 
@@ -1183,7 +1385,9 @@ public final class TabsLibrarySearch {
 
         private String statsAccountName() {
             String name = nz(host.accountName()).trim();
-            return name.isEmpty() ? "Denny Damara Official" : name;
+            // Nama akun lama tidak boleh tampil setelah
+            // keluar/ganti akun.
+            return name.isEmpty() ? "Pengguna WaveBeat" : name;
         }
 
         /** Satu kartu gradasi di atas Playlist (mock kartu). */
@@ -1249,6 +1453,9 @@ public final class TabsLibrarySearch {
             bottomLp.topMargin = dp(host, 16);
             card.addView(bottom, bottomLp);
 
+            Ui.a11y(card, "Statistik dengar, "
+                    + fmtThousands(menit) + " menit didengarkan",
+                    null);
             card.setOnClickListener(v -> openStats());
             statsWrap.addView(card);
         }
@@ -1261,8 +1468,10 @@ public final class TabsLibrarySearch {
             LinearLayout head = row(ctx);
             head.setPadding(dp(host, 20), host.insetTop() + dp(host, 10),
                     dp(host, 20), dp(host, 10));
-            head.addView(Ui.topGlassCircle(host,
-                    Ui.IconView.CHEVRON_LEFT, v -> overlay.hide()));
+            View statsBack = Ui.topGlassCircle(host,
+                    Ui.IconView.CHEVRON_LEFT, v -> overlay.hide());
+            Ui.a11y(statsBack, "Kembali", null);
+            head.addView(statsBack);
             TextView title = Ui.text(ctx, "Statistik dengar", 26,
                     true, p.text);
             LinearLayout.LayoutParams titleLp = lp(
@@ -1298,6 +1507,9 @@ public final class TabsLibrarySearch {
                 chip.setBackground(per == period
                         ? statGradient(dp(host, 999))
                         : Ui.rounded(p.surface, dp(host, 999)));
+                chip.setMinHeight(dp(host, 48));
+                Ui.a11y(chip, labels[i],
+                        per == period ? Boolean.TRUE : Boolean.FALSE);
                 chip.setOnClickListener(v -> renderStatsBody(body, per));
                 LinearLayout.LayoutParams chipLp = lp(
                         ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -1776,6 +1988,8 @@ public final class TabsLibrarySearch {
         private boolean built = false;
         private boolean builtDark;
         private String builtPhoto = "";
+        private String lastAccount = null;
+        private boolean searchIncomplete = false;
         private int seq = 0;
         private int allSeq = 0;
         private Runnable pendingSearch = null;
@@ -1837,6 +2051,8 @@ public final class TabsLibrarySearch {
             x.setIconColor(p.muted);
             clear.addView(x, Ui.centered(dp(host, 16), dp(host, 16)));
             clear.setVisibility(View.GONE);
+            Ui.a11y(clear, "Hapus pencarian", null);
+            Ui.expandTouch(clear);
             clear.setOnClickListener(v -> {
                 suppressWatcher = true;
                 input.setText("");
@@ -1934,6 +2150,19 @@ public final class TabsLibrarySearch {
 
         @Override public void onShow() {
             if (!built) { build(); return; }
+            String acc = nz(host.accountKey());
+            boolean accountChanged = lastAccount != null
+                    && !acc.equals(lastAccount);
+            lastAccount = acc;
+            if (accountChanged) {
+                // Hasil akun lama tidak dipertahankan.
+                lastSections = null;
+                showingResults = false;
+                searchIncomplete = false;
+                seq++;
+                allSeq++;
+                Api.invalidatePageCache("search|");
+            }
             if (builtDark != host.dark()
                     || !builtPhoto.equals(nz(host.accountPhoto()))) {
                 build(); // preserves query + results
@@ -1967,6 +2196,9 @@ public final class TabsLibrarySearch {
                     24, true, p.text)), weightLp());
             TextView clearAll = Ui.text(ctx, "Hapus", 16, false, p.text);
             clearAll.setPadding(dp(host, 12), dp(host, 4), 0, dp(host, 4));
+            clearAll.setGravity(Gravity.CENTER_VERTICAL);
+            Ui.a11y(clearAll, "Hapus pencarian terbaru", null);
+            Ui.expandTouch(clearAll);
             clearAll.setOnClickListener(v -> {
                 NativeData.setRaw(ctx, NativeData.KEY_RECENT_SEARCHES, "[]");
                 renderRecent();
@@ -2018,12 +2250,16 @@ public final class TabsLibrarySearch {
             Ui.IconView x = new Ui.IconView(ctx, Ui.IconView.X);
             x.setIconColor(p.muted);
             xBtn.addView(x, Ui.centered(dp(host, 17), dp(host, 17)));
+            Ui.a11y(xBtn, "Hapus " + nz(item.title)
+                    + " dari pencarian terbaru", null);
+            Ui.expandTouch(xBtn);
             xBtn.setOnClickListener(v -> {
                 removeRecentAt(index);
                 renderRecent();
             });
             rowView.addView(xBtn, lp(dp(host, 36), dp(host, 44)));
 
+            Ui.a11y(rowView, nz(item.title) + ", " + sub, null);
             rowView.setOnClickListener(v -> openRecent(entry));
             wrap.addView(rowView);
             if (!last) {
@@ -2084,17 +2320,35 @@ public final class TabsLibrarySearch {
                 return;
             }
             showingResults = true;
+            searchIncomplete = false;
             final int mySeq = ++seq;
             results.removeAllViews();
             results.addView(Ui.loading(host, "Mencari…"));
             // Progresif: grup yang tiba duluan langsung tampil,
             // tidak menunggu enam grup selesai semua.
-            Ui.io(() -> Api.searchProgressive(q, (sections, done) ->
-                    Ui.main(() -> {
+            Ui.io(() -> Api.searchProgressiveResult(q,
+                    (result, done) -> Ui.main(() -> {
+                        List<Api.Section> sections = result.sections;
                         if (mySeq != seq) return;
                         if (!q.equals(query.trim())) return;
                         if (!done && (sections == null
                                 || sections.isEmpty())) return;
+                        if (done) {
+                            // Bendera Api bila ada; tanpa itu,
+                            // hasil kosong total tidak diklaim
+                            // pasti "tidak ada hasil".
+                            searchIncomplete = result.incomplete
+                                    || result.failed
+                                    || sections == null
+                                    || sections.isEmpty();
+                            if (sections != null) {
+                                for (Api.Section sec : sections) {
+                                    if (Ui.incompleteFlag(sec)) {
+                                        searchIncomplete = true;
+                                    }
+                                }
+                            }
+                        }
                         lastSections = sections;
                         lastQuery = q;
                         renderSections(sections, q);
@@ -2111,16 +2365,37 @@ public final class TabsLibrarySearch {
                     if (s == null) continue;
                     List<Api.Item> items = cleanItems(s.items);
                     if (!items.isEmpty()) {
-                        usable.add(new Api.Section(nz(s.title),
-                                nz(s.subtitle), items));
+                        Api.Section copy = new Api.Section(
+                                nz(s.title), nz(s.subtitle), items);
+                        copy.moreBrowseId = nz(s.moreBrowseId);
+                        copy.moreParams = nz(s.moreParams);
+                        copy.videoShelf = s.videoShelf;
+                        usable.add(copy);
                     }
                 }
             }
             if (usable.isEmpty()) {
                 results.addView(Ui.empty(host,
-                        "Tidak ada hasil untuk \"" + q + "\".",
-                        () -> doSearch(q)));
+                        searchIncomplete
+                                ? "Pencarian belum bisa dimuat. "
+                                        + "Periksa koneksi lalu "
+                                        + "coba lagi."
+                                : "Tidak ada hasil untuk \""
+                                        + q + "\".",
+                        () -> {
+                            Api.invalidatePageCache("search|");
+                            doSearch(q);
+                        }));
                 return;
+            }
+            if (searchIncomplete) {
+                results.addView(Ui.empty(host,
+                        "Sebagian hasil belum bisa dimuat. "
+                                + "Yang tampil belum tentu semuanya.",
+                        () -> {
+                            Api.invalidatePageCache("search|");
+                            doSearch(q);
+                        }));
             }
             for (Api.Section section : usable) {
                 results.addView(resultSection(section, q));
@@ -2245,9 +2520,11 @@ public final class TabsLibrarySearch {
             LinearLayout head = row(ctx);
             head.setPadding(dp(host, 20), dp(host, 14),
                     dp(host, 20), dp(host, 10));
-            head.addView(Ui.topGlassCircle(host,
+            View allBack = Ui.topGlassCircle(host,
                     Ui.IconView.CHEVRON_LEFT,
-                    v -> renderSections(lastSections, lastQuery)));
+                    v -> renderSections(lastSections, lastQuery));
+            Ui.a11y(allBack, "Kembali ke hasil pencarian", null);
+            head.addView(allBack);
             TextView t = Ui.oneLine(Ui.text(ctx, title, 28, true, p.text));
             LinearLayout.LayoutParams tlp = weightLp();
             tlp.leftMargin = dp(host, 14);
@@ -2261,9 +2538,17 @@ public final class TabsLibrarySearch {
             // (continuation), gabung tanpa duplikat.
             Ui.io(() -> {
                 List<Api.Item> fetched = new ArrayList<>();
+                boolean fetchIncomplete = false;
                 try {
-                    fetched = Api.searchSectionAll(q, title);
-                } catch (Throwable ignored) {}
+                    Api.GridResult grid =
+                            Api.searchSectionAllResult(q, title);
+                    fetched = grid.items;
+                    fetchIncomplete = grid.incomplete
+                            || grid.failed;
+                } catch (Throwable ignored) {
+                    fetchIncomplete = true;
+                }
+                final boolean incompleteAll = fetchIncomplete;
                 final List<Api.Item> all = mergeItems(
                         fetched, section.items);
                 Ui.main(() -> {
@@ -2271,6 +2556,21 @@ public final class TabsLibrarySearch {
                     if (!q.equals(query.trim())) return;
                     renderAllBody(body, all, songSection,
                             artistSection);
+                    boolean grew = all.size()
+                            > section.items.size();
+                    if (!grew || incompleteAll) {
+                        // Halaman lanjutan kosong/gagal tidak
+                        // diam-diam dianggap sudah semuanya.
+                        body.addView(Ui.empty(host,
+                                "Hasil lanjutan belum bisa "
+                                        + "dimuat. Yang tampil "
+                                        + "belum tentu semuanya.",
+                                () -> {
+                                    Api.invalidatePageCache(
+                                            "search-all|");
+                                    openAllResults(section, q);
+                                }));
+                    }
                 });
             });
         }
@@ -2307,11 +2607,15 @@ public final class TabsLibrarySearch {
             }
             if (songSection) {
                 List<Api.Item> shown = songItemsOf(items);
-                for (Api.Item item : shown) {
+                for (Api.Item item : items) {
                     View rowView = Ui.songRow(host, item, shown, true);
                     rowView.setOnClickListener(v -> {
                         addRecentSearch(ctx, item);
-                        host.playItem(item, shown);
+                        if (Ui.isSongItem(item)) {
+                            host.playItem(item, shown);
+                        } else {
+                            host.openItem(item);
+                        }
                     });
                     body.addView(rowView);
                 }

@@ -64,10 +64,36 @@ public final class ExplorePages {
         return ctx.getResources().getDisplayMetrics().widthPixels;
     }
 
+    /** Overlay view (untuk backdrop frosted bar di shell). */
+    public View overlayView() { return overlay; }
+
+    public boolean isOpen() {
+        return !stack.isEmpty()
+                && overlay.getVisibility() == View.VISIBLE
+                && overlay.isShown();
+    }
+
     public boolean handleBack() {
-        if (stack.isEmpty()) return false;
+        // Halaman Eksplorasi yang sedang tersembunyi (tab
+        // lain aktif / overlay tidak tampil) tidak boleh
+        // menelan tombol kembali.
+        if (!isOpen()) return false;
         pop();
         return true;
+    }
+
+    /** Masihkah body ini bagian dari halaman yang terbuka?
+     *  Menggantikan generasi bersama yang membuang hasil
+     *  halaman induk begitu halaman anak dibuka/ditutup. */
+    private boolean alive(View body) {
+        if (body == null || !isOpen()) return false;
+        View cur = body;
+        while (cur != null) {
+            if (cur == overlay) return true;
+            cur = cur.getParent() instanceof View
+                    ? (View) cur.getParent() : null;
+        }
+        return false;
     }
 
     // ---- page stack ----------------------------------------------------
@@ -92,8 +118,10 @@ public final class ExplorePages {
         head.setOrientation(LinearLayout.VERTICAL);
         head.setPadding(Ui.dp(ctx, 20), host.insetTop() + Ui.dp(ctx, 14),
                 Ui.dp(ctx, 20), Ui.dp(ctx, 4));
-        head.addView(Ui.topGlassCircle(host,
-                Ui.IconView.CHEVRON_LEFT, v -> pop()));
+        View back = Ui.topGlassCircle(host,
+                Ui.IconView.CHEVRON_LEFT, v -> pop());
+        Ui.a11y(back, "Kembali", null);
+        head.addView(back);
         TextView t = Ui.text(ctx, title, 32, true, p.text);
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -213,14 +241,14 @@ public final class ExplorePages {
                              Api.Section section) {
         body.removeAllViews();
         body.addView(Ui.loading(host, "Memuat…"));
-        final int myGen = ++gen;
         Ui.io(() -> {
             Api.GridResult result = Api.browseGridResult(
                     section.moreBrowseId, section.moreParams);
             Ui.main(() -> {
-                if (myGen != gen) return;
+                if (!alive(body)) return;
                 body.removeAllViews();
-                if (result.incomplete) {
+                if (result.incomplete
+                        || Ui.incompleteFlag(section)) {
                     body.addView(loadFailure(
                             "Sebagian kartu belum bisa dimuat. "
                                     + "Yang tampil di bawah ini "
@@ -250,6 +278,8 @@ public final class ExplorePages {
         btn.setGravity(Gravity.CENTER);
         btn.setPadding(Ui.dp(ctx, 18), Ui.dp(ctx, 12),
                 Ui.dp(ctx, 18), Ui.dp(ctx, 12));
+        btn.setMinHeight(Ui.dp(ctx, 48));
+        Ui.a11y(btn, "Coba lagi", null);
         btn.setOnClickListener(v -> retry.run());
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -268,21 +298,19 @@ public final class ExplorePages {
             return;
         }
         long songs = 0;
-        for (Api.Item i : items) {
-            if ("song".equals(i.kind)
-                    && !nz(i.videoId).isEmpty()) songs++;
-        }
-        if (!videoShelf && songs >= Math.max(1, items.size() * 3 / 4)) {
-            List<Api.Item> songItems = new ArrayList<>();
-            for (Api.Item i : items) {
-                if ("song".equals(i.kind)
-                        && !nz(i.videoId).isEmpty()) songItems.add(i);
-            }
+        for (Api.Item i : items) if (Ui.isSongItem(i)) songs++;
+        if (!videoShelf && songs == items.size()) {
+            List<Api.Item> songItems = new ArrayList<>(items);
             for (Api.Item i : songItems) {
                 body.addView(Ui.songRow(host, i, songItems, true));
             }
             return;
         }
+        // Campuran: semua item tampil sebagai kartu; kartu
+        // lagu tetap memutar dengan konteks antrean lagu
+        // section ini, item lain membuka halamannya.
+        final List<Api.Item> queue = new ArrayList<>();
+        for (Api.Item i : items) if (Ui.isSongItem(i)) queue.add(i);
         int pad = Ui.dp(ctx, 20);
         int gap = Ui.dp(ctx, 14);
         int cardW = (screenW() - pad * 2 - gap) / 2;
@@ -304,6 +332,9 @@ public final class ExplorePages {
                 if (videoShelf) {
                     card.setOnClickListener(v ->
                             host.playVideoAsAudio(item));
+                } else if (Ui.isSongItem(item)) {
+                    card.setOnClickListener(v ->
+                            host.playItem(item, queue));
                 }
                 LinearLayout.LayoutParams clp =
                         (LinearLayout.LayoutParams) card.getLayoutParams();
@@ -378,6 +409,7 @@ public final class ExplorePages {
         tlp.leftMargin = Ui.dp(ctx, 16);
         tlp.bottomMargin = Ui.dp(ctx, 16);
         card.addView(t, tlp);
+        Ui.a11y(card, label.replace("\n", " "), null);
         card.setOnClickListener(v -> click.run());
         return card;
     }
@@ -392,11 +424,11 @@ public final class ExplorePages {
         LinearLayout col = pushPage("Jenis\nmusik & suasana", "");
         LinearLayout body = bodyOf(col);
         body.addView(Ui.loading(host, "Memuat…"));
-        final int myGen = ++gen;
         Ui.io(() -> {
-            List<Api.MoodSection> sections = Api.moodSections();
+            List<Api.MoodSection> sections =
+                    Api.moodSectionsResult().sections;
             Ui.main(() -> {
-                if (myGen != gen) return;
+                if (!alive(body)) return;
                 body.removeAllViews();
                 if (sections.isEmpty()) {
                     body.addView(Ui.empty(host,
@@ -473,6 +505,7 @@ public final class ExplorePages {
         tlp.leftMargin = Ui.dp(ctx, 18);
         tlp.rightMargin = Ui.dp(ctx, 10);
         btn.addView(t, tlp);
+        Ui.a11y(btn, nz(mood.title), null);
         btn.setOnClickListener(v -> openCategory(mood));
         return btn;
     }
@@ -482,24 +515,73 @@ public final class ExplorePages {
         LinearLayout col = pushPage(nz(mood.title), "");
         LinearLayout body = bodyOf(col);
         body.addView(Ui.loading(host, "Memuat…"));
-        final int myGen = ++gen;
         Ui.io(() -> {
-            List<Api.Section> sections = Api.categoryShelves(
-                    mood.browseId, mood.params);
+            List<Api.Section> sections = Api.categoryShelvesResult(
+                    mood.browseId, mood.params).sections;
             Ui.main(() -> {
-                if (myGen != gen) return;
+                if (!alive(body)) return;
                 body.removeAllViews();
                 if (sections.isEmpty()) {
                     body.addView(Ui.empty(host,
-                            "Halaman ini tidak bisa dimuat.", null));
+                            "Halaman ini tidak bisa dimuat. "
+                                    + "Periksa koneksi lalu coba lagi.",
+                            () -> {
+                                Api.invalidatePageCache("browse|");
+                                body.removeAllViews();
+                                body.addView(Ui.loading(host,
+                                        "Memuat…"));
+                                openCategoryReload(mood, body);
+                            }));
                     return;
                 }
                 for (Api.Section s : sections) {
                     if (nz(s.title).isEmpty()) continue;
-                    body.addView(Ui.sectionView(host, s, false));
+                    body.addView(sectionWithMore(s, false));
                 }
             });
         });
+    }
+
+    private void openCategoryReload(Api.Mood mood,
+                                    LinearLayout body) {
+        Ui.io(() -> {
+            List<Api.Section> sections = Api.categoryShelvesResult(
+                    mood.browseId, mood.params).sections;
+            Ui.main(() -> {
+                if (!alive(body)) return;
+                body.removeAllViews();
+                if (sections.isEmpty()) {
+                    body.addView(Ui.empty(host,
+                            "Halaman ini tidak bisa dimuat. "
+                                    + "Periksa koneksi lalu coba lagi.",
+                            () -> openCategoryReload(mood, body)));
+                    return;
+                }
+                for (Api.Section s : sections) {
+                    if (nz(s.title).isEmpty()) continue;
+                    body.addView(sectionWithMore(s, false));
+                }
+            });
+        });
+    }
+
+    /** Section + Lihat Semua bila isinya lebih dari yang
+     *  nyaman digeser / server punya halaman lanjutan /
+     *  hasil ditandai belum lengkap. */
+    private View sectionWithMore(Api.Section s, boolean cards) {
+        boolean many = s.items != null && s.items.size() > 20
+                || !nz(s.moreBrowseId).isEmpty();
+        final Api.Section sec = s;
+        LinearLayout wrap = new LinearLayout(ctx);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        if (Ui.incompleteFlag(s)) {
+            wrap.addView(loadFailure(
+                    "Sebagian isi belum bisa dimuat.",
+                    () -> openSectionAll(sec)));
+        }
+        wrap.addView(Ui.sectionView(host, s, cards,
+                many ? () -> openSectionAll(sec) : null, 1));
+        return wrap;
     }
 
     // ---- Tangga lagu -----------------------------------------------------
@@ -516,6 +598,8 @@ public final class ExplorePages {
         country.setBackground(Ui.rounded(p.surface, Ui.dp(ctx, 999)));
         country.setPadding(Ui.dp(ctx, 16), Ui.dp(ctx, 9),
                 Ui.dp(ctx, 16), Ui.dp(ctx, 9));
+        country.setContentDescription("Wilayah tangga lagu: Indonesia");
+        country.setFocusable(false);
         LinearLayout countryRow = new LinearLayout(ctx);
         countryRow.setOrientation(LinearLayout.HORIZONTAL);
         countryRow.setPadding(Ui.dp(ctx, 20), Ui.dp(ctx, 10),
@@ -525,15 +609,27 @@ public final class ExplorePages {
 
         LinearLayout body = bodyOf(col);
         body.addView(Ui.loading(host, "Memuat…"));
-        final int myGen = ++gen;
+        loadCharts(body);
+    }
+
+    private void loadCharts(LinearLayout body) {
         Ui.io(() -> {
-            List<Api.Section> sections = Api.chartsSections();
+            List<Api.Section> sections =
+                    Api.chartsSectionsResult().sections;
             Ui.main(() -> {
-                if (myGen != gen) return;
+                if (!alive(body)) return;
                 body.removeAllViews();
                 if (sections.isEmpty()) {
                     body.addView(Ui.empty(host,
-                            "Tangga lagu tidak bisa dimuat.", null));
+                            "Tangga lagu tidak bisa dimuat. "
+                                    + "Periksa koneksi lalu coba lagi.",
+                            () -> {
+                                Api.invalidatePageCache("charts");
+                                body.removeAllViews();
+                                body.addView(Ui.loading(host,
+                                        "Memuat…"));
+                                loadCharts(body);
+                            }));
                     return;
                 }
                 for (Api.Section s : sections) {
@@ -647,14 +743,10 @@ public final class ExplorePages {
         mlp.leftMargin = Ui.dp(ctx, 12);
         row.addView(meta, mlp);
 
-        FrameLayout dots = new FrameLayout(ctx);
-        Ui.IconView icon = new Ui.IconView(ctx, Ui.IconView.DOTS);
-        icon.setIconColor(p.muted);
-        dots.addView(icon, Ui.centered(Ui.dp(ctx, 20), Ui.dp(ctx, 20)));
-        dots.setOnClickListener(v -> host.songMenuLong(item.toSong()));
-        row.addView(dots, new LinearLayout.LayoutParams(
-                Ui.dp(ctx, 40), Ui.dp(ctx, 44)));
-
+        // Artis bukan lagu: tidak ada titik tiga menu lagu.
+        Ui.a11y(row, "Peringkat " + rank + ", " + nz(item.title)
+                + (nz(item.subtitle).isEmpty()
+                        ? "" : ", " + item.subtitle), null);
         row.setOnClickListener(v -> host.openItem(item));
         return row;
     }
@@ -669,15 +761,27 @@ public final class ExplorePages {
         LinearLayout col = pushPage("Rilis baru", "");
         LinearLayout body = bodyOf(col);
         body.addView(Ui.loading(host, "Memuat…"));
-        final int myGen = ++gen;
+        loadNewReleases(body);
+    }
+
+    private void loadNewReleases(LinearLayout body) {
         Ui.io(() -> {
-            List<Api.Section> sections = Api.newReleasesSections();
+            List<Api.Section> sections =
+                    Api.newReleasesSectionsResult().sections;
             Ui.main(() -> {
-                if (myGen != gen) return;
+                if (!alive(body)) return;
                 body.removeAllViews();
                 if (sections.isEmpty()) {
                     body.addView(Ui.empty(host,
-                            "Rilis baru tidak bisa dimuat.", null));
+                            "Rilis baru tidak bisa dimuat. "
+                                    + "Periksa koneksi lalu coba lagi.",
+                            () -> {
+                                Api.invalidatePageCache("newReleases");
+                                body.removeAllViews();
+                                body.addView(Ui.loading(host,
+                                        "Memuat…"));
+                                loadNewReleases(body);
+                            }));
                     return;
                 }
                 for (Api.Section s : sections) {

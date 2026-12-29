@@ -2,6 +2,8 @@ package com.denny.music;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.os.Handler;
+import android.os.Looper;
 import android.webkit.CookieManager;
 
 import org.json.JSONObject;
@@ -15,6 +17,9 @@ import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * YouTube Music sign-in, two ways:
@@ -42,6 +47,44 @@ public class Auth {
     private static final String KEY_REFRESH = "refresh_token";
     private static final String KEY_EXPIRES = "expires_at_ms";
     public static final String ORIGIN = "https://music.youtube.com";
+
+    // Audit v1.20 (1+2): generasi sesi. Setiap keluar/masuk/
+    // sesi dicabut menaikkan generasi, jadi hasil async akun
+    // lama (fetchAccount dsb. di pemanggil) bisa dibuang
+    // dengan membandingkan generasi saat mulai vs selesai.
+    private static final AtomicLong GENERATION = new AtomicLong(0);
+    private static final List<Runnable> LISTENERS =
+            new CopyOnWriteArrayList<>();
+    // removeAllCookies itu async: selama clear belum
+    // terverifikasi (atau baru saja keluar), cookie lama
+    // TIDAK boleh dipakai lagi walau masih ada di store.
+    private static volatile boolean cookieClearPending = false;
+    private static volatile boolean loggedOutLatch = false;
+
+    public static long generation() { return GENERATION.get(); }
+
+    /** Dipanggil tiap sesi berganti (keluar/masuk/dicabut).
+     *  Thread pemanggil tidak dijamin main. */
+    public static void addSessionListener(Runnable r) {
+        if (r != null && !LISTENERS.contains(r)) LISTENERS.add(r);
+    }
+
+    public static void removeSessionListener(Runnable r) {
+        LISTENERS.remove(r);
+    }
+
+    private static void bumpGeneration() {
+        GENERATION.incrementAndGet();
+        for (Runnable r : LISTENERS) {
+            try { r.run(); } catch (Throwable ignored) {}
+        }
+    }
+
+    public static boolean isCookieClearPending() {
+        return cookieClearPending;
+    }
+
+    public interface ClearCallback { void onCleared(boolean verified); }
 
     // Public YouTube TV OAuth client (the one ytmusicapi / YouTube.js use
     // for the device flow). Not a personal credential.
@@ -107,17 +150,56 @@ public class Auth {
      * "" when there is no cookie session.
      */
     public static String cookie(Context ctx) {
-        String live = liveCookie();
-        if (live != null && !sapisid(live).isEmpty()) return live;
+        // Baru keluar / clear belum selesai: cookie lama di
+        // WebView store tidak boleh menghidupkan akun lama.
+        if (cookieClearPending || loggedOutLatch) return "";
         String saved = prefs(ctx).getString(KEY_COOKIE, "");
-        return saved != null && !sapisid(saved).isEmpty() ? saved : "";
+        boolean hasSaved = saved != null && !sapisid(saved).isEmpty();
+        String live = liveCookie();
+        if (live != null && !sapisid(live).isEmpty()) {
+            // Live-only tanpa salinan tersimpan dan tanpa
+            // token kode = sisa logout yang penghapusannya
+            // belum tuntas (mis. proses mati di tengah).
+            // Sesi web sah selalu menyimpan salinan saat
+            // login; sesi kode punya refresh token.
+            String refresh = prefs(ctx).getString(KEY_REFRESH, "");
+            if (!hasSaved
+                    && (refresh == null || refresh.isEmpty())) {
+                return "";
+            }
+            return live;
+        }
+        return hasSaved ? saved : "";
+    }
+
+    /** Cookie SAPISID lama masih di store padahal sesi
+     *  tersimpan sudah kosong (sisa logout). */
+    public static boolean hasStaleLiveCookie(Context ctx) {
+        if (!isCookieLoggedIn()) return false;
+        String saved = prefs(ctx).getString(KEY_COOKIE, "");
+        if (saved != null && !sapisid(saved).isEmpty()) return false;
+        String refresh = prefs(ctx).getString(KEY_REFRESH, "");
+        return refresh == null || refresh.isEmpty();
+    }
+
+    /** Nilai SAPISID live saat ini ("" bila tidak ada).
+     *  Untuk membedakan cookie lama vs hasil login baru;
+     *  jangan dicatat ke log/diagnostik. */
+    public static String liveSapisid() {
+        return sapisid(liveCookie());
     }
 
     /** Saves a copy of the live cookie session in private app storage. */
     public static void saveCookieSession(Context ctx) {
+        if (cookieClearPending) return; // jangan simpan sisa lama
         String live = liveCookie();
         if (live != null && !sapisid(live).isEmpty()) {
+            String before = prefs(ctx).getString(KEY_COOKIE, "");
             prefs(ctx).edit().putString(KEY_COOKIE, live).apply();
+            loggedOutLatch = false;
+            try { InnerTube.authCookie = live; }
+            catch (Throwable ignored) {}
+            if (!live.equals(before)) bumpGeneration();
         }
     }
 
@@ -127,19 +209,68 @@ public class Auth {
         return refresh != null && !refresh.isEmpty();
     }
 
-    /** Logout: drop tokens, the saved cookie copy, and all WebView cookies. */
+    /**
+     * Logout: drop tokens, the saved cookie copy, and all
+     * WebView cookies. Prefs di-commit sinkron dan cookie
+     * lama langsung tidak bisa dipakai (latch) selagi
+     * removeAllCookies yang async berjalan; generasi naik
+     * supaya hasil async akun lama dibuang pemanggil.
+     */
     public static void clear(Context ctx) {
+        loggedOutLatch = true;
+        cookieClearPending = true;
         prefs(ctx).edit()
                 .remove(KEY_COOKIE)
                 .remove(KEY_ACCESS)
                 .remove(KEY_REFRESH)
                 .remove(KEY_EXPIRES)
-                .apply();
+                .commit();
+        try { InnerTube.authCookie = ""; }
+        catch (Throwable ignored) {}
+        bumpGeneration();
+        clearCookiesVerified(null);
+    }
+
+    /**
+     * Hapus semua cookie WebView dan TUNGGU terverifikasi
+     * SAPISID benar-benar hilang (retry terbatas), baru
+     * callback dipanggil di main thread. Dipakai layar
+     * login sebelum memuat halaman Google supaya akun lama
+     * tidak terdeteksi sebagai login baru. Callback tetap
+     * dipanggil (verified=false) bila cookie membandel;
+     * pemanggil wajib tetap menolak cookie lama itu.
+     */
+    public static void clearCookiesVerified(ClearCallback cb) {
+        cookieClearPending = true;
+        clearCookiesAttempt(cb, 0);
+    }
+
+    private static void clearCookiesAttempt(
+            ClearCallback cb, int attempt) {
+        Handler main = new Handler(Looper.getMainLooper());
         try {
             CookieManager manager = CookieManager.getInstance();
-            manager.removeAllCookies(null);
+            manager.removeAllCookies(removed -> {
+                try { manager.flush(); } catch (Exception ignored) {}
+                main.post(() -> {
+                    if (!isCookieLoggedIn()) {
+                        cookieClearPending = false;
+                        if (cb != null) cb.onCleared(true);
+                    } else if (attempt < 4) {
+                        main.postDelayed(() ->
+                                clearCookiesAttempt(cb, attempt + 1),
+                                300);
+                    } else {
+                        cookieClearPending = false;
+                        if (cb != null) cb.onCleared(false);
+                    }
+                });
+            });
             manager.flush();
-        } catch (Exception ignored) {}
+        } catch (Exception e) {
+            cookieClearPending = false;
+            if (cb != null) main.post(() -> cb.onCleared(false));
+        }
     }
 
     /** Drops only the device-code tokens (revoked refresh token). */
@@ -149,6 +280,7 @@ public class Auth {
                 .remove(KEY_REFRESH)
                 .remove(KEY_EXPIRES)
                 .apply();
+        bumpGeneration();
     }
 
     private static void saveTokens(Context ctx, JSONObject token) {
@@ -211,6 +343,8 @@ public class Auth {
             JSONObject o = new JSONObject(r.body);
             if (r.status == 200 && !o.optString("access_token").isEmpty()) {
                 saveTokens(ctx, o);
+                loggedOutLatch = false;
+                bumpGeneration();
                 // v1.1.2 dual session: KEEP the cookie session too.
                 // Browse/library use the cookie (SAPISIDHASH, like
                 // ByteBeat); the player MUSIC clients use this

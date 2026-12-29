@@ -44,6 +44,12 @@ public final class SongMenu {
     public static void show(final Host host, final InnerTube.Song song,
                             boolean center) {
         if (host == null || song == null) return;
+        if (nz(song.videoId).isEmpty()) {
+            // Item bukan lagu (album/artis/playlist/podcast)
+            // tidak boleh membuka menu lagu yang rusak.
+            host.toast("Menu lagu tidak tersedia untuk item ini");
+            return;
+        }
         final Context ctx = host.ctx();
         if (ctx == null) return;
         try {
@@ -74,6 +80,19 @@ public final class SongMenu {
             panel.addView(divider(ctx, p));
             panel.addView(menuRow(host, Ui.IconView.PLUS, "Tambah ke playlist",
                     false, () -> showPlaylists(host, song, center)));
+            // Hapus dari playlist yang sedang dibuka: hanya
+            // tampil bila konteks playlist ada DAN lapisan
+            // data menyediakan penghapusannya, supaya tidak
+            // ada tombol mati/sukses palsu.
+            String ctxPlaylist = host.playlistContextId();
+            if (ctxPlaylist != null && !ctxPlaylist.isEmpty()) {
+                panel.addView(divider(ctx, p));
+                String ctxTitle = host.playlistContextTitle();
+                panel.addView(menuRow(host, Ui.IconView.TRASH,
+                        "Hapus dari playlist ini", false,
+                        () -> removeFromPlaylist(host, song,
+                                ctxPlaylist, ctxTitle)));
+            }
             // v1.7.5 (Denny): unduh lagu buat offline.
             panel.addView(divider(ctx, p));
             boolean downloaded = Downloads.isDownloaded(ctx, song.videoId);
@@ -114,23 +133,61 @@ public final class SongMenu {
     // ---- actions -----------------------------------------------------------
 
     private static void playNext(Host host, InnerTube.Song song) {
-        if (queueActive()) {
-            if (sendQueueAction(host, PlayerService.ACTION_PLAY_NEXT, song)) {
-                host.toast("Diputar berikutnya");
-                return;
-            }
+        // Tanpa antrean aktif, "Putar berikutnya" TIDAK
+        // langsung memutar lagu ini sekarang (itu tugas
+        // tombol Putar); jujur saja belum ada antrean.
+        if (!queueActive()) {
+            host.toast("Belum ada antrean aktif. "
+                    + "Putar lagu dulu, lalu lagu ini bisa "
+                    + "diputar berikutnya");
+            return;
         }
-        host.playSongs(Collections.singletonList(song), 0);
+        if (sendQueueAction(host, PlayerService.ACTION_PLAY_NEXT, song)) {
+            host.toast("Diputar berikutnya");
+        } else {
+            host.toast("Gagal menambah ke antrean");
+        }
     }
 
     private static void append(Host host, InnerTube.Song song) {
-        if (queueActive()) {
-            if (sendQueueAction(host, PlayerService.ACTION_APPEND, song)) {
-                host.toast("Ditambah ke antrean");
-                return;
-            }
+        if (!queueActive()) {
+            host.toast("Belum ada antrean aktif. "
+                    + "Putar lagu dulu, lalu lagu ini bisa "
+                    + "ditambah ke antrean");
+            return;
         }
-        host.playSongs(Collections.singletonList(song), 0);
+        if (sendQueueAction(host, PlayerService.ACTION_APPEND, song)) {
+            host.toast("Ditambah ke antrean");
+        } else {
+            host.toast("Gagal menambah ke antrean");
+        }
+    }
+
+    // ---- hapus dari playlist ----
+    // setVideoId dari konteks halaman playlist dipakai
+    // supaya instance yang tepat terhapus bila duplikat.
+
+    private static void removeFromPlaylist(final Host host,
+            final InnerTube.Song song, final String playlistId,
+            final String playlistTitle) {
+        host.toast("Menghapus dari playlist\u2026");
+        Ui.io(() -> {
+            Api.MutationResult r;
+            try {
+                r = Api.removeFromPlaylistResult(playlistId,
+                        song.videoId, host.setVideoIdFor(song));
+            } catch (Throwable t) {
+                r = new Api.MutationResult();
+            }
+            final Api.MutationResult result = r;
+            Ui.main(() -> host.toast(result.ok
+                    ? "Dihapus dari "
+                            + (nz(playlistTitle).isEmpty()
+                                    ? "playlist ini" : playlistTitle)
+                    : result.authExpired
+                            ? "Sesi berakhir. Masuk lagi lalu coba lagi"
+                            : "Gagal menghapus dari playlist"));
+        });
     }
 
     private static boolean queueActive() {
@@ -248,10 +305,20 @@ public final class SongMenu {
      * mulai dari lagu ini. Mode offline: radio butuh jaringan,
      * ditolak dengan pesan (unduhan tetap bisa diputar).
      */
+    private static final java.util.concurrent.atomic.AtomicInteger
+            RADIO_GEN = new java.util.concurrent.atomic.AtomicInteger();
+
     public static void startRadio(final Host host,
                                   final InnerTube.Song song) {
         if (host == null || song == null
                 || nz(song.videoId).isEmpty()) return;
+        // Token pembatalan: permintaan radio terbaru menang;
+        // hasil radio lama yang tiba belakangan dibuang dan
+        // tidak menimpa pilihan terbaru pengguna.
+        final int myGen = RADIO_GEN.incrementAndGet();
+        InnerTube.Song beforeSong = PlayerService.currentSong();
+        final String beforeId = beforeSong == null
+                ? "" : nz(beforeSong.videoId);
         if (AudioFx.isOfflineMode(host.ctx())) {
             host.toast("Mode offline aktif: radio tidak tersedia, "
                     + "putar lagu unduhan");
@@ -267,6 +334,15 @@ public final class SongMenu {
             } catch (Throwable ignored) {}
             final List<InnerTube.Song> result = radio;
             Ui.main(() -> {
+                if (myGen != RADIO_GEN.get()) return;
+                // Pengguna sudah memilih lagu lain selama radio
+                // dimuat: pilihan terbaru itu jangan dibatalkan
+                // oleh radio lama ini.
+                InnerTube.Song chosen = PlayerService.currentSong();
+                String chosenId = chosen == null
+                        ? "" : nz(chosen.videoId);
+                if (!chosenId.equals(beforeId)
+                        && !chosenId.equals(nz(song.videoId))) return;
                 if (result.isEmpty()) {
                     host.toast("Radio tidak tersedia untuk lagu ini");
                     return;
@@ -274,13 +350,8 @@ public final class SongMenu {
                 InnerTube.Song cur = PlayerService.currentSong();
                 if (cur != null && song.videoId.equals(cur.videoId)
                         && PlayerService.instance != null) {
+                    PlayerService.truncateQueueAfterCurrent();
                     synchronized (PlayerService.queue) {
-                        int keep = Math.min(PlayerService.index + 1,
-                                PlayerService.queue.size());
-                        while (PlayerService.queue.size() > keep) {
-                            PlayerService.queue.remove(
-                                    PlayerService.queue.size() - 1);
-                        }
                         java.util.Set<String> seen =
                                 new java.util.HashSet<>();
                         for (InnerTube.Song q : PlayerService.queue) {
@@ -359,6 +430,20 @@ public final class SongMenu {
         final Dialog dialog = showSheet(host, panel, center);
         if (dialog == null) return;
 
+        if (!Auth.isLoggedIn(ctx)) {
+            panel.removeView(loadingRow);
+            TextView login = Ui.text(ctx,
+                    "Masuk dulu untuk melihat playlist akunmu. "
+                            + "Favorit di HP ini tetap bisa dipakai.",
+                    15, false, p.muted);
+            login.setPadding(Ui.dp(ctx, 16), Ui.dp(ctx, 14),
+                    Ui.dp(ctx, 16), Ui.dp(ctx, 6));
+            panel.addView(login);
+            panel.addView(menuRow(host, Ui.IconView.PERSON,
+                    "Masuk ke YouTube Music", false,
+                    () -> host.avatarClicked()));
+            return;
+        }
         if (AudioFx.isOfflineMode(ctx)) {
             // Mode offline: playlist akun butuh jaringan;
             // Favorit lokal di atas tetap bisa dipakai.
@@ -373,33 +458,61 @@ public final class SongMenu {
         }
 
         Ui.io(() -> {
-            List<Api.Item> playlists = new ArrayList<>();
+            Api.GridResult grid = new Api.GridResult();
             try {
-                List<Api.Item> got = Api.accountPlaylists();
-                if (got != null) playlists = got;
+                Api.GridResult got = Api.accountPlaylistsResult();
+                if (got != null) grid = got;
             } catch (Throwable ignored) {}
-            final List<Api.Item> result = playlists;
+            final List<Api.Item> result =
+                    grid.items == null ? new ArrayList<>()
+                            : grid.items;
+            final boolean incomplete = grid.incomplete
+                    || grid.failed;
+            final boolean authExpired = grid.authExpired;
             Ui.main(() -> {
                 if (!dialog.isShowing()) return;
                 panel.removeView(loadingRow);
+                // Semua playlist yang dikembalikan tampil
+                // (sheet bisa digeser), tidak dipotong 30.
                 int shown = 0;
                 for (final Api.Item pl : result) {
-                    if (pl == null || shown >= 30) continue;
+                    if (pl == null) continue;
                     final String playlistId = playlistIdOf(pl);
                     if (playlistId.isEmpty()) continue;
                     shown++;
                     panel.addView(divider(ctx, p));
-                    panel.addView(menuRow(host, Ui.IconView.PLUS,
-                            nz(pl.title).isEmpty() ? "Playlist" : pl.title,
-                            false, () -> addToPlaylist(host, song, pl,
-                                    playlistId)));
+                    panel.addView(playlistRow(host, song, pl,
+                            playlistId, dialog));
                 }
                 if (shown == 0) {
+                    // Kosong bisa berarti memang belum ada
+                    // playlist ATAU muatan gagal: jangan
+                    // diklaim pasti kosong, beri coba lagi.
                     TextView empty = Ui.text(ctx,
-                            "Belum ada playlist di akunmu.", 15, false, p.muted);
+                            authExpired
+                                    ? "Sesi berakhir. Masuk lagi "
+                                            + "untuk melihat playlistmu."
+                                    : incomplete
+                                            ? "Playlist belum bisa dimuat."
+                                            : "Belum ada playlist "
+                                                    + "di akunmu.",
+                            15, false, p.muted);
                     empty.setPadding(Ui.dp(ctx, 16), Ui.dp(ctx, 14),
-                            Ui.dp(ctx, 16), Ui.dp(ctx, 14));
+                            Ui.dp(ctx, 16), Ui.dp(ctx, 6));
                     panel.addView(empty);
+                    panel.addView(menuRow(host, Ui.IconView.REFRESH,
+                            "Coba lagi", false, () -> {
+                                Api.invalidatePageCache("library|");
+                                showPlaylists(host, song, center);
+                            }));
+                } else if (incomplete) {
+                    TextView note = Ui.text(ctx,
+                            "Sebagian playlist belum bisa dimuat. "
+                                    + "Yang tampil belum tentu semuanya.",
+                            13.5f, false, p.muted);
+                    note.setPadding(Ui.dp(ctx, 16), Ui.dp(ctx, 10),
+                            Ui.dp(ctx, 16), Ui.dp(ctx, 10));
+                    panel.addView(note);
                 }
             });
         });
@@ -412,19 +525,69 @@ public final class SongMenu {
         return id;
     }
 
-    private static void addToPlaylist(final Host host,
-                                      final InnerTube.Song song,
-                                      final Api.Item pl,
-                                      final String playlistId) {
-        Ui.io(() -> {
-            boolean ok = false;
-            try { ok = Api.addToPlaylist(playlistId, song); }
-            catch (Throwable ignored) {}
-            final boolean result = ok;
-            Ui.main(() -> host.toast(result
-                    ? "Ditambah ke " + nz(pl.title)
-                    : "Gagal menambah ke " + nz(pl.title)));
+    /** Baris playlist: sheet tetap terbuka selama menambah;
+     *  gagal = sheet tidak hilang dan bisa coba playlist
+     *  lain, berhasil = sheet tertutup. */
+    private static View playlistRow(final Host host,
+            final InnerTube.Song song, final Api.Item pl,
+            final String playlistId, final Dialog dialog) {
+        Context ctx = host.ctx();
+        Ui.P p = Ui.palette(host.dark());
+        LinearLayout row = new LinearLayout(ctx);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(Ui.dp(ctx, 16), Ui.dp(ctx, 14),
+                Ui.dp(ctx, 16), Ui.dp(ctx, 14));
+        row.setMinimumHeight(Ui.dp(ctx, 48));
+        Ui.IconView icon = new Ui.IconView(ctx, Ui.IconView.PLUS);
+        icon.setIconColor(iconColor(Ui.IconView.PLUS));
+        icon.setStrokeUnits(1.8f);
+        row.addView(icon, new LinearLayout.LayoutParams(
+                Ui.dp(ctx, 22), Ui.dp(ctx, 22)));
+        TextView tv = Ui.oneLine(Ui.text(ctx,
+                nz(pl.title).isEmpty() ? "Playlist" : pl.title,
+                16.5f, false, p.text));
+        LinearLayout.LayoutParams tvLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        tvLp.leftMargin = Ui.dp(ctx, 14);
+        row.addView(tv, tvLp);
+        Ui.a11y(row, "Tambah ke playlist " + nz(pl.title), null);
+        final boolean[] busy = {false};
+        row.setOnClickListener(v -> {
+            if (busy[0]) return;
+            busy[0] = true;
+            row.setAlpha(0.55f);
+            tv.setText("Menambah ke " + nz(pl.title) + "\u2026");
+            Ui.io(() -> {
+                Api.MutationResult mut;
+                try {
+                    mut = Api.addToOwnedPlaylist(pl, song);
+                } catch (Throwable t) {
+                    mut = new Api.MutationResult();
+                }
+                final boolean result = mut.ok;
+                final boolean authExpired = mut.authExpired;
+                Ui.main(() -> {
+                    if (result) {
+                        if (dialog != null && dialog.isShowing()) {
+                            dialog.dismiss();
+                        }
+                        host.toast("Ditambah ke " + nz(pl.title));
+                    } else {
+                        busy[0] = false;
+                        row.setAlpha(1f);
+                        tv.setText(nz(pl.title).isEmpty()
+                                ? "Playlist" : pl.title);
+                        host.toast(authExpired
+                                ? "Sesi berakhir. Masuk lagi lalu coba lagi"
+                                : "Gagal menambah ke "
+                                        + nz(pl.title)
+                                        + ". Coba lagi ya");
+                    }
+                });
+            });
         });
+        return row;
     }
 
     // ---- sheet building (dipakai juga DetailActivity) ----------------------
@@ -527,6 +690,8 @@ public final class SongMenu {
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(Ui.dp(ctx, 16), Ui.dp(ctx, 14),
                 Ui.dp(ctx, 16), Ui.dp(ctx, 14));
+        row.setMinimumHeight(Ui.dp(ctx, 48));
+        Ui.a11y(row, label, check ? Boolean.TRUE : null);
         Ui.IconView icon = new Ui.IconView(ctx, iconType);
         icon.setIconColor(iconColor(iconType));
         icon.setStrokeUnits(1.8f);

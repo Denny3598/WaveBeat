@@ -37,6 +37,10 @@ public class LoginActivity extends Activity {
     private Button newCodeButton;
 
     private volatile boolean stopped = false;
+    // Generasi alur kode: minta kode baru / keluar akun di
+    // tengah jalan membatalkan worker lama, hasil token
+    // basi tidak boleh menyelesaikan login.
+    private volatile int flowToken = 0;
     private volatile Auth.DeviceCode current;
     private Thread worker;
 
@@ -76,6 +80,8 @@ public class LoginActivity extends Activity {
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         bar.addView(title);
         Button close = new Button(this);
+        close.setMinHeight(dp(48));
+        close.setMinWidth(dp(48));
         close.setText(Lang.t(this, "Tutup"));
         close.setTypeface(Ui.font(this, 700));
         close.setOnClickListener(v -> finish());
@@ -202,6 +208,7 @@ public class LoginActivity extends Activity {
 
     private Button secondaryButton(String label) {
         Button b = new Button(this);
+        b.setMinHeight(dp(48));
         b.setText(Lang.t(this, label));
         b.setTextSize(15);
         b.setAllCaps(false);
@@ -234,7 +241,11 @@ public class LoginActivity extends Activity {
 
     /** Requests a fresh code and polls until success / denial / expiry. */
     private void startFlow() {
-        if (worker != null) worker.interrupt();
+        final int token = ++flowToken;
+        final long authGen = Auth.generation();
+        if (worker != null && worker != Thread.currentThread()) {
+            worker.interrupt();
+        }
         runOnUiThread(() -> {
             codeView.setText("…");
             newCodeButton.setVisibility(View.GONE);
@@ -242,7 +253,7 @@ public class LoginActivity extends Activity {
         });
         worker = new Thread(() -> {
             Auth.DeviceCode d = Auth.requestDeviceCode();
-            if (stopped) return;
+            if (stopped || token != flowToken) return;
             if (d == null) {
                 runOnUiThread(() -> {
                     codeView.setText("—");
@@ -263,11 +274,14 @@ public class LoginActivity extends Activity {
 
             int interval = d.intervalSec;
             long deadline = System.currentTimeMillis() + d.expiresInSec * 1000L;
-            while (!stopped && System.currentTimeMillis() < deadline) {
+            while (!stopped && token == flowToken
+                    && System.currentTimeMillis() < deadline) {
                 try { Thread.sleep(interval * 1000L); }
                 catch (InterruptedException e) { return; }
-                if (stopped) return;
+                if (stopped || token != flowToken) return;
+                if (Auth.generation() != authGen) return;
                 Auth.PollResult r = Auth.pollToken(this, d.deviceCode);
+                if (stopped || token != flowToken) return;
                 switch (r) {
                     case SUCCESS:
                         runOnUiThread(() -> {
@@ -314,6 +328,7 @@ public class LoginActivity extends Activity {
     @Override
     protected void onDestroy() {
         stopped = true;
+        flowToken++;
         if (worker != null) worker.interrupt();
         super.onDestroy();
     }

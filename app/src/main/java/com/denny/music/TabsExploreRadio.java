@@ -201,6 +201,16 @@ public final class TabsExploreRadio {
         private final FrameLayout moodPage;
         private final LinearLayout moodColumn;
         private final LinearLayout moodBody;
+        private String cacheScope() {
+            return nz(host.accountKey()) + "|"
+                    + ContentLocale.hl() + "/" + ContentLocale.gl()
+                    + "|";
+        }
+
+        private String scopedMoodKey(Api.Mood m) {
+            return cacheScope() + moodKey(m);
+        }
+
         private Api.Mood currentMood;
         private List<Api.Section> currentSections;
         private int moodGen = 0;
@@ -212,6 +222,7 @@ public final class TabsExploreRadio {
         private boolean lastDark;
         private int lastWidth;
         private String lastPhoto;
+        private String lastAccount = null;
 
         // mood covers: lazy, max 3 concurrent (moodCover port)
         private final ArrayDeque<Runnable> coverQueue = new ArrayDeque<>();
@@ -275,19 +286,33 @@ public final class TabsExploreRadio {
             } else if (!nz(host.accountPhoto()).equals(lastPhoto)) {
                 replaceHeader();
             }
+            String acc = nz(host.accountKey());
+            if (lastAccount != null && !acc.equals(lastAccount)) {
+                // Keluar/ganti akun: isi akun lama jangan
+                // tetap tampil; muat ulang Jelajahi.
+                loaded = false;
+                moods = null;
+                currentSections = null;
+                Api.invalidateMoods();
+                Api.invalidatePageCache("browse|");
+            }
+            lastAccount = acc;
             if (!loaded && !loading) load();
         }
 
         @Override
         public void refresh(boolean force) {
-            if (loading) return;
-            if (loaded && !force) return;
             if (force) {
+                gen++; // hasil muatan lama dibuang
+                loading = false;
+                loaded = false;
                 COVER_CACHE.clear();
                 SHELF_CACHE.clear();
                 Api.invalidateMoods();
                 Api.invalidatePageCache("browse|");
             }
+            if (loading) return;
+            if (loaded && !force) return;
             load();
         }
 
@@ -377,7 +402,7 @@ public final class TabsExploreRadio {
             tile.setBackground(Ui.rounded(stripe, Ui.dp(ctx, 18)));
             tile.setForeground(whiteRipple(ctx, 18));
             tile.setClickable(true);
-            tile.setContentDescription(nz(mood.title));
+            Ui.a11y(tile, nz(mood.title), null);
 
             // right cover, 72% wide, duotone
             final ImageView cover = new ImageView(ctx);
@@ -441,7 +466,7 @@ public final class TabsExploreRadio {
         private void fetchCover(final Api.Mood mood, final ImageView cover,
                                 final int myGen) {
             String known = !nz(mood.thumbnail).isEmpty()
-                    ? mood.thumbnail : COVER_CACHE.get(moodKey(mood));
+                    ? mood.thumbnail : COVER_CACHE.get(scopedMoodKey(mood));
             if (known != null && !known.isEmpty()) {
                 loadCoverBitmap(known, cover);
                 return;
@@ -453,9 +478,9 @@ public final class TabsExploreRadio {
             Ui.io(() -> {
                 String url = "";
                 List<Api.Section> shelves =
-                        Api.browseShelves(mood.browseId, mood.params);
+                        Api.browseShelvesResult(mood.browseId, mood.params).sections;
                 if (shelves != null && !shelves.isEmpty()) {
-                    SHELF_CACHE.put(moodKey(mood), shelves);
+                    SHELF_CACHE.put(scopedMoodKey(mood), shelves);
                     outer:
                     for (Api.Section s : shelves) {
                         if (s == null || s.items == null) continue;
@@ -468,7 +493,7 @@ public final class TabsExploreRadio {
                     }
                 }
                 if (!url.isEmpty()) {
-                    COVER_CACHE.put(moodKey(mood), url);
+                    COVER_CACHE.put(scopedMoodKey(mood), url);
                     Api.rememberMoodCover(mood, url);
                 }
                 final String found = url;
@@ -528,8 +553,10 @@ public final class TabsExploreRadio {
             head.setGravity(Gravity.CENTER_VERTICAL);
             head.setPadding(Ui.dp(ctx, 20), host.insetTop() + Ui.dp(ctx, 12),
                     Ui.dp(ctx, 20), Ui.dp(ctx, 4));
-            head.addView(Ui.topGlassCircle(host,
-                    Ui.IconView.CHEVRON_LEFT, v -> closeMood()));
+            View back = Ui.topGlassCircle(host,
+                    Ui.IconView.CHEVRON_LEFT, v -> closeMood());
+            Ui.a11y(back, "Kembali", null);
+            head.addView(back);
             Ui.P p = Ui.palette(host.dark());
             TextView title = Ui.oneLine(Ui.text(ctx,
                     currentMood == null ? "" : nz(currentMood.title),
@@ -544,7 +571,7 @@ public final class TabsExploreRadio {
 
         private void loadMood(final Api.Mood mood, boolean force) {
             final int myGen = ++moodGen;
-            List<Api.Section> cached = force ? null : SHELF_CACHE.get(moodKey(mood));
+            List<Api.Section> cached = force ? null : SHELF_CACHE.get(scopedMoodKey(mood));
             if (cached != null && !cached.isEmpty()) {
                 currentSections = cached;
                 renderMoodSections();
@@ -554,9 +581,9 @@ public final class TabsExploreRadio {
             moodBody.addView(Ui.loading(host, "Memuat…"));
             Ui.io(() -> {
                 List<Api.Section> result =
-                        Api.browseShelves(mood.browseId, mood.params);
+                        Api.browseShelvesResult(mood.browseId, mood.params).sections;
                 final List<Api.Section> clean = cleanSections(result);
-                if (!clean.isEmpty()) SHELF_CACHE.put(moodKey(mood), clean);
+                if (!clean.isEmpty()) SHELF_CACHE.put(scopedMoodKey(mood), clean);
                 Ui.main(() -> {
                     if (myGen != moodGen || currentMood != mood) return;
                     if (clean.isEmpty()) {
@@ -577,6 +604,16 @@ public final class TabsExploreRadio {
             moodBody.removeAllViews();
             if (currentSections == null) return;
             for (Api.Section s : currentSections) {
+                if (Ui.incompleteFlag(s)) {
+                    moodBody.addView(Ui.empty(host,
+                            "Sebagian isi \"" + nz(s.title)
+                                    + "\" belum bisa dimuat.",
+                            () -> {
+                                if (currentMood != null) {
+                                    loadMood(currentMood, true);
+                                }
+                            }));
+                }
                 moodBody.addView(Ui.sectionView(host, s, false));
             }
         }
@@ -589,7 +626,17 @@ public final class TabsExploreRadio {
             if (s == null || s.items == null || s.items.isEmpty()) continue;
             List<Api.Item> items = new ArrayList<>();
             for (Api.Item i : s.items) if (i != null) items.add(i);
-            if (!items.isEmpty()) out.add(new Api.Section(s.title, s.subtitle, items));
+            if (!items.isEmpty()) {
+                Api.Section copy = new Api.Section(
+                        s.title, s.subtitle, items);
+                // Metadata Selengkapnya/video jangan dibuang:
+                // tanpa ini Lihat Semua + tukar audio rak
+                // video hilang di Jelajahi/Radio.
+                copy.moreBrowseId = nz(s.moreBrowseId);
+                copy.moreParams = nz(s.moreParams);
+                copy.videoShelf = s.videoShelf;
+                out.add(copy);
+            }
         }
         return out;
     }
@@ -625,6 +672,9 @@ public final class TabsExploreRadio {
         private boolean lastDark;
         private int lastWidth;
         private String lastPhoto;
+        private String lastAccount = null;
+        private int tileGen = 0;
+        private String renderedShelfSig = "";
 
         RadioPage(Host h) {
             host = h;
@@ -666,14 +716,28 @@ public final class TabsExploreRadio {
             } else if (!nz(host.accountPhoto()).equals(lastPhoto)) {
                 replaceHeader();
             }
+            String acc = nz(host.accountKey());
+            if (lastAccount != null && !acc.equals(lastAccount)) {
+                loaded = false;
+                tiles = null;
+                shelves = null;
+                renderedShelfSig = "";
+                Api.invalidatePageCache("radio");
+            }
+            lastAccount = acc;
             if (!loaded && !loading) load();
         }
 
         @Override
         public void refresh(boolean force) {
+            if (force) {
+                gen++;
+                loading = false;
+                loaded = false;
+                Api.invalidatePageCache("radio");
+            }
             if (loading) return;
             if (loaded && !force) return;
-            if (force) Api.invalidatePageCache("radio");
             load();
         }
 
@@ -708,20 +772,24 @@ public final class TabsExploreRadio {
             });
             Ui.io(() -> {
                 final List<Api.Section> clean =
-                        cleanSections(Api.radioShelves());
+                        cleanSections(Api.radioShelvesResult().sections);
                 Ui.main(() -> {
                     if (myGen != gen) return;
                     shelves = clean;
                     shelvesDone[0] = true;
                     renderShelves();
                     finishLoad(myGen, tilesDone, shelvesDone);
-                    // Artwork mix menyusul: rak tampil dulu.
+                    // Artwork mix menyusul: rak tampil dulu,
+                    // lalu cover diperbarui DI TEMPAT. Render
+                    // ulang penuh membuat semua cover berkedip
+                    // placeholder; di sini bitmap lama tetap
+                    // tampil sampai bitmap baru siap.
                     Ui.io(() -> {
                         boolean changed = Api.fillRadioArtwork(clean);
                         if (changed) {
                             Ui.main(() -> {
                                 if (myGen == gen && shelves == clean) {
-                                    renderShelves();
+                                    updateShelfArtwork(clean);
                                 }
                             });
                         }
@@ -784,7 +852,9 @@ public final class TabsExploreRadio {
             tile.setElevation(Ui.dp(ctx, 5));
             tile.setForeground(whiteRipple(ctx, 18));
             tile.setClickable(true);
-            tile.setContentDescription(label);
+            Ui.a11y(tile, label
+                    + (nz(item.subtitle).isEmpty()
+                            ? "" : ", " + item.subtitle), null);
 
             // Lingkaran lembut dekoratif seperti contoh.
             View deco = new View(ctx) {
@@ -844,12 +914,23 @@ public final class TabsExploreRadio {
             // Klik: cari lagu segar hari ini lalu putar;
             // fallback berlapis di Api.radioDailySongs.
             tile.setOnClickListener(v -> {
+                final int myTileGen = ++tileGen;
+                InnerTube.Song before = PlayerService.currentSong();
+                final String beforeId = before == null
+                        ? "" : nz(before.videoId);
                 host.toast("Memuat " + label + "\u2026");
                 Ui.io(() -> {
-                    List<Api.Item> found = Api.radioDailySongs(item);
+                    List<Api.Item> found =
+                            Api.radioDailySongsResult(item).items;
                     List<InnerTube.Song> songs = new ArrayList<>();
                     for (Api.Item c : found) songs.add(c.toSong());
                     Ui.main(() -> {
+                        if (myTileGen != tileGen) return;
+                        InnerTube.Song now =
+                                PlayerService.currentSong();
+                        String nowId = now == null
+                                ? "" : nz(now.videoId);
+                        if (!nowId.equals(beforeId)) return;
                         if (songs.isEmpty()) {
                             host.toast("Tidak bisa memuat, periksa koneksi");
                         } else {
@@ -861,6 +942,61 @@ public final class TabsExploreRadio {
             return tile;
         }
 
+        private String shelfSig(List<Api.Section> list) {
+            StringBuilder sb = new StringBuilder();
+            if (list != null) {
+                for (Api.Section sec : list) {
+                    sb.append(nz(sec.title)).append('#');
+                    if (sec.items != null) {
+                        for (Api.Item i : sec.items) {
+                            sb.append(nz(i.browseId)).append('/')
+                                    .append(nz(i.videoId)).append('/')
+                                    .append(nz(i.title)).append(';');
+                        }
+                    }
+                }
+            }
+            return sb.toString();
+        }
+
+        /** Perbarui cover rak yang sudah tampil tanpa
+         *  membangun ulang view-nya (tanpa kedip). */
+        private void updateShelfArtwork(List<Api.Section> list) {
+            if (list == null) return;
+            if (!shelfSig(list).equals(renderedShelfSig)) {
+                renderShelves();
+                return;
+            }
+            List<ImageView> covers = new ArrayList<>();
+            collectCovers(body, covers);
+            int idx = 0;
+            for (Api.Section sec : list) {
+                if (sec.items == null) continue;
+                for (Api.Item item : sec.items) {
+                    if (idx >= covers.size()) return;
+                    ImageView cover = covers.get(idx++);
+                    if (!nz(item.thumbnail).isEmpty()) {
+                        // Ukuran sama dengan itemCard 158dp:
+                        // cache Img kena sinkron bila sudah ada.
+                        Img.load(cover, item.thumbnail, 316);
+                    }
+                }
+            }
+        }
+
+        private void collectCovers(View v, List<ImageView> out) {
+            if (v instanceof Ui.RoundImage) {
+                out.add((ImageView) v);
+                return;
+            }
+            if (v instanceof ViewGroup) {
+                ViewGroup g = (ViewGroup) v;
+                for (int i = 0; i < g.getChildCount(); i++) {
+                    collectCovers(g.getChildAt(i), out);
+                }
+            }
+        }
+
         /** Mix shelves as card shelves with official artwork. */
         private void renderShelves() {
             body.removeAllViews();
@@ -868,19 +1004,28 @@ public final class TabsExploreRadio {
             if (shelves.isEmpty()) {
                 boolean hasTiles = tiles != null && !tiles.isEmpty();
                 if (hasTiles) {
-                    Ui.P p = Ui.palette(host.dark());
-                    TextView t = Ui.text(ctx,
-                            "Belum ada mix yang bisa ditampilkan.",
-                            15, false, p.muted);
-                    t.setPadding(Ui.dp(ctx, 20), Ui.dp(ctx, 28),
-                            Ui.dp(ctx, 20), Ui.dp(ctx, 8));
-                    body.addView(t);
+                    body.addView(Ui.empty(host,
+                            "Mix Radio belum bisa dimuat. "
+                                    + "Periksa koneksi lalu coba lagi.",
+                            () -> refresh(true)));
                 }
                 // both empty: finishLoad shows empty + retry
                 return;
             }
+            renderedShelfSig = shelfSig(shelves);
             for (Api.Section s : shelves) {
+                if (Ui.incompleteFlag(s)) {
+                    body.addView(Ui.empty(host,
+                            "Sebagian mix belum bisa dimuat.",
+                            () -> refresh(true)));
+                }
                 body.addView(Ui.sectionView(host, s, true));
+            }
+            boolean hasTiles = tiles != null && !tiles.isEmpty();
+            if (!hasTiles) {
+                body.addView(Ui.empty(host,
+                        "Kartu Radio belum bisa dimuat.",
+                        () -> refresh(true)));
             }
         }
     }

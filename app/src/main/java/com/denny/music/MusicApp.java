@@ -39,7 +39,7 @@ public class MusicApp extends Application {
             try {
                 StringWriter sw = new StringWriter();
                 error.printStackTrace(new PrintWriter(sw));
-                String trace = sw.toString();
+                String trace = sanitize(sw.toString());
                 if (trace.length() > 6000) trace = trace.substring(0, 6000);
                 getSharedPreferences(PREFS, MODE_PRIVATE).edit()
                         .putString(KEY, System.currentTimeMillis() + "\n"
@@ -57,6 +57,37 @@ public class MusicApp extends Application {
     }
 
     /**
+     * Audit v1.20-37: sanitasi diagnostik di sumbernya.
+     * Pesan exception bisa memuat fragmen token (mis.
+     * PoToken), cookie, header Authorization, query URL
+     * bertoken, atau email; semuanya diredaksi sebelum
+     * disimpan/ditampilkan/disalin. Nama kelas/metode dan
+     * baris stack trace tetap utuh.
+     */
+    public static String sanitize(String text) {
+        if (text == null || text.isEmpty()) return text == null ? "" : text;
+        String out = text;
+        out = out.replaceAll(
+                "(?i)(bearer|sapishash|authorization|cookie|"
+                        + "po[_-]?token|access[_-]?token|"
+                        + "refresh[_-]?token|id[_-]?token|"
+                        + "sapisid|apisid|__secure-[13]papisid|"
+                        + "visitor[_-]?data|password|secret)"
+                        + "\\s*[:=]?\\s*\\S+",
+                "$1=[diredaksi]");
+        out = out.replaceAll(
+                "(https?://[^\\s?]+)\\?[^\\s]+",
+                "$1?[diredaksi]");
+        out = out.replaceAll(
+                "[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}",
+                "[email diredaksi]");
+        // Token panjang base64/hex tanpa spasi.
+        out = out.replaceAll(
+                "[A-Za-z0-9_\\-]{40,}", "[token diredaksi]");
+        return out;
+    }
+
+    /**
      * Short human summary of the last recorded crash, or null.
      * Shown once per crash; the full record stays available in
      * Diagnostik aplikasi.
@@ -66,7 +97,7 @@ public class MusicApp extends Application {
             SharedPreferences p = ctx.getSharedPreferences(PREFS, MODE_PRIVATE);
             String raw = p.getString(KEY, null);
             if (raw == null || raw.isEmpty()) return null;
-            String[] lines = raw.split("\n");
+            String[] lines = sanitize(raw).split("\n");
             String stamp = lines.length > 0 ? lines[0].trim() : "";
             if (stamp.equals(p.getString(KEY_SHOWN, ""))) return null;
             p.edit().putString(KEY_SHOWN, stamp).apply();
@@ -111,7 +142,7 @@ public class MusicApp extends Application {
                 sb.append("Belum ada crash yang tercatat.");
                 return sb.toString();
             }
-            String[] lines = raw.split("\n", 3);
+            String[] lines = sanitize(raw).split("\n", 3);
             long at = 0;
             try { at = Long.parseLong(lines[0].trim()); }
             catch (Throwable ignored) {}

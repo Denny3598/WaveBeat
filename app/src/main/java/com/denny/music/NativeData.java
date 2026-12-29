@@ -82,6 +82,33 @@ public final class NativeData {
      * KEY_HISTORY ("music-history", bentuk sama seperti WebView).
      */
     public static final String KEY_PLAY_STATS = "__play_stats__";
+    /** Keadaan pemutar terakhir (antrean/indeks/posisi/mode)
+     *  untuk pemulihan sesudah proses mati; bukan "music-*". */
+    public static final String KEY_PLAYER_STATE =
+            "__player_state__";
+
+    public static void savePlayerState(Context ctx, String json,
+                                       boolean commit) {
+        if (ctx == null) return;
+        try {
+            SharedPreferences.Editor ed = prefs(ctx).edit();
+            if (json == null || json.isEmpty()) {
+                ed.remove(KEY_PLAYER_STATE);
+            } else {
+                ed.putString(KEY_PLAYER_STATE, json);
+            }
+            if (commit) ed.commit(); else ed.apply();
+        } catch (Throwable ignored) {}
+    }
+
+    public static String loadPlayerState(Context ctx) {
+        if (ctx == null) return null;
+        try {
+            return prefs(ctx).getString(KEY_PLAYER_STATE, null);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
 
     public static String playlistSort(Context ctx, String key) {
         if (ctx == null || key == null || key.isEmpty()) return "";
@@ -492,6 +519,12 @@ public final class NativeData {
     private static final int STATS_EVENTS_MAX = 1000;
     private static String obsVid = "";
     private static boolean obsRecorded = false;
+    // Sesi putar PlayerService (Audit25): sesi baru = play
+    // baru walau videoId sama (repeat-one, lagu sama
+    // berurutan, ketuk ulang), sesi sama = resume/seek/
+    // retry tidak dihitung lagi. 0 = belum ada sesi (poll).
+    private static long obsSession = 0;
+    private static long obsRecordedAtMs = 0;
     private static long obsLastMs = 0;
     private static int obsPrevPosMs = -1;
     private static double obsUnflushedSec = 0;
@@ -520,6 +553,7 @@ public final class NativeData {
                 flushStats(ctx, true);
                 obsVid = "";
                 obsRecorded = false;
+                obsSession = 0;
                 obsPrevPosMs = -1;
                 obsLastMs = now;
                 return;
@@ -531,15 +565,14 @@ public final class NativeData {
                 obsPrevPosMs = -1;
                 obsLastMs = now;
             }
-            // Ulang satu lagu: posisi balik ke awal setelah jauh.
-            if (playing && obsRecorded && obsPrevPosMs > 15000
-                    && positionMs >= 0 && positionMs < 2000) {
-                flushStats(ctx, true);
-                obsRecorded = false;
-            }
+            // Repeat/lagu sama berurutan TIDAK ditebak dari
+            // posisi balik ke awal: seek manual ke awal bukan
+            // play baru (Audit25). Play baru lagu sama datang
+            // lewat sesi baru notePlaybackStarted().
             if (playing && !obsRecorded) {
                 recordPlay(ctx, song, now);
                 obsRecorded = true;
+                obsRecordedAtMs = now;
                 obsLastMs = now;
                 obsPrevPosMs = positionMs;
                 return;
@@ -584,6 +617,48 @@ public final class NativeData {
      */
     public static synchronized void notePlaybackStarted(Context ctx,
             String songJson, int positionMs) {
+        observePlayback(ctx, songJson, true, positionMs);
+    }
+
+    /**
+     * Sama, dengan identitas sesi putar PlayerService.
+     * Sesi berubah = lagu dimuat ulang (termasuk repeat-one
+     * dan lagu sama berurutan) = satu play baru, berapa pun
+     * posisinya. Sesi sama (resume dari jeda, seek-complete,
+     * retry error lagu yang sama) tidak dicatat ulang.
+     * Bila poll Main/Detail keburu mencatat lagu ini sebelum
+     * sesi tiba (catatan <8 detik, sesi lama), sesi diadopsi
+     * tanpa hitung dobel.
+     */
+    public static synchronized void notePlaybackStarted(Context ctx,
+            String songJson, int positionMs, long sessionId) {
+        if (ctx == null || sessionId <= 0) {
+            observePlayback(ctx, songJson, true, positionMs);
+            return;
+        }
+        String vid = "";
+        try {
+            if (songJson != null && !songJson.isEmpty()) {
+                vid = new JSONObject(songJson)
+                        .optString("videoId");
+            }
+        } catch (Throwable ignored) {}
+        long now = System.currentTimeMillis();
+        if (!vid.isEmpty() && vid.equals(obsVid)
+                && sessionId != obsSession) {
+            boolean pollBeatUs = obsRecorded
+                    && now - obsRecordedAtMs < 8000;
+            if (!pollBeatUs && obsRecorded) {
+                // Play baru lagu yang sama.
+                flushStats(ctx, true);
+                obsRecorded = false;
+                obsPrevPosMs = -1;
+                obsLastMs = now;
+            }
+            obsSession = sessionId;
+        } else if (!vid.equals(obsVid)) {
+            obsSession = sessionId;
+        }
         observePlayback(ctx, songJson, true, positionMs);
     }
 

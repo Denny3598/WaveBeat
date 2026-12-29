@@ -33,6 +33,13 @@ public class WebLoginActivity extends Activity {
 
     private WebView web;
     private boolean finished = false;
+    // Audit v1.20-1: SAPISID yang sudah ada sebelum login
+    // dimulai (akun lama / akun yang sedang aktif) tidak
+    // boleh dianggap hasil login baru. Login selesai hanya
+    // bila cookie itu baru muncul/berubah, atau Google
+    // mengarahkan kembali ke music.youtube.com.
+    private String initialSapisid = "";
+    private boolean loginLoaded = false;
 
     private static final int INK = Color.rgb(29, 29, 31);
     private static final int CONTROL = Color.rgb(242, 242, 247);
@@ -63,7 +70,7 @@ public class WebLoginActivity extends Activity {
         circle.setShape(GradientDrawable.OVAL);
         circle.setColor(CONTROL);
         back.setBackground(circle);
-        back.setLayoutParams(new LinearLayout.LayoutParams(dp(44), dp(44)));
+        back.setLayoutParams(new LinearLayout.LayoutParams(dp(48), dp(48)));
         back.setContentDescription("Kembali");
         back.setOnClickListener(v -> finish());
         bar.addView(back);
@@ -94,15 +101,30 @@ public class WebLoginActivity extends Activity {
         web.setWebViewClient(new WebViewClient() {
             @Override
             public void onPageFinished(WebView view, String url) {
-                // Login selesai saat Google mengarahkan kembali dan
-                // cookie SAPISID sudah ada (cek yang sama seperti ByteBeat).
-                if (!finished && Auth.isCookieLoggedIn()) {
-                    finished = true;
-                    CookieManager.getInstance().flush();
-                    Auth.saveCookieSession(WebLoginActivity.this);
-                    setResult(RESULT_OK);
-                    finish();
+                if (finished || !loginLoaded) return;
+                String sid = Auth.liveSapisid();
+                if (sid.isEmpty()) return;
+                boolean backAtMusic = url != null
+                        && url.contains("music.youtube.com");
+                boolean newCookie = initialSapisid.isEmpty()
+                        || !sid.equals(initialSapisid);
+                // Halaman login Google sendiri dengan cookie
+                // lama yang sama BUKAN login selesai: itu
+                // yang dulu memulihkan akun lama seketika.
+                if (!backAtMusic && !newCookie) return;
+                if (!backAtMusic && !initialSapisid.isEmpty()
+                        && url != null
+                        && url.contains("accounts.google.com")) {
+                    // Cookie berubah di tengah alur akun:
+                    // tunggu arahan kembali ke Music supaya
+                    // sesi yang disimpan yang final.
+                    return;
                 }
+                finished = true;
+                CookieManager.getInstance().flush();
+                Auth.saveCookieSession(WebLoginActivity.this);
+                setResult(RESULT_OK);
+                finish();
             }
         });
 
@@ -111,7 +133,23 @@ public class WebLoginActivity extends Activity {
         root.addView(web);
         setContentView(root);
 
-        web.loadUrl(LOGIN_URL);
+        // Sisa logout (clear async belum tuntas / cookie
+        // lama tanpa sesi tersimpan): hapus dan TUNGGU
+        // terverifikasi hilang sebelum halaman Google
+        // dimuat, supaya akun lama tidak muncul lagi.
+        if (Auth.isCookieClearPending()
+                || Auth.hasStaleLiveCookie(this)) {
+            Auth.clearCookiesVerified(verified -> {
+                if (isFinishing() || isDestroyed()) return;
+                initialSapisid = Auth.liveSapisid();
+                loginLoaded = true;
+                web.loadUrl(LOGIN_URL);
+            });
+        } else {
+            initialSapisid = Auth.liveSapisid();
+            loginLoaded = true;
+            web.loadUrl(LOGIN_URL);
+        }
     }
 
     private int dp(int v) {

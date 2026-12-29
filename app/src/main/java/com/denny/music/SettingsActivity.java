@@ -70,6 +70,9 @@ public class SettingsActivity extends Activity {
         // Unduhan bisa selesai/terhapus selagi halaman daftar
         // terbuka (mis. kembali dari pemutar): segarkan daftar.
         if (page == PAGE_DOWNLOADS) showDownloadsPage();
+        // Kembali dari izin "pasang aplikasi": pakai APK
+        // pembaruan yang sudah terunduh, jangan unduh ulang.
+        Updater.resumePendingInstall(this);
     }
 
     private String t(String id, String english) {
@@ -170,7 +173,7 @@ public class SettingsActivity extends Activity {
         // ---- TAMPILAN ----
         col.addView(sectionLabel(t("TAMPILAN", "APPEARANCE")));
         LinearLayout g1 = group();
-        g1.addView(switchRow(Ui.IconView.MOON, 0xFF7C3AED, 0xFF2563EB,
+        g1.addView(switchRowCompact(Ui.IconView.MOON, 0xFF7C3AED, 0xFF2563EB,
                 t("Tema gelap", "Dark theme"),
                 dark ? t("Gelap", "Dark") : t("Terang", "Light"),
                 dark, on -> {
@@ -179,35 +182,35 @@ public class SettingsActivity extends Activity {
                     recreate();
                 }));
         g1.addView(divider());
-        g1.addView(accentRow(Ui.IconView.PALETTE, 0xFFEC4899, 0xFFF97316,
+        g1.addView(accentRowCompact(Ui.IconView.PALETTE, 0xFFEC4899, 0xFFF97316,
                 t("Warna aksen", "Accent colour"),
-                t("Sesuaikan warna aplikasi", "Match the app colour"),
+                t("Warna aplikasi", "App colour"),
                 "", this::pickAccent));
         g1.addView(divider());
-        g1.addView(logoValueRow(0xFFF97316, 0xFF8B5CF6,
+        g1.addView(logoValueRowCompact(0xFFF97316, 0xFF8B5CF6,
                 t("Ikon aplikasi", "App icon"),
-                t("Ganti background ikon di layar utama",
-                        "Change the home-screen icon background"),
-                AppIcons.currentLabel(this), this::showAppIconsPage));
+                t("Background ikon layar utama",
+                        "Home-screen icon background"),
+                t(AppIcons.currentLabel(this), AppIcons.currentLabel(this)), this::showAppIconsPage));
         g1.addView(divider());
-        g1.addView(switchRow(Ui.IconView.DISC, 0xFFEC4899, 0xFF8B5CF6,
+        g1.addView(switchRowCompact(Ui.IconView.DISC, 0xFFEC4899, 0xFF8B5CF6,
                 t("Cover bergerak", "Animated cover"),
-                t("Cover album bergerak di pemutar",
-                        "Moving album cover in the player"),
+                t("Cover bergerak di pemutar",
+                        "Moving cover in the player"),
                 coverMotionEnabled(this), on ->
                         prefs.edit().putBoolean("coverMotion", on)
                                 .apply()));
         g1.addView(divider());
-        g1.addView(valueRow(Ui.IconView.HOME, 0xFFFA2D55, 0xFFF97316,
+        g1.addView(valueRowCompact(Ui.IconView.HOME, 0xFFFA2D55, 0xFFF97316,
                 t("Tab awal", "Start tab"),
-                t("Tab saat aplikasi dibuka",
-                        "Tab shown when the app opens"),
+                t("Saat aplikasi dibuka",
+                        "When the app opens"),
                 startTabLabel(), this::pickStartTab));
         g1.addView(divider());
-        g1.addView(switchRow(Ui.IconView.WAVE, 0xFF0EA5E9, 0xFF22C55E,
+        g1.addView(switchRowCompact(Ui.IconView.WAVE, 0xFF0EA5E9, 0xFF22C55E,
                 t("Kurangi animasi", "Reduce animations"),
-                t("Animasi lebih ringan untuk HP berat",
-                        "Lighter animations for slower phones"),
+                t("Animasi lebih ringan",
+                        "Lighter animations"),
                 prefs.getBoolean("reduceAnimations", false), on ->
                         prefs.edit()
                                 .putBoolean("reduceAnimations", on)
@@ -217,29 +220,26 @@ public class SettingsActivity extends Activity {
         // ---- BAHASA ----
         col.addView(sectionLabel(t("BAHASA", "LANGUAGE")));
         LinearLayout gLang = group();
-        gLang.addView(valueRow(Ui.IconView.GLOBE, 0xFF0EA5E9, 0xFF2563EB,
+        gLang.addView(valueRowCompact(Ui.IconView.GLOBE, 0xFF0EA5E9, 0xFF2563EB,
                 t("Bahasa aplikasi", "App language"),
-                t("Bahasa tampilan WaveBeat",
-                        "WaveBeat display language"),
+                t("Tampilan WaveBeat", "WaveBeat display"),
                 Lang.NAMES[Lang.indexOf(langCode)],
                 this::pickLanguage));
         gLang.addView(divider());
-        gLang.addView(valueRow(Ui.IconView.MIC, 0xFF7C3AED, 0xFFEC4899,
+        gLang.addView(valueRowCompact(Ui.IconView.MIC, 0xFF7C3AED, 0xFFEC4899,
                 t("Bahasa konten", "Content language"),
-                t("Bahasa isi YouTube Music",
-                        "YouTube Music content language"),
+                t("Isi YouTube Music", "YouTube Music content"),
                 contentLanguageLabel(), this::pickContentLanguage));
         gLang.addView(divider());
-        gLang.addView(valueRow(Ui.IconView.EXPLORE, 0xFF22C55E, 0xFF0EA5E9,
+        gLang.addView(valueRowCompact(Ui.IconView.EXPLORE, 0xFF22C55E, 0xFF0EA5E9,
                 t("Wilayah konten", "Content region"),
-                t("Negara isi YouTube Music",
-                        "YouTube Music content country"),
+                t("Negara konten", "Content country"),
                 contentRegionLabel(), this::pickContentRegion));
         gLang.addView(divider());
-        gLang.addView(valueRow(Ui.IconView.TEXT_A, 0xFFF59E0B, 0xFFEF4444,
+        gLang.addView(valueRowCompact(Ui.IconView.TEXT_A, 0xFFF59E0B, 0xFFEF4444,
                 t("Romanisasi lirik", "Lyrics romanisation"),
-                t("Tulisan Latin di bawah lirik",
-                        "Latin text under the lyrics"),
+                t("Latin di bawah lirik",
+                        "Latin under the lyrics"),
                 romanisationLabel(), this::pickRomanisation));
         col.addView(gLang);
 
@@ -250,6 +250,13 @@ public class SettingsActivity extends Activity {
                 t("Kualitas audio", "Audio quality"),
                 t("Kualitas streaming lagu", "Song streaming quality"),
                 qualityLabel(), this::pickQuality));
+        g2.addView(divider());
+        g2.addView(switchRow(Ui.IconView.RADIO, 0xFF0EA5E9, 0xFF22C55E,
+                t("Mode hemat data", "Data saver"),
+                t("Data seluler kualitas rendah, Wi-Fi normal",
+                        "Low quality on mobile data, normal on Wi-Fi"),
+                dataSaverEnabled(this), on -> prefs.edit()
+                        .putBoolean("dataSaver", on).apply()));
         g2.addView(divider());
         g2.addView(switchRow(Ui.IconView.SUN, 0xFFF59E0B, 0xFFF97316,
                 t("Layar selalu nyala", "Keep screen on"),
@@ -277,7 +284,8 @@ public class SettingsActivity extends Activity {
                 t("Atur bass, vokal, dan treble",
                         "Adjust bass, vocals, and treble"),
                 AudioFx.eqEnabled(this)
-                        ? AudioFx.eq9PresetLabel(this)
+                        ? t(AudioFx.eq9PresetLabel(this),
+                                AudioFx.eq9PresetLabel(this))
                         : t("Mati", "Off"),
                 this::showEqualizerPage));
         g2.addView(divider());
@@ -313,18 +321,24 @@ public class SettingsActivity extends Activity {
         // ---- UNDUHAN & CACHE ----
         col.addView(sectionLabel(t("UNDUHAN & CACHE", "DOWNLOADS & CACHE")));
         LinearLayout g4 = group();
-        java.util.List<InnerTube.Song> downloaded = Downloads.list(this);
-        g4.addView(valueRow(Ui.IconView.DOWNLOAD, 0xFF2563EB, 0xFF06B6D4,
+        // Pindai unduhan/cache di latar belakang: membuka
+        // Pengaturan tidak boleh macet di thread utama.
+        View downloadsRow = valueRow(Ui.IconView.DOWNLOAD,
+                0xFF2563EB, 0xFF06B6D4,
                 t("Unduhan offline", "Offline downloads"),
                 t("Lagu tersimpan di perangkat ini",
                         "Songs saved on this device"),
-                downloaded.isEmpty()
-                        ? t("Belum ada", "None yet")
-                        : downloaded.size() + " "
-                                + t("lagu", "songs") + " \u2022 "
-                                + Downloads.formatBytes(
-                                        Downloads.totalBytes(this)),
-                this::showDownloadsPage));
+                "\u2026", this::showDownloadsPage);
+        g4.addView(downloadsRow);
+        asyncRowValue(downloadsRow, () -> {
+            java.util.List<InnerTube.Song> downloaded =
+                    Downloads.list(this);
+            return downloaded.isEmpty()
+                    ? t("Belum ada", "None yet")
+                    : downloaded.size() + " " + t("lagu", "songs")
+                            + " \u2022 " + Downloads.formatBytes(
+                                    Downloads.totalBytes(this));
+        });
         g4.addView(divider());
         g4.addView(valueRow(Ui.IconView.BARS, 0xFF0D9488, 0xFF2563EB,
                 t("Kualitas unduhan", "Download quality"),
@@ -362,10 +376,13 @@ public class SettingsActivity extends Activity {
                         "Maximum streaming song cache"),
                 cacheLimitLabel(), this::pickCacheLimit));
         g4.addView(divider());
-        g4.addView(valueRow(Ui.IconView.TRASH, 0xFFEF4444, 0xFFEC4899,
+        View clearCacheRow = valueRow(Ui.IconView.TRASH,
+                0xFFEF4444, 0xFFEC4899,
                 t("Hapus cache", "Clear cache"),
-                cacheSizeLabel(),
-                t("Hapus", "Clear"), this::confirmClearCache));
+                "\u2026",
+                t("Hapus", "Clear"), this::confirmClearCache);
+        g4.addView(clearCacheRow);
+        asyncRowSubtitle(clearCacheRow, this::cacheSizeLabel);
         col.addView(g4);
 
         // ---- AKUN ----
@@ -739,16 +756,28 @@ public class SettingsActivity extends Activity {
 
     private LinearLayout rowBase(int iconType, int colorFrom, int colorTo,
                                  String label, String sub) {
-        return rowBase(iconType, colorFrom, colorTo, label, sub, false);
+        return rowBase(iconType, colorFrom, colorTo, label, sub,
+                false, false);
     }
 
     private LinearLayout rowBase(int iconType, int colorFrom, int colorTo,
                                  String label, String sub, boolean logo) {
+        return rowBase(iconType, colorFrom, colorTo, label, sub,
+                logo, false);
+    }
+
+    // compact hanya untuk TAMPILAN + BAHASA (Denny): baris
+    // lebih ringkas seperti bagian lain, teks membungkus
+    // penuh (tidak terpotong), bagian lain tidak berubah.
+    private LinearLayout rowBase(int iconType, int colorFrom, int colorTo,
+                                 String label, String sub, boolean logo,
+                                 boolean compact) {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(Ui.dp(this, 16), Ui.dp(this, 13),
-                Ui.dp(this, 16), Ui.dp(this, 13));
+        row.setPadding(Ui.dp(this, 16),
+                Ui.dp(this, compact ? 9 : 13),
+                Ui.dp(this, 16), Ui.dp(this, compact ? 9 : 13));
 
         // v1.5.8 (Denny): ikon flat biasa seperti mockup /
         // ikon kualitas audio, bukan emoji 3D; glyph putih
@@ -764,31 +793,39 @@ public class SettingsActivity extends Activity {
             // Ui.WaveBeatLogoView); latar tile gradasi baris
             // tidak diubah.
             iconBox.addView(new Ui.WaveBeatLogoView(this),
-                    Ui.centered(Ui.dp(this, 34), Ui.dp(this, 23)));
+                    Ui.centered(Ui.dp(this, compact ? 30 : 34),
+                            Ui.dp(this, compact ? 20 : 23)));
         } else {
             Ui.IconView icon = new Ui.IconView(this, iconType);
             icon.setIconColor(0xFFFFFFFF);
             icon.setStrokeUnits(2.2f);
-            iconBox.addView(icon,
-                    Ui.centered(Ui.dp(this, 26), Ui.dp(this, 26)));
+            iconBox.addView(icon, Ui.centered(
+                    Ui.dp(this, compact ? 23 : 26),
+                    Ui.dp(this, compact ? 23 : 26)));
         }
+        int iconSize = compact ? 40 : 44;
         row.addView(iconBox, new LinearLayout.LayoutParams(
-                Ui.dp(this, 44), Ui.dp(this, 44)));
+                Ui.dp(this, iconSize), Ui.dp(this, iconSize)));
 
         LinearLayout meta = new LinearLayout(this);
         meta.setOrientation(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams metaLp = new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        metaLp.leftMargin = Ui.dp(this, 14);
+        metaLp.leftMargin = Ui.dp(this, compact ? 12 : 14);
         // Judul + subjudul membungkus (tidak terpotong
         // "…") di semua bahasa; nilai kanan dibatasi
         // lebarnya di valueRowTail supaya tidak menekan.
-        TextView labelTv = Ui.text(this, label, 17, false, p.text);
+        TextView labelTv = Ui.text(this, label,
+                compact ? 16 : 17, false, p.text);
         labelTv.setMaxLines(2);
+        labelTv.setEllipsize(null);
         meta.addView(labelTv);
         if (sub != null && !sub.isEmpty()) {
-            TextView s = Ui.text(this, sub, 13.5f, false, p.muted);
-            s.setMaxLines(3);
+            TextView s = Ui.text(this, sub,
+                    compact ? 12.5f : 13.5f, false, p.muted);
+            s.setMaxLines(compact ? 2 : 3);
+            s.setEllipsize(null);
+            s.setTag("rowSubtitle");
             LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -823,7 +860,22 @@ public class SettingsActivity extends Activity {
 
     private View switchRow(int iconType, int colorFrom, int colorTo,
                            String label, String sub, boolean on, BoolFn fn) {
-        LinearLayout row = rowBase(iconType, colorFrom, colorTo, label, sub);
+        return switchRow(iconType, colorFrom, colorTo, label, sub,
+                on, fn, false);
+    }
+
+    private View switchRowCompact(int iconType, int colorFrom,
+                                  int colorTo, String label,
+                                  String sub, boolean on, BoolFn fn) {
+        return switchRow(iconType, colorFrom, colorTo, label, sub,
+                on, fn, true);
+    }
+
+    private View switchRow(int iconType, int colorFrom, int colorTo,
+                           String label, String sub, boolean on,
+                           BoolFn fn, boolean compact) {
+        LinearLayout row = rowBase(iconType, colorFrom, colorTo,
+                label, sub, false, compact);
         Switch sw = coloredSwitch(on, fn);
         row.addView(sw);
         row.setOnClickListener(v -> sw.setChecked(!sw.isChecked()));
@@ -834,7 +886,15 @@ public class SettingsActivity extends Activity {
                           String label, String sub, String value, Runnable fn) {
         return valueRowTail(
                 rowBase(iconType, colorFrom, colorTo, label, sub),
-                value, fn);
+                value, fn, false);
+    }
+
+    private View valueRowCompact(int iconType, int colorFrom,
+                                 int colorTo, String label,
+                                 String sub, String value,
+                                 Runnable fn) {
+        return valueRowTail(rowBase(iconType, colorFrom, colorTo,
+                label, sub, false, true), value, fn, true);
     }
 
     /** Baris nilai dengan garis logo WaveBeat di tile-nya. */
@@ -843,15 +903,34 @@ public class SettingsActivity extends Activity {
                               Runnable fn) {
         return valueRowTail(
                 rowBase(0, colorFrom, colorTo, label, sub, true),
-                value, fn);
+                value, fn, false);
     }
 
-    private View valueRowTail(LinearLayout row, String value, Runnable fn) {
+    private View logoValueRowCompact(int colorFrom, int colorTo,
+                                     String label, String sub,
+                                     String value, Runnable fn) {
+        return valueRowTail(rowBase(0, colorFrom, colorTo, label,
+                sub, true, true), value, fn, true);
+    }
+
+    private View valueRowTail(LinearLayout row, String value,
+                              Runnable fn, boolean compact) {
         if (value != null && !value.isEmpty()) {
-            TextView v = Ui.oneLine(Ui.text(this, value, 15, false,
-                    t("Hapus", "Clear").equals(value) ? Ui.ACCENT : p.muted));
+            TextView v = Ui.text(this, value,
+                    compact ? 14 : 15, false,
+                    t("Hapus", "Clear").equals(value) ? Ui.ACCENT : p.muted);
+            if (compact) {
+                // Nilai panjang (mis. "Ikuti bahasa aplikasi",
+                // "Otomatis dari lokasi (Indonesia)") membungkus
+                // maks 2 baris, tidak terpotong "...".
+                v.setMaxLines(2);
+                v.setEllipsize(null);
+            } else {
+                Ui.oneLine(v);
+            }
+            v.setTag("rowValue");
             v.setGravity(Gravity.END);
-            v.setMaxWidth(Ui.dp(this, 132));
+            v.setMaxWidth(Ui.dp(this, compact ? 118 : 132));
             LinearLayout.LayoutParams vLp =
                     new LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -886,11 +965,63 @@ public class SettingsActivity extends Activity {
 
     /** Baris Warna aksen: nama warna saja (Denny), tanpa
      *  lingkaran warna; lingkaran hanya di popup-nya. */
-    private View accentRow(int iconType, int colorFrom, int colorTo,
-                           String label, String sub, String value,
-                           Runnable fn) {
-        return valueRow(iconType, colorFrom, colorTo, label, sub,
-                accentLabels()[accentSelected()], fn);
+    private View accentRowCompact(int iconType, int colorFrom,
+                                  int colorTo, String label,
+                                  String sub, String value,
+                                  Runnable fn) {
+        return valueRowCompact(iconType, colorFrom, colorTo,
+                label, sub, accentLabels()[accentSelected()], fn);
+    }
+
+    // Nilai/subjudul baris yang dihitung di latar belakang
+    // (pindai cache/unduhan tidak di thread utama).
+    private interface TextSupplier { String get(); }
+
+    private TextView findTagged(View root, String tag) {
+        if (tag.equals(root.getTag())
+                && root instanceof TextView) {
+            return (TextView) root;
+        }
+        if (root instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) root;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                TextView found = findTagged(g.getChildAt(i), tag);
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
+    private void asyncRowValue(View row, TextSupplier supplier) {
+        TextView target = findTagged(row, "rowValue");
+        if (target == null) return;
+        Ui.io(() -> {
+            String text;
+            try { text = supplier.get(); }
+            catch (Throwable t) { text = ""; }
+            final String done = text;
+            Ui.main(() -> {
+                if (!isFinishing() && !isDestroyed()) {
+                    target.setText(done);
+                }
+            });
+        });
+    }
+
+    private void asyncRowSubtitle(View row, TextSupplier supplier) {
+        TextView target = findTagged(row, "rowSubtitle");
+        if (target == null) return;
+        Ui.io(() -> {
+            String text;
+            try { text = supplier.get(); }
+            catch (Throwable t) { text = ""; }
+            final String done = text;
+            Ui.main(() -> {
+                if (!isFinishing() && !isDestroyed()) {
+                    target.setText(done);
+                }
+            });
+        });
     }
 
     // ---- pickers ------------------------------------------------------------
@@ -1414,7 +1545,8 @@ public class SettingsActivity extends Activity {
                     : nameTf);
             meta.addView(nameTv);
             TextView sample = Ui.oneLine(Ui.text(this,
-                    "Bernyanyi bersama di bawah bintang",
+                    t("Bernyanyi bersama di bawah bintang",
+                            "Singing together under the stars"),
                     14.5f, false, p.muted));
             sample.setTypeface(lyricTypeface(name, false));
             // Font script naik/turunnya tinggi: jangan sampai
@@ -1501,7 +1633,7 @@ public class SettingsActivity extends Activity {
             inner.setPadding(Ui.dp(this, 18), Ui.dp(this, 18),
                     Ui.dp(this, 18), Ui.dp(this, 18));
             card.addView(inner);
-            inner.addView(Ui.text(this, section.title,
+            inner.addView(Ui.text(this, t(section.title, section.title),
                     21, true, p.text));
             TextView sub = Ui.text(this,
                     t(section.subtitleId, section.subtitleEn),
@@ -1550,7 +1682,7 @@ public class SettingsActivity extends Activity {
         LinearLayout cell = new LinearLayout(this);
         cell.setOrientation(LinearLayout.VERTICAL);
         cell.setGravity(Gravity.CENTER_HORIZONTAL);
-        cell.setContentDescription(option.label);
+        cell.setContentDescription(t(option.label, option.label));
         cell.setPadding(Ui.dp(this, 6), Ui.dp(this, 12),
                 Ui.dp(this, 6), Ui.dp(this, 10));
         GradientDrawable outline = new GradientDrawable();
@@ -1589,7 +1721,8 @@ public class SettingsActivity extends Activity {
         frameLp.rightMargin = Ui.dp(this, 9);
         cell.addView(frame, frameLp);
 
-        TextView label = Ui.oneLine(Ui.text(this, option.label,
+        TextView label = Ui.oneLine(Ui.text(this,
+                t(option.label, option.label),
                 13, selected, selected ? p.text : p.muted));
         label.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams labelLp = new LinearLayout.LayoutParams(
@@ -1602,7 +1735,8 @@ public class SettingsActivity extends Activity {
             if (option.key.equals(AppIcons.currentKey(this))) return;
             if (AppIcons.apply(this, option)) {
                 toast(t("Ikon aplikasi diganti: ",
-                        "App icon changed: ") + option.label + ". "
+                        "App icon changed: ")
+                        + t(option.label, option.label) + ". "
                         + t("Ikon di layar utama bisa butuh "
                                         + "beberapa saat untuk berubah",
                                 "The home-screen icon may take "
@@ -1682,10 +1816,22 @@ public class SettingsActivity extends Activity {
         back.setOnClickListener(v -> build());
         col.addView(back, new LinearLayout.LayoutParams(
                 Ui.dp(this, 42), Ui.dp(this, 42)));
-        TextView pageTitle = Ui.text(this, "Equalizer", 32, true,
-                p.text);
+        TextView pageTitle = Ui.text(this,
+                t("Equalizer", "Equalizer"), 32, true, p.text);
         LinearLayout.LayoutParams ptLp = topLp(10);
         col.addView(pageTitle, ptLp);
+        // Jujur soal dukungan: sebagian kontrol di bawah
+        // belum punya API efek Android di sesi pemutar dan
+        // hanya tersimpan, tidak mengubah suara.
+        TextView eqNote = Ui.text(this, t(
+                "Sebagian efek memakai efek bawaan Android. "
+                        + "Yang bertanda belum didukung hanya "
+                        + "tersimpan dan belum mengubah suara.",
+                "Some effects use built-in Android effects. "
+                        + "Ones marked not supported are only "
+                        + "saved and do not change the sound yet."),
+                13, false, p.muted);
+        col.addView(eqNote, topLp(6));
         setContentView(root);
 
         final java.util.List<View> dimCards =
@@ -1746,7 +1892,7 @@ public class SettingsActivity extends Activity {
         final Runnable saveEq = () -> {
             AudioFx.saveEq9(this, enabled[0], preset[0], bands);
             PlayerService.refreshAudioFx();
-            presetLabel.setText(AudioFx.eq9PresetLabel(this));
+            presetLabel.setText(t(AudioFx.eq9PresetLabel(this), AudioFx.eq9PresetLabel(this)));
             if (chipHolder[0] != null) {
                 for (int i = 0; i < chipHolder[0].length; i++) {
                     styleEqChip(chipHolder[0][i],
@@ -1791,8 +1937,9 @@ public class SettingsActivity extends Activity {
             for (int c = 0; c < 3; c++) {
                 final int which = r * 3 + c;
                 TextView chip = Ui.text(this,
-                        AudioFx.PRESET9_NAMES[which], 14.5f, true,
-                        p.text);
+                        t(AudioFx.PRESET9_NAMES[which],
+                                AudioFx.PRESET9_NAMES[which]),
+                        14.5f, true, p.text);
                 chip.setGravity(Gravity.CENTER);
                 chip.setPadding(Ui.dp(this, 6), Ui.dp(this, 13),
                         Ui.dp(this, 6), Ui.dp(this, 13));
@@ -1857,12 +2004,32 @@ public class SettingsActivity extends Activity {
                 JSONObject o = new JSONObject(
                         text == null ? "" : text.toString());
                 JSONArray arr = o.optJSONArray("bands");
-                if (arr != null) {
-                    for (int i = 0; i < AudioFx.BAND9_COUNT
-                            && i < arr.length(); i++) {
-                        bands[i] = AudioFx.clampBand(arr.optInt(i));
-                        sliders[i].setLevel(bands[i]);
+                // Validasi ketat: tepat 9 angka bulat dalam
+                // rentang; selain itu tolak, jangan setengah.
+                if (!"WaveBeat".equals(o.optString("app"))
+                        || arr == null
+                        || arr.length() != AudioFx.BAND9_COUNT) {
+                    throw new Exception("bad eq");
+                }
+                int[] parsed = new int[AudioFx.BAND9_COUNT];
+                for (int i = 0; i < AudioFx.BAND9_COUNT; i++) {
+                    Object bandValue = arr.get(i);
+                    if (!(bandValue instanceof Number)
+                            || ((Number) bandValue).doubleValue()
+                                    != Math.floor(((Number) bandValue)
+                                            .doubleValue())
+                            || ((Number) bandValue).intValue()
+                                    < AudioFx.BAND_MIN_MB
+                            || ((Number) bandValue).intValue()
+                                    > AudioFx.BAND_MAX_MB) {
+                        throw new Exception("bad band");
                     }
+                    parsed[i] = ((Number) bandValue).intValue();
+                }
+                System.arraycopy(parsed, 0, bands, 0,
+                        AudioFx.BAND9_COUNT);
+                for (int i = 0; i < AudioFx.BAND9_COUNT; i++) {
+                    sliders[i].setLevel(bands[i]);
                 }
                 preset[0] = "custom";
                 saveEq.run();
@@ -1883,28 +2050,26 @@ public class SettingsActivity extends Activity {
         LinearLayout soundBody = new LinearLayout(this);
         soundBody.setOrientation(LinearLayout.VERTICAL);
         soundBody.addView(fxSliderRow(0xFFF43F5E, "\u2248",
-                "Bass boost",
+                t("Bass boost", "Bass boost"),
                 t("Menambah hentakan di nada rendah.",
                         "Adds punch to the low end."),
                 "fxBassBoost", 100, 0, 100,
                 v -> v + "%"));
-        soundBody.addView(fxSubLabel("SPASIAL"));
+        soundBody.addView(fxSubLabel(t("SPASIAL", "SPATIAL")));
         soundBody.addView(fxSliderRow(0xFF0D9488, "\u25CE",
-                "Crossfeed",
-                t("Memadukan kedua telinga sedikit, seperti "
-                                + "speaker. Untuk headphone.",
-                        "Blends the ears a little, like speakers. "
-                                + "For headphones."),
+                t("Crossfeed", "Crossfeed"),
+                t("Menyempitkan lebar stereo.",
+                        "Narrows the stereo width."),
                 "fxCrossfeed", 100, 0, 100, v -> v + "%"));
         soundBody.addView(fxSliderRow(0xFF0D9488, "\u25CE",
-                "Head shadow",
-                t("Yang menyilang: makin rendah makin halus.",
-                        "What crosses over: lower is subtler."),
+                t("Head shadow", "Head shadow"),
+                t("Pendekatan level: menyempitkan sisi.",
+                        "Level approximation: narrows the side."),
                 "fxHeadShadow", 700, 100, 2000, v -> v + " Hz"));
         soundBody.addView(fxSubLabel(
                 t("KEKERASAN SUARA", "LOUDNESS")));
         soundBody.addView(fxSliderRow(0xFFF97316, "\u266A",
-                "Volume boost",
+                t("Volume boost", "Volume boost"),
                 t("Keluaran lebih keras; level tinggi bisa "
                                 + "distorsi.",
                         "Louder output; high levels may distort."),
@@ -1912,29 +2077,25 @@ public class SettingsActivity extends Activity {
                 v -> v == 0 ? t("Mati", "Off") : v + "%"));
         soundBody.addView(fxSliderRow(0xFFF97316, "\u2195",
                 t("Kompresi", "Compression"),
-                t("Mengangkat bagian pelan mendekati yang keras.",
-                        "Lifts quiet parts toward the loud ones."),
+                t("Pendekatan gain, bukan kompresi asli.",
+                        "Gain approximation, not real compression."),
                 "fxCompression", 0, 0, 100,
                 v -> v == 0 ? t("Mati", "Off") : v + "%"));
         soundBody.addView(fxSwitchRow(0xFF3B82F6, "\u2758",
                 t("Normalisasi audio", "Normalize audio"),
-                t("Menjaga lagu di kekerasan yang mirip.",
-                        "Keeps songs at a similar loudness."),
+                t("Pendekatan gain tetap, bukan normalisasi asli.",
+                        "Fixed-gain approximation, not real normalisation."),
                 "fxNormalize", true));
         soundBody.addView(fxSwitchRow(0xFF3B82F6, "\u2696",
-                "ReplayGain",
-                t("Memakai tag kekerasan di file-mu, bila lagu "
-                                + "memilikinya.",
-                        "Uses the loudness tag in your files, "
-                                + "when a song has one."),
+                t("ReplayGain", "ReplayGain"),
+                t("Belum didukung: hanya tersimpan.",
+                        "Not supported yet: only saved."),
                 "fxReplayGain", false));
         soundBody.addView(fxSubLabel(t("KELUARAN", "OUTPUT")));
         soundBody.addView(fxSwitchRow(0xFF8B5CF6, "\u25CE",
                 t("Audio mono", "Mono audio"),
-                t("Kedua telinga mendengar campuran utuh: untuk "
-                                + "satu earbud.",
-                        "Both ears hear the whole mix: for one "
-                                + "earbud."),
+                t("Pendekatan: pelebaran dimatikan.",
+                        "Approximation: widening disabled."),
                 "fxMono", false));
         LinearLayout soundCard = fxSectionCard(
                 t("Efek suara", "Sound effects"),
@@ -1966,7 +2127,8 @@ public class SettingsActivity extends Activity {
             chipRow.setOrientation(LinearLayout.HORIZONTAL);
             for (int c = 0; c < 3; c++) {
                 final int which = r * 3 + c;
-                TextView chip = Ui.text(this, tempoPresets[which],
+                TextView chip = Ui.text(this,
+                        t(tempoPresets[which], tempoPresets[which]),
                         14.5f, true, p.text);
                 chip.setGravity(Gravity.CENTER);
                 chip.setPadding(Ui.dp(this, 6), Ui.dp(this, 13),
@@ -2003,7 +2165,7 @@ public class SettingsActivity extends Activity {
             tempoBody.addView(chipRow, topLp(r == 0 ? 4 : 10));
         }
         tempoBody.addView(fxSliderRowRaw(0xFFF97316, "\u25D4",
-                "Tempo",
+                t("Tempo", "Tempo"),
                 t("Lebih cepat/lambat, nada tetap sama.",
                         "Faster or slower, the key stays the same."),
                 "fxTempo", 100, 50, 150,
@@ -2044,24 +2206,21 @@ public class SettingsActivity extends Activity {
                 "fxStereoWidth", 50, -100, 100,
                 v -> (v > 0 ? "+" : "") + v + "%"));
         stereoBody.addView(fxSliderRow(0xFF0D9488, "\u21C4",
-                "Offset",
-                t("Menunda satu sisi beberapa milidetik, suara "
-                                + "terasa menyebar. Terlalu banyak "
-                                + "bisa terdengar kosong.",
-                        "Delays one side a few milliseconds, so "
-                                + "the sound seems to spread out."),
+                t("Offset", "Offset"),
+                t("Pendekatan level sisi tunda.",
+                        "Delayed-side level approximation."),
                 "fxStereoOffset", 30, 0, 100,
                 v -> (v / 10) + "," + (v % 10) + " ms"));
         stereoBody.addView(fxSwitchRow(0xFFF59E0B, "\u21C4",
                 t("Tunda sisi kiri", "Delay the left side"),
-                t("Mati: sisi kanan yang ditunda.",
-                        "Off: the right side is delayed."),
+                t("Pendekatan level, bukan tunda asli.",
+                        "Level approximation, not a true delay."),
                 "fxDelayLeft", false));
         stereoBody.addView(fxSwitchRow(0xFFF43F5E, "\u2248",
                 t("Bass tetap di tengah",
                         "Keep the bass centred"),
-                t("Nada rendah tetap rapat dan kuat.",
-                        "The low end stays tight and strong."),
+                t("Pendekatan: lebar efektif dipotong.",
+                        "Approximation: effective width reduced."),
                 "fxBassCentre", true));
         LinearLayout stereoCard = fxSectionCard(
                 t("Peningkat stereo", "Stereo enhancer"),
@@ -2088,7 +2247,7 @@ public class SettingsActivity extends Activity {
                         "Small and tight, or big and long."),
                 "fxReverbRoom", 50, 0, 100, v -> v + "%"));
         reverbBody.addView(fxSliderRow(0xFF22C55E, "\u2248",
-                "Damping",
+                t("Damping", "Damping"),
                 t("Makin tinggi = makin gelap; makin rendah = "
                                 + "makin cerah.",
                         "Higher = darker; lower = brighter."),
@@ -2098,7 +2257,7 @@ public class SettingsActivity extends Activity {
                 t("Dari tengah sampai menyebar lebar.",
                         "From centered to spread wide."),
                 "fxReverbWidth", 100, 0, 100, v -> v + "%"));
-        LinearLayout reverbCard = fxSectionCard("Reverb",
+        LinearLayout reverbCard = fxSectionCard(t("Reverb", "Reverb"),
                 t("Mau terasa seperti di konser?",
                         "Wanna feel like you're in a concert?"),
                 "fxReverbOn", true, reverbBody);
@@ -2219,7 +2378,7 @@ public class SettingsActivity extends Activity {
             saveEq.run();
             applyDim[0].run();
         }));
-        presetLabel.setText(AudioFx.eq9PresetLabel(this));
+        presetLabel.setText(t(AudioFx.eq9PresetLabel(this), AudioFx.eq9PresetLabel(this)));
         for (int i = 0; i < chips.length; i++) {
             styleEqChip(chips[i],
                     AudioFx.PRESET9_KEYS[i].equals(preset[0]));
@@ -3186,10 +3345,26 @@ public class SettingsActivity extends Activity {
                                 + "The next song loads from scratch."),
                 t("Hapus", "Clear"), () -> {
                     Ui.io(() -> {
-                        File[] kids = getCacheDir().listFiles();
-                        if (kids != null) for (File k : kids) deleteRec(k);
+                        Downloads.ClearResult r =
+                                Downloads.clearCache(this);
                         Ui.main(() -> {
-                            toast(t("Cache dihapus", "Cache cleared"));
+                            toast(r.failedFiles > 0
+                                    ? t("Cache dihapus sebagian: "
+                                            + r.deletedFiles
+                                            + " berkas, "
+                                            + r.failedFiles
+                                            + " gagal",
+                                            "Cache partly cleared: "
+                                            + r.deletedFiles
+                                            + " files, "
+                                            + r.failedFiles
+                                            + " failed")
+                                    : t("Cache dihapus ("
+                                            + r.deletedFiles
+                                            + " berkas)",
+                                            "Cache cleared ("
+                                            + r.deletedFiles
+                                            + " files)"));
                             recreate();
                         });
                     });
@@ -3315,13 +3490,16 @@ public class SettingsActivity extends Activity {
         LinearLayout.LayoutParams nameLp = topLp(12);
         name.setLayoutParams(nameLp);
         col.addView(name);
-        TextView tagline = Ui.text(this, "MUSIC FOR EVERY MOOD",
+        TextView tagline = Ui.text(this,
+                t("MUSIK UNTUK SEMUA SUASANA",
+                        "MUSIC FOR EVERY MOOD"),
                 12, true, 0xFFEC4899);
         tagline.setGravity(Gravity.CENTER);
         tagline.setLetterSpacing(0.18f);
         col.addView(tagline);
 
-        TextView aboutTitle = Ui.text(this, "About WaveBeat",
+        TextView aboutTitle = Ui.text(this,
+                t("Tentang WaveBeat", "About WaveBeat"),
                 20, true, 0xFF111111);
         LinearLayout.LayoutParams atLp = topLp(20);
         aboutTitle.setLayoutParams(atLp);
@@ -3568,14 +3746,27 @@ public class SettingsActivity extends Activity {
     private String contentLanguageLabel() {
         String choice = ContentLocale.languageChoice(this);
         if (ContentLocale.AUTO.equals(choice)) {
+            // Izin ditolak/belum ada: jujur tampilkan fallback
+            // yang benar-benar dipakai (bahasa aplikasi).
+            if (!ContentLocale.hasLocationPermission(this)) {
+                return t("Otomatis (izin lokasi mati)",
+                        "Automatic (location off)") + ": "
+                        + Lang.NAMES[Lang.indexOf(langCode)];
+            }
             String country = ContentLocale.autoCountry(this);
-            return country.isEmpty()
-                    ? t("Otomatis dari lokasi", "Automatic from location")
-                    : t("Otomatis dari lokasi",
-                            "Automatic from location")
-                            + " (" + Lang.NAMES[Lang.indexOf(
-                                    ContentLocale.languageForCountry(
-                                            country))] + ")";
+            if (country.isEmpty()) {
+                return t("Otomatis dari lokasi",
+                        "Automatic from location") + ": "
+                        + Lang.NAMES[Lang.indexOf(langCode)];
+            }
+            String label = t("Otomatis dari lokasi",
+                    "Automatic from location") + " ("
+                    + Lang.NAMES[Lang.indexOf(
+                            ContentLocale.languageForCountry(
+                                    country))] + ")";
+            return ContentLocale.autoCountryStale(this)
+                    ? label + " \u2022 " + t("data lama",
+                            "old data") : label;
         }
         if (ContentLocale.FOLLOW.equals(choice)) {
             return t("Ikuti bahasa aplikasi",
@@ -3614,14 +3805,24 @@ public class SettingsActivity extends Activity {
     private String contentRegionLabel() {
         String choice = ContentLocale.regionChoice(this);
         if (ContentLocale.AUTO.equals(choice)) {
+            if (!ContentLocale.hasLocationPermission(this)) {
+                return t("Otomatis (izin lokasi mati)",
+                        "Automatic (location off)") + ": "
+                        + ContentLocale.countryName(this, "ID");
+            }
             String country = ContentLocale.autoCountry(this);
-            return country.isEmpty()
-                    ? t("Otomatis dari lokasi",
-                            "Automatic from location")
-                    : t("Otomatis dari lokasi",
-                            "Automatic from location") + " ("
-                            + ContentLocale.countryName(
-                                    this, country) + ")";
+            if (country.isEmpty()) {
+                return t("Otomatis dari lokasi",
+                        "Automatic from location") + ": "
+                        + ContentLocale.countryName(this, "ID");
+            }
+            String label = t("Otomatis dari lokasi",
+                    "Automatic from location") + " ("
+                    + ContentLocale.countryName(this, country)
+                    + ")";
+            return ContentLocale.autoCountryStale(this)
+                    ? label + " \u2022 " + t("data lama",
+                            "old data") : label;
         }
         return ContentLocale.countryName(this, choice);
     }
@@ -3706,6 +3907,7 @@ public class SettingsActivity extends Activity {
                                 + "konten tetap pilihan manual",
                         "Without location permission, content "
                                 + "language and country stay manual"));
+                recreate();
             }
         }
     }
@@ -3926,42 +4128,199 @@ public class SettingsActivity extends Activity {
                 });
     }
 
-    /** Kunci pengaturan yang aman dicadangkan. Tanpa akun,
-     *  unduhan, token, lokasi, atau rahasia apa pun. */
-    private static boolean backupKeyAllowed(String key) {
-        if (key == null) return false;
-        if (key.startsWith("fx") || key.startsWith("eq")) {
-            return true;
+    /**
+     * Spesifikasi eksplisit kunci cadangan: tipe + nilai/
+     * rentang yang sah. Tanpa akun, unduhan, token, lokasi
+     * (contentAutoCountry tidak ikut), atau rahasia.
+     * Kunci di luar daftar ini membuat file DITOLAK utuh
+     * (bukan diabaikan diam-diam), begitu juga tipe/rentang
+     * yang salah, supaya cadangan rusak tidak setengah
+     * diterapkan lalu dilaporkan sukses.
+     */
+    private static boolean backupValueValid(String key,
+                                            String type,
+                                            Object value) {
+        if (key == null || type == null || value == null) {
+            return false;
         }
         switch (key) {
-            case "accent": case "appIcon": case "language":
-            case "contentLanguage": case "contentRegion":
-            case "romanisation": case "coverMotion":
-            case "startTab": case "reduceAnimations":
+            case "coverMotion": case "reduceAnimations":
+            case "wifiOnlyDownloads": case "dataSaver":
+            case "keepScreen": case "autoplay":
+            case "offlineMode": case "eqEnabled":
+            case "fxSoundOn": case "fxTempoOn":
+            case "fxStereoOn": case "fxReverbOn":
+            case "fx8dOn": case "fxNormalize":
+            case "fxReplayGain": case "fxMono":
+            case "fxDelayLeft": case "fxBassCentre":
+                return "bool".equals(type)
+                        && value instanceof Boolean;
+            case "accent":
+                return intIn(type, value, 0, 5);
+            case "startTab":
+                return intIn(type, value, 0, 4);
+            case "sleepDefault":
+                return intOneOf(type, value,
+                        new int[]{0, 5, 15, 30, 45, 60});
+            case "crossfadeSec":
+                return intIn(type, value, 0, 12);
+            case "cacheLimitMb":
+                return intOneOf(type, value,
+                        new int[]{0, 100, 250, 500, 1024});
+            case "fxBassBoost": case "fxCrossfeed":
+            case "fxVolumeBoost": case "fxCompression":
+            case "fxStereoOffset": case "fxReverbAmount":
+            case "fxReverbRoom": case "fxReverbDamping":
+            case "fxReverbWidth": case "fx8dDepth":
+                return intIn(type, value, 0, 100);
+            case "fxHeadShadow":
+                return intIn(type, value, 100, 2000);
+            case "fxTempo":
+                return intIn(type, value, 50, 150);
+            case "fxPitch":
+                return intIn(type, value, -6, 6);
+            case "fxTempoPreset":
+                return intIn(type, value, 0, 5);
+            case "fxStereoWidth":
+                return intIn(type, value, -100, 100);
+            case "fx8dMode":
+                return intIn(type, value, 0, 3);
+            case "fx8dSpeed":
+                return intIn(type, value, 4, 30);
+            case "appIcon":
+                return "string".equals(type)
+                        && value instanceof String
+                        && AppIcons.find((String) value).key
+                                .equals(value);
+            case "language":
+                return "string".equals(type)
+                        && value instanceof String
+                        && Lang.indexOf((String) value) >= 0
+                        && Lang.CODES[Lang.indexOf(
+                                (String) value)].equals(value);
+            case "contentLanguage":
+                return "string".equals(type)
+                        && value instanceof String
+                        && (ContentLocale.FOLLOW.equals(value)
+                                || ContentLocale.AUTO.equals(value)
+                                || Lang.CODES[Lang.indexOf(
+                                        (String) value)]
+                                        .equals(value));
+            case "contentRegion": {
+                if (!"string".equals(type)
+                        || !(value instanceof String)) return false;
+                if (ContentLocale.AUTO.equals(value)) return true;
+                for (String c : ContentLocale.COUNTRIES) {
+                    if (c.equals(value)) return true;
+                }
+                return false;
+            }
+            case "romanisation":
+                return stringOneOf(type, value,
+                        new String[]{"auto", "always", "hide"});
             case "quality": case "downloadQuality":
-            case "wifiOnlyDownloads": case "keepScreen":
-            case "autoplay": case "sleepDefault":
-            case "crossfadeSec": case "lyricSource":
-            case "lyricSize": case "lyric_font":
-            case "offlineMode": case "cacheLimitMb":
-                return true;
+                return stringOneOf(type, value,
+                        new String[]{"low", "medium", "high"});
+            case "lyricSource":
+                return stringOneOf(type, value, new String[]{
+                        "Otomatis", "lrc.red", "Better Lyrics",
+                        "LRCLIB", "LyricsPlus", "UNISON",
+                        "YouTube Music"});
+            case "lyricSize":
+                return stringOneOf(type, value,
+                        new String[]{"small", "medium", "large"});
+            case "lyric_font": {
+                if (!"string".equals(type)
+                        || !(value instanceof String)) return false;
+                for (String f : LYRIC_FONTS) {
+                    if (f.equals(value)) return true;
+                }
+                return false;
+            }
+            case "eqPreset": {
+                if (!"string".equals(type)
+                        || !(value instanceof String)) return false;
+                if ("custom".equals(value)) return true;
+                for (String k : AudioFx.PRESET_KEYS) {
+                    if (k.equals(value)) return true;
+                }
+                return false;
+            }
+            case "eq9Preset": {
+                if (!"string".equals(type)
+                        || !(value instanceof String)) return false;
+                for (String k : AudioFx.PRESET9_KEYS) {
+                    if (k.equals(value)) return true;
+                }
+                return false;
+            }
+            case "eqBands":
+                return bandsValid(type, value,
+                        AudioFx.BAND_COUNT);
+            case "eq9Bands":
+                return bandsValid(type, value,
+                        AudioFx.BAND9_COUNT);
             default:
                 return false;
         }
+    }
+
+    private static boolean intIn(String type, Object value,
+                                 int min, int max) {
+        if (!"int".equals(type)
+                || !(value instanceof Number)) return false;
+        double d = ((Number) value).doubleValue();
+        return d == Math.floor(d) && d >= min && d <= max;
+    }
+
+    private static boolean intOneOf(String type, Object value,
+                                    int[] allowed) {
+        if (!"int".equals(type)
+                || !(value instanceof Number)) return false;
+        double d = ((Number) value).doubleValue();
+        if (d != Math.floor(d)) return false;
+        for (int a : allowed) if (d == a) return true;
+        return false;
+    }
+
+    private static boolean stringOneOf(String type, Object value,
+                                       String[] allowed) {
+        if (!"string".equals(type)
+                || !(value instanceof String)) return false;
+        for (String a : allowed) if (a.equals(value)) return true;
+        return false;
+    }
+
+    private static boolean bandsValid(String type, Object value,
+                                      int count) {
+        if (!"string".equals(type)
+                || !(value instanceof String)) return false;
+        String[] parts = ((String) value).split(",", -1);
+        if (parts.length != count) return false;
+        for (String part : parts) {
+            try {
+                int v = Integer.parseInt(part.trim());
+                if (v < AudioFx.BAND_MIN_MB
+                        || v > AudioFx.BAND_MAX_MB) return false;
+            } catch (Throwable t) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private String backupJson() throws Exception {
         JSONObject settings = new JSONObject();
         for (java.util.Map.Entry<String, ?> e
                 : prefs.getAll().entrySet()) {
-            if (!backupKeyAllowed(e.getKey())) continue;
             Object v = e.getValue();
             String type = v instanceof Boolean ? "bool"
                     : v instanceof Integer ? "int"
-                    : v instanceof Long ? "long"
-                    : v instanceof Float ? "float"
                     : v instanceof String ? "string" : "";
-            if (type.isEmpty()) continue;
+            // Hanya kunci eksplisit dengan nilai sah yang
+            // ditulis; yang lain tidak ikut sama sekali.
+            if (type.isEmpty() || !backupValueValid(
+                    e.getKey(), type, v)) continue;
             settings.put(e.getKey(), new JSONObject()
                     .put("type", type).put("value", v));
         }
@@ -3977,13 +4336,16 @@ public class SettingsActivity extends Activity {
         Ui.io(() -> {
             boolean ok = false;
             try (java.io.OutputStream out = getContentResolver()
-                    .openOutputStream(uri)) {
+                    .openOutputStream(uri, "wt")) {
                 if (out != null) {
                     out.write(backupJson().getBytes(
                             java.nio.charset.StandardCharsets.UTF_8));
+                    out.flush();
                     ok = true;
                 }
-            } catch (Throwable ignored) {}
+            } catch (Throwable ignored) {
+                ok = false;
+            }
             final boolean done = ok;
             Ui.main(() -> toast(done
                     ? t("Pengaturan dicadangkan",
@@ -3994,93 +4356,188 @@ public class SettingsActivity extends Activity {
 
     private void readBackup(android.net.Uri uri) {
         Ui.io(() -> {
-            String error = "";
+            boolean ok = false;
+            String theme = null;
             try {
-                StringBuilder sb = new StringBuilder();
+                java.io.ByteArrayOutputStream bos =
+                        new java.io.ByteArrayOutputStream();
                 try (java.io.InputStream in = getContentResolver()
                         .openInputStream(uri)) {
                     if (in == null) throw new Exception("no stream");
                     byte[] buf = new byte[8192];
                     int n;
                     while ((n = in.read(buf)) > 0) {
-                        sb.append(new String(buf, 0, n,
-                                java.nio.charset
-                                        .StandardCharsets.UTF_8));
-                        if (sb.length() > 512 * 1024) {
+                        bos.write(buf, 0, n);
+                        if (bos.size() > 512 * 1024) {
                             throw new Exception("too big");
                         }
                     }
                 }
-                JSONObject root = new JSONObject(sb.toString());
-                if (!"WaveBeat".equals(root.optString("app"))
-                        || root.optInt("version", -1) != 1) {
+                JSONObject root = new JSONObject(new String(
+                        bos.toByteArray(),
+                        java.nio.charset.StandardCharsets.UTF_8));
+                // Struktur persis: app/version/theme/settings,
+                // tanpa kunci asing.
+                if (root.length() != 4
+                        || !"WaveBeat".equals(root.get("app"))
+                        || !(root.get("version") instanceof Number)
+                        || ((Number) root.get("version"))
+                                .doubleValue() != 1.0) {
                     throw new Exception("bad file");
                 }
+                Object themeObj = root.get("theme");
+                if (!"dark".equals(themeObj)
+                        && !"light".equals(themeObj)) {
+                    throw new Exception("bad theme");
+                }
+                theme = (String) themeObj;
                 JSONObject settings =
                         root.optJSONObject("settings");
                 if (settings == null) throw new Exception("bad");
-                SharedPreferences.Editor ed = prefs.edit();
+                // Validasi SEMUA dulu sebelum menulis apa pun:
+                // satu kunci/tipe/rentang salah = tolak utuh,
+                // pengaturan lama tidak berubah sama sekali.
+                java.util.Map<String, Object> parsed =
+                        new java.util.LinkedHashMap<>();
                 java.util.Iterator<String> keys = settings.keys();
                 while (keys.hasNext()) {
                     String key = keys.next();
-                    // Kunci tak dikenal diabaikan.
-                    if (!backupKeyAllowed(key)) continue;
                     JSONObject item = settings.optJSONObject(key);
-                    if (item == null) continue;
-                    String type = item.optString("type");
-                    switch (type) {
-                        case "bool":
-                            ed.putBoolean(key,
-                                    item.optBoolean("value"));
-                            break;
-                        case "int":
-                            ed.putInt(key, item.optInt("value"));
-                            break;
-                        case "long":
-                            ed.putLong(key, item.optLong("value"));
-                            break;
-                        case "float":
-                            ed.putFloat(key, (float)
-                                    item.optDouble("value"));
-                            break;
-                        case "string":
-                            ed.putString(key,
-                                    item.optString("value"));
-                            break;
-                        default:
-                            break;
+                    if (item == null || item.length() != 2
+                            || !item.has("type")
+                            || !item.has("value")) {
+                        throw new Exception("bad item");
+                    }
+                    Object typeObj = item.get("type");
+                    Object value = item.get("value");
+                    if (!(typeObj instanceof String)
+                            || !backupValueValid(key,
+                                    (String) typeObj, value)) {
+                        throw new Exception("bad value");
+                    }
+                    parsed.put(key, value);
+                }
+                SharedPreferences.Editor ed = prefs.edit();
+                for (java.util.Map.Entry<String, Object> e
+                        : parsed.entrySet()) {
+                    Object v = e.getValue();
+                    if (v instanceof Boolean) {
+                        ed.putBoolean(e.getKey(), (Boolean) v);
+                    } else if (v instanceof Number) {
+                        ed.putInt(e.getKey(),
+                                ((Number) v).intValue());
+                    } else {
+                        ed.putString(e.getKey(), (String) v);
                     }
                 }
-                ed.apply();
-                String theme = root.optString("theme");
-                if ("dark".equals(theme) || "light".equals(theme)) {
-                    NativeData.setRaw(this, NativeData.KEY_THEME,
-                            JSONObject.quote(theme));
-                }
+                if (!ed.commit()) throw new Exception("commit");
+                ok = true;
             } catch (Throwable t) {
-                error = "bad";
+                ok = false;
             }
-            final String err = error;
+            final boolean done = ok;
+            final String restoredTheme = theme;
             Ui.main(() -> {
-                if (!err.isEmpty()) {
+                if (!done) {
                     toast(t("File cadangan tidak valid",
                             "Invalid backup file"));
                     return;
                 }
-                // Terapkan ikon + bahasa/wilayah + romanisasi.
-                AppIcons.apply(this,
-                        AppIcons.find(AppIcons.currentKey(this)));
+                boolean applied = true;
+                // Tema: terapkan lalu verifikasi terbaca.
+                NativeData.setRaw(this, NativeData.KEY_THEME,
+                        JSONObject.quote(restoredTheme));
+                if (!restoredTheme.equals(
+                        NativeData.theme(this))) {
+                    applied = false;
+                }
+                // Ikon launcher benar-benar diganti.
+                if (!AppIcons.apply(this, AppIcons.find(
+                        AppIcons.currentKey(this)))) {
+                    applied = false;
+                }
+                // Bahasa/wilayah: cache konten dibuang; mode
+                // otomatis dicek lokasinya bila izin ada,
+                // bila tidak label menunjukkan fallback.
                 Api.clearContentCaches(this);
                 prefs.edit().putInt("contentVersion",
                         prefs.getInt("contentVersion", 0) + 1)
                         .apply();
+                if (ContentLocale.usesAuto(this)
+                        && ContentLocale
+                                .hasLocationPermission(this)) {
+                    ContentLocale.refreshFromLocation(this,
+                            () -> {
+                                if (!isFinishing()
+                                        && !isDestroyed()) {
+                                    recreate();
+                                }
+                            });
+                }
+                // Romanisasi, autoplay, equalizer/efek.
                 romanisationMode(this);
                 PlayerService.autoplay = savedAutoplay(this);
-                toast(t("Pengaturan dipulihkan",
-                        "Settings restored"));
+                PlayerService.refreshAudioFx();
+                langCode = Lang.code(this);
+                toast(applied
+                        ? t("Pengaturan dipulihkan",
+                                "Settings restored")
+                        : t("Pengaturan dipulihkan sebagian, "
+                                        + "ada yang gagal diterapkan",
+                                "Settings partly restored, "
+                                        + "some could not be applied"));
                 recreate();
             });
         });
+    }
+
+    /**
+     * Sanitasi diagnostik sebelum ditampilkan/disalin:
+     * token/cookie/bearer/poToken, email, query URL, dan
+     * string acak panjang (fragmen token) diganti
+     * <redacted>; stack trace dipangkas ke pengecualian +
+     * 15 frame pertama supaya tidak membocorkan isi pesan
+     * error yang panjang.
+     */
+    private String sanitizeDiagnostics(String raw) {
+        if (raw == null) return "";
+        String out = raw;
+        out = out.replaceAll(
+                "(?i)(bearer\\s+)[A-Za-z0-9._~+/=-]+",
+                "$1<redacted>");
+        out = out.replaceAll(
+                "(?i)\\b(SAPISID|SAPISIDHASH|SID|HSID|SSID|"
+                        + "APISID|__Secure-[A-Za-z0-9_-]+|"
+                        + "poToken|pot|token|cookie|authorization|"
+                        + "auth)\\b\\s*[:=]\\s*[^\\s,;|]+",
+                "$1=<redacted>");
+        out = out.replaceAll(
+                "[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}",
+                "<redacted>");
+        out = out.replaceAll("(https?://[^\\s?]+)\\?[^\\s]*",
+                "$1?<redacted>");
+        // Fragmen token: rangkaian base64/hex panjang.
+        out = out.replaceAll("[A-Za-z0-9_+/=-]{32,}",
+                "<redacted>");
+        String[] lines = out.split("\n", -1);
+        StringBuilder sb = new StringBuilder();
+        int frames = 0;
+        for (String line : lines) {
+            String trimmed = line.trim();
+            if (trimmed.startsWith("at ")
+                    || trimmed.startsWith("Caused by:")) {
+                frames++;
+                if (frames > 15) continue;
+            }
+            if (sb.length() > 0) sb.append("\n");
+            sb.append(line.length() > 300
+                    ? line.substring(0, 300) + "…" : line);
+        }
+        if (frames > 15) {
+            sb.append("\n").append(t("… (stack trace dipangkas)",
+                    "… (stack trace trimmed)"));
+        }
+        return sb.toString();
     }
 
     // ---- Diagnostik lirik + salin laporan ----
@@ -4091,7 +4548,7 @@ public class SettingsActivity extends Activity {
             return t("Belum ada lagu yang liriknya dimuat.",
                     "No song lyrics have loaded yet.");
         }
-        return raw
+        return sanitizeDiagnostics(raw
                 .replace("berhasil (sinkron)",
                         t("berhasil (sinkron)",
                                 "succeeded (synced)"))
@@ -4108,7 +4565,7 @@ public class SettingsActivity extends Activity {
                 .replace("Dipakai: ",
                         t("Dipakai: ", "Used: "))
                 .replace("tidak ada",
-                        t("tidak ada", "none"));
+                        t("tidak ada", "none")));
     }
 
     private void showLyricDiagnostics() {
@@ -4130,6 +4587,7 @@ public class SettingsActivity extends Activity {
                 + "\n\n" + t("Diagnostik lirik",
                         "Lyrics diagnostics") + ":\n"
                 + lyricDiagText();
+        report = sanitizeDiagnostics(report);
         try {
             android.content.ClipboardManager cm =
                     (android.content.ClipboardManager)
@@ -4149,7 +4607,8 @@ public class SettingsActivity extends Activity {
         TextView tv = Ui.text(this,
                 t("Diagnostik pemutaran lagu:\n",
                         "Song playback diagnostics:\n")
-                        + InnerTube.diagSummary(),
+                        + sanitizeDiagnostics(
+                                InnerTube.diagSummary()),
                 12.5f, false, p.text);
         tv.setTextIsSelectable(true);
         int pad = Ui.dp(this, 20);
@@ -4166,7 +4625,8 @@ public class SettingsActivity extends Activity {
      *  sesudah toast ringkasnya tampil, jadi penyebabnya
      *  bisa dibuka lagi di sini dan disalin. */
     private void showAppDiagnostics() {
-        TextView tv = Ui.text(this, MusicApp.appDiagnostics(this),
+        TextView tv = Ui.text(this,
+                sanitizeDiagnostics(MusicApp.appDiagnostics(this)),
                 12.5f, false, p.text);
         tv.setTextIsSelectable(true);
         int pad = Ui.dp(this, 20);
@@ -4238,6 +4698,14 @@ public class SettingsActivity extends Activity {
             return "low".equals(q) || "medium".equals(q)
                     ? q : "high";
         } catch (Throwable t) { return "high"; }
+    }
+
+    /** Mode hemat data: PlayerService membaca kunci ini
+     *  langsung ("dataSaver", bawaan mati). */
+    public static boolean dataSaverEnabled(
+            android.content.Context ctx) {
+        try { return sp(ctx).getBoolean("dataSaver", false); }
+        catch (Throwable t) { return false; }
     }
 
     public static boolean wifiOnlyDownloads(

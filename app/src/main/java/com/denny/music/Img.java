@@ -83,6 +83,16 @@ public final class Img {
         });
     }
 
+    /** Cache hit sinkron tanpa unduh (cover pemutar yang
+     *  sudah ada harus tampil sebelum morph buka). */
+    public static Bitmap peek(String url) {
+        if (url == null || url.isEmpty()) return null;
+        synchronized (CACHE) {
+            Bitmap hit = CACHE.get(url);
+            return hit != null && !hit.isRecycled() ? hit : null;
+        }
+    }
+
     public static void load(final String url, final int targetPx,
                             final Callback cb) {
         if (url == null || url.isEmpty() || cb == null) {

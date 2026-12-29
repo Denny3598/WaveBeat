@@ -29,6 +29,8 @@ public final class Romanizer {
         mode = m == 1 || m == 2 ? m : 0;
     }
 
+    public static int getMode() { return mode; }
+
     /** True bila teks mengandung script yang bisa diromanisasi. */
     public static boolean needsRomanization(String s) {
         if (s == null || mode == 2) return false;

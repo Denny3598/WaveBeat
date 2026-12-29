@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Auto Backup (API < 31): sesi login/akun dan unduhan
+     tidak pernah ikut cadangan cloud/perangkat.
+     auth = sesi Google, native_data = akun/sesi/favorit,
+     crash_log = catatan crash, apple_art = cache cover,
+     files/downloads = lagu unduhan, app_webview = cookie
+     WebView login. Pengaturan wavebeat_settings tetap
+     dicadangkan (tanpa token/koordinat). -->
+<full-backup-content>
+    <exclude domain="sharedpref" path="auth.xml" />
+    <exclude domain="sharedpref" path="native_data.xml" />
+    <exclude domain="sharedpref" path="crash_log.xml" />
+    <exclude domain="sharedpref" path="apple_art.xml" />
+    <exclude domain="file" path="downloads/" />
+    <exclude domain="root" path="app_webview/" />
+    <exclude domain="external" path="." />
+</full-backup-content>

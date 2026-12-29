@@ -1,6 +1,7 @@
 package com.denny.music;
 
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
@@ -15,7 +16,10 @@ import android.os.Looper;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.graphics.Rect;
+import android.os.Build;
 import android.view.MotionEvent;
+import android.view.TouchDelegate;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
@@ -28,6 +32,7 @@ import android.widget.TextView;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
+import java.util.WeakHashMap;
 import java.util.concurrent.Executors;
 
 /**
@@ -114,9 +119,324 @@ public final class Ui {
         GradientDrawable bg = new GradientDrawable();
         if (oval) bg.setShape(GradientDrawable.OVAL);
         else bg.setCornerRadius(dp(ctx, 999));
-        bg.setColor(0x8CE6E6E6);
-        bg.setStroke(Math.max(1, dp(ctx, 1)), 0xE6FFFFFF);
+        // Fallback bila snapshot backdrop gagal: susu
+        // pekat + tepi terang seperti mock, bukan abu
+        // bening yang membuat isi belakang terbaca tajam.
+        bg.setColor(p.dark ? 0xD92C2C2E : 0xD9FFFFFF);
+        bg.setStroke(Math.max(1, dp(ctx, 1)),
+                p.dark ? 0x66FFFFFF : 0xF2FFFFFF);
         return bg;
+    }
+
+    // ---- frosted sungguhan: backdrop blur + susu + tepi terang ----
+    //
+    // Akar masalah screenshot Denny: liquidGlass hanya warna
+    // tembus, jadi teks/cover di belakang minibar/bottom bar
+    // terbaca tajam menembus kaca. Mock yang benar: isi
+    // belakang meleleh blur, permukaan susu terang, tepi
+    // putih terang. Views tidak punya backdrop-blur bawaan
+    // (RenderEffect memburamkan view itu sendiri, termasuk
+    // ikon/teksnya), jadi backdrop di-snapshot dari view
+    // konten di belakang bar, diperkecil + di-box-blur,
+    // lalu ditutup lapisan susu. Geometri/posisi bar tidak
+    // berubah sama sekali: dua lapisan disisipkan di dalam
+    // bar, di bawah isi bar yang sudah ada.
+
+    private static class Frosted {
+        final View bar;
+        final View[] sources;
+        final RoundImage backdrop;
+        boolean dirty = true;
+        long lastAt = 0;
+        int lastX = Integer.MIN_VALUE, lastY = Integer.MIN_VALUE;
+        int lastW = -1, lastH = -1;
+        long lastScrollSig = Long.MIN_VALUE;
+
+        Frosted(View bar, View[] sources, RoundImage backdrop) {
+            this.bar = bar;
+            this.sources = sources;
+            this.backdrop = backdrop;
+        }
+    }
+
+    private static final WeakHashMap<View, Frosted> FROSTED =
+            new WeakHashMap<>();
+
+    /** Pasang kaca frosted sungguhan ke bar (mini/bottom/
+     *  lingkaran menyusut). sources = view konten tepat di
+     *  belakang bar, urut bawah ke atas, TIDAK termasuk bar
+     *  itu sendiri. Aman dipanggil sekali per bar. */
+    public static void installFrosted(View bar, boolean dark,
+                                      View... sources) {
+        if (!(bar instanceof ViewGroup) || sources == null
+                || sources.length == 0) return;
+        synchronized (FROSTED) {
+            if (FROSTED.containsKey(bar)) return;
+        }
+        Context ctx = bar.getContext();
+        RoundImage backdrop = new RoundImage(ctx, 999);
+        backdrop.setScaleType(ImageView.ScaleType.FIT_XY);
+        backdrop.setClickable(false);
+        backdrop.setFocusable(false);
+        backdrop.setImportantForAccessibility(
+                View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        View milky = new View(ctx);
+        GradientDrawable milk = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                dark ? new int[]{0xB82C2C2E, 0xA61C1C1E}
+                     : new int[]{0xCCFFFFFF, 0xA6FFFFFF});
+        milk.setCornerRadius(dp(ctx, 999));
+        milk.setStroke(Math.max(1, dp(ctx, 1)),
+                dark ? 0x73FFFFFF : 0xF2FFFFFF);
+        milky.setBackground(milk);
+        milky.setClickable(false);
+        milky.setFocusable(false);
+        milky.setImportantForAccessibility(
+                2);
+        ViewGroup group = (ViewGroup) bar;
+        group.addView(backdrop, 0, matchParent());
+        group.addView(milky, 1, matchParent());
+        final Frosted state = new Frosted(bar, sources, backdrop);
+        synchronized (FROSTED) { FROSTED.put(bar, state); }
+        bar.getViewTreeObserver().addOnPreDrawListener(() -> {
+            maybeSnapshotFrosted(state);
+            return true;
+        });
+        bar.addOnLayoutChangeListener(
+                (v, l, t, r, b, ol, ot, orr, ob) -> {
+                    state.dirty = true;
+                });
+        bar.post(() -> snapshotFrosted(state));
+    }
+
+    /** Tandai backdrop bar kotor (tab/akun/isi berganti). */
+    public static void refreshFrosted(View bar) {
+        if (bar == null) return;
+        Frosted state;
+        synchronized (FROSTED) { state = FROSTED.get(bar); }
+        if (state == null) return;
+        state.dirty = true;
+        bar.post(() -> snapshotFrosted(state));
+    }
+
+    private static long scrollSig(View[] sources) {
+        long sig = 0;
+        for (View src : sources) {
+            if (src == null) continue;
+            sig = sig * 31 + src.getScrollX();
+            sig = sig * 31 + src.getScrollY();
+            if (src instanceof ViewGroup) {
+                ViewGroup g = (ViewGroup) src;
+                sig = sig * 31 + g.getChildCount();
+                for (int i = 0; i < g.getChildCount(); i++) {
+                    View c = g.getChildAt(i);
+                    sig = sig * 31 + c.getScrollX();
+                    sig = sig * 31 + c.getScrollY();
+                    sig = sig * 31 + c.getVisibility();
+                }
+            }
+        }
+        return sig;
+    }
+
+    private static void maybeSnapshotFrosted(Frosted state) {
+        View bar = state.bar;
+        if (bar.getVisibility() != View.VISIBLE
+                || bar.getWidth() <= 0 || bar.getHeight() <= 0
+                || !bar.isShown()) return;
+        long now = System.currentTimeMillis();
+        if (now - state.lastAt < 40) return;
+        int[] loc = new int[2];
+        bar.getLocationOnScreen(loc);
+        long sig = scrollSig(state.sources);
+        boolean moved = loc[0] != state.lastX || loc[1] != state.lastY
+                || bar.getWidth() != state.lastW
+                || bar.getHeight() != state.lastH
+                || sig != state.lastScrollSig;
+        // Isi bisa berubah tanpa scroll/layout (cover selesai
+        // dimuat): segarkan paling sering ~1x/detik saat ada
+        // frame yang digambar, supaya tidak basi selamanya.
+        boolean stale = now - state.lastAt > 900;
+        if (state.dirty || moved || stale) snapshotFrosted(state);
+    }
+
+    private static void snapshotFrosted(Frosted state) {
+        View bar = state.bar;
+        if (bar.getWidth() <= 0 || bar.getHeight() <= 0) return;
+        state.lastAt = System.currentTimeMillis();
+        state.dirty = false;
+        int[] barLoc = new int[2];
+        bar.getLocationOnScreen(barLoc);
+        state.lastX = barLoc[0];
+        state.lastY = barLoc[1];
+        state.lastW = bar.getWidth();
+        state.lastH = bar.getHeight();
+        state.lastScrollSig = scrollSig(state.sources);
+        try {
+            float scale = 1f / 6f;
+            int w = Math.max(2, Math.round(bar.getWidth() * scale));
+            int h = Math.max(2, Math.round(bar.getHeight() * scale));
+            Bitmap bmp = Bitmap.createBitmap(w, h,
+                    Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(bmp);
+            canvas.scale(scale, scale);
+            boolean drew = false;
+            for (View src : state.sources) {
+                if (src == null || src.getVisibility() != View.VISIBLE
+                        || src.getWidth() <= 0) continue;
+                int[] srcLoc = new int[2];
+                src.getLocationOnScreen(srcLoc);
+                int save = canvas.save();
+                try {
+                    canvas.translate(srcLoc[0] - barLoc[0],
+                            srcLoc[1] - barLoc[1]);
+                    src.draw(canvas);
+                    drew = true;
+                } catch (Throwable ignored) {
+                    // Mis. TextureView cover bergerak tidak bisa
+                    // di-snapshot software: sumber lain tetap
+                    // digambar, lapisan susu jadi fallback.
+                } finally {
+                    canvas.restoreToCount(save);
+                }
+            }
+            if (!drew) return;
+            boxBlur(bmp, 3);
+            boxBlur(bmp, 3);
+            state.backdrop.setImageBitmap(bmp);
+        } catch (Throwable ignored) {
+            // Fallback: latar liquidGlass susu + lapisan susu
+            // tetap tampil, tidak pernah crash karena kaca.
+        }
+    }
+
+    /** Box blur sederhana di bitmap kecil snapshot. */
+    private static void boxBlur(Bitmap bmp, int radius) {
+        int w = bmp.getWidth(), h = bmp.getHeight();
+        if (w <= 2 || h <= 2 || radius < 1) return;
+        int[] px = new int[w * h];
+        bmp.getPixels(px, 0, w, 0, 0, w, h);
+        int[] tmp = new int[w * h];
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                long a = 0, r = 0, g = 0, b = 0;
+                int n = 0;
+                for (int dx = -radius; dx <= radius; dx++) {
+                    int xx = Math.max(0, Math.min(w - 1, x + dx));
+                    int c = px[y * w + xx];
+                    a += Color.alpha(c);
+                    r += Color.red(c);
+                    g += Color.green(c);
+                    b += Color.blue(c);
+                    n++;
+                }
+                tmp[y * w + x] = Color.argb((int) (a / n),
+                        (int) (r / n), (int) (g / n), (int) (b / n));
+            }
+        }
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                long a = 0, r = 0, g = 0, b = 0;
+                int n = 0;
+                for (int dy = -radius; dy <= radius; dy++) {
+                    int yy = Math.max(0, Math.min(h - 1, y + dy));
+                    int c = tmp[yy * w + x];
+                    a += Color.alpha(c);
+                    r += Color.red(c);
+                    g += Color.green(c);
+                    b += Color.blue(c);
+                    n++;
+                }
+                px[y * w + x] = Color.argb((int) (a / n),
+                        (int) (r / n), (int) (g / n), (int) (b / n));
+            }
+        }
+        bmp.setPixels(px, 0, w, 0, 0, w, h);
+    }
+
+    // ---- aksesibilitas bersama ----
+
+    /** Label + keadaan terpilih untuk TalkBack. */
+    public static void a11y(View v, String label, Boolean selected) {
+        if (v == null) return;
+        if (label != null && !label.isEmpty()) {
+            v.setContentDescription(label);
+        }
+        if (selected != null) {
+            v.setSelected(selected);
+            if (Build.VERSION.SDK_INT >= 30) {
+                v.setStateDescription(selected
+                        ? "Terpilih" : "Tidak terpilih");
+            }
+        }
+        v.setFocusable(true);
+    }
+
+    private static final WeakHashMap<View, Object> TOUCH_GROUPS =
+            new WeakHashMap<>();
+
+    /** Perluas area sentuh ke minimal 48dp tanpa mengubah
+     *  ukuran visual/geometri (TouchDelegate di induk;
+     *  TouchDelegateGroup API 29+ untuk banyak tombol
+     *  kecil dalam satu induk). */
+    private static final class CompositeTouchDelegate extends TouchDelegate {
+        private final java.util.List<TouchDelegate> delegates = new java.util.ArrayList<>();
+        CompositeTouchDelegate(View parent) { super(new Rect(), parent); }
+        void add(TouchDelegate d) { if (!delegates.contains(d)) delegates.add(d); }
+        @Override public boolean onTouchEvent(android.view.MotionEvent e) {
+            boolean handled = false;
+            for (TouchDelegate d : new java.util.ArrayList<>(delegates)) {
+                android.view.MotionEvent copy = android.view.MotionEvent.obtain(e);
+                try { handled |= d.onTouchEvent(copy); } finally { copy.recycle(); }
+            }
+            return handled;
+        }
+    }
+
+    public static void expandTouch(final View v) {
+        if (v == null) return;
+        v.post(() -> {
+            try {
+                View parent = v.getParent() instanceof View
+                        ? (View) v.getParent() : null;
+                if (parent == null || v.getWidth() <= 0) return;
+                int min = dp(v.getContext(), 48);
+                int extraX = Math.max(0, (min - v.getWidth()) / 2);
+                int extraY = Math.max(0, (min - v.getHeight()) / 2);
+                if (extraX == 0 && extraY == 0) return;
+                Rect rect = new Rect(v.getLeft() - extraX,
+                        v.getTop() - extraY,
+                        v.getRight() + extraX,
+                        v.getBottom() + extraY);
+                TouchDelegate delegate = new TouchDelegate(rect, v);
+                Object old = TOUCH_GROUPS.get(parent);
+                CompositeTouchDelegate group = old instanceof CompositeTouchDelegate
+                        ? (CompositeTouchDelegate) old
+                        : new CompositeTouchDelegate(parent);
+                group.add(delegate);
+                TOUCH_GROUPS.put(parent, group);
+                parent.setTouchDelegate(group);
+            } catch (Throwable ignored) {}
+        });
+    }
+
+    /** Bendera belum-lengkap dari Api bila domain data
+     *  menambahkannya (field incomplete/partial/failed di
+     *  Section/Detail): dibaca reflektif supaya UI ini
+     *  tetap terkompilasi dengan Api yang sekarang, dan
+     *  langsung menghormati benderanya begitu ada. */
+    public static boolean incompleteFlag(Object o) {
+        if (o == null) return false;
+        for (String name : new String[]{"incomplete", "partial",
+                "failed"}) {
+            try {
+                java.lang.reflect.Field f =
+                        o.getClass().getField(name);
+                if (f.getType() == boolean.class
+                        && f.getBoolean(o)) return true;
+            } catch (Throwable ignored) {}
+        }
+        return false;
     }
 
     /** Oval tab aktif di atas kaca frosted: isian putih
@@ -1173,8 +1493,37 @@ public final class Ui {
         b.addView(icon, centered(dp(ctx, 22), dp(ctx, 22)));
         b.setLayoutParams(new LinearLayout.LayoutParams(
                 dp(ctx, 48), dp(ctx, 48)));
+        a11y(b, iconLabel(iconType), null);
         if (click != null) b.setOnClickListener(click);
         return b;
+    }
+
+    /** Nama tombol ikon-saja untuk TalkBack. */
+    public static String iconLabel(int iconType) {
+        switch (iconType) {
+            case IconView.CHEVRON_LEFT: return "Kembali";
+            case IconView.SORT: return "Urutkan";
+            case IconView.SHARE: return "Bagikan";
+            case IconView.PLUS: return "Tambah";
+            case IconView.CLOCK: return "Riwayat";
+            case IconView.SEARCH: return "Cari";
+            case IconView.HOME: return "Beranda";
+            case IconView.EXPLORE: return "Jelajahi";
+            case IconView.RADIO: return "Radio";
+            case IconView.LIBRARY: return "Perpus";
+            case IconView.DOTS: return "Menu lagu";
+            case IconView.PLAY: return "Putar";
+            case IconView.PAUSE: return "Jeda";
+            case IconView.NEXT:
+            case IconView.NEXT2: return "Lagu berikutnya";
+            case IconView.STAR: return "Favorit";
+            case IconView.X: return "Tutup";
+            case IconView.CHECK: return "Terpilih";
+            case IconView.DOWNLOAD: return "Unduh";
+            case IconView.PERSON: return "Akun";
+            case IconView.TRASH: return "Hapus";
+            default: return "Tombol";
+        }
     }
 
     /** Glass circle button (back / sort / history style). */
@@ -1203,6 +1552,8 @@ public final class Ui {
         b.addView(icon, centered(dp(ctx, iconDp), dp(ctx, iconDp)));
         b.setLayoutParams(new LinearLayout.LayoutParams(
                 dp(ctx, sizeDp), dp(ctx, sizeDp)));
+        a11y(b, iconLabel(iconType), null);
+        expandTouch(b);
         if (click != null) b.setOnClickListener(click);
         return b;
     }
@@ -1231,7 +1582,12 @@ public final class Ui {
             Img.load(avatar, photo, 96);
         }
         avatar.setOnClickListener(v -> host.avatarClicked());
+        String accName = host.accountName();
+        a11y(avatar, accName == null || accName.isEmpty()
+                ? "Akun dan Pengaturan"
+                : "Akun " + accName + ", buka Pengaturan", null);
         row.addView(avatar, new LinearLayout.LayoutParams(dp(ctx, 40), dp(ctx, 40)));
+        expandTouch(avatar);
         return row;
     }
 
@@ -1245,6 +1601,8 @@ public final class Ui {
         Spinner spinner = new Spinner(ctx, p.muted);
         col.addView(spinner, new LinearLayout.LayoutParams(dp(ctx, 26), dp(ctx, 26)));
         TextView t = text(ctx, label == null ? "Memuat…" : label, 15, false, p.muted);
+        t.setAccessibilityLiveRegion(
+                View.ACCESSIBILITY_LIVE_REGION_POLITE);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1267,6 +1625,9 @@ public final class Ui {
         if (retry != null) {
             TextView btn = text(ctx, "Coba lagi", 15, true, ACCENT);
             btn.setPadding(dp(ctx, 18), dp(ctx, 12), dp(ctx, 18), dp(ctx, 12));
+            btn.setMinHeight(dp(ctx, 48));
+            btn.setGravity(Gravity.CENTER);
+            a11y(btn, "Coba lagi", null);
             btn.setOnClickListener(v -> retry.run());
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -1325,6 +1686,21 @@ public final class Ui {
         }
     }
 
+    static String nzTitle2(Api.Section section) {
+        return section == null || section.title == null
+                ? "" : section.title;
+    }
+
+    static String nzTitle(Api.Item item) {
+        return item == null || item.title == null ? "" : item.title;
+    }
+
+    /** Item benar-benar lagu yang bisa dibuka menu lagunya. */
+    public static boolean isSongItem(Api.Item item) {
+        return item != null && "song".equals(item.kind)
+                && item.videoId != null && !item.videoId.isEmpty();
+    }
+
     /** Song row: cover, title/artist, duration, three-dot with edge gap. */
     public static View songRow(Host host, Api.Item item,
                                List<Api.Item> context, boolean showDots) {
@@ -1377,17 +1753,24 @@ public final class Ui {
             IconView icon = new IconView(ctx, IconView.DOTS);
             icon.setIconColor(p.muted);
             dots.addView(icon, centered(dp(ctx, 20), dp(ctx, 20)));
+            a11y(dots, "Menu lagu " + nzTitle(item), null);
             dots.setOnClickListener(v -> host.songMenu(item.toSong()));
+            expandTouch(dots);
             LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
                     dp(ctx, paged ? 30 : 40), dp(ctx, 44));
             dlp.leftMargin = dp(ctx, paged ? 2 : 4);
             row.addView(dots, dlp);
         }
         row.setOnClickListener(v -> host.playItem(item, context));
+        a11y(row, nzTitle(item)
+                + (item.artist == null || item.artist.isEmpty()
+                        ? "" : ", " + item.artist),
+                current ? Boolean.TRUE : null);
         // v1.7.0 (Denny): rows that already have a three-dot open
         // the pop-up from the dots only, no long-press. Long-press
-        // pop-up stays only where there is no three-dot.
-        if (!showDots) {
+        // pop-up stays only where there is no three-dot, and
+        // only for a real song (bukan album/artis/playlist).
+        if (!showDots && isSongItem(item)) {
             row.setOnLongClickListener(v -> {
                 host.songMenuLong(item.toSong());
                 return true;
@@ -1426,12 +1809,18 @@ public final class Ui {
         col.setLayoutParams(new LinearLayout.LayoutParams(
                 w, ViewGroup.LayoutParams.WRAP_CONTENT));
         col.setOnClickListener(v -> host.openItem(item));
+        a11y(col, nzTitle(item) + ", " + captionOf(item), null);
         // v1.3.0 (Denny): cards without a three-dot can be
-        // long-pressed for the same pop-up.
-        col.setOnLongClickListener(v -> {
-            host.songMenuLong(item.toSong());
-            return true;
-        });
+        // long-pressed for the same pop-up -- lagu saja.
+        // Album/EP/single/artis/playlist/podcast tidak lagi
+        // membuka menu lagu rusak (Putar/Favorit untuk item
+        // tanpa videoId); ketuk biasa membuka halamannya.
+        if (isSongItem(item)) {
+            col.setOnLongClickListener(v -> {
+                host.songMenuLong(item.toSong());
+                return true;
+            });
+        }
         return col;
     }
 
@@ -1485,6 +1874,7 @@ public final class Ui {
         }
         seeAll.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 34)));
+        expandTouch(seeAll);
         return seeAll;
     }
 
@@ -1532,8 +1922,10 @@ public final class Ui {
                 seeAll.setGravity(Gravity.CENTER_VERTICAL);
                 seeAll.setIncludeFontPadding(false);
                 seeAll.setPadding(dp(ctx, 16), 0, 0, 0);
+                a11y(seeAll, "Lihat semua " + nzTitle2(section), null);
                 seeAll.setOnClickListener(
                         v -> seeAllTextClick.run());
+                expandTouch(seeAll);
                 titleRow.addView(seeAll,
                         new LinearLayout.LayoutParams(
                                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -1555,8 +1947,12 @@ public final class Ui {
             items = new ArrayList<>(items.subList(0, frontLimit));
         }
         long songs = 0;
-        for (Api.Item i : items) if ("song".equals(i.kind)) songs++;
-        boolean songShelf = !cards && songs >= Math.max(1, items.size() * 3 / 4);
+        for (Api.Item i : items) if (isSongItem(i)) songs++;
+        // Rak campuran: item bukan lagu tidak boleh dibuang
+        // diam-diam oleh rak lagu paged; tampilkan semua
+        // sebagai kartu yang bisa digeser.
+        boolean songShelf = !cards && songs == items.size()
+                && !items.isEmpty();
         if (songShelf) {
             wrap.addView(pagedSongs(host, items));
         } else {
@@ -1568,7 +1964,9 @@ public final class Ui {
             if (cardRows >= 2) {
                 // 2 baris kartu geser samping, kartu berikut
                 // mengintip di tepi kanan kedua baris.
-                int cap = Math.min(items.size(), 24);
+                // Semua kartu terjangkau dengan geser samping;
+                // tidak lagi berhenti di 24 tanpa jalan lanjut.
+                int cap = items.size();
                 for (int i = 0; i < cap; i += 2) {
                     LinearLayout colPair = new LinearLayout(ctx);
                     colPair.setOrientation(LinearLayout.VERTICAL);
@@ -1596,7 +1994,7 @@ public final class Ui {
             } else {
                 int shown = 0;
                 for (Api.Item item : items) {
-                    if (shown++ >= 20) break;
+                    shown++;
                     View card = itemCard(host, item,
                             "artist".equals(item.kind), 158);
                     if (section.videoShelf) {
@@ -1620,12 +2018,13 @@ public final class Ui {
     public static View pagedSongs(Host host, List<Api.Item> items) {
         Context ctx = host.ctx();
         P p = palette(host.dark());
-        List<Api.Item> songs = new ArrayList<>();
-        for (Api.Item i : items) {
-            if ("song".equals(i.kind) && i.videoId != null
-                    && !i.videoId.isEmpty()) songs.add(i);
-        }
-        if (songs.isEmpty()) songs = items;
+        // Semua item tampil: lagu sebagai baris lagu, item
+        // lain (album/artis/playlist) sebagai baris yang
+        // membuka halamannya -- tidak dibuang dari rak
+        // campuran. Konteks antrean tetap lagu saja.
+        List<Api.Item> songs = items;
+        List<Api.Item> queue = new ArrayList<>();
+        for (Api.Item i : items) if (isSongItem(i)) queue.add(i);
         LinearLayout wrap = new LinearLayout(ctx);
         wrap.setOrientation(LinearLayout.VERTICAL);
         HorizontalScrollView hsv = new HorizontalScrollView(ctx);
@@ -1646,7 +2045,13 @@ public final class Ui {
             for (int r = 0; r < rowsPerPage; r++) {
                 int idx = pg * rowsPerPage + r;
                 if (idx >= songs.size()) break;
-                page.addView(songRow(host, songs.get(idx), songs, true, true));
+                Api.Item rowItem = songs.get(idx);
+                View rowView = songRow(host, rowItem, queue, true, true);
+                if (!isSongItem(rowItem)) {
+                    rowView.setOnClickListener(
+                            v -> host.openItem(rowItem));
+                }
+                page.addView(rowView);
             }
             LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
                     pageW, ViewGroup.LayoutParams.WRAP_CONTENT);
