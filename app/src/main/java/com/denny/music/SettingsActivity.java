@@ -329,27 +329,25 @@ public class SettingsActivity extends Activity {
         diagrams.clear();
         LinearLayout col = pageRoot();
 
-        // Header: back circle, title centre, spacer.
+        // Header tampilan awal: tanpa tombol kembali
+        // (Denny, lebih aesthetic); spacer simetris menjaga
+        // judul tetap persis di tengah dan tinggi header
+        // sama. Halaman turunan tetap punya tombol kembali.
+        // Tanpa sticky: header tak terlihat tidak boleh
+        // menetap dan memblokir sentuhan isi di bawahnya.
         LinearLayout head = new LinearLayout(this);
         head.setOrientation(LinearLayout.HORIZONTAL);
         head.setGravity(Gravity.CENTER_VERTICAL);
-        FrameLayout back = circleBtn(Ui.IconView.CHEVRON_LEFT);
-        back.setOnClickListener(v -> finish());
-        head.addView(back, new LinearLayout.LayoutParams(
+        head.addView(new View(this), new LinearLayout.LayoutParams(
                 Ui.dp(this, 42), Ui.dp(this, 42)));
         TextView title = Ui.text(this, t("Pengaturan", "Settings"),
                 25, true, p.text);
         title.setGravity(Gravity.CENTER);
-        // Judul ikut scroll pergi; tombol kembali menetap
-        // dan tidak goyang saat scroll cepat
-        // (StickyScrollView di pageRoot).
-        title.setTag(Ui.STICKY_SCROLL_AWAY_TAG);
         head.addView(title, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         head.addView(new View(this), new LinearLayout.LayoutParams(
                 Ui.dp(this, 42), Ui.dp(this, 42)));
         col.addView(head);
-        Ui.stickyHeaderButtons(head);
 
         col.addView(profileCard(), topLp(18));
 

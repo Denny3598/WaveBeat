@@ -214,8 +214,17 @@ public class MainActivity extends Activity implements Host {
             Ui.main(() -> {
                 // Ketukan yang lebih baru sudah menang.
                 if (gen != playItemGen || isFinishing()) return;
-                if (songs.isEmpty()) toast("Tidak ada lagu yang bisa diputar");
-                else playSongs(songs, 0);
+                if (!songs.isEmpty()) playSongs(songs, 0);
+                else if (item.videoId != null
+                        && !item.videoId.isEmpty()) {
+                    // Kartu Dengarkan lagi tanpa identitas
+                    // halaman tetap lagu yang bisa diputar
+                    // dari videoId benihnya, bukan halaman
+                    // kosong Coba lagi.
+                    List<InnerTube.Song> seed = new ArrayList<>();
+                    seed.add(item.toSong());
+                    playSongs(seed, 0);
+                } else toast("Tidak ada lagu yang bisa diputar");
             });
         });
     }
@@ -532,11 +541,11 @@ public class MainActivity extends Activity implements Host {
                 catch (Throwable ignored) {}
             }
         }, 1200);
-        main.postDelayed(() -> prefetch(Api::prefetchExplore), 2000);
-        main.postDelayed(() -> prefetch(Api::prefetchRadio), 4000);
-        main.postDelayed(() -> prefetch(Api::prefetchLibrary), 7000);
+        main.postDelayed(() -> prefetch(Api::prefetchExplore), 4000);
+        main.postDelayed(() -> prefetch(Api::prefetchRadio), 9000);
+        main.postDelayed(() -> prefetch(Api::prefetchLibrary), 16000);
         main.postDelayed(
-                () -> prefetch(Api::prefetchExplorePages), 10000);
+                () -> prefetch(Api::prefetchExplorePages), 24000);
     }
 
     private void prefetch(Runnable work) {
@@ -2321,7 +2330,9 @@ public class MainActivity extends Activity implements Host {
                         sigB.append(it == null ? ""
                                 : it.videoId).append(',')
                                 .append(it == null ? ""
-                                        : it.browseId).append(';');
+                                        : it.browseId).append(':')
+                                .append(it == null ? ""
+                                        : it.kind).append(';');
                     }
                 }
                 sigB.append('|');
@@ -2354,9 +2365,8 @@ public class MainActivity extends Activity implements Host {
             for (Api.Section section : sections) {
                 if (section == null || section.items == null
                         || section.items.isEmpty()) continue;
-                boolean cards = i == 0
-                        || section.title.toLowerCase()
-                        .contains("dengarkan lagi");
+                boolean cards = Api.isListenAgainShelf(
+                        section.title);
                 long songCount = 0;
                 for (Api.Item it : section.items) {
                     if (Ui.isSongItem(it)) songCount++;
@@ -2371,7 +2381,7 @@ public class MainActivity extends Activity implements Host {
                         MainActivity.this, section, cards,
                         songShelf || !hasMore ? null
                                 : () -> explorePages.openSectionAll(sec),
-                        1);
+                        1, cards);
                 sectionView.setTag("shelf:" + i + ":" + section.title);
                 col.addView(sectionView);
                 i++;
@@ -2512,7 +2522,7 @@ public class MainActivity extends Activity implements Host {
                         boolean incomplete = done
                                 && (result.incomplete
                                         || result.failed);
-                        if (sections != null) {
+                        if (done && sections != null) {
                             for (Api.Section sec : sections) {
                                 if (Ui.incompleteFlag(sec)) {
                                     incomplete = true;

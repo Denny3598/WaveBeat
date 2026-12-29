@@ -371,19 +371,33 @@ public final class ExplorePages {
         }
         final int g = nextLoadGen(body);
         body.removeAllViews();
-        body.addView(Ui.loading(host, "Memuat…"));
+        // Kartu yang sudah diketahui tampil seketika;
+        // kelengkapan grid menyusul di belakang, bukan
+        // halaman kosong loading/Coba lagi palsu.
+        if (section.items != null
+                && !section.items.isEmpty()) {
+            renderAllCards(body, section.items,
+                    section.videoShelf);
+        } else {
+            body.addView(Ui.loading(host, "Memuat…"));
+        }
+        final long[] lastPaint = {0L};
         Ui.io(() -> {
-            Api.GridResult result = Api.browseGridResult(
-                    section.moreBrowseId, section.moreParams);
-            // Cover tile kategori diisi sebelum tampil supaya
-            // Lihat Semua tidak kosong abu-abu.
-            if (!AudioFx.dataSaverOnMobile(ctx)) {
-                Api.Section wrap = new Api.Section();
-                wrap.items = mergedAll(section, result.items);
-                List<Api.Section> one = new ArrayList<>();
-                one.add(wrap);
-                Api.fillTileArtwork(one);
-            }
+            Api.GridResult result = Api.browseGridProgressive(
+                    section.moreBrowseId, section.moreParams,
+                    items -> {
+                        long now = System.currentTimeMillis();
+                        if (now - lastPaint[0] < 700) return;
+                        lastPaint[0] = now;
+                        List<Api.Item> merged =
+                                mergedAll(section, items);
+                        Ui.main(() -> {
+                            if (!currentLoad(body, g)) return;
+                            body.removeAllViews();
+                            renderAllCards(body, merged,
+                                    section.videoShelf);
+                        });
+                    });
             Ui.main(() -> {
                 if (!currentLoad(body, g)) return;
                 body.removeAllViews();
@@ -401,7 +415,7 @@ public final class ExplorePages {
                                             + "Yang tampil di bawah ini "
                                             + "belum tentu semuanya.",
                             () -> {
-                                Api.invalidatePageCache("browse|" + nz(section.moreBrowseId));
+                                Api.invalidatePageCache("grid|" + nz(section.moreBrowseId));
                                 loadMoreAll(body, section);
                             }));
                 }
@@ -409,6 +423,21 @@ public final class ExplorePages {
                         mergedAll(section, result.items),
                         section.videoShelf);
             });
+            if (!AudioFx.dataSaverOnMobile(ctx)) {
+                Api.Section wrap = new Api.Section();
+                wrap.items = mergedAll(section, result.items);
+                List<Api.Section> one = new ArrayList<>();
+                one.add(wrap);
+                if (Api.fillTileArtwork(one)) {
+                    section.items = wrap.items;
+                    Ui.main(() -> {
+                        if (!currentLoad(body, g)) return;
+                        body.removeAllViews();
+                        renderAllCards(body, wrap.items,
+                                section.videoShelf);
+                    });
+                }
+            }
         });
     }
 

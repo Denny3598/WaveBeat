@@ -251,6 +251,7 @@ public class InnerTube {
     public static HttpResult http(String method, String url, JSONObject headers,
                                   String body, int connectMs, int readMs) {
         HttpURLConnection c = null;
+        boolean reusable = false;
         try {
             boolean authHeaders = headers != null
                     && (headers.has("Cookie")
@@ -315,11 +316,17 @@ public class InnerTube {
                     && c.getContentEncoding() == null) {
                 return new HttpResult(-1, "body terpotong");
             }
+            // Body terbaca habis + stream tertutup: koneksi
+            // TLS dibiarkan hidup untuk permintaan berikutnya
+            // (browse/search/continuation/swap beruntun tidak
+            // handshake ulang tiap kali). Disconnect hanya
+            // untuk gagal/terpotong/deadline di atas.
+            reusable = true;
             return new HttpResult(status, sb.toString());
         } catch (Exception e) {
             return new HttpResult(-1, e.toString());
         } finally {
-            if (c != null) c.disconnect();
+            if (c != null && !reusable) c.disconnect();
         }
     }
 

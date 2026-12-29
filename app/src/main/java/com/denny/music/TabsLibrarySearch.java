@@ -863,16 +863,22 @@ public final class TabsLibrarySearch {
                             historyBtn.getLayoutParams();
             historyLp.rightMargin = -dp(host, 4);
             historyBtn.setLayoutParams(historyLp);
-            headerView = Ui.header(host, "Perpustakaan", historyBtn);
+            headerView = libraryHeader(historyBtn);
             content.addView(headerView);
             Ui.stickyHeaderButtons(headerView);
+            // Isi Perpus memudar/tertutup bersih di bawah
+            // header menetap, persis Pencarian (mock GIF
+            // Denny): header di luar kolom pudar.
+            Ui.TopFadeColumn fadeBody =
+                    new Ui.TopFadeColumn(ctx, p.bg);
+            content.addView(fadeBody);
 
             loginWrap = col(ctx);
-            content.addView(loginWrap);
+            fadeBody.addView(loginWrap);
 
             // Satu kartu Statistik dengar di atas Playlist.
             statsWrap = col(ctx);
-            content.addView(statsWrap);
+            fadeBody.addView(statsWrap);
 
             for (final LibSection sec : LIB_SECTIONS) {
                 LinearLayout wrap = col(ctx);
@@ -888,14 +894,14 @@ public final class TabsLibrarySearch {
                 LinearLayout body = col(ctx);
                 bodies.put(sec.key, body);
                 wrap.addView(body);
-                content.addView(wrap);
+fadeBody.addView(wrap);
             }
 
             localSavedWrap = col(ctx);
-            content.addView(localSavedWrap);
+            fadeBody.addView(localSavedWrap);
 
             favoritesWrap = col(ctx);
-            content.addView(favoritesWrap);
+            fadeBody.addView(favoritesWrap);
 
             overlay = new Overlay(host);
             // Pull-to-refresh first so its indicator sits under overlay.
@@ -1396,6 +1402,26 @@ public final class TabsLibrarySearch {
             ensureLoad();
         }
 
+        /** Header Perpus seperti Pencarian: judul
+         *  Perpustakaan ikut menetap bersama riwayat +
+         *  avatar, jadi penanda scroll-away judul
+         *  dibersihkan sebelum sticky didaftarkan. */
+        private View libraryHeader(View historyBtn) {
+            View h = Ui.header(host, "Perpustakaan", historyBtn);
+            if (h instanceof android.view.ViewGroup) {
+                android.view.ViewGroup g =
+                        (android.view.ViewGroup) h;
+                for (int i = 0; i < g.getChildCount(); i++) {
+                    View c = g.getChildAt(i);
+                    if (Ui.STICKY_SCROLL_AWAY_TAG
+                            .equals(c.getTag())) {
+                        c.setTag(null);
+                    }
+                }
+            }
+            return h;
+        }
+
         private void replaceHeader() {
             if (contentCol == null || headerView == null) return;
             int idx = contentCol.indexOfChild(headerView);
@@ -1408,8 +1434,7 @@ public final class TabsLibrarySearch {
                             historyBtn.getLayoutParams();
             historyLp.rightMargin = -dp(host, 4);
             historyBtn.setLayoutParams(historyLp);
-            headerView = Ui.header(host, "Perpustakaan",
-                    historyBtn);
+            headerView = libraryHeader(historyBtn);
             contentCol.removeViewAt(idx);
             contentCol.addView(headerView, idx);
             Ui.stickyHeaderButtons(headerView);

@@ -279,6 +279,8 @@ public class PlayerActivity extends Activity {
     // sampai fokus berganti lagi.
     private int lyricFocusKey = Integer.MIN_VALUE;
     private float lyricScrollAnimFrom = 0f;
+    private float lyricScrollAnimTo = 0f;
+    private int lyricScrollAnimTop = -1;
     private long lyricScrollAnimStart = 0;
     private int lyricScrollAnimDur = 0;
     private boolean lyricScrollAnimActive = false;
@@ -3332,6 +3334,8 @@ public class PlayerActivity extends Activity {
             boolean inGap = pos >= d.gapStartMs
                     && pos < d.gapEndMs - 350;
             d.showF = inGap ? 1f : 0f;
+            d.lastLayoutF = d.showF;
+            d.requestLayout();
             d.progress = d.gapEndMs > d.gapStartMs
                     ? Math.max(0f, Math.min(1f,
                             (pos - d.gapStartMs) / (float)
@@ -3910,7 +3914,7 @@ public class PlayerActivity extends Activity {
                     }, 250);
                     return;
                 }
-                try { lyricFrame(); } catch (Throwable ignored) {}
+                try { lyricFrame(frameTimeNanos / 1000000L); } catch (Throwable ignored) {}
                 Choreographer.getInstance().postFrameCallback(this);
             }
         });
@@ -3960,7 +3964,7 @@ public class PlayerActivity extends Activity {
         return (int) Math.round(clockPos) + lyricOffsetMs;
     }
 
-    private void lyricFrame() {
+    private void lyricFrame(long frameNowMs) {
         if (lyrics == null || !lyrics.hasLines()) return;
         // v1.3.1: no per-line ease/invalidate (shadow-blur text)
         // while the panel morph runs; it resumes on land.
@@ -3971,7 +3975,11 @@ public class PlayerActivity extends Activity {
         // baris lama membeku terang berdetik-detik (banyak
         // baris tersorot bersamaan) dan scroll mengejar
         // terlambat lalu terasa lompat.
-        long nowMs = SystemClock.elapsedRealtime();
+        // Waktu vsync frame, bukan waktu callback dieksekusi:
+        // jitter callback tidak lagi jadi langkah scroll
+        // tidak rata (bait awal patah, bait lanjut mulus).
+        long nowMs = frameNowMs > 0 ? frameNowMs
+                : SystemClock.elapsedRealtime();
         long dtMs = lastLyricFrameAt == 0 ? 16
                 : Math.max(1, Math.min(100, nowMs - lastLyricFrameAt));
         lastLyricFrameAt = nowMs;
@@ -3984,7 +3992,9 @@ public class PlayerActivity extends Activity {
         if (idx != activeLine) {
             activeLine = idx;
         }
-        updatePreview(pos);
+        // Preview tersembunyi di mode lirik: memperbaruinya
+        // tiap frame hanya membakar headroom frame awal.
+        if (panelMode != MODE_LYRICS) updatePreview(pos);
         if (lineViews.isEmpty()) return;
         List<LyricsEngine.Line> lines = lyrics.lines;
         // In an interlude gap no line is active: previous line
@@ -4050,7 +4060,12 @@ public class PlayerActivity extends Activity {
             // bisa membaca ke depan; setelah diam, jendela
             // 5 baris kembali dengan fade, bukan pop.
             float windowTarget = 1f; // v1.6.1 semua baris kelihatan (ruangan Musik)
-            if (Math.abs(i - idx) <= 8 || active) {
+            LyricLineView lv = lineViews.get(i);
+            if (Math.abs(i - idx) <= 2 || active
+                    || backingTarget > 0 || romTarget > 0
+                    || lv.activeF > 0.004f
+                    || lv.backingF > 0.004f
+                    || lv.romF > 0.004f) {
                 lineViews.get(i).ease(active ? 1f : 0f,
                         active ? 1f : 0f,
                         backingTarget, romTarget, pos, past,
@@ -4128,6 +4143,8 @@ public class PlayerActivity extends Activity {
                     if (key != lyricFocusKey) {
                         lyricFocusKey = key;
                         lyricScrollAnimFrom = lyricScrollPos;
+                        lyricScrollAnimTo = target;
+                        lyricScrollAnimTop = el.getTop();
                         lyricScrollAnimStart = nowMs;
                         float dist = Math.abs(
                                 target - lyricScrollPos);
@@ -4142,6 +4159,20 @@ public class PlayerActivity extends Activity {
                         }
                     }
                     if (lyricScrollAnimActive) {
+                        // Target dibekukan saat animasi mulai;
+                        // fold di atas fokus digeser persis
+                        // sebesar delta top, perubahan tinggi
+                        // panel/focal tidak lagi jadi lompatan
+                        // kecepatan di tengah animasi.
+                        if (lyricScrollAnimTop >= 0
+                                && el.getTop()
+                                        != lyricScrollAnimTop) {
+                            float delta = el.getTop()
+                                    - lyricScrollAnimTop;
+                            lyricScrollAnimFrom += delta;
+                            lyricScrollAnimTo += delta;
+                            lyricScrollAnimTop = el.getTop();
+                        }
                         float pr = Math.min(1f,
                                 (nowMs - lyricScrollAnimStart)
                                         / (float) Math.max(1,
@@ -4149,7 +4180,8 @@ public class PlayerActivity extends Activity {
                         float eased = 1f - (1f - pr)
                                 * (1f - pr) * (1f - pr);
                         lyricScrollPos = lyricScrollAnimFrom
-                                + (target - lyricScrollAnimFrom)
+                                + (lyricScrollAnimTo
+                                        - lyricScrollAnimFrom)
                                         * eased;
                         lyricsScroll.scrollTo(0,
                                 Math.round(lyricScrollPos));
@@ -7816,7 +7848,9 @@ public class PlayerActivity extends Activity {
         final int gapStartMs, gapEndMs;
         int lineIndex = 0;
         float showF = 0f;
-        private float lastLayoutF = 0f;
+        float lastLayoutF = 0f;
+        private final Paint dotPaint =
+                new Paint(Paint.ANTI_ALIAS_FLAG);
         float progress = 0f;
 
         InterludeDotsView(int gapStartMs, int gapEndMs) {
@@ -7837,11 +7871,11 @@ public class PlayerActivity extends Activity {
             float d = target - showF;
             if (Math.abs(d) > 0.004f) {
                 showF += d * easeF;
-                // Height fold: relayout only on >=3dp steps
-                // since the last relayout, not every frame
-                // (whole-list remeasure).
+                // Fold 1px seperti backing/romanisasi:
+                // langkah 3dp lama menggeser seluruh blok
+                // lirik patah-patah sebelum bait pertama.
                 if (Math.abs(dp(36) * (showF - lastLayoutF))
-                        >= dp(3)) {
+                        >= 1) {
                     lastLayoutF = showF;
                     requestLayout();
                 }
@@ -7863,7 +7897,7 @@ public class PlayerActivity extends Activity {
         protected void onDraw(Canvas canvas) {
             super.onDraw(canvas);
             if (showF <= 0.01f) return;
-            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+            Paint p = dotPaint;
             p.setStyle(Paint.Style.FILL);
             float cy = getHeight() / 2f + (1f - showF) * dp(6);
             for (int i = 0; i < 3; i++) {
@@ -7873,8 +7907,10 @@ public class PlayerActivity extends Activity {
                 float alpha = (0.22f + 0.78f * fill) * showF;
                 p.setColor(Color.argb(Math.round(255f * alpha),
                         255, 255, 255));
-                float r = dp(5.5f) * (0.82f + 0.30f * fill);
-                canvas.drawCircle(dp(8) + i * dp(21), cy, r, p);
+                // Sedikit lebih besar (Denny), tidak
+                // berlebihan; tinggi baris tetap 36dp.
+                float r = dp(6.5f) * (0.82f + 0.30f * fill);
+                canvas.drawCircle(dp(9) + i * dp(23), cy, r, p);
             }
         }
     }

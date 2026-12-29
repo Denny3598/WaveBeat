@@ -129,6 +129,10 @@ public class DetailActivity extends Activity implements Host {
     private android.graphics.Bitmap heroFadedBitmap;
     private String barcodeCacheKey = "";
     private AppleArt.ReleaseInfo barcodeCacheInfo;
+    private String barcodeRequestedKey = "";
+    private String logoRequestedKey = "";
+    private String heroMotionRequestedKey = "";
+    private boolean snapshotShown = false;
     private boolean renderLoading = false;
     private LinearLayout songListBox;
     private LinearLayout bottomBar;
@@ -205,7 +209,14 @@ public class DetailActivity extends Activity implements Host {
             // Mode offline: detail jaringan tidak dimuat.
             showOfflineBlocked();
         } else {
-            render(null, true);
+            Api.Detail snap = Api.peekDetailSnapshot(item);
+            if (snap != null) {
+                detail = snap;
+                snapshotShown = true;
+                render(snap, false);
+            } else {
+                render(null, true);
+            }
             load();
         }
     }
@@ -700,6 +711,19 @@ public class DetailActivity extends Activity implements Host {
                     if (early == null) return;
                     Ui.main(() -> {
                         if (destroyed || gen != loadGen) return;
+                        // Snapshot yang sama sudah dirender
+                        // sinkron di onCreate: jangan rebuild
+                        // halaman + hero/motion dua kali.
+                        if (snapshotShown && early.loading
+                                && detail != null
+                                && detail.songs.size()
+                                        == early.songs.size()
+                                && detail.shelves.size()
+                                        == early.shelves.size()) {
+                            snapshotShown = false;
+                            return;
+                        }
+                        snapshotShown = false;
                         detail = early;
                         int y = scroll == null ? 0
                                 : scroll.getScrollY();
@@ -714,6 +738,32 @@ public class DetailActivity extends Activity implements Host {
             final Api.Detail result = got;
             Ui.main(() -> {
                 if (destroyed || gen != loadGen) return;
+                snapshotShown = false;
+                // Refresh akhir gagal/kosong tidak
+                // mengosongkan isi bagus yang sudah tampil.
+                boolean resultEmpty = result == null
+                        || result.failed
+                        || ((result.songs == null
+                                || result.songs.isEmpty())
+                            && (result.shelves == null
+                                || result.shelves.isEmpty()));
+                boolean shownHasContent = detail != null
+                        && ((detail.songs != null
+                                && !detail.songs.isEmpty())
+                            || (detail.shelves != null
+                                && !detail.shelves.isEmpty()));
+                if (resultEmpty && shownHasContent) {
+                    detail.incomplete = true;
+                    detail.loading = false;
+                    if (result != null) {
+                        detail.authExpired =
+                                result.authExpired;
+                        detail.errorKind = result.errorKind;
+                    }
+                    render(detail, false);
+                    recolorContent(content);
+                    return;
+                }
                 detail = result;
                 int y = scroll == null ? 0 : scroll.getScrollY();
                 render(result, false);
@@ -1071,9 +1121,13 @@ public class DetailActivity extends Activity implements Host {
         // Banner belum lengkap hanya sesudah muatan akhir;
         // snapshot progresif memang belum lengkap dan
         // bannernya akan tampil lalu hilang berkedip.
-        if (!renderLoading && d != null && (d.incomplete
-                || d.failed || droppedTotal > 0
-                || pendingTotal > 0)) {
+        // Lagu pending tetap tampil dan bisa diketuk
+        // (gerbang tukar saat putar): bukan alasan
+        // banner Coba lagi. Banner hanya gagal/sebagian
+        // sungguhan atau lagu benar-benar hilang.
+        if (!renderLoading && d != null && (d.failed
+                || droppedTotal > 0
+                || (d.incomplete && pendingTotal == 0))) {
             content.addView(Ui.empty(this,
                     droppedTotal > 0
                             ? droppedTotal + " lagu belum bisa "
@@ -1186,7 +1240,8 @@ public class DetailActivity extends Activity implements Host {
                 // Render progresif: footer yang sama diisi
                 // sinkron, tidak hilang lalu muncul lagi.
                 fillBarcodeFooter(footer, barcodeCacheInfo);
-            } else {
+            } else if (!bcKey.equals(barcodeRequestedKey)) {
+                barcodeRequestedKey = bcKey;
                 AppleArt.releaseInfo(this, title, bcArtist,
                         bcFirst, bcMeta, info -> {
                             if (info != null
@@ -1701,6 +1756,10 @@ public class DetailActivity extends Activity implements Host {
             if (!nz(s.album).isEmpty()) titles.add(s.album);
         }
         final int gen = loadGen;
+        String logoKey = title + "|" + titles.hashCode()
+                + "|" + gen;
+        if (logoKey.equals(logoRequestedKey)) return;
+        logoRequestedKey = logoKey;
         AppleArt.artistLogo(this, title, titles, url -> {
             if (destroyed || url.isEmpty() || gen != loadGen
                     || !title.equals(firstNonEmpty(
@@ -2137,14 +2196,29 @@ public class DetailActivity extends Activity implements Host {
             }
             return;
         }
+        if (key.equals(heroMotionRequestedKey)
+                && key.equals(heroMotionFor)
+                && resumed && !destroyed && !offlineBlocked) {
+            // Lookup yang sama masih berjalan: render
+            // progresif tidak menumpuk callback/player.
+            attachHeroSurfaceListener();
+            return;
+        }
         stopHeroMotion();
         if (!resumed || destroyed || offlineBlocked) return;
         heroMotionFor = key;
+        heroMotionRequestedKey = key;
         AppleArt.motionFile(this, album, artist, firstTrack, meta,
                 path -> {
             if (destroyed || !resumed || path.isEmpty()
                     || !key.equals(heroMotionFor)
                     || heroMotion == null) return;
+            if (heroMotionPlayer != null
+                    && path.equals(heroMotionPath)) {
+                attachHeroSurfaceListener();
+                attachHeroSurface(heroMotionPlayer);
+                return;
+            }
             heroMotionPath = path;
             try {
                 heroMotionPlayer = new MediaPlayer();
@@ -2240,6 +2314,7 @@ public class DetailActivity extends Activity implements Host {
         }
         releaseHeroSurface();
         heroMotionPath = "";
+        heroMotionRequestedKey = "";
     }
 
     /** Acak simbol saja lingkaran + Putar pill besar + bintang/+. */

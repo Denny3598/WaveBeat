@@ -977,15 +977,24 @@ public final class TabsExploreRadio {
                     finishLoad(myGen);
                 });
             });
-            Ui.io(() -> {
-                Api.SectionsResult res = Api.radioShelvesResult();
+            Ui.io(() -> Api.radioShelvesProgressiveResult(
+                    (res, done) -> {
                 final List<Api.Section> clean = cleanSections(
                         res == null ? null : res.sections);
-                final boolean failed = res != null
+                final boolean failed = done && res != null
                         && (res.failed || res.incomplete);
-                final boolean authExpired = res != null
+                final boolean authExpired = done && res != null
                         && res.authExpired;
                 Ui.main(() -> {
+                    if (!done) {
+                        // Isi sebagian langsung tampil;
+                        // spinner hanya sampai rak pertama.
+                        if (myGen == gen && !clean.isEmpty()) {
+                            shelves = clean;
+                            renderShelves();
+                        }
+                        return;
+                    }
                     if (myGen != gen) return;
                     shelves = clean;
                     shelvesDone = true;
@@ -1015,7 +1024,7 @@ public final class TabsExploreRadio {
                         }
                     });
                 });
-            });
+            }));
         }
 
         private void finishLoad(int myGen) {
@@ -1334,7 +1343,8 @@ public final class TabsExploreRadio {
         /** Mix shelves as card shelves with official artwork. */
         private void renderShelves() {
             body.removeAllViews();
-            if (!shelvesDone) {
+            if (!shelvesDone
+                    && (shelves == null || shelves.isEmpty())) {
                 body.addView(Ui.loading(host,
                         "Memuat mix untukmu\u2026"));
                 return;

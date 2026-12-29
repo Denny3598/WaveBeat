@@ -3285,7 +3285,14 @@ public final class Ui {
                                    boolean cards, Runnable chevronClick,
                                    int cardRows) {
         return sectionView(host, section, cards, chevronClick,
-                cardRows, null, 0);
+                cardRows, null, 0, false);
+    }
+
+    public static View sectionView(Host host, Api.Section section,
+                                   boolean cards, Runnable chevronClick,
+                                   int cardRows, boolean playCards) {
+        return sectionView(host, section, cards, chevronClick,
+                cardRows, null, 0, playCards);
     }
 
     /**
@@ -3371,6 +3378,16 @@ public final class Ui {
                                    int cardRows,
                                    Runnable seeAllTextClick,
                                    int frontLimit) {
+        return sectionView(host, section, cards, chevronClick,
+                cardRows, seeAllTextClick, frontLimit, false);
+    }
+
+    public static View sectionView(Host host, Api.Section section,
+                                   boolean cards, Runnable chevronClick,
+                                   int cardRows,
+                                   Runnable seeAllTextClick,
+                                   int frontLimit,
+                                   boolean playCards) {
         Context ctx = host.ctx();
         P p = palette(host.dark());
         LinearLayout wrap = new LinearLayout(ctx);
@@ -3465,6 +3482,13 @@ public final class Ui {
                             // tukar ke versi audio resmi).
                             card.setOnLongClickListener(null);
                             card.setLongClickable(false);
+                        } else if (playCards) {
+                            // Dengarkan lagi: ketuk kartu
+                            // langsung memutar, bukan membuka
+                            // halaman (yang bisa kosong).
+                            final List<Api.Item> ctxItems = items;
+                            card.setOnClickListener(v ->
+                                    host.playItem(item, ctxItems));
                         }
                         LinearLayout.LayoutParams clp =
                                 (LinearLayout.LayoutParams)
@@ -3490,6 +3514,10 @@ public final class Ui {
                                 host.playVideoAsAudio(item));
                         card.setOnLongClickListener(null);
                         card.setLongClickable(false);
+                    } else if (playCards) {
+                        final List<Api.Item> ctxItems = items;
+                        card.setOnClickListener(v ->
+                                host.playItem(item, ctxItems));
                     }
                     LinearLayout.LayoutParams clp =
                             (LinearLayout.LayoutParams)
