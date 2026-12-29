@@ -48,6 +48,25 @@ public final class AlbumDiag {
 
     private static Session session;
     private static String lastText = "";
+    // Tangkap baris pencarian satu lagu (per thread penukaran)
+    // supaya cache negatif bisa memutar ulang kandidat/alasan
+    // pencarian terakhir, bukan hanya "hit negatif".
+    private static final ThreadLocal<List<String>> CAPTURE =
+            new ThreadLocal<>();
+
+    public static void beginCapture() {
+        CAPTURE.set(new ArrayList<>());
+    }
+
+    public static List<String> endCapture() {
+        List<String> out = CAPTURE.get();
+        CAPTURE.remove();
+        return out == null ? new ArrayList<>() : out;
+    }
+
+    public static synchronized long sessionStartedAt() {
+        return session == null ? 0 : session.startedAt;
+    }
 
     private static String nz(String s) { return s == null ? "" : s; }
 
@@ -160,12 +179,20 @@ public final class AlbumDiag {
      *  Lagu di luar album terakhir dibuka diabaikan. */
     public static synchronized void swapLine(String videoId,
             String title, String line) {
+        String cleaned = clean(line);
+        List<String> cap = CAPTURE.get();
+        if (cap != null && !cap.contains(cleaned)) {
+            cap.add(cleaned);
+        }
         Track t = find(videoId, title);
         if (t == null) return;
         // Semua baris kandidat/percobaan dicatat; batas jumlah
         // baris lama membuat kandidat jalur anonim hilang
         // diam-diam sesudah jalur akun memenuhi kuotanya.
-        t.lines.add(clean(line));
+        // Baris persis sama tidak diulang: percobaan kedua
+        // dalam satu muatan yang kena cache negatif dulu
+        // menulis baris hit negatif yang sama dua kali.
+        if (!t.lines.contains(cleaned)) t.lines.add(cleaned);
     }
 
     public static synchronized void swapOutcome(String videoId,

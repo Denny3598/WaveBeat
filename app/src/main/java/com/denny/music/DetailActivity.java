@@ -650,6 +650,11 @@ public class DetailActivity extends Activity implements Host {
                     + "|" + nz(item.browseId));
             Api.invalidatePageCache("browseSongs|" + nz(item.kind)
                     + "|" + nz(item.browseId));
+            // Coba lagi juga mengulang pencarian versi audio
+            // lagu yang hilang: cache negatif penukaran
+            // dibuang (positif tetap), jadi tombol ini tidak
+            // lagi menabrak kunci kosong yang sama.
+            InnerTube.clearNegativeSwapCache();
         }
         if (AudioFx.isOfflineMode(this)) {
             showOfflineBlocked();
