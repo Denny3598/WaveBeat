@@ -71,6 +71,13 @@ public class SettingsActivity extends Activity {
     private long lastUpdateCheckMs = 0;
     private final java.util.List<Fx8dView> diagrams =
             new java.util.ArrayList<>();
+    // Penyegar tampilan baris efek per kunci pref (slider/
+    // switch section Equalizer), diisi ulang tiap halaman
+    // Equalizer dibangun; dipakai tombol reset section
+    // supaya baris ikut kembali ke bawaan tanpa rebuild
+    // halaman (scroll/fokus/diagram tidak lompat).
+    private final java.util.Map<String, Runnable>
+            fxRowRefreshers = new java.util.HashMap<>();
     private static final java.util.Set<String> emailAttempted =
             java.util.Collections.synchronizedSet(
                     new java.util.HashSet<>());
@@ -2301,6 +2308,7 @@ public class SettingsActivity extends Activity {
         final String[] preset = {AudioFx.eq9Preset(this)};
 
         diagrams.clear();
+        fxRowRefreshers.clear();
         LinearLayout col = pageRoot();
         FrameLayout back = circleBtn(Ui.IconView.CHEVRON_LEFT);
         back.setOnClickListener(v -> build());
@@ -2492,7 +2500,7 @@ public class SettingsActivity extends Activity {
             Toast.makeText(this, t("Preset kustom disimpan",
                     "Custom preset saved"), Toast.LENGTH_SHORT)
                     .show();
-        }));
+        }, true));
         eqHead.addView(eqCircleBtn("\u2193",
                 t("Salin semua pengaturan equalizer",
                         "Copy all equalizer settings"),
@@ -2513,7 +2521,7 @@ public class SettingsActivity extends Activity {
                 Toast.makeText(this, t("Salin gagal",
                         "Copy failed"), Toast.LENGTH_SHORT).show();
             }
-        }));
+        }, true));
         eqHead.addView(eqCircleBtn("\u2191",
                 t("Tempel pengaturan equalizer",
                         "Paste equalizer settings"),
@@ -2607,7 +2615,7 @@ public class SettingsActivity extends Activity {
                         "No equalizer settings on the clipboard"),
                         Toast.LENGTH_SHORT).show();
             }
-        }));
+        }, true));
 
         // ---- section bawah ----
         // Efek suara
@@ -2668,10 +2676,22 @@ public class SettingsActivity extends Activity {
                 t("Pendekatan: pelebaran dimatikan.",
                         "Approximation: widening disabled."),
                 "fxMono", false));
+        FrameLayout resetSound = fxResetBtn(
+                t("Reset Efek suara ke bawaan",
+                        "Reset sound effects to defaults"),
+                () -> resetFxSection(new Object[][]{
+                        {"fxBassBoost", 100},
+                        {"fxCrossfeed", 100},
+                        {"fxHeadShadow", 700},
+                        {"fxVolumeBoost", 0},
+                        {"fxCompression", 0},
+                        {"fxNormalize", true},
+                        {"fxReplayGain", false},
+                        {"fxMono", false}}, null));
         LinearLayout soundCard = fxSectionCard(
                 t("Efek suara", "Sound effects"),
                 t("Melampaui bar-bar EQ", "Go beyond the bars"),
-                "fxSoundOn", true, soundBody);
+                "fxSoundOn", true, soundBody, resetSound);
         col.addView(soundCard, topLp(14));
         dimCards.add(soundCard);
 
@@ -2836,13 +2856,21 @@ public class SettingsActivity extends Activity {
                 t("Pendekatan: lebar efektif dipotong.",
                         "Approximation: effective width reduced."),
                 "fxBassCentre", true));
+        FrameLayout resetStereo = fxResetBtn(
+                t("Reset Peningkat stereo ke bawaan",
+                        "Reset stereo enhancer to defaults"),
+                () -> resetFxSection(new Object[][]{
+                        {"fxStereoWidth", 50},
+                        {"fxStereoOffset", 30},
+                        {"fxDelayLeft", false},
+                        {"fxBassCentre", true}}, null));
         LinearLayout stereoCard = fxSectionCard(
                 t("Peningkat stereo", "Stereo enhancer"),
                 t("Suara lebih lebar & lega. Terbaik dengan "
                                 + "headphone.",
                         "Wider, roomier sound. Best with "
                                 + "headphones."),
-                "fxStereoOn", true, stereoBody);
+                "fxStereoOn", true, stereoBody, resetStereo);
         col.addView(stereoCard, topLp(14));
         dimCards.add(stereoCard);
 
@@ -2876,10 +2904,18 @@ public class SettingsActivity extends Activity {
                 t("Dari tengah sampai menyebar lebar.",
                         "From centered to spread wide."),
                 "fxReverbWidth", 100, 0, 100, v -> v + "%"));
+        FrameLayout resetReverb = fxResetBtn(
+                t("Reset Reverb ke bawaan",
+                        "Reset reverb to defaults"),
+                () -> resetFxSection(new Object[][]{
+                        {"fxReverbAmount", 0},
+                        {"fxReverbRoom", 50},
+                        {"fxReverbDamping", 50},
+                        {"fxReverbWidth", 100}}, null));
         LinearLayout reverbCard = fxSectionCard(t("Reverb", "Reverb"),
                 t("Mau terasa seperti di konser?",
                         "Wanna feel like you're in a concert?"),
-                "fxReverbOn", true, reverbBody);
+                "fxReverbOn", true, reverbBody, resetReverb);
         col.addView(reverbCard, topLp(14));
         dimCards.add(reverbCard);
 
@@ -2993,12 +3029,42 @@ public class SettingsActivity extends Activity {
                         mini.setDepth(v);
                     }
                 }));
+        FrameLayout reset8d = fxResetBtn(
+                t("Reset Audio 8D ke bawaan",
+                        "Reset 8D audio to defaults"),
+                () -> resetFxSection(new Object[][]{
+                        {"fx8dMode", 2},
+                        {"fx8dSpeed", 13},
+                        {"fx8dDepth", 85}}, () -> {
+                    // Mode bukan baris slider/switch: diagram
+                    // besar + radio pilihan disegarkan di
+                    // sini (kecepatan/kedalaman lewat
+                    // penyegar barisnya, yang juga menggerakkan
+                    // diagram besar + mini).
+                    diagram.setMode(2);
+                    style8dRadios(radioDots, 2);
+                    for (int j = 0; j < radioDots.length; j++) {
+                        View parent = (View) radioDots[j]
+                                .getParent();
+                        if (parent != null) {
+                            parent.setSelected(j == 2);
+                            if (Build.VERSION.SDK_INT >= 30) {
+                                parent.setStateDescription(
+                                        j == 2
+                                                ? t("Terpilih",
+                                                        "Selected")
+                                                : t("Tidak terpilih",
+                                                        "Not selected"));
+                            }
+                        }
+                    }
+                }));
         LinearLayout d8Card = fxSectionCard(
                 t("Audio 8D", "8D audio"),
                 t("Suara mengelilingi kepalamu. Pakai headphone.",
                         "The sound circles around your head. "
                                 + "Use headphones."),
-                "fx8dOn", true, d8Body);
+                "fx8dOn", true, d8Body, reset8d);
         col.addView(d8Card, topLp(14));
         dimCards.add(d8Card);
 
@@ -3097,14 +3163,31 @@ public class SettingsActivity extends Activity {
 
     private FrameLayout eqCircleBtn(String glyph, String label,
                                     View.OnClickListener click) {
+        return eqCircleBtn(glyph, label, click, false);
+    }
+
+    /** bigGlyph hanya untuk +, panah bawah, panah atas di
+     *  kepala EQ 9-band: glyph digambar FxGlyphView dan
+     *  batas tintanya dipusatkan persis tengah tombol
+     *  42dp, 17sp -> 20sp seperti glyph putih lingkaran
+     *  warna. Tombol reset tetap TextView 17sp lama. */
+    private FrameLayout eqCircleBtn(String glyph, String label,
+                                    View.OnClickListener click,
+                                    boolean bigGlyph) {
         FrameLayout b = new FrameLayout(this);
         GradientDrawable bg = new GradientDrawable();
         bg.setShape(GradientDrawable.OVAL);
         bg.setColor(dark ? p.surface2 : 0xFFF5F5F7);
         b.setBackground(bg);
-        TextView tv = Ui.text(this, glyph, 17, true, p.text);
-        tv.setGravity(Gravity.CENTER);
-        b.addView(tv, Ui.centered(Ui.dp(this, 42), Ui.dp(this, 42)));
+        if (bigGlyph) {
+            b.addView(new FxGlyphView(glyph, p.text, 20),
+                    Ui.centered(Ui.dp(this, 42), Ui.dp(this, 42)));
+        } else {
+            TextView tv = Ui.text(this, glyph, 17, true, p.text);
+            tv.setGravity(Gravity.CENTER);
+            b.addView(tv, Ui.centered(Ui.dp(this, 42),
+                    Ui.dp(this, 42)));
+        }
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 Ui.dp(this, 42), Ui.dp(this, 42));
         lp.leftMargin = Ui.dp(this, 8);
@@ -3115,6 +3198,47 @@ public class SettingsActivity extends Activity {
         Ui.expandTouch(b);
         b.setOnClickListener(click);
         return b;
+    }
+
+    /** Tombol reset section: persis tombol reset Tempo &
+     *  nada yang sudah ada (bulat 42dp, glyph panah
+     *  melingkar, margin kiri 8dp dari eqCircleBtn +
+     *  kanan 10dp), ditaruh fxSectionCard di sebelah kiri
+     *  saklar section. */
+    private FrameLayout fxResetBtn(String label, Runnable reset) {
+        FrameLayout b = eqCircleBtn("\u21BB", label,
+                v -> reset.run());
+        ((LinearLayout.LayoutParams) b
+                .getLayoutParams()).rightMargin = Ui.dp(this, 10);
+        return b;
+    }
+
+    /** Sekali tekan: semua pengaturan isi section kembali
+     *  ke bawaan (nilai yang sama dengan bawaan barisnya
+     *  dan BACKUP_DEFAULTS), tersimpan, tampilan baris
+     *  disegarkan di tempat, lalu efek diterapkan ulang
+     *  seperti saat diubah manual. Sama seperti reset
+     *  Tempo & nada, saklar section-nya sendiri TIDAK
+     *  diubah: reset saat section mati hanya mengembalikan
+     *  nilainya, badan tetap tertutup dan efeknya baru
+     *  terdengar saat section dinyalakan lagi. */
+    private void resetFxSection(Object[][] defaults,
+                                Runnable extraUi) {
+        SharedPreferences.Editor ed = prefs.edit();
+        for (Object[] d : defaults) {
+            if (d[1] instanceof Boolean) {
+                ed.putBoolean((String) d[0], (Boolean) d[1]);
+            } else {
+                ed.putInt((String) d[0], (Integer) d[1]);
+            }
+        }
+        ed.apply();
+        for (Object[] d : defaults) {
+            Runnable refresh = fxRowRefreshers.get((String) d[0]);
+            if (refresh != null) refresh.run();
+        }
+        if (extraUi != null) extraUi.run();
+        PlayerService.refreshAudioFx();
     }
 
     /** Chip preset EQ/tempo: terpilih aksen pink seperti mock. */
@@ -3319,6 +3443,55 @@ public class SettingsActivity extends Activity {
     private interface FxLabel { String of(int v); }
     private interface FxValue { void of(int v); }
 
+    /** Glyph putih di lingkaran warna baris efek.
+     *  Digambar sendiri, bukan TextView: gravity TextView
+     *  memusatkan kotak baris font (ascent/descent/baseline
+     *  font fallback simbol), bukan tinta glyph-nya, jadi
+     *  simbol seperti \u2248/\u25CE/\u266A tampak rada turun
+     *  dari tengah lingkaran. Di sini batas tinta glyph
+     *  (getTextBounds) dipusatkan persis vertikal+horizontal
+     *  terhadap lingkaran, apa pun metrik font-nya. */
+    private class FxGlyphView extends View {
+        private final String glyph;
+        private final android.graphics.Paint paint =
+                new android.graphics.Paint(
+                        android.graphics.Paint.ANTI_ALIAS_FLAG);
+        private final android.graphics.Rect bounds =
+                new android.graphics.Rect();
+
+        FxGlyphView(String glyph) {
+            // Glyph putih lingkaran warna: 17sp -> 20sp,
+            // lingkaran warna tetap 40dp.
+            this(glyph, 0xFFFFFFFF, 20);
+        }
+
+        FxGlyphView(String glyph, int color, float sp) {
+            super(SettingsActivity.this);
+            this.glyph = glyph;
+            paint.setColor(color);
+            paint.setTypeface(Ui.font(
+                    SettingsActivity.this, 700));
+            paint.setTextSize(android.util.TypedValue
+                    .applyDimension(
+                            android.util.TypedValue
+                                    .COMPLEX_UNIT_SP, sp,
+                            getResources()
+                                    .getDisplayMetrics()));
+        }
+
+        @Override
+        protected void onDraw(android.graphics.Canvas canvas) {
+            super.onDraw(canvas);
+            paint.getTextBounds(glyph, 0, glyph.length(),
+                    bounds);
+            float x = getWidth() / 2f
+                    - (bounds.left + bounds.right) / 2f;
+            float y = getHeight() / 2f
+                    - (bounds.top + bounds.bottom) / 2f;
+            canvas.drawText(glyph, x, y, paint);
+        }
+    }
+
     private LinearLayout fxRowBase(int color, String glyph,
                                    String title, String sub,
                                    TextView[] valueOut) {
@@ -3332,10 +3505,8 @@ public class SettingsActivity extends Activity {
         bg.setShape(GradientDrawable.OVAL);
         bg.setColor(color);
         circle.setBackground(bg);
-        TextView g = Ui.text(this, glyph, 17, true, 0xFFFFFFFF);
-        g.setGravity(Gravity.CENTER);
-        circle.addView(g, Ui.centered(Ui.dp(this, 40),
-                Ui.dp(this, 40)));
+        circle.addView(new FxGlyphView(glyph),
+                Ui.centered(Ui.dp(this, 40), Ui.dp(this, 40)));
         circle.setImportantForAccessibility(
                 View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         row.addView(circle, new LinearLayout.LayoutParams(
@@ -3404,6 +3575,19 @@ public class SettingsActivity extends Activity {
         slider.setContentDescription(title);
         slider.setA11yRange(min, max, cur,
                 v -> label.of(v));
+        // Penyegar untuk reset section: baca ulang pref
+        // (sudah ditulis reset), geser slider + label nilai
+        // + callback ekstra (diagram 8D) tanpa menulis
+        // ulang pref/refresh audio (reset melakukannya
+        // sekali di akhir). setFraction tidak memicu
+        // onChange slider.
+        fxRowRefreshers.put(key, () -> {
+            int v = Math.max(min, Math.min(max,
+                    prefs.getInt(key, def)));
+            slider.setFraction((v - min) / (float) (max - min));
+            val[0].setText(label.of(v));
+            if (extra != null) extra.of(v);
+        });
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 30));
         slp.leftMargin = Ui.dp(this, 54);
@@ -3454,11 +3638,23 @@ public class SettingsActivity extends Activity {
                              String sub, String key, boolean def) {
         LinearLayout wrap = fxRowBase(color, glyph, title, sub, null);
         LinearLayout row = (LinearLayout) wrap.getChildAt(0);
+        final BoolFn onToggle = on -> {
+            prefs.edit().putBoolean(key, on).apply();
+            PlayerService.refreshAudioFx();
+        };
         final Switch sw = coloredSwitch(
-                prefs.getBoolean(key, def), on -> {
-                    prefs.edit().putBoolean(key, on).apply();
-                    PlayerService.refreshAudioFx();
-                });
+                prefs.getBoolean(key, def), onToggle);
+        // Penyegar untuk reset section: samakan posisi
+        // switch dengan pref yang sudah ditulis reset,
+        // tanpa memicu listener (tidak menulis ulang/
+        // refresh audio per switch; reset melakukannya
+        // sekali di akhir).
+        fxRowRefreshers.put(key, () -> {
+            sw.setOnCheckedChangeListener(null);
+            sw.setChecked(prefs.getBoolean(key, def));
+            sw.setOnCheckedChangeListener(
+                    (b, checked) -> onToggle.run(checked));
+        });
         sw.setContentDescription(title);
         row.addView(sw);
         Ui.ripple(row, 12, dark);

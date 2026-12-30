@@ -74,6 +74,17 @@ public final class AppleArt {
         t.setDaemon(true);
         return t;
     });
+    // Barcode UPC jalur sendiri: lookup katalog kecilnya
+    // tidak lagi berebut dua thread IO dengan lookup/unduhan
+    // cover bergerak (yang bisa lama), dan sebaliknya cover
+    // tidak menunggu barcode. Satu thread cukup: barcode
+    // per halaman didedup INFO_INFLIGHT.
+    private static final ExecutorService INFO_IO =
+            Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "apple-release-info");
+                t.setDaemon(true);
+                return t;
+            });
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final long NEG_MS = 7L * 24 * 3600 * 1000; // artist logo
     private static final long NEG_DEFINITIVE_MS = 3L * 24 * 3600 * 1000;
@@ -777,15 +788,30 @@ public final class AppleArt {
         try {
             File dir = new File(ctx.getCacheDir(), "apple_motion");
             String cached = cachedOrMigratedMotion(ctx, dir, key);
+            if (cached.isEmpty()) {
+                // Meta awal belum lengkap (tipe/tahun/jumlah
+                // lagu belum tiba) mengubah kunci cache,
+                // padahal file rilisan persis ini sudah ada
+                // dari kunjungan/meta lengkap sebelumnya.
+                // Indeks file terbukti menemukannya tanpa
+                // melonggarkan exact-release/catalogMatches:
+                // hanya entri album+artis persis sama yang
+                // kompatibel dengan field yang sudah diketahui
+                // dan tidak ambigu yang dipakai.
+                cached = indexedMotionFile(ctx, dir, albumPart,
+                        artistPart, identity, key);
+            }
             if (!cached.isEmpty()) {
                 deliver(cb, cached);
                 return;
             }
         } catch (Throwable ignored) {}
-        if (motionBlockedByDataSaver(ctx)) {
-            deliver(cb, "");
-            return;
-        }
+        // Hemat data menahan lookup/unduhan baru, bukan file
+        // lokal: tugas IO di bawah tetap memeriksa file
+        // existing (termasuk penemuan terbatas file lama
+        // sebelum ada indeks) lalu berhenti sebelum jaringan.
+        final boolean networkBlocked =
+                motionBlockedByDataSaver(ctx);
         synchronized (INFLIGHT) {
             List<Callback> waiting = INFLIGHT.get(key);
             if (waiting != null) {
@@ -800,7 +826,8 @@ public final class AppleArt {
         IO.execute(() -> {
             String path = "";
             try {
-                path = motionFileSync(app, key, identity);
+                path = motionFileSync(app, key, albumPart,
+                        artistPart, identity, !networkBlocked);
             } catch (Throwable ignored) {}
             List<Callback> waiting;
             synchronized (INFLIGHT) {
@@ -881,7 +908,7 @@ public final class AppleArt {
             first.add(cb);
             INFO_INFLIGHT.put(key, first);
         }
-        IO.execute(() -> {
+        INFO_IO.execute(() -> {
             ReleaseInfo info = null;
             try {
                 info = releaseInfoSync(app, key, identity);
@@ -1111,6 +1138,272 @@ public final class AppleArt {
         return out.toString();
     }
 
+    // ---- indeks file motion terbukti --------------------------------
+    //
+    // Nama file cache adalah hash kunci lengkap
+    // (album|artis|tipe|tahun|jumlah lagu), jadi meta awal
+    // yang belum lengkap menghasilkan kunci lain dan file
+    // yang sudah ada tidak ketemu: video diam dulu, bergerak
+    // sesudah meta lengkap, bergantian antar render. Indeks
+    // ini mencatat kunci lengkap yang filenya terbukti ada
+    // (unduhan katalog exact-release atau hit cache), per
+    // album+artis persis. Lookup bermeta belum lengkap hanya
+    // memakai entri yang kompatibel dengan field yang sudah
+    // diketahui; bila lebih dari satu file berbeda cocok,
+    // tidak ditebak (exact-release tidak dilonggarkan,
+    // catalogMatches tetap satu-satunya jalan unduhan baru).
+
+    private static String[] motionKeyParts(String key) {
+        if (key == null || !key.startsWith("motion7:")) {
+            return null;
+        }
+        String[] parts = key.substring("motion7:".length())
+                .split("\\|", -1);
+        return parts.length == 5 ? parts : null;
+    }
+
+    private static int motionKeyInt(String s) {
+        try { return Integer.parseInt(s); }
+        catch (Throwable t) { return 0; }
+    }
+
+    private static void rememberMotionFile(Context ctx,
+                                           String key) {
+        String[] parts = motionKeyParts(key);
+        if (parts == null || parts[0].isEmpty()
+                || parts[1].isEmpty()) {
+            return;
+        }
+        synchronized (MOTION_MIGRATION_LOCK) {
+            try {
+                SharedPreferences p = prefs(ctx);
+                String indexKey = "motionIndex1:" + parts[0]
+                        + "|" + parts[1];
+                String raw = p.getString(indexKey, "");
+                List<String> entries = new ArrayList<>();
+                if (raw != null && !raw.isEmpty()) {
+                    for (String e : raw.split("\n")) {
+                        if (!e.isEmpty()
+                                && !entries.contains(e)) {
+                            entries.add(e);
+                        }
+                    }
+                }
+                if (entries.contains(key)) return;
+                entries.add(key);
+                while (entries.size() > 16) entries.remove(0);
+                StringBuilder joined = new StringBuilder();
+                for (String e : entries) {
+                    if (joined.length() > 0) joined.append('\n');
+                    joined.append(e);
+                }
+                p.edit().putString(indexKey, joined.toString())
+                        .apply();
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    private static boolean motionFieldCompatible(int known,
+                                                 int entry) {
+        return known == 0 || entry == 0 || known == entry;
+    }
+
+    private static String indexedMotionFile(
+            Context ctx, File dir, String albumPart,
+            String artistPart, ReleaseIdentity identity,
+            String exactKey) {
+        synchronized (MOTION_MIGRATION_LOCK) {
+            try {
+                SharedPreferences p = prefs(ctx);
+                String indexKey = "motionIndex1:" + albumPart
+                        + "|" + artistPart;
+                String raw = p.getString(indexKey, "");
+                if (raw == null || raw.isEmpty()) return "";
+                List<String> keep = new ArrayList<>();
+                Set<String> compatible = new LinkedHashSet<>();
+                Set<String> exactKnown = new LinkedHashSet<>();
+                Set<String> exactKnownTypeYear =
+                        new HashSet<>();
+                int total = 0;
+                for (String entry : raw.split("\n")) {
+                    if (entry.isEmpty()) continue;
+                    total++;
+                    String[] parts = motionKeyParts(entry);
+                    if (parts == null
+                            || !parts[0].equals(albumPart)
+                            || !parts[1].equals(artistPart)) {
+                        continue; // entri rusak, dibuang
+                    }
+                    File f = new File(dir,
+                            sha256Hex(entry) + ".mp4");
+                    if (!validMp4(f)) continue; // file hilang
+                    if (!keep.contains(entry)) keep.add(entry);
+                    int type = motionKeyInt(parts[2]);
+                    int year = motionKeyInt(parts[3]);
+                    int count = motionKeyInt(parts[4]);
+                    if (!motionFieldCompatible(
+                                    identity.type, type)
+                            || !motionFieldCompatible(
+                                    identity.year, year)
+                            || !motionFieldCompatible(
+                                    identity.trackCount, count)) {
+                        continue;
+                    }
+                    compatible.add(f.getAbsolutePath());
+                    // Entri yang membuktikan semua field yang
+                    // sudah diketahui (bukan sekadar kosong)
+                    // menang atas entri bermeta kosong.
+                    if ((identity.type == 0
+                                    || type == identity.type)
+                            && (identity.year == 0
+                                    || year == identity.year)
+                            && (identity.trackCount == 0
+                                    || count
+                                            == identity.trackCount)) {
+                        exactKnown.add(f.getAbsolutePath());
+                        exactKnownTypeYear.add(
+                                type + "|" + year);
+                    }
+                }
+                if (keep.size() != total) {
+                    if (keep.isEmpty()) {
+                        p.edit().remove(indexKey).apply();
+                    } else {
+                        StringBuilder joined =
+                                new StringBuilder();
+                        for (String e : keep) {
+                            if (joined.length() > 0) {
+                                joined.append('\n');
+                            }
+                            joined.append(e);
+                        }
+                        p.edit().putString(indexKey,
+                                joined.toString()).apply();
+                    }
+                }
+                // Beda jumlah lagu saja pada tipe+tahun
+                // yang sama bukan rilisan lain (jumlah lagu
+                // memang hanya skor di releaseScore, katalog
+                // dan YTM bisa beda satu lagu): file mana
+                // pun dari kelompok itu rilisan persis ini.
+                // Beda tipe/tahun tetap ambigu, tidak ditebak.
+                String chosen = !exactKnown.isEmpty()
+                                && exactKnownTypeYear.size() == 1
+                        ? exactKnown.iterator().next()
+                        : compatible.size() == 1
+                                ? compatible.iterator().next()
+                                : "";
+                if (chosen.isEmpty()) return "";
+                new File(chosen).setLastModified(
+                        System.currentTimeMillis());
+                // File positif menang atas negatif kunci
+                // bermeta belum lengkap ini.
+                p.edit().remove(exactKey + ":negAt")
+                        .remove(exactKey + ":negMs").apply();
+                return chosen;
+            } catch (Throwable ignored) {
+                return "";
+            }
+        }
+    }
+
+    /**
+     * File existing dari sebelum indeks ada tidak punya
+     * catatan kunci lengkapnya. Penemuan terbatas: hanya
+     * kombinasi suffix yang kompatibel dengan field yang
+     * sudah diketahui, dengan anggaran kandidat kecil supaya
+     * thread IO tidak sibuk meng-hash puluhan ribu kunci.
+     * Kombinasi di luar anggaran (mis. tahun+jumlah lagu
+     * sama-sama belum diketahui) dilewati: indeks sesudah
+     * kunjungan bermeta lengkap, atau lookup katalog
+     * exact-release seperti sebelumnya, yang menanganinya.
+     * Lebih dari satu file berbeda cocok = ambigu, tidak
+     * ditebak. Kandidat yang ketemu dicatat ke indeks.
+     */
+    private static String discoverExistingMotionFile(
+            Context ctx, File dir, String albumPart,
+            String artistPart, ReleaseIdentity identity,
+            String exactKey) {
+        if (identity.type != 0 && identity.year != 0
+                && identity.trackCount != 0) {
+            return ""; // meta lengkap: kunci exact sudah dicek
+        }
+        List<Integer> types = new ArrayList<>();
+        if (identity.type != 0) {
+            types.add(identity.type);
+            types.add(0);
+        } else {
+            types.add(TYPE_ALBUM);
+            types.add(TYPE_SINGLE);
+            types.add(TYPE_EP);
+            types.add(0);
+        }
+        List<Integer> years = new ArrayList<>();
+        if (identity.year != 0) {
+            years.add(identity.year);
+            years.add(0);
+        } else {
+            int maxYear = java.util.Calendar.getInstance()
+                    .get(java.util.Calendar.YEAR) + 1;
+            for (int y = maxYear; y >= 1900; y--) years.add(y);
+            years.add(0);
+        }
+        List<Integer> counts = new ArrayList<>();
+        if (identity.trackCount != 0) {
+            counts.add(identity.trackCount);
+            counts.add(0);
+        } else {
+            for (int c = 0; c <= 99; c++) counts.add(c);
+        }
+        if ((long) types.size() * years.size() * counts.size()
+                > 900) {
+            return "";
+        }
+        try {
+            Set<String> fileNames = new HashSet<>();
+            File[] files = dir.listFiles();
+            if (files != null) {
+                for (File f : files) fileNames.add(f.getName());
+            }
+            if (fileNames.isEmpty()) return "";
+            Map<String, String> found =
+                    new LinkedHashMap<>();
+            for (int type : types) {
+                for (int year : years) {
+                    for (int count : counts) {
+                        String suffix = albumPart + "|"
+                                + artistPart + "|" + type
+                                + "|" + year + "|" + count;
+                        String candidate = "motion7:" + suffix;
+                        if (candidate.equals(exactKey)) continue;
+                        if (!fileNames.contains(
+                                        sha256Hex(candidate)
+                                                + ".mp4")
+                                && !fileNames.contains(
+                                        sha256Hex("motion6:"
+                                                        + suffix)
+                                                + ".mp4")) {
+                            continue;
+                        }
+                        String path = cachedOrMigratedMotion(
+                                ctx, dir, candidate);
+                        if (path.isEmpty()) continue;
+                        rememberMotionFile(ctx, candidate);
+                        found.put(path, type + "|" + year);
+                        if (new HashSet<>(found.values())
+                                .size() > 1) {
+                            return ""; // beda tipe/tahun: ambigu
+                        }
+                    }
+                }
+            }
+            return found.isEmpty() ? ""
+                    : found.keySet().iterator().next();
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
     /**
      * v1.27.1: kunci motion7 membuang cache negatif lama,
      * tetapi nama file MP4 ikut berubah sehingga file
@@ -1130,6 +1423,7 @@ public final class AppleArt {
                 if (validMp4(current)) {
                     current.setLastModified(
                             System.currentTimeMillis());
+                    rememberMotionFile(ctx, key);
                     return current.getAbsolutePath();
                 }
                 if (!key.startsWith("motion7:")) return "";
@@ -1149,6 +1443,7 @@ public final class AppleArt {
                 prefs(ctx).edit()
                         .remove(key + ":negAt")
                         .remove(key + ":negMs").apply();
+                rememberMotionFile(ctx, key);
                 return chosen.getAbsolutePath();
             } catch (Throwable ignored) {
                 return "";
@@ -1157,12 +1452,26 @@ public final class AppleArt {
     }
 
     private static String motionFileSync(Context app, String key,
-                                         ReleaseIdentity identity) {
+                                         String albumPart,
+                                         String artistPart,
+                                         ReleaseIdentity identity,
+                                         boolean allowNetwork) {
         File dir = new File(app.getCacheDir(), "apple_motion");
         if (!dir.exists()) dir.mkdirs();
         File out = new File(dir, sha256Hex(key) + ".mp4");
         String cached = cachedOrMigratedMotion(app, dir, key);
+        if (cached.isEmpty()) {
+            cached = indexedMotionFile(app, dir, albumPart,
+                    artistPart, identity, key);
+        }
+        if (cached.isEmpty()) {
+            // File dari sebelum indeks ada: penemuan
+            // terbatas di thread IO ini (bukan main thread).
+            cached = discoverExistingMotionFile(app, dir,
+                    albumPart, artistPart, identity, key);
+        }
         if (!cached.isEmpty()) return cached;
+        if (!allowNetwork) return ""; // hemat data: lokal saja
         if (out.exists()) out.delete(); // partial/corrupt, refetch
         SharedPreferences p = prefs(app);
         long negAt = p.getLong(key + ":negAt", 0);
@@ -1215,6 +1524,7 @@ public final class AppleArt {
         if (downloaded) {
             p.edit().remove(key + ":negAt").remove(key + ":negMs")
                     .apply();
+            rememberMotionFile(app, key);
             pruneMotion(dir);
             return out.getAbsolutePath();
         }

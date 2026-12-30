@@ -86,6 +86,18 @@ public class DetailActivity extends Activity implements Host {
     private TextureView heroMotion;
     private MediaPlayer heroMotionPlayer;
     private Surface heroMotionSurface;
+    private SurfaceTexture heroMotionSurfaceTexture;
+    // True hanya bila onSurfaceTextureDestroyed mengembalikan
+    // false: SurfaceTexture jadi milik kita dan wajib kita
+    // release sendiri saat benar-benar berhenti/diganti.
+    private boolean heroSurfaceTextureOwned = false;
+    private boolean heroMotionStopping = false;
+    private int heroMotionErrorRetries = 0;
+    private Runnable heroMotionRecovery;
+    // Subtree hero album yang dipertahankan antar render
+    // progresif: TextureView tidak pernah lepas dari window
+    // hanya karena daftar lagu ditukar/dilengkapi.
+    private FrameLayout heroContainer;
     private String heroMotionFor = "";
     private String heroMotionPath = "";
     private String[] heroMotionArgs;
@@ -286,6 +298,7 @@ public class DetailActivity extends Activity implements Host {
         if (sortBtn != null) sortBtn.setVisibility(View.GONE);
         if (shareBtn != null) shareBtn.setVisibility(View.GONE);
         content.removeAllViews();
+        heroContainer = null;
         songListBox = null;
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
@@ -790,8 +803,9 @@ public class DetailActivity extends Activity implements Host {
     private void render(Api.Detail d, boolean loading) {
         renderLoading = loading || (d != null && d.loading);
         Ui.P p = Ui.palette(darkTheme);
-        content.removeAllViews();
-        songListBox = null;
+        // Isi lama sengaja belum dibongkar di sini: keputusan
+        // mempertahankan hero butuh klasifikasi/cover render
+        // ini dulu (lihat sebelum bagian hero di bawah).
 
         boolean isArtist = "artist".equals(kindOf(d));
         // Album/EP/Single satu perlakuan: latar dinamis dari
@@ -986,13 +1000,58 @@ public class DetailActivity extends Activity implements Host {
         pageIsPlaylist = isPlaylist;
         pageIsPodcast = isPodcast;
 
+        // Update progresif (daftar lagu ditukar/dilengkapi,
+        // meta menyusul) TIDAK membangun ulang hero: subtree
+        // hero yang sama tetap child pertama content dan
+        // hanya isi di bawahnya yang diganti. Membongkar
+        // hero melepas TextureView dari window, surface-nya
+        // dihancurkan, dan video cover bergantian diam/
+        // bergerak sampai render menetap. Klasifikasi boleh
+        // berubah playlist->album (tinggi hero sama, fade
+        // diperbarui di tempat); artis/cover kosong tetap
+        // membangun ulang seperti sebelumnya.
+        boolean keepHero = !isArtist && !cover.isEmpty()
+                && heroContainer != null
+                && heroContainer.getParent() == content
+                && content.getChildCount() > 0
+                && content.getChildAt(0) == heroContainer
+                && heroMotion != null
+                && heroMotion.getParent() == heroContainer
+                && heroFade != null
+                && heroFade.getParent() == heroContainer;
+        if (keepHero) {
+            while (content.getChildCount() > 1) {
+                content.removeViewAt(1);
+            }
+        } else {
+            content.removeAllViews();
+            heroContainer = null;
+        }
+        songListBox = null;
+        barcodeFooter = null;
+        barcodeFooterKey = "";
+
         // Hero + judul.
         if (!cover.isEmpty()) {
             heroAlbum = isAlbum;
             heroLongMelt = isAlbum || isPlaylist;
-            content.addView(heroView(p, cover, isArtist, title));
+            if (keepHero) {
+                refreshPreservedHero();
+            } else {
+                content.addView(
+                        heroView(p, cover, isArtist, title));
+            }
             loadHeroBitmaps(cover, isAlbum);
             if (isArtist) loadArtistLogo(title);
+            if (!isAlbum && !renderLoading) {
+                // Cover bergerak hanya milik Album/EP/Single;
+                // klasifikasi final berubah menjauh =
+                // berhenti, bukan video album lama di hero
+                // playlist. Klasifikasi progresif sementara
+                // tidak menghentikan video yang sedang jalan.
+                heroMotionArgs = null;
+                stopHeroMotion();
+            }
             if (isAlbum && d != null) {
                 // Identitas rilisan ikut dikirim (tipe/tahun/jumlah
                 // lagu dari meta + lagu pertama) supaya cover
@@ -1621,14 +1680,22 @@ public class DetailActivity extends Activity implements Host {
                 heroMotion.setOpaque(false);
                 heroMotion.setTag("heroMotion");
             } else if (heroMotion.getParent() != null) {
+                // Pindah hero (bukan jalur progresif biasa):
+                // onSurfaceTextureDestroyed mempertahankan
+                // SurfaceTexture + player, lihat listener.
                 ((ViewGroup) heroMotion.getParent())
                         .removeView(heroMotion);
             }
+            // Listener dipasang sebelum attach pertama, bukan
+            // sesudah lookup motion selesai, supaya surface
+            // yang datang/pergi di antaranya tidak terlewat.
+            attachHeroSurfaceListener();
             heroMotion.setAlpha(
                     heroMotionPlayer != null ? 1f : 0f);
             hero.addView(heroMotion, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT));
+            reattachRetainedHeroSurfaceTexture();
             // v1.7.3 (Denny): batas bawah cover BERGERAK menyatu
             // latar. TextureView video persegi menimpa cover diam
             // yang sudah fade, jadi garis batasnya keras; overlay
@@ -1740,7 +1807,65 @@ public class DetailActivity extends Activity implements Host {
         }
         hero.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, height));
+        // Hanya hero non-artis yang boleh dipertahankan antar
+        // render progresif (artis punya nama/logo di hero).
+        heroContainer = isArtist ? null : hero;
         return hero;
+    }
+
+    /** Perbarui hero yang dipertahankan di tempat: ukuran,
+     *  melt/fade mengikuti klasifikasi terbaru, bitmap diam
+     *  dan surface video yang sudah ada tidak disentuh
+     *  selain reattach bila player masih jalan. */
+    private void refreshPreservedHero() {
+        int width = root != null && root.getWidth() > 0
+                ? root.getWidth()
+                : getResources().getDisplayMetrics().widthPixels;
+        int height = width; // non-artis: persegi
+        ViewGroup.LayoutParams lp = heroContainer.getLayoutParams();
+        if (lp == null) {
+            heroContainer.setLayoutParams(
+                    new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            height));
+        } else if (lp.height != height) {
+            lp.height = height;
+            heroContainer.setLayoutParams(lp);
+        }
+        if (heroFadedBitmap != null
+                && !heroFadedBitmap.isRecycled()) {
+            ImageView img = findHeroImage();
+            if (img != null
+                    && img.getDrawable() == null) {
+                img.setImageBitmap(heroFadedBitmap);
+            }
+        }
+        attachHeroSurfaceListener();
+        if (heroMotion != null) {
+            heroMotion.setAlpha(
+                    heroMotionPlayer != null ? 1f : 0f);
+            reattachRetainedHeroSurfaceTexture();
+            if (heroMotionPlayer != null && resumed
+                    && heroMotionRecovery == null
+                    && heroMotion.isAvailable()) {
+                attachHeroSurface(heroMotionPlayer);
+            }
+        }
+        if (heroFade != null) {
+            int meltTail = heroLongMelt ? Ui.dp(this, 300)
+                    : Ui.dp(this, 56);
+            heroFadeEdge = height / (float) (height + meltTail);
+            FrameLayout.LayoutParams fadeLp =
+                    (FrameLayout.LayoutParams)
+                            heroFade.getLayoutParams();
+            if (fadeLp != null
+                    && fadeLp.height != height + meltTail) {
+                fadeLp.height = height + meltTail;
+                heroFade.setLayoutParams(fadeLp);
+            }
+            heroFade.setAlpha(heroLongMelt ? 1f : 0f);
+            updateHeroFade();
+        }
     }
 
     /** Bitmap signature siap tampil sinkron untuk artis
@@ -2270,7 +2395,9 @@ public class DetailActivity extends Activity implements Host {
             attachHeroSurfaceListener();
             if (heroMotion != null) {
                 heroMotion.setAlpha(1f);
-                if (heroMotion.isAvailable()) {
+                reattachRetainedHeroSurfaceTexture();
+                if (heroMotion.isAvailable()
+                        && heroMotionRecovery == null) {
                     attachHeroSurface(heroMotionPlayer);
                 }
             }
@@ -2335,80 +2462,248 @@ public class DetailActivity extends Activity implements Host {
             if (heroMotionPlayer != null
                     && path.equals(heroMotionPath)) {
                 attachHeroSurfaceListener();
-                attachHeroSurface(heroMotionPlayer);
+                reattachRetainedHeroSurfaceTexture();
+                if (heroMotionRecovery == null) {
+                    attachHeroSurface(heroMotionPlayer);
+                }
                 return;
             }
+            if (heroMotionPlayer != null) stopHeroMotion();
             heroMotionPath = path;
+            heroMotionErrorRetries = 0;
             try {
                 heroMotionPlayer = new MediaPlayer();
-                heroMotionPlayer.setVolume(0f, 0f);
-                heroMotionPlayer.setLooping(true);
-                heroMotionPlayer.setDataSource(path);
-                heroMotionPlayer.setOnPreparedListener(mp -> {
-                    if (destroyed || !resumed
-                            || !key.equals(heroMotionFor)) {
-                        stopHeroMotion();
-                        return;
-                    }
-                    attachHeroSurface(mp);
-                    try { mp.start(); } catch (Throwable ignored) {}
-                    if (heroMotion != null) {
-                        heroMotion.animate().alpha(1f)
-                                .setDuration(500).start();
-                    }
-                    if (heroFade != null && heroAlbum) {
-                        heroFade.animate().alpha(1f)
-                                .setDuration(500).start();
-                    }
-                });
-                heroMotionPlayer.setOnErrorListener((mp, w, e) -> {
-                    // Error sesaat tidak menghapus cache
-                    // motion yang sah; cover diam tetap tampil.
-                    stopHeroMotion();
-                    return true;
-                });
                 attachHeroSurfaceListener();
-                heroMotionPlayer.prepareAsync();
+                prepareHeroMotionPlayer(
+                        heroMotionPlayer, path, key);
             } catch (Throwable t) {
                 stopHeroMotion();
             }
         });
     }
 
+    /** Siapkan (ulang) player cover bergerak untuk file
+     *  yang sama. Dipakai pembuatan awal dan pemulihan
+     *  error surface sesaat: sesudah onError MediaPlayer
+     *  wajib reset() dulu, jadi player/path yang sama
+     *  disiapkan lagi, bukan dibuang lalu lookup ulang. */
+    private void prepareHeroMotionPlayer(MediaPlayer mp,
+                                         String path,
+                                         String key) {
+        mp.setVolume(0f, 0f);
+        mp.setLooping(true);
+        mp.setOnPreparedListener(prepared -> {
+            if (prepared != heroMotionPlayer) return;
+            if (destroyed || !resumed
+                    || !key.equals(heroMotionFor)
+                    || !path.equals(heroMotionPath)) {
+                stopHeroMotion();
+                return;
+            }
+            heroMotionErrorRetries = 0;
+            reattachRetainedHeroSurfaceTexture();
+            attachHeroSurface(prepared);
+            try { prepared.start(); } catch (Throwable ignored) {}
+            if (heroMotion != null) {
+                heroMotion.animate().alpha(1f)
+                        .setDuration(500).start();
+            }
+            if (heroFade != null && heroAlbum) {
+                heroFade.animate().alpha(1f)
+                        .setDuration(500).start();
+            }
+        });
+        mp.setOnErrorListener((errored, what, extra) -> {
+            if (errored != heroMotionPlayer) return true;
+            // Error sesaat (surface dilepas/dipindah di
+            // tengah jalan) tidak menghapus cache motion
+            // yang sah dan tidak membuang player: lepas
+            // surface basi, lalu reset+prepare file yang
+            // sama maksimal dua kali. Gagal terus = berhenti
+            // ke cover diam seperti sebelumnya.
+            if (destroyed || !resumed || heroMotionStopping
+                    || offlineBlocked
+                    || !key.equals(heroMotionFor)
+                    || !path.equals(heroMotionPath)
+                    || heroMotionErrorRetries >= 2) {
+                stopHeroMotion();
+                return true;
+            }
+            heroMotionErrorRetries++;
+            try { errored.setSurface(null); }
+            catch (Throwable ignored) {}
+            releaseHeroSurface();
+            if (heroMotionRecovery != null) {
+                mainHandler.removeCallbacks(
+                        heroMotionRecovery);
+            }
+            final Runnable recovery = () -> {
+                heroMotionRecovery = null;
+                if (destroyed || !resumed
+                        || heroMotionStopping
+                        || offlineBlocked
+                        || errored != heroMotionPlayer
+                        || !key.equals(heroMotionFor)
+                        || !path.equals(heroMotionPath)) {
+                    return;
+                }
+                try {
+                    errored.reset();
+                    reattachRetainedHeroSurfaceTexture();
+                    prepareHeroMotionPlayer(errored, path, key);
+                } catch (Throwable t) {
+                    stopHeroMotion();
+                }
+            };
+            heroMotionRecovery = recovery;
+            mainHandler.postDelayed(recovery,
+                    300L * heroMotionErrorRetries);
+            return true;
+        });
+        try {
+            mp.setDataSource(path);
+        } catch (Throwable t) {
+            stopHeroMotion();
+            return;
+        }
+        mp.prepareAsync();
+    }
+
+    private boolean heroSurfaceListenerAttached = false;
+
     private void attachHeroSurfaceListener() {
-        if (heroMotion == null) return;
+        if (heroMotion == null || heroSurfaceListenerAttached) {
+            return;
+        }
+        heroSurfaceListenerAttached = true;
         heroMotion.setSurfaceTextureListener(
                 new TextureView.SurfaceTextureListener() {
             @Override public void onSurfaceTextureAvailable(
                     SurfaceTexture st, int w, int h) {
-                if (heroMotionPlayer != null && resumed) {
+                // Surface baru menggantikan yang lama yang
+                // sempat kita miliki: yang lama dilepas di
+                // sini supaya tidak bocor.
+                if (heroSurfaceTextureOwned
+                        && heroMotionSurfaceTexture != null
+                        && heroMotionSurfaceTexture != st) {
+                    try { heroMotionSurfaceTexture.release(); }
+                    catch (Throwable ignored) {}
+                }
+                heroMotionSurfaceTexture = st;
+                heroSurfaceTextureOwned = false;
+                if (heroMotionPlayer != null && resumed
+                        && !heroMotionStopping
+                        && heroMotionRecovery == null) {
                     attachHeroSurface(heroMotionPlayer);
+                    try { heroMotionPlayer.start(); }
+                    catch (Throwable ignored) {}
                 }
             }
             @Override public void onSurfaceTextureSizeChanged(
-                    SurfaceTexture st, int w, int h) {}
+                    SurfaceTexture st, int w, int h) {
+                if (heroMotionPlayer != null && resumed
+                        && !heroMotionStopping
+                        && heroMotionRecovery == null) {
+                    attachHeroSurface(heroMotionPlayer);
+                }
+            }
             @Override public boolean
                     onSurfaceTextureDestroyed(
                             SurfaceTexture st) {
+                if (heroMotionPlayer != null && resumed
+                        && !destroyed && !heroMotionStopping
+                        && !offlineBlocked) {
+                    // Hero/TextureView sedang dipindah, bukan
+                    // berhenti: player dipertahankan, output
+                    // dilepas dari surface basi dengan
+                    // setSurface(null), dan SurfaceTexture
+                    // diambil alih (return false) untuk
+                    // dipasang lagi saat reattach. Melepasnya
+                    // di sini (perilaku lama) membuat decoder
+                    // menulis ke surface mati -> error ->
+                    // player dibuang -> cover diam.
+                    heroMotionSurfaceTexture = st;
+                    heroSurfaceTextureOwned = true;
+                    try {
+                        heroMotionPlayer.setSurface(null);
+                    } catch (Throwable ignored) {}
+                    releaseHeroSurface();
+                    return false;
+                }
+                if (heroMotionSurfaceTexture == st) {
+                    heroMotionSurfaceTexture = null;
+                    heroSurfaceTextureOwned = false;
+                }
                 releaseHeroSurface();
                 return true;
             }
             @Override public void onSurfaceTextureUpdated(
-                    SurfaceTexture st) {}
+                    SurfaceTexture st) {
+                // Frame benar-benar tampil: hitungan error
+                // sesaat tidak menumpuk selamanya.
+                if (heroMotionErrorRetries != 0
+                        && heroMotionRecovery == null) {
+                    heroMotionErrorRetries = 0;
+                }
+            }
         });
+    }
+
+    /** Pasang lagi SurfaceTexture yang kita miliki sesudah
+     *  TextureView dipindah ke hero lain. Hanya bila
+     *  TextureView belum punya surface sendiri. */
+    private void reattachRetainedHeroSurfaceTexture() {
+        if (heroMotion == null || !heroSurfaceTextureOwned
+                || heroMotionSurfaceTexture == null) {
+            return;
+        }
+        try {
+            if (heroMotion.getSurfaceTexture() == null) {
+                heroMotion.setSurfaceTexture(
+                        heroMotionSurfaceTexture);
+                // Kepemilikan kembali ke TextureView;
+                // onSurfaceTextureAvailable juga menegaskan
+                // ini dan memasang player lagi.
+                heroSurfaceTextureOwned = false;
+            }
+        } catch (Throwable ignored) {}
     }
 
     private void attachHeroSurface(MediaPlayer mp) {
         if (mp == null || heroMotion == null
                 || !heroMotion.isAvailable()) return;
         try {
-            releaseHeroSurface();
-            heroMotionSurface = new Surface(
-                    heroMotion.getSurfaceTexture());
-            mp.setSurface(heroMotionSurface);
-        } catch (Throwable ignored) {}
+            SurfaceTexture st = heroMotion.getSurfaceTexture();
+            if (st == null) return;
+            if (heroMotionSurface != null
+                    && heroMotionSurfaceTexture == st
+                    && heroMotionSurface.isValid()) {
+                // Surface yang sama: jangan release/buat
+                // ulang tiap render progresif, itu sendiri
+                // sumber kedip/error.
+                mp.setSurface(heroMotionSurface);
+                return;
+            }
+            Surface next = new Surface(st);
+            mp.setSurface(next);
+            Surface old = heroMotionSurface;
+            heroMotionSurface = next;
+            heroMotionSurfaceTexture = st;
+            heroSurfaceTextureOwned = false;
+            if (old != null) {
+                try { old.release(); }
+                catch (Throwable ignored) {}
+            }
+        } catch (Throwable ignored) {
+            // Surface sesaat belum siap bukan alasan
+            // membuang player; available/sizeChanged
+            // berikutnya memasangnya lagi.
+        }
     }
 
+    /** Lepas wrapper Surface saja; SurfaceTexture-nya
+     *  milik TextureView (atau kita, bila owned) dan
+     *  ditangani terpisah. */
     private void releaseHeroSurface() {
         if (heroMotionSurface != null) {
             try { heroMotionSurface.release(); }
@@ -2418,6 +2713,12 @@ public class DetailActivity extends Activity implements Host {
     }
 
     private void stopHeroMotion() {
+        heroMotionStopping = true;
+        if (heroMotionRecovery != null) {
+            mainHandler.removeCallbacks(heroMotionRecovery);
+            heroMotionRecovery = null;
+        }
+        heroMotionErrorRetries = 0;
         if (heroMotion != null) {
             heroMotion.animate().cancel();
             heroMotion.setAlpha(0f);
@@ -2427,14 +2728,35 @@ public class DetailActivity extends Activity implements Host {
             heroFade.setAlpha(0f);
         }
         if (heroMotionPlayer != null) {
+            // Lepas output dulu sebelum release supaya
+            // decoder tidak menulis ke surface yang sedang
+            // dihancurkan.
+            try { heroMotionPlayer.setSurface(null); }
+            catch (Throwable ignored) {}
             try { heroMotionPlayer.release(); }
             catch (Throwable ignored) {}
             heroMotionPlayer = null;
         }
         releaseHeroSurface();
+        if (heroSurfaceTextureOwned
+                && heroMotionSurfaceTexture != null) {
+            // Kita yang mengambil alih saat destroyed dan
+            // sekarang benar-benar berhenti: wajib release
+            // sendiri. Bila TextureView ternyata sudah
+            // memilikinya lagi, jangan disentuh.
+            if (heroMotion == null
+                    || heroMotion.getSurfaceTexture()
+                            != heroMotionSurfaceTexture) {
+                try { heroMotionSurfaceTexture.release(); }
+                catch (Throwable ignored) {}
+            }
+            heroMotionSurfaceTexture = null;
+            heroSurfaceTextureOwned = false;
+        }
         heroMotionPath = "";
         heroMotionRequestedKey = "";
         heroMotionRetryPending = false;
+        heroMotionStopping = false;
     }
 
     /** Acak simbol saja lingkaran + Putar pill besar + bintang/+. */

@@ -10,9 +10,11 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.LinearGradient;
+import android.graphics.Outline;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PorterDuff;
+import android.graphics.RadialGradient;
 import android.graphics.PorterDuffXfermode;
 import android.graphics.Rect;
 import android.graphics.RectF;
@@ -31,7 +33,11 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.text.Layout;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
 import android.text.StaticLayout;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.StyleSpan;
 import android.text.TextPaint;
 import android.text.TextUtils;
 import android.util.TypedValue;
@@ -44,9 +50,11 @@ import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
+import android.view.ViewOutlineProvider;
 import android.view.Window;
 import android.view.WindowManager;
 import android.view.animation.DecelerateInterpolator;
+import android.view.animation.LinearInterpolator;
 import android.view.animation.OvershootInterpolator;
 import android.view.animation.PathInterpolator;
 import android.widget.FrameLayout;
@@ -6287,187 +6295,849 @@ public class PlayerActivity extends Activity {
         return m;
     }
 
-    /** Detail Audio Pipeline: sumber -> decoder -> output nyata. */
+    /**
+     * Detail Audio Pipeline seperti mock disetujui Denny
+     * (wavebeat-audio-pipeline-frosted.gif): popup frosted
+     * transparan seperti popup WaveBeat lain, judul +
+     * subjudul tengah tetap diam, isi scroll jalur menurun
+     * garis + ikon lingkaran kiri TRACK INFO -> DECODER ->
+     * RESAMPLER -> DSP -> OUTPUT DEVICE, SATU titik putih
+     * mengalir turun mengikuti garis berulang (halo putih
+     * lembut, ekor tipis, memudar di ujung dan saat lewati
+     * ikon; Kurangi animasi = titik diam), tombol Done
+     * merah bawah tetap diam. Nilai = data asli lagu yang
+     * sedang main; yang tidak diekspos API Android ditandai
+     * jujur (—, catatan decoder, MediaPlayer apa adanya,
+     * bukan AudioTrack langsung seperti contoh mock).
+     * Playback tidak disentuh: hanya getter read-only
+     * PlayerService + probe container di background.
+     */
     private void showAudioPipeline() {
         boolean dark = "dark".equals(NativeData.theme(this));
         Ui.P pal = Ui.palette(dark);
-        LinearLayout panelView = SongMenu.newPanel(this, pal);
-        TextView head = text("Audio Pipeline", 20, true, pal.text);
-        head.setPadding(dp(16), dp(14), dp(16), dp(10));
-        panelView.addView(head);
-
         InnerTube.Stream st = PlayerService.instance == null ? null
                 : PlayerService.instance.currentStreamInfo();
         java.io.File local = PlayerService.instance == null ? null
                 : PlayerService.instance.currentLocalFileInfo();
         InnerTube.Song cur = PlayerService.currentSong();
+        android.media.AudioDeviceInfo routedDev =
+                PlayerService.instance == null ? null
+                        : PlayerService.instance.routedDeviceInfo();
+        String routedName = PlayerService.instance == null
+                ? "Denny's Phone"
+                : PlayerService.instance.routedDeviceName();
+        int outRate = pipelineOutputRate(routedDev);
+        boolean master = AudioFx.eqEnabled(this);
+        String off = Lang.t(this, "Mati");
 
-        StringBuilder src = new StringBuilder();
+        // ---- nilai sinkron yang sudah pasti asli ----
+        String source;
         if (local != null) {
-            src.append(local.getAbsolutePath().contains("downloads")
-                    ? "Unduhan offline" : "Cache lokal");
-            src.append(" • ").append(
-                    String.format(java.util.Locale.US, "%.1f MB",
-                            local.length() / 1048576f));
+            source = Lang.t(this,
+                    local.getAbsolutePath().contains("downloads")
+                            ? "Unduhan offline" : "Cache lokal");
         } else if (st != null) {
-            src.append(st.isHls ? "HLS (segmen diunduh)"
-                    : "Streaming progressive");
+            source = st.isHls ? "YouTube Music (HLS)"
+                    : "YouTube Music";
         } else {
-            src.append("Streaming");
+            source = "—";
         }
-        if (st != null) {
-            if (st.mime != null && !st.mime.isEmpty()) {
-                src.append("\nFormat: ").append(st.mime);
+        String format = st != null && st.mime != null
+                && !st.mime.isEmpty()
+                ? shortMime(st.mime) : "Memuat…";
+        long bytes = local != null ? local.length()
+                : st != null ? st.contentLength : -1;
+        String bitrate = "Memuat…";
+        if (bytes > 0 && cur != null && cur.durationSec > 0) {
+            bitrate = "±" + Math.round(
+                    bytes * 8.0 / cur.durationSec / 1000)
+                    + " kbps";
+        }
+        String eqPreset = !master ? off
+                : AudioFx.eq9PresetLabel(this)
+                        + (AudioFx.isAttached()
+                                ? "" : " (not attached)");
+        int cfSec = AudioFx.crossfadeSec(this);
+        String crossfade = cfSec <= 0 ? off
+                : cfSec + " " + Lang.t(this, "detik");
+        String stereo = master
+                && AudioFx.fxBool(this, "fxStereoOn", true)
+                ? AudioFx.fxInt(this, "fxStereoWidth", 50) + "%"
+                : off;
+        String outRateText = outRate > 0
+                ? pipelineKhz(outRate) : "—";
+
+        // ---- panel frosted: header tetap, isi scroll,
+        // Done tetap (SongMenu.showPopup meng-scroll
+        // semuanya, jadi dialog ini meniru persis gaya
+        // frosted/dim/blur-nya dengan struktur tetap) ----
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setBackground(SongMenu.frostedBg(this, dark));
+        panel.setElevation(dp(18));
+        panel.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View view, Outline outline) {
+                outline.setRoundRect(0, 0, view.getWidth(),
+                        view.getHeight(), dp(26));
             }
-            if (st.itag > 0) src.append("\nitag ").append(st.itag);
-            if (st.clientLabel != null
-                    && !st.clientLabel.isEmpty()) {
-                src.append(" • ").append(st.clientLabel);
-            } else if (st.clientName != null
-                    && !st.clientName.isEmpty()) {
-                src.append(" • ").append(st.clientName);
+        });
+        panel.setClipToOutline(true);
+        panel.setOnClickListener(v -> { /* telan klik panel */ });
+
+        TextView head = text("Audio Pipeline", 21, true, pal.text);
+        head.setGravity(Gravity.CENTER);
+        head.setPadding(dp(22), dp(18), dp(22), 0);
+        panel.addView(head);
+        TextView sub = text(
+                "Live signal path, decoder to output",
+                13.5f, false, pal.muted);
+        sub.setGravity(Gravity.CENTER);
+        sub.setPadding(dp(22), dp(5), dp(22), 0);
+        panel.addView(sub);
+        panel.addView(pipelineDivider(pal, 22, 14, 0));
+
+        FrameLayout content = new FrameLayout(this);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(dp(66), dp(4), dp(24), dp(18));
+        List<View> headers = new ArrayList<>();
+        PipelineRailView rail = new PipelineRailView(pal, headers,
+                Ui.reduceAnimations(this));
+        content.addView(col, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        content.addView(rail, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+
+        addPipelineSection(col, pal, headers, "TRACK INFO", true);
+        addPipelineLine(col, pal, "Source", source, false);
+        final TextView formatRow = addPipelineLine(col, pal,
+                "Format", format, false);
+        // Sumber lossy AAC/Opus tidak punya bit depth PCM.
+        addPipelineLine(col, pal, "Bit Depth", "—", false);
+        final TextView sampleRow = addPipelineLine(col, pal,
+                "Sample Rate", "Memuat…", false);
+        final TextView bitrateRow = addPipelineLine(col, pal,
+                "Bitrate", bitrate, false);
+        final TextView channelsRow = addPipelineLine(col, pal,
+                "Channels", "Memuat…", false);
+
+        addPipelineSection(col, pal, headers, "DECODER", false);
+        final TextView decoderRow = addPipelineLine(col, pal,
+                "Decoder Name", "Memuat…", true);
+        TextView decNote = text(
+                "(pendukung format ini; decoder aktif "
+                        + "MediaPlayer tidak diekspos Android)",
+                12.5f, false, pal.muted);
+        decNote.setPadding(0, 0, 0, dp(4));
+        col.addView(decNote);
+        addPipelineLine(col, pal, "Format", "PCM", false);
+
+        addPipelineSection(col, pal, headers, "RESAMPLER", false);
+        final TextView ioRow = addPipelineLine(col, pal, "I/O Rate",
+                "Memuat… → " + outRateText, false);
+        addPipelineLine(col, pal, "Type", "Android", false);
+        addPipelineLine(col, pal, "Cutoff", "—", false);
+
+        addPipelineSection(col, pal, headers, "DSP", false);
+        addPipelineLine(col, pal, "PCM Format",
+                "Float32 (mixer Android)", false);
+        addPipelineLine(col, pal, "Sample Rate",
+                outRateText, false);
+        addPipelineLine(col, pal, "EQ Preset", eqPreset, false);
+        addPipelineLine(col, pal, "Crossfade", crossfade, false);
+        addPipelineLine(col, pal, "Stereo Expand", stereo, false);
+        addPipelineLine(col, pal, "Output API",
+                "MediaPlayer", false);
+        final TextView bitExactRow = addPipelineLine(col, pal,
+                "Bit-exact",
+                pipelineBitExact(0, outRate, master), false);
+
+        addPipelineSection(col, pal, headers,
+                "OUTPUT DEVICE", false);
+        addPipelineLine(col, pal, "Device Name",
+                routedName, true);
+        addPipelineLine(col, pal, "Route",
+                pipelineRoute(routedDev), false);
+        addPipelineLine(col, pal, "Transport",
+                "MediaPlayer", false);
+        addPipelineLine(col, pal, "Direct",
+                "Not Supported (Mixed Path)", true);
+        addPipelineLine(col, pal, "Output Format",
+                "PCM / " + outRateText, false);
+
+        int screenH = getResources().getDisplayMetrics()
+                .heightPixels;
+        int screenW = getResources().getDisplayMetrics()
+                .widthPixels;
+        SongMenu.MaxScroll scroll = new SongMenu.MaxScroll(this,
+                Math.max(dp(240),
+                        (int) (screenH * 0.82f) - dp(132)));
+        scroll.addView(content, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        panel.addView(scroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        panel.addView(pipelineDivider(pal, 22, 0, 0));
+
+        TextView done = text("Done", 17, true,
+                dark ? 0xFFFF453A : 0xFFFF3B30);
+        done.setGravity(Gravity.CENTER);
+        done.setPadding(0, dp(15), 0, dp(16));
+        done.setContentDescription(Lang.t(this, "Selesai"));
+        Ui.ripple(done, 26, dark);
+        panel.addView(done);
+
+        Dialog dialog = new Dialog(this,
+                android.R.style.Theme_Translucent_NoTitleBar);
+        FrameLayout wrap = new FrameLayout(this);
+        int sideMargin = dp(22);
+        int maxW = dp(560);
+        if (screenW - sideMargin * 2 > maxW) {
+            sideMargin = (screenW - maxW) / 2;
+        }
+        FrameLayout.LayoutParams panelLp =
+                new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT);
+        panelLp.gravity = Gravity.CENTER;
+        panelLp.leftMargin = sideMargin;
+        panelLp.rightMargin = sideMargin;
+        wrap.addView(panel, panelLp);
+        wrap.setContentDescription(Lang.t(this, "Tutup"));
+        wrap.setOnClickListener(v -> dialog.dismiss());
+        done.setOnClickListener(v -> dialog.dismiss());
+        dialog.setContentView(wrap, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        Window w = dialog.getWindow();
+        if (w != null) {
+            w.setBackgroundDrawable(
+                    new ColorDrawable(Color.TRANSPARENT));
+            w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT);
+            w.setDimAmount(0.34f);
+            w.addFlags(WindowManager.LayoutParams
+                    .FLAG_DIM_BEHIND);
+            if (android.os.Build.VERSION.SDK_INT >= 31) {
+                w.addFlags(WindowManager.LayoutParams
+                        .FLAG_BLUR_BEHIND);
+                w.getAttributes().setBlurBehindRadius(dp(28));
             }
-            long bytes = local != null ? local.length()
-                    : st.contentLength;
-            if (bytes > 0 && cur != null && cur.durationSec > 0) {
-                double kbps = bytes * 8.0 / cur.durationSec / 1000;
-                src.append("\nBitrate ±").append(String.format(
-                        java.util.Locale.US, "%.0f", kbps))
-                        .append(" kbps");
+            w.setStatusBarColor(Color.TRANSPARENT);
+            w.setNavigationBarColor(Color.TRANSPARENT);
+            Ui.applySystemBars(w, dark);
+            w.setSoftInputMode(WindowManager.LayoutParams
+                    .SOFT_INPUT_ADJUST_RESIZE);
+            w.addFlags(WindowManager.LayoutParams
+                    .FLAG_LAYOUT_NO_LIMITS);
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                w.setDecorFitsSystemWindows(false);
             }
         }
-        final TextView[] srcBody = new TextView[1];
-        panelView.addView(pipelineRow(pal, "Sumber",
-                src.toString(), srcBody));
-        final TextView[] decBody = new TextView[1];
-        panelView.addView(pipelineRow(pal,
-                "Decoder pendukung", "Memuat…", decBody));
-        // Retriever + enumerasi codec di background, bukan
-        // main thread (mega PA#19); satuan desimal jujur.
-        final String srcBase = src.toString();
+        dialog.show();
+        panel.setAlpha(0f);
+        panel.setScaleX(0.92f);
+        panel.setScaleY(0.92f);
+        panel.setTranslationY(dp(14));
+        panel.animate().alpha(1f).scaleX(1f).scaleY(1f)
+                .translationY(0)
+                .setDuration(Ui.animMs(this, 300))
+                .setInterpolator(new PathInterpolator(
+                        0.32f, 0.72f, 0.24f, 1f)).start();
+        holdControlsForDialog(dialog);
+
+        // ---- probe container + decoder di background ----
+        // Extractor membaca header container lagu yang
+        // sedang main (file lokal, atau URL stream
+        // progressive dengan User-Agent stream itu sendiri;
+        // HLS dilewati). Gagal = nilai jujur —, bukan
+        // tebakan dari itag/mock. Cookie auth tidak
+        // direplikasi di sini; URL yang butuh cookie bisa
+        // gagal probe dan tampil —.
         final String mime0 = st != null && st.mime != null
                 ? st.mime.split(";")[0].trim() : "audio/mp4";
+        final String streamUrl = local == null && st != null
+                && !st.isHls ? st.url : null;
+        final String streamUa = st != null ? st.userAgent : null;
+        final String bitrateFallback = bitrate;
         Ui.io(() -> {
-            StringBuilder extra = new StringBuilder(srcBase);
-            if (local != null) {
+            int inRate = 0;
+            int channels = 0;
+            long probeBitrate = 0;
+            String probeMime = null;
+            try {
+                android.media.MediaExtractor ex =
+                        new android.media.MediaExtractor();
+                try {
+                    boolean haveSource = false;
+                    if (local != null) {
+                        ex.setDataSource(
+                                local.getAbsolutePath());
+                        haveSource = true;
+                    } else if (streamUrl != null
+                            && !streamUrl.isEmpty()) {
+                        Map<String, String> h =
+                                new LinkedHashMap<>();
+                        if (streamUa != null
+                                && !streamUa.isEmpty()) {
+                            h.put("User-Agent", streamUa);
+                        }
+                        ex.setDataSource(streamUrl, h);
+                        haveSource = true;
+                    }
+                    if (haveSource) {
+                        for (int i = 0;
+                                i < ex.getTrackCount(); i++) {
+                            android.media.MediaFormat f =
+                                    ex.getTrackFormat(i);
+                            String m = f.getString(android.media
+                                    .MediaFormat.KEY_MIME);
+                            if (m == null || !m.startsWith(
+                                    "audio/")) continue;
+                            probeMime = m;
+                            try {
+                                inRate = f.getInteger(android
+                                        .media.MediaFormat
+                                        .KEY_SAMPLE_RATE);
+                            } catch (Throwable ignored) {}
+                            try {
+                                channels = f.getInteger(android
+                                        .media.MediaFormat
+                                        .KEY_CHANNEL_COUNT);
+                            } catch (Throwable ignored) {}
+                            try {
+                                probeBitrate = f.getInteger(
+                                        android.media.MediaFormat
+                                                .KEY_BIT_RATE);
+                            } catch (Throwable ignored) {}
+                            break;
+                        }
+                    }
+                } finally {
+                    ex.release();
+                }
+            } catch (Throwable ignored) {}
+            if ((inRate <= 0 || probeBitrate <= 0)
+                    && local != null) {
                 try {
                     android.media.MediaMetadataRetriever r =
-                            new android.media.MediaMetadataRetriever();
+                            new android.media
+                                    .MediaMetadataRetriever();
                     try {
                         r.setDataSource(local.getAbsolutePath());
-                        String sr = r.extractMetadata(android.media
-                                .MediaMetadataRetriever
-                                .METADATA_KEY_SAMPLERATE);
-                        String br = r.extractMetadata(android.media
-                                .MediaMetadataRetriever
-                                .METADATA_KEY_BITRATE);
-                        if (sr != null) {
-                            extra.append("\nSample rate: ")
-                                    .append(String.format(
-                                            java.util.Locale.US,
-                                            "%.1f",
-                                            Integer.parseInt(sr)
-                                                    / 1000f))
-                                    .append(" kHz");
+                        if (inRate <= 0) {
+                            String sr = r.extractMetadata(android
+                                    .media.MediaMetadataRetriever
+                                    .METADATA_KEY_SAMPLERATE);
+                            if (sr != null) {
+                                inRate = Integer.parseInt(sr);
+                            }
                         }
-                        if (br != null) {
-                            extra.append(" • ").append(String.format(
-                                    java.util.Locale.US, "%.0f",
-                                    Integer.parseInt(br) / 1000f))
-                                    .append(" kbps");
+                        if (probeBitrate <= 0) {
+                            String br = r.extractMetadata(android
+                                    .media.MediaMetadataRetriever
+                                    .METADATA_KEY_BITRATE);
+                            if (br != null) {
+                                probeBitrate =
+                                        Long.parseLong(br);
+                            }
                         }
                     } finally {
                         r.release();
                     }
                 } catch (Throwable ignored) {}
             }
-            String decoder = "-";
+            String decoder = "—";
             try {
-                String mime = mime0.contains("mpegURL")
-                        ? "audio/mp4" : mime0;
+                String mime = probeMime != null ? probeMime
+                        : mime0.contains("mpegURL")
+                                ? "audio/mp4" : mime0;
                 android.media.MediaCodecList list =
                         new android.media.MediaCodecList(
                                 android.media.MediaCodecList
                                         .REGULAR_CODECS);
+                outer:
                 for (android.media.MediaCodecInfo info
                         : list.getCodecInfos()) {
                     if (info.isEncoder()) continue;
                     for (String t : info.getSupportedTypes()) {
                         if (t.equalsIgnoreCase(mime)) {
-                            decoder = info.getName()
-                                    + " (mendukung format ini;"
-                                    + " bukan pasti yang aktif)";
-                            break;
+                            decoder = info.getName();
+                            break outer;
                         }
                     }
-                    if (!decoder.equals("-")) break;
                 }
             } catch (Throwable ignored) {}
-            final String srcText = extra.toString();
-            final String decText = decoder;
+            final int fInRate = inRate;
+            final int fChannels = channels;
+            final long fBitrate = probeBitrate;
+            final String fMime = probeMime;
+            final String fDecoder = decoder;
             Ui.main(() -> {
-                if (finishing) return;
-                if (srcBody[0] != null) srcBody[0].setText(srcText);
-                if (decBody[0] != null) decBody[0].setText(decText);
+                if (finishing || !dialog.isShowing()) return;
+                if (fMime != null) {
+                    setPipelineLine(formatRow, pal, "Format",
+                            shortMime(fMime), false);
+                } else if (format.startsWith("Memuat")) {
+                    setPipelineLine(formatRow, pal, "Format",
+                            "—", false);
+                }
+                setPipelineLine(sampleRow, pal, "Sample Rate",
+                        fInRate > 0 ? pipelineKhz(fInRate)
+                                : "—", false);
+                setPipelineLine(bitrateRow, pal, "Bitrate",
+                        fBitrate > 0
+                                ? Math.round(fBitrate / 1000.0)
+                                        + " kbps"
+                                : bitrateFallback.startsWith(
+                                                "Memuat")
+                                        ? "—" : bitrateFallback,
+                        false);
+                setPipelineLine(channelsRow, pal, "Channels",
+                        fChannels == 1 ? "Mono"
+                                : fChannels == 2 ? "Stereo"
+                                : fChannels > 2
+                                        ? fChannels + " ch"
+                                        : "—", false);
+                setPipelineLine(decoderRow, pal, "Decoder Name",
+                        fDecoder, true);
+                setPipelineLine(ioRow, pal, "I/O Rate",
+                        (fInRate > 0 ? pipelineKhz(fInRate)
+                                : "—") + " → " + outRateText,
+                        false);
+                setPipelineLine(bitExactRow, pal, "Bit-exact",
+                        pipelineBitExact(fInRate, outRate,
+                                master), false);
+                rail.invalidate();
             });
         });
+    }
 
-        StringBuilder out = new StringBuilder();
-        String routed = PlayerService.instance == null ? ""
-                : PlayerService.instance.routedDeviceName();
-        out.append(routed.isEmpty() ? "Speaker HP" : routed);
+    /** Sample rate output device asli (properti sistem,
+     *  cadangan daftar rate device ter-route). */
+    private int pipelineOutputRate(
+            android.media.AudioDeviceInfo routedDev) {
         try {
             String sr = audioManager == null ? null
-                    : audioManager.getProperty(
-                            AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE);
-            String frames = audioManager == null ? null
-                    : audioManager.getProperty(
-                            AudioManager.PROPERTY_OUTPUT_FRAMES_PER_BUFFER);
+                    : audioManager.getProperty(AudioManager
+                            .PROPERTY_OUTPUT_SAMPLE_RATE);
             if (sr != null) {
-                out.append("\nOutput ").append(String.format(
-                        java.util.Locale.US, "%.1f",
-                        Integer.parseInt(sr) / 1000f)).append(" kHz");
-            }
-            if (frames != null) {
-                out.append(" • buffer ").append(frames)
-                        .append(" frame");
+                int v = Integer.parseInt(sr);
+                if (v > 0) return v;
             }
         } catch (Throwable ignored) {}
-        int max = audioManager == null ? 0
-                : audioManager.getStreamMaxVolume(
-                        AudioManager.STREAM_MUSIC);
-        int curVol = audioManager == null ? 0
-                : audioManager.getStreamVolume(
-                        AudioManager.STREAM_MUSIC);
-        out.append("\nVolume ").append(curVol).append("/")
-                .append(max);
-        panelView.addView(pipelineRow(pal, "Output", out.toString()));
-
-        Dialog d = SongMenu.showPopup(this, insetBottom,
-                panelView, true);
-        holdControlsForDialog(d);
+        try {
+            if (routedDev != null) {
+                for (int v : routedDev.getSampleRates()) {
+                    if (v > 0) return v;
+                }
+            }
+        } catch (Throwable ignored) {}
+        return 0;
     }
 
-    private View pipelineRow(Ui.P pal, String title, String body) {
-        return pipelineRow(pal, title, body, null);
+    private String pipelineKhz(int hz) {
+        float khz = hz / 1000f;
+        if (khz == Math.round(khz)) {
+            return Math.round(khz) + " kHz";
+        }
+        String s = String.format(java.util.Locale.US,
+                "%.2f", khz);
+        while (s.endsWith("0")) {
+            s = s.substring(0, s.length() - 1);
+        }
+        if (s.endsWith(".")) s = s.substring(0, s.length() - 1);
+        return s + " kHz";
     }
 
-    private View pipelineRow(Ui.P pal, String title, String body,
-                             TextView[] bodyOut) {
-        LinearLayout card = audioCard(pal);
-        LinearLayout col = new LinearLayout(this);
-        col.setOrientation(LinearLayout.VERTICAL);
-        col.setPadding(dp(16), dp(12), dp(16), dp(12));
-        col.addView(text(title, 15, true, pal.text));
-        TextView b = text(body, 13.5f, false, pal.muted);
-        if (bodyOut != null) bodyOut[0] = b;
-        LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        bLp.topMargin = dp(3);
-        col.addView(b, bLp);
-        card.addView(col);
-        return card;
+    private String pipelineRoute(
+            android.media.AudioDeviceInfo dev) {
+        if (dev == null) return "PHONE";
+        switch (dev.getType()) {
+            case android.media.AudioDeviceInfo
+                    .TYPE_BUILTIN_SPEAKER:
+            case android.media.AudioDeviceInfo
+                    .TYPE_BUILTIN_EARPIECE:
+                return "PHONE";
+            case android.media.AudioDeviceInfo
+                    .TYPE_BLUETOOTH_A2DP:
+            case android.media.AudioDeviceInfo
+                    .TYPE_BLUETOOTH_SCO:
+            case android.media.AudioDeviceInfo
+                    .TYPE_BLE_HEADSET:
+            case android.media.AudioDeviceInfo
+                    .TYPE_BLE_SPEAKER:
+                return "BLUETOOTH";
+            case android.media.AudioDeviceInfo
+                    .TYPE_WIRED_HEADSET:
+            case android.media.AudioDeviceInfo
+                    .TYPE_WIRED_HEADPHONES:
+                return "WIRED";
+            case android.media.AudioDeviceInfo
+                    .TYPE_USB_HEADSET:
+            case android.media.AudioDeviceInfo
+                    .TYPE_USB_DEVICE:
+                return "USB";
+            case android.media.AudioDeviceInfo.TYPE_HDMI:
+                return "HDMI";
+            default:
+                return "OUTPUT";
+        }
+    }
+
+    /** Bit-exact jujur: resample/DSP/mixed path semuanya
+     *  mengubah PCM, jadi tidak pernah diklaim exact. */
+    private String pipelineBitExact(int inRate, int outRate,
+                                    boolean master) {
+        if (inRate > 0 && outRate > 0 && inRate != outRate) {
+            return "No (resampled)";
+        }
+        if (master) return "No (DSP aktif)";
+        return "No (mixed path)";
+    }
+
+    private View pipelineDivider(Ui.P pal, int sideDp,
+                                 int topDp, int bottomDp) {
+        View v = new View(this);
+        v.setBackgroundColor(pal.line);
+        LinearLayout.LayoutParams lp =
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        Math.max(1, dp(1)));
+        lp.leftMargin = dp(sideDp);
+        lp.rightMargin = dp(sideDp);
+        lp.topMargin = dp(topDp);
+        lp.bottomMargin = dp(bottomDp);
+        v.setLayoutParams(lp);
+        return v;
+    }
+
+    private void addPipelineSection(LinearLayout col, Ui.P pal,
+                                    List<View> headers,
+                                    String title, boolean first) {
+        if (!first) {
+            View div = new View(this);
+            div.setBackgroundColor(pal.line);
+            LinearLayout.LayoutParams lp =
+                    new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            Math.max(1, dp(1)));
+            lp.topMargin = dp(14);
+            lp.bottomMargin = dp(16);
+            col.addView(div, lp);
+        }
+        TextView h = text(title, 13, true, pal.muted);
+        h.setLetterSpacing(0.05f);
+        h.setPadding(0, first ? dp(8) : 0, 0, dp(8));
+        col.addView(h);
+        headers.add(h);
+    }
+
+    private TextView addPipelineLine(LinearLayout col, Ui.P pal,
+                                     String label, String value,
+                                     boolean stacked) {
+        TextView tv = new TextView(this);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f);
+        tv.setTypeface(Ui.font(this, 400));
+        tv.setIncludeFontPadding(false);
+        tv.setLineSpacing(dp(3), 1f);
+        tv.setPadding(0, dp(4), 0, dp(4));
+        setPipelineLine(tv, pal, label, value, stacked);
+        col.addView(tv, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        return tv;
+    }
+
+    /** Label tebal + nilai reguler seperti mock; nilai
+     *  panjang (nama decoder/device, Direct) di baris
+     *  berikutnya persis mock. */
+    private void setPipelineLine(TextView tv, Ui.P pal,
+                                 String label, String value,
+                                 boolean stacked) {
+        SpannableStringBuilder b = new SpannableStringBuilder();
+        b.append(label).append(stacked ? ":\n" : ": ");
+        int labelEnd = b.length();
+        b.append(value == null || value.isEmpty()
+                ? "—" : value);
+        b.setSpan(new StyleSpan(Typeface.BOLD), 0, labelEnd,
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        b.setSpan(new ForegroundColorSpan(pal.text), 0,
+                labelEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        b.setSpan(new ForegroundColorSpan(
+                pal.dark ? 0xFFD9D9DE : 0xFF3A3A3C),
+                labelEnd, b.length(),
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        tv.setText(b);
+    }
+
+    /**
+     * Rel kiri Audio Pipeline: garis menurun, ikon
+     * lingkaran tiap section, dan SATU titik putih
+     * mengalir turun berulang dengan halo putih lembut +
+     * ekor tipis; memudar di kedua ujung dan saat lewati
+     * ikon (titik digambar di bawah lingkaran ikon).
+     * Kurangi animasi: titik diam di bawah ikon pertama,
+     * tanpa animator. Animator berhenti saat popup
+     * ditutup (detach) / jendela tak terlihat.
+     */
+    private class PipelineRailView extends View {
+        private final Ui.P pal;
+        private final List<View> headers;
+        private final boolean reduce;
+        private final Paint linePaint =
+                new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint dotPaint =
+                new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint circlePaint =
+                new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint glyphStroke =
+                new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint glyphFill =
+                new Paint(Paint.ANTI_ALIAS_FLAG);
+        private ValueAnimator flow;
+        private float phase = 0f;
+
+        PipelineRailView(Ui.P pal, List<View> headers,
+                         boolean reduce) {
+            super(PlayerActivity.this);
+            this.pal = pal;
+            this.headers = headers;
+            this.reduce = reduce;
+            setImportantForAccessibility(
+                    IMPORTANT_FOR_ACCESSIBILITY_NO);
+            linePaint.setStyle(Paint.Style.STROKE);
+            linePaint.setStrokeCap(Paint.Cap.ROUND);
+            glyphStroke.setStyle(Paint.Style.STROKE);
+            glyphStroke.setStrokeCap(Paint.Cap.ROUND);
+            glyphStroke.setStrokeJoin(Paint.Join.ROUND);
+            glyphFill.setStyle(Paint.Style.FILL);
+            dotPaint.setStyle(Paint.Style.FILL);
+        }
+
+        private void startFlow() {
+            if (reduce || flow != null) return;
+            flow = ValueAnimator.ofFloat(0f, 1f);
+            flow.setDuration(6000);
+            flow.setRepeatCount(ValueAnimator.INFINITE);
+            flow.setRepeatMode(ValueAnimator.RESTART);
+            flow.setInterpolator(new LinearInterpolator());
+            flow.addUpdateListener(a -> {
+                phase = (float) a.getAnimatedValue();
+                invalidate();
+            });
+            flow.start();
+        }
+
+        private void stopFlow() {
+            if (flow != null) {
+                flow.cancel();
+                flow = null;
+            }
+        }
+
+        @Override
+        protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            startFlow();
+        }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            stopFlow();
+            super.onDetachedFromWindow();
+        }
+
+        @Override
+        protected void onWindowVisibilityChanged(int visibility) {
+            super.onWindowVisibilityChanged(visibility);
+            if (visibility == VISIBLE) startFlow();
+            else stopFlow();
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            if (headers.isEmpty()) return;
+            float x = dp(38);
+            float[] centers = new float[headers.size()];
+            for (int i = 0; i < headers.size(); i++) {
+                View v = headers.get(i);
+                float y = v.getHeight() / 2f;
+                while (v != null && v != getParent()) {
+                    y += v.getTop();
+                    v = v.getParent() instanceof View
+                            ? (View) v.getParent() : null;
+                }
+                centers[i] = y;
+            }
+            float firstY = centers[0];
+            float lastY = centers[centers.length - 1];
+            linePaint.setColor(pal.dark
+                    ? 0x33FFFFFF : 0x26000000);
+            linePaint.setStrokeWidth(dp(1.5f));
+            canvas.drawLine(x, firstY, x, lastY, linePaint);
+
+            // Satu titik putih mengalir turun.
+            float dotY;
+            float alpha;
+            if (reduce) {
+                dotY = Math.min(lastY, firstY + dp(40));
+                alpha = 1f;
+            } else {
+                dotY = firstY + (lastY - firstY) * phase;
+                alpha = Math.min(1f,
+                        Math.min(phase, 1f - phase) / 0.06f);
+                alpha = Math.max(0f, alpha);
+                for (float cy : centers) {
+                    float d = Math.abs(dotY - cy);
+                    if (d < dp(20)) {
+                        alpha *= 0.25f + 0.75f * (d / dp(20));
+                    }
+                }
+            }
+            if (alpha > 0.01f) {
+                float tail = dp(36);
+                Paint tailPaint = new Paint(
+                        Paint.ANTI_ALIAS_FLAG);
+                tailPaint.setStyle(Paint.Style.STROKE);
+                tailPaint.setStrokeCap(Paint.Cap.ROUND);
+                tailPaint.setStrokeWidth(dp(2.5f));
+                tailPaint.setShader(new LinearGradient(
+                        x, dotY - tail, x, dotY,
+                        Color.TRANSPARENT,
+                        Color.argb((int) (110 * alpha),
+                                255, 255, 255),
+                        Shader.TileMode.CLAMP));
+                canvas.drawLine(x, Math.max(firstY, dotY - tail),
+                        x, dotY, tailPaint);
+                float haloR = dp(12);
+                dotPaint.setShader(new RadialGradient(
+                        x, dotY, haloR,
+                        Color.argb((int) (80 * alpha),
+                                255, 255, 255),
+                        Color.TRANSPARENT,
+                        Shader.TileMode.CLAMP));
+                canvas.drawCircle(x, dotY, haloR, dotPaint);
+                dotPaint.setShader(null);
+                dotPaint.setColor(Color.argb(
+                        (int) (255 * alpha), 255, 255, 255));
+                dotPaint.setShadowLayer(dp(3), 0, dp(1),
+                        0x33000000);
+                canvas.drawCircle(x, dotY, dp(3.2f), dotPaint);
+                dotPaint.clearShadowLayer();
+            }
+
+            // Lingkaran ikon di atas titik: titik memudar
+            // tertutup lingkaran saat melewatinya.
+            for (int i = 0; i < centers.length; i++) {
+                float cy = centers[i];
+                circlePaint.setStyle(Paint.Style.FILL);
+                circlePaint.setColor(pal.dark
+                        ? pal.surface2 : 0xFFFFFFFF);
+                canvas.drawCircle(x, cy, dp(13), circlePaint);
+                circlePaint.setStyle(Paint.Style.STROKE);
+                circlePaint.setStrokeWidth(
+                        Math.max(1, dp(1)));
+                circlePaint.setColor(pal.line);
+                canvas.drawCircle(x, cy, dp(13), circlePaint);
+                drawPipelineGlyph(canvas, x, cy, i);
+            }
+        }
+
+        private void drawPipelineGlyph(Canvas canvas, float cx,
+                                       float cy, int kind) {
+            glyphStroke.setColor(pal.text);
+            glyphStroke.setStrokeWidth(dp(1.6f));
+            glyphFill.setColor(pal.text);
+            switch (kind) {
+                case 0: { // TRACK INFO: dokumen
+                    canvas.drawRoundRect(new RectF(
+                            cx - dp(5.5f), cy - dp(7),
+                            cx + dp(5.5f), cy + dp(7)),
+                            dp(2), dp(2), glyphStroke);
+                    for (int i = -1; i <= 1; i++) {
+                        float y = cy + i * dp(3.2f);
+                        canvas.drawLine(cx - dp(3), y,
+                                cx + dp(i == 1 ? 1.5f : 3), y,
+                                glyphStroke);
+                    }
+                    break;
+                }
+                case 1: { // DECODER: chip
+                    canvas.drawRoundRect(new RectF(
+                            cx - dp(4.5f), cy - dp(4.5f),
+                            cx + dp(4.5f), cy + dp(4.5f)),
+                            dp(1.5f), dp(1.5f), glyphStroke);
+                    canvas.drawRect(new RectF(
+                            cx - dp(1.8f), cy - dp(1.8f),
+                            cx + dp(1.8f), cy + dp(1.8f)),
+                            glyphFill);
+                    for (int i = -1; i <= 1; i++) {
+                        float o = i * dp(3.6f);
+                        canvas.drawLine(cx + o, cy - dp(7),
+                                cx + o, cy - dp(4.5f),
+                                glyphStroke);
+                        canvas.drawLine(cx + o, cy + dp(4.5f),
+                                cx + o, cy + dp(7),
+                                glyphStroke);
+                        canvas.drawLine(cx - dp(7), cy + o,
+                                cx - dp(4.5f), cy + o,
+                                glyphStroke);
+                        canvas.drawLine(cx + dp(4.5f), cy + o,
+                                cx + dp(7), cy + o,
+                                glyphStroke);
+                    }
+                    break;
+                }
+                case 2: { // RESAMPLER: slider
+                    float[] knobX = {-2f, 3f, -3f};
+                    for (int i = 0; i < 3; i++) {
+                        float y = cy + (i - 1) * dp(5);
+                        canvas.drawLine(cx - dp(7), y,
+                                cx + dp(7), y, glyphStroke);
+                        canvas.drawCircle(cx + dp(knobX[i]), y,
+                                dp(2.1f), glyphFill);
+                    }
+                    break;
+                }
+                case 3: { // DSP: gelombang
+                    glyphStroke.setStrokeWidth(dp(2));
+                    float[] hs = {5f, 9f, 13f, 9f, 5f};
+                    for (int i = 0; i < 5; i++) {
+                        float gx = cx + (i - 2) * dp(3.2f);
+                        canvas.drawLine(gx, cy - dp(hs[i]) / 2,
+                                gx, cy + dp(hs[i]) / 2,
+                                glyphStroke);
+                    }
+                    break;
+                }
+                default: { // OUTPUT DEVICE: speaker
+                    Path p = new Path();
+                    p.moveTo(cx - dp(6.5f), cy - dp(2.5f));
+                    p.lineTo(cx - dp(3.5f), cy - dp(2.5f));
+                    p.lineTo(cx + dp(0.5f), cy - dp(6));
+                    p.lineTo(cx + dp(0.5f), cy + dp(6));
+                    p.lineTo(cx - dp(3.5f), cy + dp(2.5f));
+                    p.lineTo(cx - dp(6.5f), cy + dp(2.5f));
+                    p.close();
+                    canvas.drawPath(p, glyphFill);
+                    canvas.drawArc(new RectF(
+                            cx - dp(1), cy - dp(4.5f),
+                            cx + dp(6), cy + dp(4.5f)),
+                            -55, 110, false, glyphStroke);
+                    canvas.drawArc(new RectF(
+                            cx - dp(1), cy - dp(7),
+                            cx + dp(8.5f), cy + dp(7)),
+                            -55, 110, false, glyphStroke);
+                    break;
+                }
+            }
+        }
     }
 
     private LinearLayout audioCard(Ui.P pal) {

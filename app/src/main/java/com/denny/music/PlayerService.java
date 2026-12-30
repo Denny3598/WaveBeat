@@ -3688,6 +3688,21 @@ public class PlayerService extends Service {
     }
 
     /**
+     * Device output aktif apa adanya (read-only, buat
+     * Audio Pipeline: rute + sample rate device).
+     * Playback tidak diubah sama sekali.
+     */
+    public android.media.AudioDeviceInfo routedDeviceInfo() {
+        try {
+            if (player != null
+                    && android.os.Build.VERSION.SDK_INT >= 28) {
+                return player.getRoutedDevice();
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    /**
      * Label output jujur (Audit33): speaker bawaan memakai
      * model perangkat, bukan nama statis; Bluetooth/kabel
      * memakai nama produknya bila ada. UI WAJIB memakai ini.
