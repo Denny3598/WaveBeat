@@ -10,6 +10,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
@@ -150,6 +151,10 @@ public final class Api {
         // droppedCount = item yang tidak bisa ditampilkan
         // (mis. video tanpa versi audio) -- tidak diam-diam.
         public boolean incomplete = false, failed = false;
+        /** Isi rak benar-benar mungkin hilang (gagal/
+         *  terbuang), bukan hanya lagu tampil yang
+         *  penukaran audionya belum final. */
+        public boolean contentIncomplete = false;
         public boolean authExpired = false;
         public String errorKind = "";
         public int droppedCount = 0;
@@ -232,6 +237,11 @@ public final class Api {
         // final, tampilkan coba lagi. droppedCount = lagu
         // yang hilang karena penukaran audio gagal/tidak ada.
         public boolean incomplete = false, failed = false;
+        /** Isi halaman benar-benar mungkin hilang.
+         *  incomplete saja juga mencakup lagu tampil
+         *  pending tukar (belum final/tidak di-cache),
+         *  yang bukan alasan banner sebagian gagal. */
+        public boolean contentIncomplete = false;
         public boolean authExpired = false;
         public String errorKind = "";
         public int droppedCount = 0;
@@ -1093,6 +1103,7 @@ public final class Api {
         c.moreParams = nz(s.moreParams);
         c.videoShelf = s.videoShelf;
         c.incomplete = s.incomplete;
+        c.contentIncomplete = s.contentIncomplete;
         c.failed = s.failed;
         c.authExpired = s.authExpired;
         c.errorKind = nz(s.errorKind);
@@ -1193,6 +1204,7 @@ public final class Api {
         c.songs = copyItems(d.songs);
         c.shelves = copySections(d.shelves);
         c.incomplete = d.incomplete;
+        c.contentIncomplete = d.contentIncomplete;
         c.loading = d.loading;
         c.failed = d.failed;
         c.authExpired = d.authExpired;
@@ -8065,6 +8077,7 @@ public final class Api {
             if (!c.items.isEmpty()) d.shelves.add(c);
         }
         d.incomplete = true; // tampilan bertahap, belum final
+        d.contentIncomplete = true;
         d.loading = true;
         int topIdx = artistTopSongsIndex(d.shelves);
         for (int si = 0; si < d.shelves.size(); si++) {
@@ -8444,11 +8457,10 @@ public final class Api {
         }
         d.shelves.removeIf(sh -> sh.items.isEmpty());
         d.songs = mainSongs(d.shelves);
-        d.pendingSwapCount = 0;
-        for (Item i : d.songs) {
-            if (i.audioSwapPending) d.pendingSwapCount++;
-        }
+        d.pendingSwapCount = countPendingSwap(d.songs,
+                d.shelves);
         d.incomplete = true;
+        d.contentIncomplete = true;
         d.loading = true;
         return d;
     }
@@ -8520,6 +8532,38 @@ public final class Api {
         return shelves;
     }
 
+    /** Hitung lagu tampil pending tukar di daftar utama
+     *  DAN semua rak (halaman artis: pending ada di rak,
+     *  bukan Top songs), tanpa hitung ganda objek yang
+     *  sama di album/playlist. */
+    private static int countPendingSwap(List<Item> songs,
+            List<Section> shelves) {
+        IdentityHashMap<Item, Boolean> seen =
+                new IdentityHashMap<>();
+        int pending = 0;
+        if (songs != null) {
+            for (Item i : songs) {
+                if (i != null && i.audioSwapPending
+                        && seen.put(i, Boolean.TRUE) == null) {
+                    pending++;
+                }
+            }
+        }
+        if (shelves != null) {
+            for (Section sh : shelves) {
+                if (sh == null || sh.items == null) continue;
+                for (Item i : sh.items) {
+                    if (i != null && i.audioSwapPending
+                            && seen.put(i, Boolean.TRUE)
+                                    == null) {
+                        pending++;
+                    }
+                }
+            }
+        }
+        return pending;
+    }
+
     /** Bagi hasil penukaran gabungan kembali ke rak:
      *  album semua rak + daftar utama playlist/podcast
      *  lagu pending tetap tampil; rak lain/artis lagu
@@ -8543,7 +8587,14 @@ public final class Api {
             // progresif bisa jalan beberapa kali.
             sh.droppedCount = part.dropped;
             sh.pendingSwapCount = part.pending;
-            if (part.incomplete) sh.incomplete = true;
+            // Isi hilang lengket (item terbuang tidak
+            // kembali di muatan ini); pending saja bukan
+            // isi hilang dan flag-nya dihitung ulang
+            // supaya rak yang akhirnya tertukar bersih.
+            sh.contentIncomplete |= part.dropped > 0
+                    || sh.failed;
+            sh.incomplete = sh.contentIncomplete
+                    || part.incomplete;
             dropped += part.dropped;
             unresolved += part.dropped + part.pending;
         }
@@ -8614,6 +8665,7 @@ public final class Api {
             if (item == null || nz(item.browseId).isEmpty()) {
                 d.failed = true;
                 d.incomplete = true;
+                d.contentIncomplete = true;
                 d.errorKind = "client";
                 if (artistDiag) {
                     AlbumDiag.artistStage(artToken,
@@ -8639,6 +8691,7 @@ public final class Api {
             if (page.failed) {
                 d.failed = true;
                 d.incomplete = true;
+                d.contentIncomplete = true;
                 d.authExpired = page.authExpired;
                 d.errorKind = page.errorKind;
                 if (albumDiag) {
@@ -9089,18 +9142,23 @@ public final class Api {
             d.songs = songs;
             d.shelves = shelves;
             d.droppedCount = dropped;
-            d.pendingSwapCount = 0;
-            for (Item song : songs) {
-                if (song != null && song.audioSwapPending) {
-                    d.pendingSwapCount++;
-                }
-            }
-            d.incomplete = cont.incomplete || swapIncomplete
-                    || topIncomplete;
+            d.pendingSwapCount = countPendingSwap(songs,
+                    shelves);
+            // Pending tukar saja: isi tampil lengkap,
+            // hanya belum final (tetap tidak di-cache).
+            // Banner/diagnostik isi memakai
+            // contentIncomplete; kekurangan nyata
+            // (continuation/Top songs/terbuang) tetap
+            // ditampilkan jujur.
+            d.contentIncomplete = cont.incomplete
+                    || topIncomplete || dropped > 0;
+            d.incomplete = d.contentIncomplete
+                    || swapIncomplete;
             d.authExpired = cont.authExpired;
             d.errorKind = cont.errorKind;
             if (songs.isEmpty() && shelves.isEmpty()) {
                 d.incomplete = true;
+                d.contentIncomplete = true;
                 d.failed = true;
                 if (d.errorKind.isEmpty()) d.errorKind = "empty";
             }
@@ -9125,6 +9183,9 @@ public final class Api {
                                 + (swapIncomplete ? "ya" : "tidak")
                                 + ", Top songs belum lengkap "
                                 + (topIncomplete ? "ya" : "tidak")
+                                + ", isi belum lengkap "
+                                + (d.contentIncomplete
+                                        ? "ya" : "tidak")
                                 + ", belum lengkap "
                                 + (d.incomplete ? "ya" : "tidak"));
                 AlbumDiag.artistFinish(artToken, d.title,
@@ -9155,6 +9216,7 @@ public final class Api {
         } catch (Throwable t) {
             d.failed = true;
             d.incomplete = true;
+            d.contentIncomplete = true;
             if (d.errorKind.isEmpty()) d.errorKind = "network";
             if (albumDiag) {
                 AlbumDiag.finish(diagServerCount,

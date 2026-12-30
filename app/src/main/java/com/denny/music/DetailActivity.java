@@ -130,8 +130,15 @@ public class DetailActivity extends Activity implements Host {
     private String barcodeCacheKey = "";
     private AppleArt.ReleaseInfo barcodeCacheInfo;
     private String barcodeRequestedKey = "";
+    private LinearLayout barcodeFooter;
+    private String barcodeFooterKey = "";
     private String logoRequestedKey = "";
     private String heroMotionRequestedKey = "";
+    private String heroMotionAttemptedSignature = "";
+    private boolean heroMotionRetryPending = false;
+    private final java.util.Set<String>
+            heroMotionTriedSignatures =
+            new java.util.HashSet<>();
     private int heroBitmapRetry = 0;
     private String heroBitmapRetryKey = "";
     private boolean snapshotShown = false;
@@ -756,6 +763,7 @@ public class DetailActivity extends Activity implements Host {
                                 && !detail.shelves.isEmpty()));
                 if (resultEmpty && shownHasContent) {
                     detail.incomplete = true;
+                    detail.contentIncomplete = true;
                     detail.loading = false;
                     if (result != null) {
                         detail.authExpired =
@@ -1119,7 +1127,6 @@ public class DetailActivity extends Activity implements Host {
         }
         int droppedTotal = (d == null ? 0 : d.droppedCount)
                 + invalidTrackCount;
-        int pendingTotal = d == null ? 0 : d.pendingSwapCount;
         // Banner belum lengkap hanya sesudah muatan akhir;
         // snapshot progresif memang belum lengkap dan
         // bannernya akan tampil lalu hilang berkedip.
@@ -1129,17 +1136,12 @@ public class DetailActivity extends Activity implements Host {
         // sungguhan atau lagu benar-benar hilang.
         if (!renderLoading && d != null && (d.failed
                 || droppedTotal > 0
-                || (d.incomplete && pendingTotal == 0))) {
+                || d.contentIncomplete)) {
             content.addView(Ui.empty(this,
                     droppedTotal > 0
                             ? droppedTotal + " lagu belum bisa "
                                     + "ditampilkan. Yang tampil belum "
                                     + "tentu semuanya."
-                            : pendingTotal > 0
-                            ? pendingTotal + " lagu versi "
-                                    + "audionya belum ketemu. "
-                                    + "Lagunya tetap tampil; ketuk "
-                                    + "lagunya untuk coba lagi."
                             : "Sebagian halaman belum bisa dimuat. "
                                     + "Yang tampil belum tentu semuanya.",
                     () -> load(true)));
@@ -1227,7 +1229,7 @@ public class DetailActivity extends Activity implements Host {
             footer.setOrientation(LinearLayout.VERTICAL);
             footer.setVisibility(View.GONE);
             content.addView(footer);
-            final int gen = ++barcodeGen;
+            barcodeFooter = footer;
             final String bcArtist =
                     firstNonEmpty(d.artist, item.artist);
             final String bcFirst = originalSongs.isEmpty() ? ""
@@ -1236,6 +1238,7 @@ public class DetailActivity extends Activity implements Host {
                     firstNonEmpty(d.meta, subtitle);
             final String bcKey = title + "|" + bcArtist + "|"
                     + bcFirst + "|" + bcMeta;
+            barcodeFooterKey = bcKey;
             if (bcKey.equals(barcodeCacheKey)
                     && barcodeCacheInfo != null
                     && !barcodeCacheInfo.upc.isEmpty()) {
@@ -1250,19 +1253,34 @@ public class DetailActivity extends Activity implements Host {
                                     && !info.upc.isEmpty()) {
                                 barcodeCacheKey = bcKey;
                                 barcodeCacheInfo = info;
+                            } else if (bcKey.equals(
+                                    barcodeRequestedKey)) {
+                                // Hasil kosong tidak mengunci
+                                // halaman ini: render berikut
+                                // boleh meminta lagi (cache
+                                // negatif AppleArt tetap
+                                // mengatur jeda jaringan).
+                                barcodeRequestedKey = "";
                             }
-                            if (destroyed || gen != barcodeGen
-                                    || info == null
+                            if (destroyed || info == null
                                     || info.upc.isEmpty()) {
                                 return;
                             }
-                            fillBarcodeFooter(footer, info);
+                            // Render progresif membuat footer
+                            // baru selagi lookup berjalan.
+                            // Hasil untuk key yang sama harus
+                            // mengisi footer terbaru, bukan
+                            // dibuang karena generasinya lama.
+                            if (barcodeFooter != null
+                                    && bcKey.equals(
+                                            barcodeFooterKey)) {
+                                fillBarcodeFooter(
+                                        barcodeFooter, info);
+                            }
                         });
             }
         }
     }
-
-    private int barcodeGen;
 
     /**
      * Isi bagian barcode seperti mock: garis pemisah, kiri
@@ -1459,7 +1477,7 @@ public class DetailActivity extends Activity implements Host {
      *  lagi memuat ulang halaman ini. */
     private View withShelfFailure(Api.Section s, View inner) {
         if (renderLoading) return inner;
-        if (s == null || (!s.incomplete && !s.failed
+        if (s == null || (!s.contentIncomplete && !s.failed
                 && s.droppedCount <= 0)) return inner;
         LinearLayout wrap = new LinearLayout(this);
         wrap.setOrientation(LinearLayout.VERTICAL);
@@ -2227,6 +2245,9 @@ public class DetailActivity extends Activity implements Host {
                                 String firstTrack, String meta) {
         heroMotionArgs = new String[]{nz(album), nz(artist),
                 nz(firstTrack), nz(meta)};
+        final String signature = nz(album) + "\u0001"
+                + nz(artist) + "\u0001" + nz(firstTrack)
+                + "\u0001" + nz(meta);
         // v1.27 (Denny): identitas stabil halaman ini
         // album+artis saja. Meta/lagu pertama berubah
         // antar render progresif (kosong -> lengkap);
@@ -2261,8 +2282,17 @@ public class DetailActivity extends Activity implements Host {
         if (key.equals(heroMotionRequestedKey)
                 && key.equals(heroMotionFor)
                 && resumed && !destroyed && !offlineBlocked) {
-            // Lookup yang sama masih berjalan: render
-            // progresif tidak menumpuk callback/player.
+            // Lookup masih berjalan. Bila render ini
+            // membawa meta/lagu pertama lebih lengkap,
+            // tandai satu retry sesudah callback kosong;
+            // signature yang sudah dicoba tidak diulang
+            // (anti loop A->B->A).
+            if (!signature.equals(
+                    heroMotionAttemptedSignature)
+                    && !heroMotionTriedSignatures
+                            .contains(signature)) {
+                heroMotionRetryPending = true;
+            }
             attachHeroSurfaceListener();
             return;
         }
@@ -2270,15 +2300,34 @@ public class DetailActivity extends Activity implements Host {
         if (!resumed || destroyed || offlineBlocked) return;
         heroMotionFor = key;
         heroMotionRequestedKey = key;
+        heroMotionAttemptedSignature = signature;
+        heroMotionTriedSignatures.add(signature);
+        heroMotionRetryPending = false;
         AppleArt.motionFile(this, album, artist, firstTrack, meta,
                 path -> {
+            if (!path.isEmpty()) {
+                heroMotionRetryPending = false;
+            }
             if (path.isEmpty()
                     && key.equals(heroMotionRequestedKey)) {
-                // Lookup kosong (meta awal belum lengkap
-                // / jaringan): render berikutnya dengan
-                // meta lebih lengkap boleh mencoba lagi,
-                // tidak terkunci key yang sama.
                 heroMotionRequestedKey = "";
+                // Meta lengkap datang selagi lookup awal
+                // berjalan dan ini render terakhir: coba
+                // sekali lagi sekarang dengan args terbaru,
+                // bukan menunggu render/resume berikutnya.
+                if (heroMotionRetryPending
+                        && heroMotionArgs != null
+                        && resumed && !destroyed
+                        && !offlineBlocked
+                        && key.equals(heroMotionFor)) {
+                    heroMotionRetryPending = false;
+                    heroMotionFor = "";
+                    loadHeroMotion(heroMotionArgs[0],
+                            heroMotionArgs[1],
+                            heroMotionArgs[2],
+                            heroMotionArgs[3]);
+                    return;
+                }
             }
             if (destroyed || !resumed || path.isEmpty()
                     || !key.equals(heroMotionFor)
@@ -2385,6 +2434,7 @@ public class DetailActivity extends Activity implements Host {
         releaseHeroSurface();
         heroMotionPath = "";
         heroMotionRequestedKey = "";
+        heroMotionRetryPending = false;
     }
 
     /** Acak simbol saja lingkaran + Putar pill besar + bintang/+. */
@@ -4144,6 +4194,7 @@ public class DetailActivity extends Activity implements Host {
         copy.moreParams = nz(s.moreParams);
         copy.videoShelf = s.videoShelf;
         copy.incomplete = s.incomplete;
+        copy.contentIncomplete = s.contentIncomplete;
         copy.failed = s.failed;
         copy.authExpired = s.authExpired;
         copy.errorKind = nz(s.errorKind);

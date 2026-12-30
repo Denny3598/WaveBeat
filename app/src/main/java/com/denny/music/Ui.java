@@ -1529,7 +1529,16 @@ public final class Ui {
                 // Kartu Radio mock disetujui Denny 2026-12-30:
                 // ikon beda tiap kartu, ukuran visual sama.
                 SPARKLE = 48, TOP_SPARKLE = 49, MUSIC_NOTE = 50,
-                CHILL_WAVES = 51, BOLT = 52;
+                CHILL_WAVES = 51, BOLT = 52,
+                // v1.27.1 (Denny, poin 4): ikon Pengaturan
+                // yang tadinya duplikat dibedakan, tetap flat
+                // standar non-3D gaya yang sama (garis bulat
+                // 24 grid / isi datar, putih di tile gradasi).
+                LEAF = 53, WIFI = 54, AIRPLANE = 55,
+                FONT_AA = 56, LANGUAGE = 57, CHAT = 58,
+                HEADPHONE = 59, BUG = 60, SLOW_MOTION = 61,
+                SPEEDOMETER = 62, DATABASE = 63, SHIELD = 64,
+                ARCHIVE = 65, LAYERS = 66, LOGIN = 67;
 
         private int type;
         private int color = Color.BLACK;
@@ -2038,6 +2047,220 @@ public final class Ui {
                     c.drawRoundRect(new RectF(8.5f, 8.5f, 20, 20), 2.5f, 2.5f, stroke);
                     c.drawRoundRect(new RectF(4, 4, 15.5f, 15.5f), 2.5f, 2.5f, stroke);
                     break;
+                case LEAF: {
+                    // Daun hemat data: outline daun miring +
+                    // tulang daun melengkung.
+                    Path p = new Path();
+                    p.moveTo(19.5f, 4.5f);
+                    p.cubicTo(11, 4.8f, 5.2f, 9.5f, 4.8f, 18);
+                    p.cubicTo(13.5f, 18.5f, 19, 13, 19.5f, 4.5f);
+                    p.close();
+                    c.drawPath(p, stroke);
+                    Path vein = new Path();
+                    vein.moveTo(5.5f, 18.5f);
+                    vein.quadTo(9, 11, 17, 6.5f);
+                    c.drawPath(vein, stroke);
+                    break;
+                }
+                case WIFI: {
+                    // Sinyal Wi-Fi: tiga busur sepusat + titik.
+                    c.drawCircle(12, 18.8f, 1.6f, fill);
+                    for (float r : new float[]{4.2f, 7.6f, 11f}) {
+                        c.drawArc(new RectF(12 - r, 18.8f - r,
+                                12 + r, 18.8f + r), -140, 100,
+                                false, stroke);
+                    }
+                    break;
+                }
+                case AIRPLANE: {
+                    // Pesawat mode offline: siluet flat standar
+                    // menghadap atas, sayap + ekor.
+                    Path p = new Path();
+                    p.moveTo(21, 16); p.lineTo(21, 14);
+                    p.lineTo(13, 9); p.lineTo(13, 4.8f);
+                    p.quadTo(13, 2.8f, 11.5f, 2.8f);
+                    p.quadTo(10, 2.8f, 10, 4.8f);
+                    p.lineTo(10, 9); p.lineTo(2, 14);
+                    p.lineTo(2, 16); p.lineTo(10, 13.5f);
+                    p.lineTo(10, 19); p.lineTo(8, 20.5f);
+                    p.lineTo(8, 22); p.lineTo(11.5f, 21);
+                    p.lineTo(15, 22); p.lineTo(15, 20.5f);
+                    p.lineTo(13, 19); p.lineTo(13, 13.5f);
+                    p.close();
+                    c.drawPath(p, fill);
+                    break;
+                }
+                case FONT_AA: {
+                    // Font lirik: A besar + a kecil (beda dari
+                    // TEXT_A ukuran lirik yang A tunggal).
+                    Path p = new Path();
+                    p.moveTo(3.5f, 19); p.lineTo(8, 5);
+                    p.lineTo(12.5f, 19);
+                    p.moveTo(5.4f, 14.5f); p.lineTo(10.6f, 14.5f);
+                    c.drawPath(p, stroke);
+                    c.drawCircle(16.5f, 16, 3.1f, stroke);
+                    path(c, new float[][]{{19.6f, 12.9f},
+                            {19.6f, 19.1f}}, false, stroke);
+                    break;
+                }
+                case LANGUAGE: {
+                    // Romanisasi: glyph bahasa + A Latin
+                    // (ikon terjemahan standar), beda dari
+                    // GLOBE bahasa aplikasi dan FONT_AA.
+                    Path p = new Path();
+                    p.moveTo(4, 6.5f); p.lineTo(10, 6.5f);
+                    p.moveTo(7, 4.5f); p.lineTo(7, 8.5f);
+                    p.moveTo(7, 8); p.lineTo(4.5f, 11.5f);
+                    p.moveTo(7, 8); p.lineTo(9.5f, 11.5f);
+                    p.moveTo(12, 20); p.lineTo(16, 11.5f);
+                    p.lineTo(20, 20);
+                    p.moveTo(13.7f, 16.8f); p.lineTo(18.3f, 16.8f);
+                    c.drawPath(p, stroke);
+                    break;
+                }
+                case CHAT: {
+                    // Bahasa konten: gelembung chat + ekor +
+                    // tiga titik.
+                    Path p = new Path();
+                    p.moveTo(6.5f, 4); p.lineTo(17.5f, 4);
+                    p.quadTo(20.5f, 4, 20.5f, 7);
+                    p.lineTo(20.5f, 13.5f);
+                    p.quadTo(20.5f, 16.5f, 17.5f, 16.5f);
+                    p.lineTo(12, 16.5f); p.lineTo(7.5f, 20.5f);
+                    p.lineTo(7.5f, 16.5f); p.lineTo(6.5f, 16.5f);
+                    p.quadTo(3.5f, 16.5f, 3.5f, 13.5f);
+                    p.lineTo(3.5f, 7);
+                    p.quadTo(3.5f, 4, 6.5f, 4);
+                    p.close();
+                    c.drawPath(p, stroke);
+                    c.drawCircle(8, 10.2f, 1.3f, fill);
+                    c.drawCircle(12, 10.2f, 1.3f, fill);
+                    c.drawCircle(16, 10.2f, 1.3f, fill);
+                    break;
+                }
+                case HEADPHONE: {
+                    // Diagnostik pemutaran: headphone flat,
+                    // band busur + dua ear cup isi.
+                    c.drawArc(new RectF(5, 4.8f, 19, 18.8f),
+                            180, 180, false, stroke);
+                    c.drawRoundRect(new RectF(3.4f, 12, 6.8f, 19.5f),
+                            1.7f, 1.7f, fill);
+                    c.drawRoundRect(new RectF(17.2f, 12, 20.6f, 19.5f),
+                            1.7f, 1.7f, fill);
+                    break;
+                }
+                case BUG: {
+                    // Diagnostik aplikasi: bug standar --
+                    // badan oval, kepala, antena, enam kaki.
+                    Path p = new Path();
+                    p.moveTo(10.5f, 4.8f); p.lineTo(8, 2.8f);
+                    p.moveTo(13.5f, 4.8f); p.lineTo(16, 2.8f);
+                    p.moveTo(8, 11); p.lineTo(4, 8.5f);
+                    p.moveTo(7.6f, 14.5f); p.lineTo(3.8f, 14.5f);
+                    p.moveTo(8.2f, 17.8f); p.lineTo(4.5f, 20);
+                    p.moveTo(16, 11); p.lineTo(20, 8.5f);
+                    p.moveTo(16.4f, 14.5f); p.lineTo(20.2f, 14.5f);
+                    p.moveTo(15.8f, 17.8f); p.lineTo(19.5f, 20);
+                    p.moveTo(12, 8.5f); p.lineTo(12, 20);
+                    c.drawPath(p, stroke);
+                    c.drawCircle(12, 6.8f, 2.6f, stroke);
+                    c.drawOval(new RectF(7.5f, 8, 16.5f, 20), stroke);
+                    break;
+                }
+                case SLOW_MOTION: {
+                    // Kurangi animasi: lingkaran slow-motion,
+                    // segitiga putar + titik frame di kiri
+                    // (beda dari WAVE crossfade).
+                    c.drawCircle(12, 12, 8.5f, stroke);
+                    path(c, new float[][]{{10.5f, 8.5f},
+                            {10.5f, 15.5f}, {16.5f, 12}}, true, fill);
+                    c.drawCircle(6.4f, 8.8f, 0.9f, fill);
+                    c.drawCircle(5.7f, 12, 0.9f, fill);
+                    c.drawCircle(6.4f, 15.2f, 0.9f, fill);
+                    break;
+                }
+                case SPEEDOMETER: {
+                    // Kualitas unduhan: speedometer setengah
+                    // lingkaran + jarum + tanda skala (beda
+                    // dari BARS kualitas audio).
+                    c.drawArc(new RectF(3.5f, 6.5f, 20.5f, 23.5f),
+                            180, 180, false, stroke);
+                    Path ticks = new Path();
+                    ticks.moveTo(5.2f, 15); ticks.lineTo(4, 15);
+                    ticks.moveTo(7.2f, 10.2f); ticks.lineTo(6.3f, 9.3f);
+                    ticks.moveTo(12, 8.2f); ticks.lineTo(12, 7);
+                    ticks.moveTo(16.8f, 10.2f); ticks.lineTo(17.7f, 9.3f);
+                    ticks.moveTo(18.8f, 15); ticks.lineTo(20, 15);
+                    ticks.moveTo(12, 15); ticks.lineTo(15.8f, 10.2f);
+                    ticks.moveTo(6, 19.5f); ticks.lineTo(18, 19.5f);
+                    c.drawPath(ticks, stroke);
+                    c.drawCircle(12, 15, 1.7f, fill);
+                    break;
+                }
+                case DATABASE: {
+                    // Batas cache: silinder database standar.
+                    c.drawOval(new RectF(5, 4, 19, 9.5f), stroke);
+                    Path p = new Path();
+                    p.moveTo(5, 6.75f); p.lineTo(5, 17.25f);
+                    p.moveTo(19, 6.75f); p.lineTo(19, 17.25f);
+                    c.drawPath(p, stroke);
+                    c.drawArc(new RectF(5, 9.5f, 19, 15),
+                            0, 180, false, stroke);
+                    c.drawArc(new RectF(5, 14.5f, 19, 20),
+                            0, 180, false, stroke);
+                    break;
+                }
+                case SHIELD: {
+                    // Kebijakan privasi: perisai + centang
+                    // (beda dari KEY masuk pakai kode).
+                    Path p = new Path();
+                    p.moveTo(12, 3); p.lineTo(19, 5.5f);
+                    p.lineTo(19, 11);
+                    p.cubicTo(19, 16, 16, 19.5f, 12, 21);
+                    p.cubicTo(8, 19.5f, 5, 16, 5, 11);
+                    p.lineTo(5, 5.5f); p.close();
+                    c.drawPath(p, stroke);
+                    path(c, new float[][]{{9, 11.5f},
+                            {11.2f, 13.8f}, {15, 9.8f}}, false, stroke);
+                    break;
+                }
+                case ARCHIVE: {
+                    // Cadangkan & pulihkan: kotak arsip,
+                    // tutup + badan + gagang (beda dari COPY
+                    // salin diagnostik).
+                    c.drawRoundRect(new RectF(3.5f, 4.5f, 20.5f, 8.8f),
+                            1.5f, 1.5f, stroke);
+                    Path p = new Path();
+                    p.moveTo(5.5f, 8.8f); p.lineTo(5.5f, 19.5f);
+                    p.lineTo(18.5f, 19.5f); p.lineTo(18.5f, 8.8f);
+                    p.moveTo(9.5f, 13); p.lineTo(14.5f, 13);
+                    c.drawPath(p, stroke);
+                    break;
+                }
+                case LAYERS: {
+                    // Diagnostik playlist: tumpukan lapisan
+                    // (LIST dipakai sumber lirik utama).
+                    path(c, new float[][]{{12, 4}, {20.5f, 8.5f},
+                            {12, 13}, {3.5f, 8.5f}}, true, stroke);
+                    path(c, new float[][]{{4.5f, 13.5f}, {12, 17.5f},
+                            {19.5f, 13.5f}}, false, stroke);
+                    path(c, new float[][]{{4.5f, 17}, {12, 21},
+                            {19.5f, 17}}, false, stroke);
+                    break;
+                }
+                case LOGIN: {
+                    // Masuk dengan Google: panah masuk ke
+                    // kurung pintu (PERSON dipakai diagnostik
+                    // halaman artis).
+                    Path p = new Path();
+                    p.moveTo(10, 4); p.lineTo(19, 4);
+                    p.lineTo(19, 20); p.lineTo(10, 20);
+                    p.moveTo(3.5f, 12); p.lineTo(14, 12);
+                    p.moveTo(10.5f, 8); p.lineTo(14.5f, 12);
+                    p.lineTo(10.5f, 16);
+                    c.drawPath(p, stroke);
+                    break;
+                }
                 default:
                     break;
             }

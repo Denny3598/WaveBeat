@@ -390,7 +390,7 @@ public class SettingsActivity extends Activity {
                         "When the app opens"),
                 startTabLabel(), this::pickStartTab));
         g1.addView(divider(true));
-        g1.addView(switchRowCompact(Ui.IconView.WAVE, 0xFF0EA5E9, 0xFF22C55E,
+        g1.addView(switchRowCompact(Ui.IconView.SLOW_MOTION, 0xFF0EA5E9, 0xFF22C55E,
                 t("Kurangi animasi", "Reduce animations"),
                 t("Animasi lebih ringan",
                         "Lighter animations"),
@@ -409,7 +409,7 @@ public class SettingsActivity extends Activity {
                 Lang.NAMES[Lang.indexOf(langCode)],
                 this::pickLanguage));
         gLang.addView(divider(true));
-        gLang.addView(valueRowCompact(Ui.IconView.MIC, 0xFF7C3AED, 0xFFEC4899,
+        gLang.addView(valueRowCompact(Ui.IconView.CHAT, 0xFF7C3AED, 0xFFEC4899,
                 t("Bahasa konten", "Content language"),
                 t("Isi YouTube Music", "YouTube Music content"),
                 contentLanguageLabel(), this::pickContentLanguage));
@@ -419,7 +419,7 @@ public class SettingsActivity extends Activity {
                 t("Negara konten", "Content country"),
                 contentRegionLabel(), this::pickContentRegion));
         gLang.addView(divider(true));
-        gLang.addView(valueRowCompact(Ui.IconView.TEXT_A, 0xFFF59E0B, 0xFFEF4444,
+        gLang.addView(valueRowCompact(Ui.IconView.LANGUAGE, 0xFFF59E0B, 0xFFEF4444,
                 t("Romanisasi lirik", "Lyrics romanisation"),
                 t("Latin di bawah lirik",
                         "Latin under the lyrics"),
@@ -437,7 +437,7 @@ public class SettingsActivity extends Activity {
                                 + "route is unchanged"),
                 qualityLabel(), this::pickQuality));
         g2.addView(divider());
-        g2.addView(switchRow(Ui.IconView.RADIO, 0xFF0EA5E9, 0xFF22C55E,
+        g2.addView(switchRow(Ui.IconView.LEAF, 0xFF0EA5E9, 0xFF22C55E,
                 t("Mode hemat data", "Data saver"),
                 t("Di data seluler: kualitas lebih rendah, "
                                 + "tanpa prefetch dan cover tambahan",
@@ -486,7 +486,7 @@ public class SettingsActivity extends Activity {
                                 : t("Mati", "Off"),
                 this::showEqualizerPage));
         g2.addView(divider());
-        g2.addView(valueRow(Ui.IconView.MOON, 0xFF334155, 0xFF7C3AED,
+        g2.addView(valueRow(Ui.IconView.CLOCK, 0xFF334155, 0xFF7C3AED,
                 t("Timer tidur bawaan", "Default sleep timer"),
                 t("Otomatis saat mulai memutar",
                         "Applied automatically when playback starts"),
@@ -496,7 +496,7 @@ public class SettingsActivity extends Activity {
         // ---- LIRIK ----
         col.addView(sectionLabel(t("LIRIK", "LYRICS")));
         LinearLayout g3 = group();
-        g3.addView(valueRow(Ui.IconView.MIC, 0xFF7C3AED, 0xFFA855F7,
+        g3.addView(valueRow(Ui.IconView.LIST, 0xFF7C3AED, 0xFFA855F7,
                 t("Sumber lirik utama", "Main lyrics source"),
                 t("Diprioritaskan saat memutar",
                         "Prioritised while playing"),
@@ -508,7 +508,7 @@ public class SettingsActivity extends Activity {
                 t("Atur besar teks lirik", "Set lyrics text size"),
                 lyricSizeLabel(), this::pickLyricSize));
         g3.addView(divider());
-        g3.addView(valueRow(Ui.IconView.TEXT_A, 0xFFEC4899, 0xFFF43F5E,
+        g3.addView(valueRow(Ui.IconView.FONT_AA, 0xFFEC4899, 0xFFF43F5E,
                 t("Font lirik", "Lyrics font"),
                 t("Font teks lirik di halaman lirik",
                         "Lyrics text font on the lyrics page"),
@@ -539,7 +539,7 @@ public class SettingsActivity extends Activity {
                                     Downloads.totalBytes(this));
         });
         g4.addView(divider());
-        g4.addView(valueRow(Ui.IconView.BARS, 0xFF0D9488, 0xFF2563EB,
+        g4.addView(valueRow(Ui.IconView.SPEEDOMETER, 0xFF0D9488, 0xFF2563EB,
                 t("Kualitas unduhan", "Download quality"),
                 t("Hanya unduhan baru; yang sudah terunduh "
                                 + "tidak berubah",
@@ -547,7 +547,7 @@ public class SettingsActivity extends Activity {
                                 + "do not change"),
                 downloadQualityLabel(), this::pickDownloadQuality));
         g4.addView(divider());
-        g4.addView(switchRow(Ui.IconView.RADIO, 0xFF0EA5E9, 0xFF22C55E,
+        g4.addView(switchRow(Ui.IconView.WIFI, 0xFF0EA5E9, 0xFF22C55E,
                 t("Unduh hanya lewat Wi-Fi",
                         "Download only on Wi-Fi"),
                 t("Unduhan menunggu Wi-Fi; hotspot/metered "
@@ -557,7 +557,7 @@ public class SettingsActivity extends Activity {
                 wifiOnlyDownloads(this), on -> prefs.edit()
                         .putBoolean("wifiOnlyDownloads", on).apply()));
         g4.addView(divider());
-        g4.addView(switchRow(Ui.IconView.RADIO, 0xFF334155, 0xFF64748B,
+        g4.addView(switchRow(Ui.IconView.AIRPLANE, 0xFF334155, 0xFF64748B,
                 t("Mode offline", "Offline mode"),
                 t("Hanya lagu unduhan yang diputar",
                         "Only downloaded songs play"),
@@ -582,7 +582,7 @@ public class SettingsActivity extends Activity {
                                     "Offline mode off"));
                 }));
         g4.addView(divider());
-        g4.addView(valueRow(Ui.IconView.DISC, 0xFF475569, 0xFF94A3B8,
+        g4.addView(valueRow(Ui.IconView.DATABASE, 0xFF475569, 0xFF94A3B8,
                 t("Batas cache", "Cache limit"),
                 t("Batas cache lagu streaming; cover dan "
                                 + "file pembaruan di luar batas ini",
@@ -604,7 +604,7 @@ public class SettingsActivity extends Activity {
         LinearLayout g5 = group();
         boolean loggedIn = Auth.isLoggedIn(this);
         if (!loggedIn) {
-            g5.addView(valueRow(Ui.IconView.PERSON, 0xFF2563EB, 0xFF06B6D4,
+            g5.addView(valueRow(Ui.IconView.LOGIN, 0xFF2563EB, 0xFF06B6D4,
                     t("Masuk dengan Google", "Sign in with Google"),
                     t("Login resmi Google di aplikasi ini",
                             "Official Google sign-in in this app"),
@@ -668,7 +668,7 @@ public class SettingsActivity extends Activity {
                     Updater.checkManual(this);
                 }));
         g6.addView(divider());
-        g6.addView(valueRow(Ui.IconView.KEY, 0xFF0EA5E9, 0xFF22C55E,
+        g6.addView(valueRow(Ui.IconView.SHIELD, 0xFF0EA5E9, 0xFF22C55E,
                 t("Kebijakan privasi", "Privacy policy"),
                 t("Data yang dipakai WaveBeat",
                         "Data WaveBeat uses"),
@@ -686,7 +686,7 @@ public class SettingsActivity extends Activity {
                         "Send the download link to friends"),
                 "", this::shareWaveBeat));
         g6.addView(divider());
-        g6.addView(valueRow(Ui.IconView.COPY, 0xFF7C3AED, 0xFF2563EB,
+        g6.addView(valueRow(Ui.IconView.ARCHIVE, 0xFF7C3AED, 0xFF2563EB,
                 t("Cadangkan & pulihkan pengaturan",
                         "Back up & restore settings"),
                 t("Simpan atau muat file pengaturan",
@@ -697,7 +697,7 @@ public class SettingsActivity extends Activity {
         // ---- DIAGNOSTIK ----
         col.addView(sectionLabel(t("DIAGNOSTIK", "DIAGNOSTICS")));
         LinearLayout g7 = group();
-        g7.addView(valueRow(Ui.IconView.WRENCH, 0xFF64748B, 0xFF334155,
+        g7.addView(valueRow(Ui.IconView.HEADPHONE, 0xFF64748B, 0xFF334155,
                 t("Diagnostik pemutaran lagu",
                         "Song playback diagnostics"),
                 t("Catatan putar terakhir", "Last playback log"),
@@ -715,20 +715,20 @@ public class SettingsActivity extends Activity {
                         "Last opened album and missing songs"),
                 "", this::showAlbumDiagnostics));
         g7.addView(divider());
-        g7.addView(valueRow(Ui.IconView.LIST, 0xFF22C55E, 0xFF0EA5E9,
+        g7.addView(valueRow(Ui.IconView.LAYERS, 0xFF22C55E, 0xFF0EA5E9,
                 t("Diagnostik playlist", "Playlist diagnostics"),
                 t("Playlist/mix terakhir dibuka dan lagu yang hilang",
                         "Last opened playlist/mix and missing songs"),
                 "", this::showPlaylistDiagnostics));
         g7.addView(divider());
-        g7.addView(valueRow(Ui.IconView.MIC, 0xFFF59E0B, 0xFFEF4444,
+        g7.addView(valueRow(Ui.IconView.PERSON, 0xFFF59E0B, 0xFFEF4444,
                 t("Diagnostik halaman artis",
                         "Artist page diagnostics"),
                 t("Artis terakhir dibuka dan bagian yang gagal",
                         "Last opened artist and failed parts"),
                 "", this::showArtistDiagnostics));
         g7.addView(divider());
-        g7.addView(valueRow(Ui.IconView.WRENCH, 0xFFEF4444, 0xFFF97316,
+        g7.addView(valueRow(Ui.IconView.BUG, 0xFFEF4444, 0xFFF97316,
                 t("Diagnostik aplikasi", "App diagnostics"),
                 t("Catatan crash terakhir dan penyebabnya",
                         "Last crash log and its cause"),

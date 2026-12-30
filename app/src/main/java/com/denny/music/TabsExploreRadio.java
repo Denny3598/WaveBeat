@@ -811,10 +811,12 @@ public final class TabsExploreRadio {
             copy.moreParams = nz(s.moreParams);
             copy.videoShelf = s.videoShelf;
             copy.incomplete = s.incomplete;
+            copy.contentIncomplete = s.contentIncomplete;
             copy.failed = s.failed;
             copy.authExpired = s.authExpired;
             copy.errorKind = nz(s.errorKind);
             copy.droppedCount = s.droppedCount;
+            copy.pendingSwapCount = s.pendingSwapCount;
             copy.shelfKind = nz(s.shelfKind);
             out.add(copy);
         }

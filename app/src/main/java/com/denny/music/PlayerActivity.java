@@ -1898,8 +1898,12 @@ public class PlayerActivity extends Activity {
         boolean blocked = AppleArt.motionBlockedByDataSaver(this);
         if (blocked != motionDataSaverBlocked) {
             motionDataSaverBlocked = blocked;
-            if (blocked) stopMotion();
-            else if (song != null && !finishing) loadMotionCover(song);
+            // Hemat data hanya menahan lookup/unduhan
+            // baru di AppleArt; file lokal/migrasi yang
+            // sudah ada tetap boleh jalan.
+            if (!blocked && song != null && !finishing) {
+                loadMotionCover(song);
+            }
         }
         // Favorit bisa berubah di luar pemutar; cek sekali
         // di sini, bukan tiap poll 250ms (audit 43).
@@ -1917,7 +1921,6 @@ public class PlayerActivity extends Activity {
         // Cover bergerak mati/hemat data/offline/jeda/panel:
         // jangan hidup lagi sekembalinya dari Pengaturan.
         if (!SettingsActivity.coverMotionEnabled(this)
-                || motionDataSaverBlocked
                 || AudioFx.isOfflineMode(this)) {
             stopMotion();
         } else if (motionPlayer != null
@@ -7271,15 +7274,61 @@ public class PlayerActivity extends Activity {
                 bestStart = w.startMs;
                 int at = Math.min(wOffs[i * 2] + shift,
                         lay.getText().length());
-                ln = lay.getLineForOffset(at);
+                int endOff = Math.min(wOffs[i * 2 + 1] + shift,
+                        lay.getText().length());
+                int ln0 = lay.getLineForOffset(at);
+                int ln1 = lay.getLineForOffset(
+                        Math.max(at, endOff - 1));
                 float x0 = lay.getPrimaryHorizontal(at);
-                int endAt = Math.min(wOffs[i * 2 + 1] + shift,
-                        lay.getLineEnd(ln));
-                float x1 = lay.getPrimaryHorizontal(endAt);
                 float frac = posMs <= w.startMs ? 0f
                         : Math.min(1f, (posMs - w.startMs)
                                 / (float) Math.max(1, wEnd - w.startMs));
-                sweepX = x0 + (x1 - x0) * frac;
+                ln = ln0;
+                if (ln1 == ln0 + 1) {
+                    // Kata terpotong wrap dua baris visual
+                    // (After School: game\uBCF4 / \uB2E4):
+                    // getPrimaryHorizontal(lineEnd) adalah
+                    // awal baris bawah, sehingga interpolasi
+                    // lama bergerak mundur. Petakan timing
+                    // kata asli yang sama ke dua segmen
+                    // visual menurut lebarnya: selesaikan
+                    // baris atas, lalu lanjut baris bawah.
+                    boolean rtlW =
+                            lay.getParagraphDirection(ln0) < 0;
+                    int breakOff = lay.getLineEnd(ln0);
+                    float xUpperEnd = rtlW
+                            ? lay.getLineLeft(ln0)
+                            : lay.getLineRight(ln0);
+                    float xLowerStart =
+                            lay.getPrimaryHorizontal(breakOff);
+                    float xEnd =
+                            lay.getPrimaryHorizontal(endOff);
+                    float seg1 = xUpperEnd - x0;
+                    float seg2 = xEnd - xLowerStart;
+                    float total = Math.abs(seg1)
+                            + Math.abs(seg2);
+                    float split = total > 0
+                            ? Math.abs(seg1) / total : 1f;
+                    if (frac <= split) {
+                        sweepX = x0 + seg1 * (split == 0
+                                ? 1f : frac / split);
+                    } else {
+                        ln = ln1;
+                        sweepX = xLowerStart + seg2
+                                * ((frac - split)
+                                        / Math.max(0.0001f,
+                                                1f - split));
+                    }
+                } else {
+                    int endAt = Math.min(endOff,
+                            lay.getLineEnd(ln0));
+                    float x1 = ln1 > ln0
+                            ? (lay.getParagraphDirection(ln0) < 0
+                                    ? lay.getLineLeft(ln0)
+                                    : lay.getLineRight(ln0))
+                            : lay.getPrimaryHorizontal(endAt);
+                    sweepX = x0 + (x1 - x0) * frac;
+                }
                 if (!started) break;
             }
             if (cur < 0) { // semua selesai: terang satu lapis
