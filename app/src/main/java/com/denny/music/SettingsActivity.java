@@ -6244,11 +6244,14 @@ public class SettingsActivity extends Activity {
 
     private String albumDiagText() {
         String raw = AlbumDiag.text(this);
+        String motion = AppleArt.lastMotionDiag();
         if (raw == null || raw.isEmpty()) {
             return t("Belum ada album yang dibuka.",
-                    "No album has been opened yet.");
+                    "No album has been opened yet.")
+                    + (motion.isEmpty() ? "" : "\n\n" + motion);
         }
-        return sanitizeDiagnostics(raw);
+        return sanitizeDiagnostics(raw)
+                + (motion.isEmpty() ? "" : "\n\n" + motion);
     }
 
     private String playlistDiagText() {

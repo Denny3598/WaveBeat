@@ -21,6 +21,7 @@ import android.os.Bundle;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -166,6 +167,7 @@ public class DetailActivity extends Activity implements Host {
     private TextView miniTitle, miniArtist;
     private LinearLayout miniMeta;
     private Ui.IconView miniPlayIcon;
+    private Ui.Spinner miniSpinner;
     private FrameLayout miniNextBtn;
     private Ui.RoundImage miniCover;
     private String miniForVid = "";
@@ -3875,6 +3877,39 @@ public class DetailActivity extends Activity implements Host {
 
     // ---- v1.1.9 dock + mini on detail pages -------------------------
 
+    private void openDetailPlayer() {
+        Intent intent = new Intent(this, PlayerActivity.class);
+        intent.putExtra("tab", originTab);
+        if (detailMini.getWidth() > 0) {
+            int[] loc = new int[2];
+            detailMini.getLocationOnScreen(loc);
+            // v1.27.3 akar cover menghilang ke bawah:
+            // getLocationOnScreen SUDAH menghitung
+            // translationY menyusut (68dp x progress);
+            // dulu ditambah lagi di sini, jadi target
+            // morph cover 68dp terlalu rendah di halaman
+            // detail, tidak kembali ke cover minibar.
+            intent.putExtra("miniLeft", loc[0]);
+            intent.putExtra("miniTop", loc[1]);
+            intent.putExtra("miniRight",
+                    loc[0] + detailMini.getWidth());
+            intent.putExtra("miniBottom",
+                    loc[1] + detailMini.getHeight());
+            if (miniCover != null && miniCover.getWidth() > 0) {
+                int[] cloc = new int[2];
+                miniCover.getLocationOnScreen(cloc);
+                intent.putExtra("miniCoverLeft", cloc[0]);
+                intent.putExtra("miniCoverTop", cloc[1]);
+                intent.putExtra("miniCoverRight",
+                        cloc[0] + miniCover.getWidth());
+                intent.putExtra("miniCoverBottom",
+                        cloc[1] + miniCover.getHeight());
+            }
+        }
+        startActivity(intent);
+        overridePendingTransition(0, 0);
+    }
+
     private void buildBottomBar(Ui.P p) {
         bottomBar = new LinearLayout(this);
         bottomBar.setOrientation(LinearLayout.VERTICAL);
@@ -3898,7 +3933,7 @@ public class DetailActivity extends Activity implements Host {
         // v1.3.0 (Denny): expanded cover+title/artist shifted
         // slightly right, sizes unchanged.
         row.setPadding(Ui.dp(this, 14), Ui.dp(this, 6),
-                Ui.dp(this, 14), Ui.dp(this, 6));
+                Ui.dp(this, 10), Ui.dp(this, 6));
         // v1.2.8 (Denny): mini cover smaller expanded too
         // (42->36dp, radius 8); morphs to a 24dp circle shrunk.
         miniCover = new Ui.RoundImage(this, 8);
@@ -3908,7 +3943,7 @@ public class DetailActivity extends Activity implements Host {
         LinearLayout meta = new LinearLayout(this);
         miniMeta = meta;
         meta.setOrientation(LinearLayout.VERTICAL);
-        meta.setPadding(Ui.dp(this, 10), 0, Ui.dp(this, 8), 0);
+        // v1.27.3: geometri meta persis minibar tab.
         miniTitle = Ui.oneLine(Ui.text(this, "", 15, true, p.text));
         // Denny: penyanyi mini bar jelas terbaca di atas kaca
         // (bukan muted pudar), ukuran/letak tetap.
@@ -3916,14 +3951,21 @@ public class DetailActivity extends Activity implements Host {
                 p.dark ? 0xFFE5E5EA : 0xFF48484A));
         meta.addView(miniTitle);
         meta.addView(miniArtist);
-        row.addView(meta, new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout.LayoutParams metaLp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        metaLp.setMarginStart(Ui.dp(this, 11));
+        row.addView(meta, metaLp);
         miniPlayIcon = new Ui.IconView(this, Ui.IconView.PLAY);
         miniPlayIcon.setIconColor(p.text);
         FrameLayout playBtn = new FrameLayout(this);
         playBtn.addView(miniPlayIcon, Ui.centered(Ui.dp(this, 27),
                 Ui.dp(this, 27)));
+        miniSpinner = new Ui.Spinner(this, p.muted);
+        miniSpinner.setVisibility(View.GONE);
+        playBtn.addView(miniSpinner, Ui.centered(Ui.dp(this, 22),
+                Ui.dp(this, 22)));
         Ui.a11y(playBtn, "Putar atau jeda", null);
+        Ui.ripple(playBtn, 999, p.dark);
         Ui.expandTouch(playBtn);
         playBtn.setOnClickListener(v -> {
             startService(new Intent(this, PlayerService.class)
@@ -3936,9 +3978,10 @@ public class DetailActivity extends Activity implements Host {
         nextIcon.setIconColor(p.text);
         FrameLayout nextBtn = new FrameLayout(this);
         miniNextBtn = nextBtn;
-        nextBtn.addView(nextIcon, Ui.centered(Ui.dp(this, 27),
-                Ui.dp(this, 27)));
+        nextBtn.addView(nextIcon, Ui.centered(Ui.dp(this, 25),
+                Ui.dp(this, 25)));
         Ui.a11y(nextBtn, "Lagu berikutnya", null);
+        Ui.ripple(nextBtn, 999, p.dark);
         Ui.expandTouch(nextBtn);
         nextBtn.setOnClickListener(v -> {
             startService(new Intent(this, PlayerService.class)
@@ -3946,36 +3989,105 @@ public class DetailActivity extends Activity implements Host {
             mainHandler.postDelayed(this::refreshDetailMini, 350);
         });
         row.addView(nextBtn, new LinearLayout.LayoutParams(
-                Ui.dp(this, 44), Ui.dp(this, 44)));
+                Ui.dp(this, 40), Ui.dp(this, 44)));
         detailMini.addView(row, Ui.matchParent());
-        detailMini.setOnClickListener(v -> {
-            Intent intent = new Intent(this, PlayerActivity.class);
-            intent.putExtra("tab", originTab);
-            if (detailMini.getWidth() > 0) {
-                int[] loc = new int[2];
-                detailMini.getLocationOnScreen(loc);
-                // Menyusut: detailMini digeser translationY,
-                // getLocationOnScreen tidak menghitungnya.
-                int ty = Math.round(detailMini.getTranslationY());
-                intent.putExtra("miniLeft", loc[0]);
-                intent.putExtra("miniTop", loc[1] + ty);
-                intent.putExtra("miniRight",
-                        loc[0] + detailMini.getWidth());
-                intent.putExtra("miniBottom",
-                        loc[1] + ty + detailMini.getHeight());
-                if (miniCover != null && miniCover.getWidth() > 0) {
-                    int[] cloc = new int[2];
-                    miniCover.getLocationOnScreen(cloc);
-                    intent.putExtra("miniCoverLeft", cloc[0]);
-                    intent.putExtra("miniCoverTop", cloc[1] + ty);
-                    intent.putExtra("miniCoverRight",
-                            cloc[0] + miniCover.getWidth());
-                    intent.putExtra("miniCoverBottom",
-                            cloc[1] + ty + miniCover.getHeight());
+        // v1.27.3 (Denny): minibar halaman detail persis
+        // minibar tab/Lihat Semua — ripple, ketuk buka
+        // pemutar, geser ke bawah tutup antrean.
+        detailMini.setClickable(true);
+        Ui.ripple(detailMini, 999, p.dark);
+        detailMini.setOnClickListener(v -> openDetailPlayer());
+        final float[] downY = {0f};
+        final float[] downX = {0f};
+        final float[] baseTy = {0f};
+        final boolean[] swiped = {false};
+        final int[] activePointer = {-1};
+        detailMini.setOnTouchListener((v, e) -> {
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    activePointer[0] = e.getPointerId(0);
+                    downY[0] = e.getRawY();
+                    downX[0] = e.getRawX();
+                    // Posisi menyusut saat ini (68dp x progress)
+                    // adalah dasar; geser menambah di atasnya.
+                    baseTy[0] = Ui.dp(this, 68) * compactProgress;
+                    swiped[0] = false;
+                    Ui.pressRipple(detailMini, e.getX(), e.getY());
+                    return true;
+                case MotionEvent.ACTION_POINTER_DOWN:
+                    return true;
+                case MotionEvent.ACTION_MOVE: {
+                    if (e.findPointerIndex(activePointer[0]) < 0)
+                        return true;
+                    float dy = e.getRawY() - downY[0];
+                    if (dy > 0) {
+                        detailMini.setTranslationY(
+                                baseTy[0] + dy * 0.7f);
+                        if (dy > Ui.dp(this, 44)) swiped[0] = true;
+                        if (dy > Ui.dp(this, 14))
+                            Ui.releaseRipple(detailMini);
+                    }
+                    return true;
                 }
+                case MotionEvent.ACTION_POINTER_UP:
+                    if (e.getPointerId(e.getActionIndex())
+                            == activePointer[0]) {
+                        activePointer[0] = -1;
+                        swiped[0] = false;
+                        Ui.releaseRipple(detailMini);
+                        detailMini.animate()
+                                .translationY(baseTy[0])
+                                .setDuration(Ui.animMs(this, 180))
+                                .start();
+                    }
+                    return true;
+                case MotionEvent.ACTION_CANCEL:
+                    activePointer[0] = -1;
+                    swiped[0] = false;
+                    Ui.releaseRipple(detailMini);
+                    detailMini.animate().translationY(baseTy[0])
+                            .setDuration(Ui.animMs(this, 180))
+                            .start();
+                    return true;
+                case MotionEvent.ACTION_UP: {
+                    if (activePointer[0] < 0) return true;
+                    activePointer[0] = -1;
+                    Ui.releaseRipple(detailMini);
+                    float dy = e.getRawY() - downY[0];
+                    float dx = e.getRawX() - downX[0];
+                    if (swiped[0] || dy > Ui.dp(this, 64)) {
+                        detailMini.animate()
+                                .translationY(baseTy[0]
+                                        + Ui.dp(this, 120))
+                                .alpha(0f)
+                                .setDuration(Ui.animMs(this, 220))
+                                .withEndAction(() -> {
+                                    detailMini.setTranslationY(
+                                            baseTy[0]);
+                                    detailMini.setAlpha(1f);
+                                    startService(new Intent(this,
+                                            PlayerService.class)
+                                            .setAction(PlayerService
+                                                    .ACTION_STOP));
+                                    mainHandler.postDelayed(
+                                            this::refreshDetailMini,
+                                            250);
+                                }).start();
+                    } else {
+                        detailMini.animate()
+                                .translationY(baseTy[0])
+                                .setDuration(Ui.animMs(this, 180))
+                                .start();
+                        if (Math.abs(dy) < Ui.dp(this, 14)
+                                && Math.abs(dx) < Ui.dp(this, 14)) {
+                            openDetailPlayer();
+                        }
+                    }
+                    return true;
+                }
+                default:
+                    return true;
             }
-            startActivity(intent);
-            overridePendingTransition(0, 0);
         });
         detailMini.setVisibility(View.GONE);
         LinearLayout.LayoutParams miniLp = new LinearLayout.LayoutParams(
@@ -4276,7 +4388,7 @@ public class DetailActivity extends Activity implements Host {
         // the centre of the pill; v1.3.1: too central, back
         // left a bit (20->12dp).
         if (miniMeta != null) miniMeta.setPadding(
-                Ui.dp(this, 10) + Math.round(Ui.dp(this, 12) * compactProgress),
+                Math.round(Ui.dp(this, 12) * compactProgress),
                 0, 0, 0);
         // v1.2.5 (Denny ref): shrunk mini play/pause only.
         if (miniNextBtn != null) {
@@ -4301,13 +4413,13 @@ public class DetailActivity extends Activity implements Host {
             c.setLayoutParams(clp);
         }
         if (detailMini != null) {
-            int screenW = getResources().getDisplayMetrics()
-                    .widthPixels;
+            int screenW = Ui.windowWidth(this);
             LinearLayout.LayoutParams lp =
                     (LinearLayout.LayoutParams)
                             detailMini.getLayoutParams();
             int fullW = screenW - Ui.dp(this, 32);
-            int pillW = screenW - Ui.dp(this, 168); // v1.2.9 longer
+            int pillW = Math.max(Ui.dp(this, 120),
+                    screenW - Ui.dp(this, 168));
             lp.width = Math.round(fullW
                     + (pillW - fullW) * compactProgress);
             lp.leftMargin = Math.round(Ui.dp(this, 16)
@@ -4379,6 +4491,17 @@ public class DetailActivity extends Activity implements Host {
         }
         miniPlayIcon.setType(PlayerService.isPlaying()
                 ? Ui.IconView.PAUSE : Ui.IconView.PLAY);
+        // v1.27.3: tanda loading sama seperti minibar tab.
+        if (miniSpinner != null) {
+            int spinnerVis = PlayerService.buffering
+                    ? View.VISIBLE : View.GONE;
+            if (miniSpinner.getVisibility() != spinnerVis)
+                miniSpinner.setVisibility(spinnerVis);
+            int playVis = PlayerService.buffering
+                    ? View.GONE : View.VISIBLE;
+            if (miniPlayIcon.getVisibility() != playVis)
+                miniPlayIcon.setVisibility(playVis);
+        }
         if (detailMini != null) {
             Ui.a11y(detailMini, nz(song.title)
                     + (nz(song.artist).isEmpty() ? ""

@@ -3741,11 +3741,43 @@ public class PlayerActivity extends Activity {
         String next;
         int idx;
         LyricsEngine.Line previewLine = null;
+        // v1.27.3 (Denny): mode preview diinisialisasi SEBELUM
+        // return interlude. Dulu blok ini di bawah, jadi selama
+        // intro titik previewIdx=-3, lalu frame bait pertama
+        // inisialisasi menimpanya jadi -2 (first) dan transisi
+        // lembut v1.27 tidak pernah jalan di buka pemutar baru:
+        // titik langsung pop jadi teks alpha penuh = patah.
+        // Mode dikunci per lagu/sumber: ada timing kata asli =
+        // kata perkata sepanjang lagu; tanpa = bait per bait.
+        if (lyrics != previewModeFor) {
+            previewModeFor = lyrics;
+            int withWords = 0, total = 0;
+            if (lyrics != null && lyrics.hasLines()) {
+                for (LyricsEngine.Line l : lyrics.lines) {
+                    if (l.text == null || l.text.trim().isEmpty())
+                        continue;
+                    total++;
+                    if ((l.words != null && l.words.size() > 1)
+                            || (l.backingWords != null
+                                    && l.backingWords.size() > 1))
+                        withWords++;
+                }
+            }
+            previewWordMode = total > 0 && withWords > 0;
+            preview.setWordMode(previewWordMode);
+            previewIdx = -2;
+        }
         if (lyrics != null && lyrics.hasLines()) {
             List<LyricsEngine.Line> lines = lyrics.lines;
             idx = previewIndexAt(posMs); // v1.8.4 habisin bait dulu
+            // v1.27.3: intro >=3dtk titiknya dipertahankan
+            // sampai bait pertama benar-benar mulai; dulu
+            // 3dtk terakhir bait sudah tampil padahal
+            // interlude belum selesai.
             if (idx < 0 && !lines.isEmpty()
-                    && lines.get(0).startMs - posMs >= 3000) {
+                    && lines.get(0).startMs >= 3000
+                    && posMs < lines.get(0).startMs) {
+                preview.preloadLine(lines.get(0));
                 preview.setInterlude(true); // v1.8.0 intro dots
                 preview.setPos(posMs);
                 previewIdx = -3;
@@ -3760,6 +3792,7 @@ public class PlayerActivity extends Activity {
                     && !anyLineActiveAt(posMs)) {
                 // v1.7.8 interlude: tiga titik besar berdenyut
                 // di tengah preview, bukan baris berikutnya.
+                preview.preloadLine(lines.get(idx + 1));
                 preview.setInterlude(true);
                 preview.setPos(posMs);
                 previewIdx = -3;
@@ -3793,28 +3826,6 @@ public class PlayerActivity extends Activity {
                     : Lang.t(this,
                             "Lirik untuk lagu ini tidak ditemukan.");
         }
-        // Mode dikunci per lagu/sumber: mayoritas baris
-        // bertiming kata = kata perkata sepanjang lagu;
-        // mayoritas tanpa timing kata = bait per bait.
-        // Tidak berubah/campur di tengah lagu.
-        if (lyrics != previewModeFor) {
-            previewModeFor = lyrics;
-            int withWords = 0, total = 0;
-            if (lyrics != null && lyrics.hasLines()) {
-                for (LyricsEngine.Line l : lyrics.lines) {
-                    if (l.text == null || l.text.trim().isEmpty())
-                        continue;
-                    total++;
-                    if ((l.words != null && l.words.size() > 1)
-                            || (l.backingWords != null
-                                    && l.backingWords.size() > 1))
-                        withWords++;
-                }
-            }
-            previewWordMode = total > 0 && withWords > 0; // ada timing kata asli = kata perkata sepanjang lagu (mayoritas salah klasifikasi CLIK CLAK)
-            preview.setWordMode(previewWordMode);
-            previewIdx = -2;
-        }
         preview.setInterlude(false);
         if (idx == previewIdx && next.equals(preview.text())) {
             // v1.6.6: baris sama, sweep kata tetap jalan live.
@@ -3826,7 +3837,8 @@ public class PlayerActivity extends Activity {
         previewIdx = idx;
         if (first || panelMode != MODE_NONE
                 || panelAnimating || sheetMorphing) {
-            preview.setLine(previewLine, next);
+            if (!preview.hasLine(previewLine, next))
+                preview.setLine(previewLine, next);
             preview.setPos(posMs);
             preview.setAlpha(1f);
             preview.setTranslationY(0f);
@@ -3840,7 +3852,8 @@ public class PlayerActivity extends Activity {
         // interlude. Transisi itu sekarang lembut: teks
         // langsung tampil, naik 6dp saja, tanpa skala.
         preview.animate().cancel();
-        preview.setLine(previewLine, next);
+        if (!preview.hasLine(previewLine, next))
+            preview.setLine(previewLine, next);
         preview.setPos(posMs);
         preview.setAlpha(fromInterlude ? 0.35f : 0f);
         preview.setTranslationY(dp(fromInterlude ? 6 : 14));
@@ -7657,6 +7670,18 @@ public class PlayerActivity extends Activity {
         }
 
         private boolean interlude = false;
+        // v1.27.3: bangun kata/roman/backing + layout baris
+        // berikut selagi titik interlude tampil, supaya frame
+        // bait pertama tidak menanggung kerja itu (patah).
+        void preloadLine(LyricsEngine.Line l) {
+            if (l == null || l == line) return;
+            setLine(l, l.text);
+            if (getWidth() > 0) ensureLayout(getWidth());
+        }
+        boolean hasLine(LyricsEngine.Line l, String t) {
+            return l != null && l == line && t != null
+                    && t.equals(text);
+        }
         void setInterlude(boolean v) {
             if (v != interlude) { interlude = v; invalidate(); }
         }

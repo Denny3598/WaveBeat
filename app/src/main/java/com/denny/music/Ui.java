@@ -1670,23 +1670,26 @@ public final class Ui {
                     break;
                 }
                 case MUSIC_NOTE: {
-                    // Not berpasangan rapi: dua kepala sama,
-                    // tangkai tegak sama tebal, balok sejajar.
+                    // v1.27.3 (Denny): ikon K-Pop Hits rusak
+                    // karena kepala kanan lebih tinggi, tangkai
+                    // beda panjang, balok miring. Sekarang dua
+                    // kepala sejajar sama besar, tangkai sama
+                    // panjang/tebal, balok mendatar — sejajar
+                    // ikon kartu Radio lain (kotak 3,5-20,5 x
+                    // 4-20, tengah 12).
                     c.save();
-                    c.rotate(-18, 6.8f, 18);
-                    c.drawOval(new RectF(3.6f, 15.6f, 10, 20.4f),
+                    c.rotate(-18, 6.5f, 17.75f);
+                    c.drawOval(new RectF(3.5f, 15.5f, 9.5f, 20),
                             fill);
                     c.restore();
                     c.save();
-                    c.rotate(-18, 17, 16.8f);
-                    c.drawOval(new RectF(13.8f, 14.4f, 20.2f, 19.2f),
+                    c.rotate(-18, 17f, 17.75f);
+                    c.drawOval(new RectF(14, 15.5f, 20, 20),
                             fill);
                     c.restore();
-                    c.drawRect(9.3f, 3.8f, 11.1f, 17.6f, fill);
-                    c.drawRect(19.5f, 6, 21.3f, 16.4f, fill);
-                    path(c, new float[][]{{9.3f, 3.8f},
-                            {21.3f, 6}, {21.3f, 9.2f},
-                            {9.3f, 7}}, true, fill);
+                    c.drawRect(8.7f, 4, 10.5f, 17.75f, fill);
+                    c.drawRect(19.2f, 4, 21, 17.75f, fill);
+                    c.drawRect(8.7f, 4, 21, 7.2f, fill);
                     break;
                 }
                 case CHILL_WAVES: {
