@@ -8267,6 +8267,16 @@ public final class Api {
                             ? item.artist : out.artist,
                     item.browseId, loggedIn(), out.songs);
         } else if (!diagLoaded[0]
+                && ("artist".equals(item.kind)
+                    || nz(item.browseId).startsWith("UC"))) {
+            AlbumDiag.artistPageCacheHit(
+                    nz(out.title).isEmpty()
+                            ? item.title : out.title,
+                    item.browseId, loggedIn(),
+                    out.songs == null ? 0 : out.songs.size(),
+                    out.shelves == null ? 0 : out.shelves.size(),
+                    out.incomplete, out.errorKind);
+        } else if (!diagLoaded[0]
                 && isPlaylistPageItem(item)) {
             AlbumDiag.playlistPageCacheHit(item.kind,
                     nz(out.title).isEmpty()
@@ -8567,8 +8577,20 @@ public final class Api {
                     || nz(item.browseId).startsWith("MPRE"));
         final boolean playlistDiag = item != null
                 && !albumDiag && isPlaylistPageItem(item);
+        final boolean artistDiag = item != null
+                && !albumDiag && !playlistDiag
+                && ("artist".equals(item.kind)
+                    || nz(item.browseId).startsWith("UC"));
         int diagServerCount = -1;
         long plToken = 0;
+        long artToken = 0;
+        if (artistDiag) {
+            artToken = AlbumDiag.startArtist(item.title,
+                    item.browseId, item.params, loggedIn());
+            AlbumDiag.artistStage(artToken,
+                    "detail: kartu dibuka kind=" + item.kind
+                            + " browseId=" + item.browseId);
+        }
         if (albumDiag) {
             AlbumDiag.start(item.kind, item.title, item.artist,
                     item.browseId, loggedIn());
@@ -8593,6 +8615,14 @@ public final class Api {
                 d.failed = true;
                 d.incomplete = true;
                 d.errorKind = "client";
+                if (artistDiag) {
+                    AlbumDiag.artistStage(artToken,
+                            "detail: gugur sebelum browse, "
+                                    + "browseId kosong");
+                    AlbumDiag.artistFinish(artToken,
+                            item == null ? "" : item.title,
+                            0, 0, 0, 0, true, true, "client");
+                }
                 if (playlistDiag) {
                     AlbumDiag.playlistStage(plToken,
                             "detail: gugur sebelum browse, "
@@ -8617,6 +8647,17 @@ public final class Api {
                                     + (page.authExpired
                                         ? " (sesi kedaluwarsa)"
                                         : ""));
+                }
+                if (artistDiag) {
+                    AlbumDiag.artistStage(artToken,
+                            "detail: browse gagal "
+                                    + page.errorKind
+                                    + (page.authExpired
+                                            ? " (sesi kedaluwarsa)"
+                                            : ""));
+                    AlbumDiag.artistFinish(artToken, item.title,
+                            0, 0, 0, 0, true, true,
+                            "browse gagal: " + page.errorKind);
                 }
                 if (playlistDiag) {
                     AlbumDiag.playlistStage(plToken,
@@ -8663,6 +8704,12 @@ public final class Api {
             List<Section> shelves = parseDetailShelves(root,
                     isArtist, isAlbumPage, headTitle,
                     headArtist, headArtistId, item);
+            if (artistDiag) {
+                AlbumDiag.artistStage(artToken,
+                        "header: " + headTitle
+                                + " | parse halaman pertama: "
+                                + shelfSummary(shelves));
+            }
             if (playlistDiag) {
                 AlbumDiag.playlistStage(plToken,
                         "parse halaman pertama: "
@@ -8766,6 +8813,20 @@ public final class Api {
                                 mainShelfIndices(shelves)));
                     } catch (Throwable ignored) {}
                 }
+            }
+            if (artistDiag) {
+                AlbumDiag.artistStage(artToken,
+                        "continuation/gabung: "
+                                + cont.containers + " wadah, "
+                                + cont.pages + " halaman, +"
+                                + cont.added + " item"
+                                + (cont.incomplete
+                                        ? ", belum lengkap ("
+                                                + cont.errorKind
+                                                + ")"
+                                        : ", tuntas")
+                                + " | parse akhir: "
+                                + shelfSummary(shelves));
             }
             if (playlistDiag) {
                 AlbumDiag.playlistStage(plToken,
@@ -9053,6 +9114,24 @@ public final class Api {
                         songs == null ? 0 : songs.size(),
                         dropped, d.incomplete, d.errorKind);
             }
+            if (artistDiag) {
+                AlbumDiag.artistStage(artToken,
+                        "detail akhir: lagu " + songs.size()
+                                + ", section " + shelves.size()
+                                + ", hilang/dibuang " + dropped
+                                + ", pending "
+                                + d.pendingSwapCount
+                                + ", penukaran belum lengkap "
+                                + (swapIncomplete ? "ya" : "tidak")
+                                + ", Top songs belum lengkap "
+                                + (topIncomplete ? "ya" : "tidak")
+                                + ", belum lengkap "
+                                + (d.incomplete ? "ya" : "tidak"));
+                AlbumDiag.artistFinish(artToken, d.title,
+                        songs.size(), shelves.size(), dropped,
+                        d.pendingSwapCount, d.incomplete,
+                        d.failed, d.errorKind);
+            }
             if (playlistDiag) {
                 AlbumDiag.setPlaylistHeader(plToken, d.title,
                         d.artist, d.browseId, d.playlistId,
@@ -9082,6 +9161,14 @@ public final class Api {
                         d.songs == null ? 0 : d.songs.size(),
                         d.droppedCount, true,
                         "pengecualian: "
+                                + t.getClass().getSimpleName());
+            }
+            if (artistDiag) {
+                AlbumDiag.artistFinish(artToken, d.title,
+                        d.songs == null ? 0 : d.songs.size(),
+                        d.shelves == null ? 0 : d.shelves.size(),
+                        d.droppedCount, d.pendingSwapCount,
+                        true, true, "pengecualian: "
                                 + t.getClass().getSimpleName());
             }
             if (playlistDiag) {

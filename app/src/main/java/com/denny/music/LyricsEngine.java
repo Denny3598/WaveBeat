@@ -1437,6 +1437,81 @@ public final class LyricsEngine {
      *  artis cocok + durasi dekat; judul/artis lagu tidak
      *  pernah diganti. Gagal melengkapi bukan kegagalan
      *  sumber: provider tetap ditanya metadata aslinya. */
+    /**
+     * v1.27 (Denny): lengkapi album lagu yang masuk
+     * pemutar tanpa album (mis. Dengarkan lagi langsung
+     * main) supaya video cover exact-release bisa
+     * dicari. Ketat: hanya kandidat videoId sama, atau
+     * judul persis + artis cocok + durasi dekat yang
+     * albumnya TUNGGAL di antara kandidat ketat itu.
+     * Album ambigu (Single vs Album vs kompilasi)
+     * tidak ditebak. Blocking: panggil di luar main.
+     * Return salinan lagu (album terisi bila terbukti),
+     * atau lagu asal bila tidak terbukti.
+     */
+    public static InnerTube.Song enrichAlbumStrict(
+            InnerTube.Song song) {
+        if (song == null || !cleanAlbum(song).isEmpty()) {
+            return song;
+        }
+        try {
+            String first = firstArtist(cleanArtist(song.artist));
+            String q = cleanTitle(song.title)
+                    + (first.isEmpty() ? "" : " " + first);
+            java.util.Map<String, Api.Item> byAlbum =
+                    new java.util.LinkedHashMap<>();
+            Api.Item sameVideo = null;
+            for (Api.Item it : Api.searchSongsOnly(q)) {
+                if (it == null) continue;
+                String hitAlbum = InnerTube.cleanAlbumText(
+                        it.album == null ? "" : it.album,
+                        it.albumId);
+                if (hitAlbum.isEmpty()) continue;
+                boolean same = song.videoId != null
+                        && !song.videoId.isEmpty()
+                        && song.videoId.equals(it.videoId);
+                if (!same) {
+                    if (!titleMatches(it.title, song)) continue;
+                    String hitArtist = normText(
+                            cleanArtist(it.artist));
+                    String wantArtist = normText(
+                            cleanArtist(song.artist));
+                    if (!wantArtist.isEmpty()
+                            && !artistMatches(hitArtist, wantArtist)
+                            && !artistMatches(hitArtist,
+                                    normText(first))) {
+                        continue;
+                    }
+                    if (song.durationSec > 0
+                            && it.durationSec > 0
+                            && Math.abs(it.durationSec
+                                    - song.durationSec) > 4) {
+                        continue;
+                    }
+                }
+                if (same && sameVideo == null) sameVideo = it;
+                byAlbum.putIfAbsent(
+                        normText(hitAlbum), it);
+            }
+            Api.Item best = sameVideo != null ? sameVideo
+                    : byAlbum.size() == 1
+                            ? byAlbum.values().iterator().next()
+                            : null;
+            if (best == null) return song;
+            InnerTube.Song out = copySong(song);
+            out.album = InnerTube.cleanAlbumText(
+                    best.album == null ? "" : best.album,
+                    best.albumId);
+            out.albumId = best.albumId;
+            if (out.durationSec <= 0 && best.durationSec > 0) {
+                out.durationSec = best.durationSec;
+            }
+            return out;
+        } catch (Throwable t) {
+            return song;
+        }
+    }
+
     private static InnerTube.Song enrichSong(InnerTube.Song song) {
         if (song == null) return null;
         boolean needAlbum = cleanAlbum(song).isEmpty();

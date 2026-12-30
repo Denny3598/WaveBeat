@@ -132,6 +132,8 @@ public class DetailActivity extends Activity implements Host {
     private String barcodeRequestedKey = "";
     private String logoRequestedKey = "";
     private String heroMotionRequestedKey = "";
+    private int heroBitmapRetry = 0;
+    private String heroBitmapRetryKey = "";
     private boolean snapshotShown = false;
     private boolean renderLoading = false;
     private LinearLayout songListBox;
@@ -1581,15 +1583,31 @@ public class DetailActivity extends Activity implements Host {
         // (that pale block was the hard cut Denny saw, v1.0.10).
         img.setBackgroundColor(Color.TRANSPARENT);
         img.setTag("hero");
+        // Bitmap hero yang sudah diproses dipasang
+        // sinkron: render progresif tidak berkedip kosong.
+        if (heroFadedBitmap != null
+                && !heroFadedBitmap.isRecycled()) {
+            img.setImageBitmap(heroFadedBitmap);
+        }
         hero.addView(img, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
         if (!isArtist) {
-            // v1.7.2: cover album bergerak Apple di hero album.
-            heroMotion = new TextureView(this);
-            heroMotion.setOpaque(false);
-            heroMotion.setAlpha(0f);
-            heroMotion.setTag("heroMotion");
+            // v1.27 (Denny): TextureView cover bergerak
+            // dipakai ulang antar render progresif.
+            // Membuat yang baru (alpha 0, surface baru)
+            // tiap render membuat video cover kedip
+            // stop-nyala saat album pertama dibuka.
+            if (heroMotion == null) {
+                heroMotion = new TextureView(this);
+                heroMotion.setOpaque(false);
+                heroMotion.setTag("heroMotion");
+            } else if (heroMotion.getParent() != null) {
+                ((ViewGroup) heroMotion.getParent())
+                        .removeView(heroMotion);
+            }
+            heroMotion.setAlpha(
+                    heroMotionPlayer != null ? 1f : 0f);
             hero.addView(heroMotion, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT));
@@ -1861,24 +1879,59 @@ public class DetailActivity extends Activity implements Host {
             return;
         }
         final int gen = ++heroGen;
-        Img.load(Img.thumb(cover, size), size, bmp -> {
+        if (!key.equals(heroBitmapRetryKey)) {
+            heroBitmapRetryKey = key;
+            heroBitmapRetry = 0;
+        }
+        // v1.27 (Denny): bitmap hero gagal (jaringan)
+        // tidak lagi terkunci negative cache; dicoba
+        // lagi melewatinya, lalu dijadwalkan ulang
+        // bertahap selagi halaman ini masih dibuka,
+        // supaya latar tidak menetap putih.
+        Img.loadFresh(Img.thumb(cover, size), size, bmp -> {
             if (destroyed || gen != heroGen) return;
             if (bmp == null) {
                 if (size > 400) {
                     loadHeroBitmaps(cover, shortFade, 400);
                 } else if (!cover.equals(Img.thumb(cover, size))) {
-                    Img.load(cover, 400, raw -> {
+                    Img.loadFresh(cover, 400, raw -> {
                         if (raw != null && !destroyed
                                 && gen == heroGen) {
                             applyHeroBitmap(raw, shortFade,
                                     gen, key);
+                        } else if (!destroyed
+                                && gen == heroGen) {
+                            scheduleHeroBitmapRetry(
+                                    cover, shortFade, key);
                         }
                     });
+                } else {
+                    scheduleHeroBitmapRetry(
+                            cover, shortFade, key);
                 }
                 return;
             }
+            heroBitmapRetry = 0;
             applyHeroBitmap(bmp, shortFade, gen, key);
         });
+    }
+
+    private void scheduleHeroBitmapRetry(
+            final String cover, final boolean shortFade,
+            final String key) {
+        if (destroyed || heroBitmapRetry >= 4) return;
+        final long[] delays = {2000L, 5000L, 12000L, 25000L};
+        final long delay = delays[heroBitmapRetry++];
+        final int genAtSchedule = heroGen;
+        if (root == null) return;
+        root.postDelayed(() -> {
+            if (destroyed || !resumed) return;
+            // Sudah berhasil / cover berganti: jangan ulang.
+            if (key.equals(heroBitmapKey)
+                    && heroFadedBitmap != null) return;
+            if (!key.equals(heroBitmapRetryKey)) return;
+            loadHeroBitmaps(cover, shortFade, 800);
+        }, delay);
     }
 
     private void applyHeroBitmap(final Bitmap bmp,
@@ -2174,8 +2227,17 @@ public class DetailActivity extends Activity implements Host {
                                 String firstTrack, String meta) {
         heroMotionArgs = new String[]{nz(album), nz(artist),
                 nz(firstTrack), nz(meta)};
-        final String key = album + "|" + artist + "|" + firstTrack
-                + "|" + meta;
+        // v1.27 (Denny): identitas stabil halaman ini
+        // album+artis saja. Meta/lagu pertama berubah
+        // antar render progresif (kosong -> lengkap);
+        // memasukkannya ke key menghentikan dan
+        // memulai ulang video cover berkali-kali
+        // (kedip stop-nyala). Meta tetap dikirim ke
+        // pencarian exact-release di bawah.
+        final String key = nz(album).trim().toLowerCase(
+                java.util.Locale.ROOT) + "|"
+                + nz(artist).trim().toLowerCase(
+                        java.util.Locale.ROOT);
         // Render progresif rilisan persis yang sama:
         // player cover bergerak yang sedang jalan tidak
         // dihentikan/di-restart, surface dipindah ke
@@ -2210,6 +2272,14 @@ public class DetailActivity extends Activity implements Host {
         heroMotionRequestedKey = key;
         AppleArt.motionFile(this, album, artist, firstTrack, meta,
                 path -> {
+            if (path.isEmpty()
+                    && key.equals(heroMotionRequestedKey)) {
+                // Lookup kosong (meta awal belum lengkap
+                // / jaringan): render berikutnya dengan
+                // meta lebih lengkap boleh mencoba lagi,
+                // tidak terkunci key yang sama.
+                heroMotionRequestedKey = "";
+            }
             if (destroyed || !resumed || path.isEmpty()
                     || !key.equals(heroMotionFor)
                     || heroMotion == null) return;

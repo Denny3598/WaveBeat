@@ -744,7 +744,7 @@ public final class AppleArt {
             deliver(cb, "");
             return;
         }
-        final String key = "motion6:" + albumPart + "|" + artistPart
+        final String key = "motion7:" + albumPart + "|" + artistPart
                 + "|" + identity.type + "|" + identity.year
                 + "|" + identity.trackCount;
         // F61: file cache lokal tetap jalan saat hemat
@@ -1064,6 +1064,30 @@ public final class AppleArt {
             return "";
         }
         MotionResult r = fetchMotion(identity);
+        if (r.status != ST_FOUND
+                && r.status != ST_DEFINITIVE
+                && !identity.title.isEmpty()
+                && !identity.album.isEmpty()) {
+            // Lagu pertama bisa beda nama di katalog
+            // (intro/penamaan) sehingga bukti lagu
+            // gagal padahal rilisannya persis. Coba
+            // sekali tanpa bukti lagu seperti barcode:
+            // judul penuh + tipe + tahun + artis tetap
+            // wajib cocok (artis provisional ditolak
+            // releaseScore tanpa judul lagu), jadi
+            // cover rilisan tetangga tetap tidak masuk.
+            ReleaseIdentity noTrack = new ReleaseIdentity();
+            noTrack.album = identity.album;
+            noTrack.artist = identity.artist;
+            noTrack.title = "";
+            noTrack.meta = identity.meta;
+            noTrack.type = identity.type;
+            noTrack.year = identity.year;
+            noTrack.trackCount = identity.trackCount;
+            noTrack.edition = identity.edition;
+            MotionResult retry = fetchMotion(noTrack);
+            if (retry.status == ST_FOUND) r = retry;
+        }
         boolean downloaded = false;
         if (r.status == ST_FOUND) {
             // Coba semua URL editorial rilisan persis ini
@@ -1747,7 +1771,13 @@ public final class AppleArt {
             } catch (Throwable ignored) {}
             String[] stores = storeSet.toArray(new String[0]);
             for (int s = 0; s < stores.length; s++) {
-                if (s >= 2 && successData) break;
+                // v1.27: editorialVideo bisa hanya ada di
+                // storefront lain (GB/JP/KR/asal). Berhenti
+                // di US/ID lalu mengunci "definitif tidak
+                // bergerak" 3 hari membuat cover yang
+                // aslinya bergerak tetap diam. Semua
+                // storefront dicek (catalogMatches tetap
+                // wajib tiap kali) sebelum definitif.
                 String url = "https://amp-api.music.apple.com/v1/catalog/"
                         + stores[s] + "/albums/" + cand.id
                         + "?extend=editorialVideo&include=tracks";

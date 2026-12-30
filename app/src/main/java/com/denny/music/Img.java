@@ -145,6 +145,18 @@ public final class Img {
         }
     }
 
+    /** Muat melewati negative cache: untuk hero yang
+     *  gagal saat jaringan bermasalah lalu halaman
+     *  akhirnya tampil; kegagalan lama tidak boleh
+     *  menahan latar dinamis ber menit-menit. */
+    public static void loadFresh(String url, int targetPx,
+                                 Callback cb) {
+        if (url != null && !url.isEmpty()) {
+            NEGATIVE.remove(cacheKey(url, targetPx));
+        }
+        load(url, targetPx, cb);
+    }
+
     public static void load(final String url, final int targetPx,
                             final Callback cb) {
         if (url == null || url.isEmpty() || cb == null) {

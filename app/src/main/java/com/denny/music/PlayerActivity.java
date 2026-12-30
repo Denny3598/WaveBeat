@@ -302,6 +302,7 @@ public class PlayerActivity extends Activity {
     private int switchPanelToken = 0;
     private int originTab = -1;
     private String motionKey = "";
+    private String motionEnrichForVid = "";
     private String metaSig = "";
     private int lastIndexSeen = -1;
     private int queueBuiltVersion = -1;
@@ -2447,6 +2448,16 @@ public class PlayerActivity extends Activity {
                         cur.albumId == null ? "" : cur.albumId);
                 playingFrom.setText(cleanAlbum.isEmpty()
                         ? " " : cleanAlbum);
+                // Album baru terisi (enrich) walau thumbnail
+                // sama: video cover harus dicari ulang.
+                if (!cleanAlbum.isEmpty()) {
+                    String mk = nz(cur.album) + "|"
+                            + nz(cur.artist) + "|"
+                            + nz(cur.title);
+                    if (!mk.equals(motionKey)) {
+                        loadMotionCover(cur);
+                    }
+                }
                 applyTitleGradient();
                 if (indexMoved && panelMode == MODE_QUEUE) {
                     buildQueue(true);
@@ -2685,6 +2696,53 @@ public class PlayerActivity extends Activity {
         motionDataSaverBlocked =
                 AppleArt.motionBlockedByDataSaver(this);
         final String vid = cur.videoId;
+        // v1.27 (Denny): lagu Dengarkan lagi langsung
+        // main tanpa album -> video cover tidak ketemu.
+        // Lengkapi album secara ketat di latar, perbarui
+        // lagu antrean, lalu picu ulang pencarian cover
+        // exact-release. Sekali per lagu; ambigu tidak
+        // ditebak (enrichAlbumStrict).
+        if (InnerTube.cleanAlbumText(nz(cur.album),
+                    nz(cur.albumId)).isEmpty()
+                && !vid.equals(motionEnrichForVid)) {
+            motionEnrichForVid = vid;
+            final InnerTube.Song probe =
+                    InnerTube.Song.fromJson(cur.toJson());
+            Ui.io(() -> {
+                InnerTube.Song filled =
+                        LyricsEngine.enrichAlbumStrict(probe);
+                if (filled == null
+                        || InnerTube.cleanAlbumText(
+                                nz(filled.album),
+                                nz(filled.albumId)).isEmpty()) {
+                    return;
+                }
+                Ui.main(() -> {
+                    if (finishing || !vid.equals(songVid)) return;
+                    InnerTube.Song now =
+                            PlayerService.currentSong();
+                    if (now != null && vid.equals(now.videoId)
+                            && InnerTube.cleanAlbumText(
+                                    nz(now.album),
+                                    nz(now.albumId)).isEmpty()) {
+                        now.album = filled.album;
+                        now.albumId = filled.albumId;
+                        if (now.durationSec <= 0) {
+                            now.durationSec = filled.durationSec;
+                        }
+                    }
+                    if (song != null && vid.equals(song.videoId)) {
+                        song.album = filled.album;
+                        song.albumId = filled.albumId;
+                    }
+                    playingFrom.setText(filled.album);
+                    motionKey = "";
+                    loadMotionCover(now != null
+                            && vid.equals(now.videoId)
+                            ? now : filled);
+                });
+            });
+        }
         AppleArt.motionFile(this, cur.album, cur.artist, cur.title, url -> {
             if (finishing || url.isEmpty() || !vid.equals(motionForVid)) return;
             try {
@@ -3753,6 +3811,7 @@ public class PlayerActivity extends Activity {
             return;
         }
         boolean first = previewIdx == -2;
+        boolean fromInterlude = previewIdx == -3;
         previewIdx = idx;
         if (first || panelMode != MODE_NONE
                 || panelAnimating || sheetMorphing) {
@@ -3764,15 +3823,18 @@ public class PlayerActivity extends Activity {
             preview.setScaleY(1f);
             return;
         }
-        // v1.4.6 live update: swap text NOW (was blank 160ms
-        // fade-out first, so line lagged the song), slide/fade in.
+        // v1.27 (Denny): interlude -> bait pertama sesudah
+        // pemutar baru dibuka terasa patah karena preview
+        // dipaksa alpha 0 + geser 14dp + skala dari titik
+        // interlude. Transisi itu sekarang lembut: teks
+        // langsung tampil, naik 6dp saja, tanpa skala.
         preview.animate().cancel();
         preview.setLine(previewLine, next);
         preview.setPos(posMs);
-        preview.setAlpha(0f);
-        preview.setTranslationY(dp(14));
-        preview.setScaleX(0.985f);
-        preview.setScaleY(0.985f);
+        preview.setAlpha(fromInterlude ? 0.35f : 0f);
+        preview.setTranslationY(dp(fromInterlude ? 6 : 14));
+        preview.setScaleX(fromInterlude ? 1f : 0.985f);
+        preview.setScaleY(fromInterlude ? 1f : 0.985f);
         preview.animate().alpha(1f).translationY(0f)
                 .scaleX(1f).scaleY(1f)
                 .setDuration(Ui.animMs(this, 380))

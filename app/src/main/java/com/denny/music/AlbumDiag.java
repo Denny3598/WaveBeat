@@ -31,6 +31,7 @@ public final class AlbumDiag {
     private static final String KEY = "__album_diag__";
     private static final String PL_KEY = "__playlist_diag__";
     private static final String MIX_KEY = "__mix_card_diag__";
+    private static final String ART_KEY = "__artist_diag__";
 
     public static class Track {
         public String title = "", artist = "", album = "";
@@ -62,9 +63,11 @@ public final class AlbumDiag {
 
     private static Session session;
     private static Session plSession;
+    private static Session artSession;
     private static String lastText = "";
     private static String lastPlaylistText = "";
     private static String lastMixCardText = "";
+    private static String lastArtistText = "";
     // Tangkap baris pencarian satu lagu (per thread penukaran)
     // supaya cache negatif bisa memutar ulang kandidat/alasan
     // pencarian terakhir, bukan hanya "hit negatif".
@@ -362,6 +365,146 @@ public final class AlbumDiag {
                         lastMixCardText);
             }
         } catch (Throwable ignored) {}
+    }
+
+    // ---- Diagnostik halaman artis (Denny, 2026-12-30) ----
+    // Sesi terpisah: artis terakhir dibuka, tahap
+    // browse/parse/continuation/Top songs/penukaran,
+    // section + jumlah isi, incomplete/errorKind.
+    // Tanpa email/token/cookie: hanya status masuk.
+
+    public static synchronized long startArtist(String title,
+            String browseId, String params, boolean loggedIn) {
+        artSession = new Session();
+        artSession.kind = "artist";
+        artSession.title = clean(title);
+        artSession.browseId = clean(browseId);
+        artSession.params = clean(params);
+        artSession.loggedIn = loggedIn;
+        artSession.hl = ContentLocale.hl();
+        artSession.gl = ContentLocale.gl();
+        return artSession.startedAt;
+    }
+
+    public static synchronized void artistStage(long token,
+            String line) {
+        if (artSession == null
+                || (token != 0
+                    && artSession.startedAt != token)) return;
+        String cleaned = clean(line);
+        if (cleaned.isEmpty()) return;
+        int n = artSession.stages.size();
+        if (n == 0 || !artSession.stages.get(n - 1)
+                .equals(cleaned)) {
+            artSession.stages.add(cleaned);
+        }
+    }
+
+    public static synchronized void artistFinish(long token,
+            String title, int songs, int shelves,
+            int dropped, int pending, boolean incomplete,
+            boolean failed, String error) {
+        if (artSession == null
+                || (token != 0
+                    && artSession.startedAt != token)) return;
+        if (!nz(title).trim().isEmpty()) {
+            artSession.title = clean(title);
+        }
+        artSession.serverCount = songs;
+        artSession.shownCount = shelves;
+        artSession.dropped = dropped;
+        artSession.pending = Math.max(0, pending);
+        artSession.incomplete = incomplete;
+        artSession.error = clean(
+                (failed ? "gagal" : "")
+                + (!nz(error).isEmpty()
+                        ? (failed ? ": " : "") + error : ""));
+        artSession.finishedAt = System.currentTimeMillis();
+        lastArtistText = renderArtist(artSession);
+        try {
+            Context ctx = InnerTube.appContext;
+            if (ctx != null) {
+                NativeData.setRaw(ctx, ART_KEY, lastArtistText);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    public static synchronized void artistPageCacheHit(
+            String title, String browseId, boolean loggedIn,
+            int songs, int shelves, boolean incomplete,
+            String error) {
+        long token = startArtist(title, browseId, "", loggedIn);
+        artSession.pageCacheHit = true;
+        artistStage(token, "detail: cache halaman hit, "
+                + "tidak ada muatan baru yang dicatat; "
+                + "buka lagi sesudah cache lewat atau "
+                + "tarik untuk memuat ulang");
+        artistFinish(token, title, songs, shelves, 0, 0,
+                incomplete, false, error);
+    }
+
+    private static String renderArtist(Session s) {
+        StringBuilder b = new StringBuilder();
+        b.append("Artis terakhir dibuka: ")
+                .append(cap(s.title, 180));
+        b.append("\nJenis: artist | browseId: ")
+                .append(s.browseId.isEmpty()
+                        ? "(kosong)" : s.browseId)
+                .append(" | params: ")
+                .append(s.params.isEmpty()
+                        ? "(kosong)" : cap(s.params, 200))
+                .append(" | akun: ").append(s.loggedIn
+                        ? "masuk" : "belum masuk")
+                .append(" | hl/gl: ").append(s.hl)
+                .append("/").append(s.gl)
+                .append(" | cache halaman: ")
+                .append(s.pageCacheHit ? "hit" : "tidak hit");
+        b.append("\nDibuka: ").append(time(s.startedAt));
+        if (s.finishedAt > 0) {
+            b.append(" | selesai: ").append(time(s.finishedAt))
+                    .append(" (")
+                    .append(Math.max(0,
+                            s.finishedAt - s.startedAt))
+                    .append(" ms)");
+        }
+        b.append("\nLagu tampil: ")
+                .append(s.serverCount < 0 ? "?" : s.serverCount)
+                .append(" | section tampil: ")
+                .append(s.shownCount < 0 ? "?" : s.shownCount)
+                .append(" | hilang/dibuang: ").append(s.dropped)
+                .append(" | tampil belum tertukar: ")
+                .append(s.pending)
+                .append(" | belum lengkap: ")
+                .append(s.incomplete ? "ya" : "tidak");
+        if (!s.error.isEmpty()) {
+            b.append("\nError halaman: ")
+                    .append(cap(s.error, 320));
+        }
+        if (!s.stages.isEmpty()) {
+            b.append("\nTahap:");
+            for (String stage : s.stages) {
+                b.append("\n- ").append(cap(stage, 420));
+            }
+        }
+        return b.toString();
+    }
+
+    public static synchronized String artistText(Context ctx) {
+        if (artSession != null && artSession.finishedAt > 0) {
+            return renderArtist(artSession);
+        }
+        if (!lastArtistText.isEmpty()) return lastArtistText;
+        try {
+            if (ctx != null) {
+                String saved = NativeData.getRaw(ctx,
+                        ART_KEY, "");
+                if (saved != null && !saved.isEmpty()) {
+                    lastArtistText = saved;
+                    return saved;
+                }
+            }
+        } catch (Throwable ignored) {}
+        return "";
     }
 
     public static synchronized String playlistText(Context ctx) {

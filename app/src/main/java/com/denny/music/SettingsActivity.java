@@ -721,6 +721,13 @@ public class SettingsActivity extends Activity {
                         "Last opened playlist/mix and missing songs"),
                 "", this::showPlaylistDiagnostics));
         g7.addView(divider());
+        g7.addView(valueRow(Ui.IconView.MIC, 0xFFF59E0B, 0xFFEF4444,
+                t("Diagnostik halaman artis",
+                        "Artist page diagnostics"),
+                t("Artis terakhir dibuka dan bagian yang gagal",
+                        "Last opened artist and failed parts"),
+                "", this::showArtistDiagnostics));
+        g7.addView(divider());
         g7.addView(valueRow(Ui.IconView.WRENCH, 0xFFEF4444, 0xFFF97316,
                 t("Diagnostik aplikasi", "App diagnostics"),
                 t("Catatan crash terakhir dan penyebabnya",
@@ -6057,6 +6064,28 @@ public class SettingsActivity extends Activity {
         return sanitizeDiagnostics(raw);
     }
 
+    private String artistDiagText() {
+        String raw = AlbumDiag.artistText(this);
+        if (raw == null || raw.isEmpty()) {
+            return t("Belum ada halaman artis yang dibuka.",
+                    "No artist page has been opened yet.");
+        }
+        return sanitizeDiagnostics(raw);
+    }
+
+    private void showArtistDiagnostics() {
+        TextView tv = Ui.text(this, artistDiagText(),
+                12.5f, false, p.text);
+        tv.setTextIsSelectable(true);
+        int pad = Ui.dp(this, 20);
+        tv.setPadding(pad, pad, pad, pad);
+        LinearLayout panel = SongMenu.newPanel(this, p);
+        panel.addView(popupTitle(t("Diagnostik halaman artis",
+                "Artist page diagnostics")));
+        panel.addView(tv);
+        frostedPanel(panel);
+    }
+
     private void showPlaylistDiagnostics() {
         TextView tv = Ui.text(this, playlistDiagText(),
                 12.5f, false, p.text);
@@ -6102,6 +6131,8 @@ public class SettingsActivity extends Activity {
                 t("Diagnostik album", "Album diagnostics"),
                 t("Diagnostik playlist",
                         "Playlist diagnostics"),
+                t("Diagnostik halaman artis",
+                        "Artist page diagnostics"),
                 t("Semua", "All")};
         pick(t("Salin laporan diagnostik",
                         "Copy diagnostics report"),
@@ -6109,7 +6140,7 @@ public class SettingsActivity extends Activity {
     }
 
     /** Satu bagian laporan: 0 pemutaran lagu, 1 lirik,
-     *  2 aplikasi, 3 album, 4 playlist. */
+     *  2 aplikasi, 3 album, 4 playlist, 5 artis. */
     private String diagnosticsSection(int which) {
         return diagnosticsSection(which, false);
     }
@@ -6139,6 +6170,10 @@ public class SettingsActivity extends Activity {
                 return t("Diagnostik album",
                         "Album diagnostics") + ":\n"
                         + albumDiagText();
+            case 5:
+                return t("Diagnostik halaman artis",
+                        "Artist page diagnostics") + ":\n"
+                        + artistDiagText();
             default:
                 return t("Diagnostik playlist",
                         "Playlist diagnostics") + ":\n"
@@ -6147,9 +6182,9 @@ public class SettingsActivity extends Activity {
     }
 
     /**
-     * Menyalin bagian terpilih (0-4) dengan header
+     * Menyalin bagian terpilih (0-5) dengan header
      * versi/tanggal/perangkat, atau laporan lengkap
-     * (5 = Semua). Semua menaruh playlist + album di depan
+     * (6 = Semua). Semua menaruh playlist + album di depan
      * dan aplikasi bentuk ringkas di belakang, supaya
      * bukti album tidak terpotong saat ditempel ke chat;
      * stack trace lengkap tetap di Diagnostik aplikasi
@@ -6165,9 +6200,10 @@ public class SettingsActivity extends Activity {
                 + "\n" + t("Perangkat", "Device") + ": "
                 + Build.MANUFACTURER + " " + Build.MODEL
                 + " (Android " + Build.VERSION.RELEASE + ")";
-        String report = header + "\n\n" + (which == 5
+        String report = header + "\n\n" + (which == 6
                 ? diagnosticsSection(4) + "\n\n"
                         + diagnosticsSection(3) + "\n\n"
+                        + diagnosticsSection(5) + "\n\n"
                         + diagnosticsSection(0) + "\n\n"
                         + diagnosticsSection(1) + "\n\n"
                         + diagnosticsSection(2, true)

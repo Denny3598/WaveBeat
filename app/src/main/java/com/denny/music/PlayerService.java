@@ -3670,9 +3670,9 @@ public class PlayerService extends Service {
         } catch (Throwable ignored) {}
         // Kosong membuat label Bluetooth lama menetap di
         // UI (mega4#12): bawaan jujur = speaker HP.
-        String model = Build.MODEL;
-        return model == null || model.trim().isEmpty()
-                ? "Speaker HP" : model.trim();
+        // v1.27 (Denny): speaker HP ini namanya
+        // "Denny's Phone", bukan model perangkat.
+        return "Denny's Phone";
     }
 
     public int routedDeviceId() {
@@ -3698,9 +3698,7 @@ public class PlayerService extends Service {
         int type = d.getType();
         if (type == android.media.AudioDeviceInfo
                 .TYPE_BUILTIN_SPEAKER) {
-            String model = Build.MODEL;
-            return model == null || model.trim().isEmpty()
-                    ? "Speaker HP" : model.trim();
+            return "Denny's Phone";
         }
         if (type == android.media.AudioDeviceInfo
                 .TYPE_BUILTIN_EARPIECE) {
@@ -3849,6 +3847,21 @@ public class PlayerService extends Service {
                     return;
                 }
                 String[] parts = saved.split("\\|", -1);
+                // Kunci lama speaker bawaan memakai model
+                // perangkat; label baru "Denny's Phone"
+                // tidak boleh membatalkan pilihan itu.
+                if (parts.length == 3
+                        && d.getType() == android.media
+                                .AudioDeviceInfo
+                                .TYPE_BUILTIN_SPEAKER
+                        && parts[0].equals(
+                                String.valueOf(d.getType()))
+                        && (parts[1].equals(outputLabel(d))
+                            || parts[1].equals(
+                                    String.valueOf(Build.MODEL)))) {
+                    mp.setPreferredDevice(d);
+                    return;
+                }
                 if (parts.length == 3 && !parts[2].isEmpty()) {
                     String addr = "";
                     try { addr = d.getAddress(); }
