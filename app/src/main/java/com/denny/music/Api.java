@@ -3037,8 +3037,25 @@ public final class Api {
                 && podcasts > 0;
     }
 
+    /** Rak Jenis musik & suasana Beranda: mayoritas item
+     *  tombol navigasi kind tile (struktural, bahasa apa
+     *  pun). Denny: section ini dihapus dari Beranda karena
+     *  sudah ada kartu Jenis musik di Eksplorasi bawah;
+     *  kartu + halaman Jenis musiknya tetap ada. */
+    private static boolean isMoodGenreHomeShelf(Section s) {
+        if (s == null || s.items == null || s.items.isEmpty()) {
+            return false;
+        }
+        int tiles = 0;
+        for (Item i : s.items) {
+            if (i != null && "tile".equals(i.kind)) tiles++;
+        }
+        return tiles >= 2 && tiles * 2 >= s.items.size();
+    }
+
     private static Section cleanHomeShelf(Section s, int minItems) {
-        if (s == null || nz(s.title).isEmpty() || isPodcastShelf(s)) return null;
+        if (s == null || nz(s.title).isEmpty() || isPodcastShelf(s)
+                || isMoodGenreHomeShelf(s)) return null;
         // Audio-only Beranda: no video shelf at all (struktural
         // maupun judul id/en).
         if (s.videoShelf || Pattern.compile("video musik|music videos",
@@ -3831,7 +3848,9 @@ public final class Api {
                     sec.shelfKind = cacheField(str(so, "shelfKind"));
                     sec.droppedCount = Math.max(0,
                             so.optInt("droppedCount", 0));
-                    out.add(sec);
+                    // Cache versi lama tidak menghidupkan lagi
+                    // section Jenis musik & suasana di Beranda.
+                    if (!isMoodGenreHomeShelf(sec)) out.add(sec);
                 }
             }
             return out;
@@ -5714,22 +5733,80 @@ public final class Api {
                 () -> radioShelvesUncached(null));
     }
 
+    /** Pendengar paint progresif Radio per kunci halaman
+     *  (akun|hl/gl): penunggu yang bergabung ke muatan
+     *  prefetch yang sedang berjalan ikut menerima rak
+     *  sebagian begitu tiba, bukan menunggu seluruh muatan
+     *  selesai dalam diam (oval sudah pindah ke Radio tapi
+     *  halaman kosong lama). */
+    private static final Map<String,
+            List<BiConsumer<SectionsResult, Boolean>>>
+            RADIO_EARLY_LISTENERS = new ConcurrentHashMap<>();
+    private static final Map<String, SectionsResult>
+            RADIO_EARLY_LAST = new ConcurrentHashMap<>();
+
+    private static void broadcastRadioEarly(String fullKey,
+            SectionsResult partial) {
+        if (partial == null || partial.sections == null
+                || partial.sections.isEmpty()) return;
+        RADIO_EARLY_LAST.put(fullKey,
+                copySectionsResult(partial));
+        List<BiConsumer<SectionsResult, Boolean>> listeners;
+        synchronized (RADIO_EARLY_LISTENERS) {
+            List<BiConsumer<SectionsResult, Boolean>> cur =
+                    RADIO_EARLY_LISTENERS.get(fullKey);
+            listeners = cur == null ? new ArrayList<>()
+                    : new ArrayList<>(cur);
+        }
+        for (BiConsumer<SectionsResult, Boolean> l : listeners) {
+            try { l.accept(copySectionsResult(partial), false); }
+            catch (Throwable ignored) {}
+        }
+    }
+
     /** Radio progresif: Mix Anda tampil begitu tiba,
      *  rak mood menyusul satu-satu; hasil akhir dan
      *  kelengkapannya sama seperti radioShelvesResult. */
     public static void radioShelvesProgressiveResult(
             BiConsumer<SectionsResult, Boolean> cb) {
-        SectionsResult out = cachedSections("radio",
-                () -> radioShelvesUncached(partial -> {
-                    if (cb != null && partial != null
-                            && !partial.sections.isEmpty()) {
-                        try { cb.accept(partial, false); }
-                        catch (Throwable ignored) {}
-                    }
-                }));
+        String fullKey = pageKey("radio");
+        SectionsResult replay = null;
         if (cb != null) {
-            try { cb.accept(out, true); }
-            catch (Throwable ignored) {}
+            synchronized (RADIO_EARLY_LISTENERS) {
+                RADIO_EARLY_LISTENERS
+                        .computeIfAbsent(fullKey,
+                                k -> new ArrayList<>())
+                        .add(cb);
+                replay = RADIO_EARLY_LAST.get(fullKey);
+            }
+            if (replay != null) {
+                try {
+                    cb.accept(copySectionsResult(replay), false);
+                } catch (Throwable ignored) {}
+            }
+        }
+        try {
+            SectionsResult out = cachedSections("radio",
+                    () -> radioShelvesUncached(partial ->
+                            broadcastRadioEarly(fullKey, partial)));
+            if (cb != null) {
+                try { cb.accept(out, true); }
+                catch (Throwable ignored) {}
+            }
+        } finally {
+            if (cb != null) {
+                synchronized (RADIO_EARLY_LISTENERS) {
+                    List<BiConsumer<SectionsResult, Boolean>> cur =
+                            RADIO_EARLY_LISTENERS.get(fullKey);
+                    if (cur != null) {
+                        cur.remove(cb);
+                        if (cur.isEmpty()) {
+                            RADIO_EARLY_LISTENERS.remove(fullKey);
+                            RADIO_EARLY_LAST.remove(fullKey);
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -9326,12 +9403,18 @@ public final class Api {
         try { moods(); } catch (Throwable ignored) {}
     }
 
-    /** Tab Radio: rak mix + artwork-nya sekalian. */
+    /** Tab Radio: rak mix + artwork-nya sekalian.
+     *  Progresif supaya ketukan Radio di tengah prefetch
+     *  ikut menerima rak sebagian (broadcast di atas),
+     *  bukan menunggu muatan prefetch selesai seluruhnya. */
     public static void prefetchRadio() {
         if (!prefetchAllowed()) return;
         try {
-            List<Section> shelves = radioShelves();
-            fillRadioArtwork(shelves);
+            radioShelvesProgressiveResult((res, done) -> {
+                if (done && res != null) {
+                    fillRadioArtwork(res.sections);
+                }
+            });
         } catch (Throwable ignored) {}
     }
 

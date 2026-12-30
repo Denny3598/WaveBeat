@@ -4389,6 +4389,18 @@ public class PlayerService extends Service {
     }
 
     public void stopAndClear() {
+        stopAndClear(true);
+    }
+
+    /** eraseSaved=false hanya untuk swipe dari recent apps
+     *  saat jeda: service dibersihkan, tetapi antrean yang
+     *  memang ada sebelum aplikasi terbunuh disimpan dulu
+     *  (sinkron, sebelum timer/antrean dibersihkan) supaya
+     *  minibar kembali saat aplikasi dibuka lagi. Penutupan
+     *  oleh pengguna sendiri (geser minibar ke bawah,
+     *  notifikasi, stop) tetap menghapus keadaan. */
+    private void stopAndClear(boolean eraseSaved) {
+        if (!eraseSaved) savePlayerState(true);
         stopped = true;
         waitingForRadio = false;
         queueGeneration++;
@@ -4431,7 +4443,9 @@ public class PlayerService extends Service {
         currentLocalFile = null;
         artwork = null;
         artworkFor = "";
-        NativeData.savePlayerState(this, null, true);
+        if (eraseSaved) {
+            NativeData.savePlayerState(this, null, true);
+        }
         abandonFocus();
         emit("queue");
         emit("stopped");
@@ -4948,10 +4962,12 @@ public class PlayerService extends Service {
     @Override
     public void onTaskRemoved(Intent rootIntent) {
         // Aplikasi di-swipe saat jeda: jangan tinggalkan
-        // service+sesi+fokus zombie (F25). Saat bunyi,
-        // pemutaran latar diteruskan.
+        // service+sesi+fokus zombie (F25), tetapi jangan
+        // hapus antrean tersimpan -- minibar harus kembali
+        // saat dibuka lagi. Saat bunyi, pemutaran latar
+        // diteruskan.
         if (!playing && !buffering) {
-            stopAndClear();
+            stopAndClear(false);
         }
         super.onTaskRemoved(rootIntent);
     }

@@ -828,7 +828,6 @@ public class PlayerActivity extends Activity {
         lyricsBox.addOnLayoutChangeListener(
                 (v, l, t, r, b, ol, ot, orr, ob) -> {
                     if (panelMode != MODE_LYRICS || panelAnimating
-                            || lyricScrollAnimActive
                             || lyricFocusEl == null
                             || lyricFocusTop < 0
                             || System.currentTimeMillis()
@@ -837,8 +836,19 @@ public class PlayerActivity extends Activity {
                     }
                     int top = lyricFocusEl.getTop();
                     if (top != lyricFocusTop) {
-                        lyricScrollPos += top - lyricFocusTop;
+                        int delta = top - lyricFocusTop;
+                        lyricScrollPos += delta;
                         if (lyricScrollPos < 0) lyricScrollPos = 0;
+                        if (lyricScrollAnimActive) {
+                            // Kompensasi fold di frame yang sama
+                            // juga selama animasi: tanpa ini
+                            // frame tergambar bergeser lalu frame
+                            // berikut melompat balik (sawtooth
+                            // patah-patah interlude->bait).
+                            lyricScrollAnimFrom += delta;
+                            lyricScrollAnimTo += delta;
+                            lyricScrollAnimTop = top;
+                        }
                         lyricsScroll.scrollTo(0,
                                 Math.round(lyricScrollPos));
                         lyricFocusTop = top;
@@ -3288,6 +3298,16 @@ public class PlayerActivity extends Activity {
                         el = d;
                         break;
                     }
+                    if (pos >= d.gapEndMs - 350
+                            && pos < d.gapEndMs
+                            && d.lineIndex >= 0
+                            && d.lineIndex < lineViews.size()) {
+                        // 350ms terakhir gap fokus sudah ke
+                        // bait berikut, bukan balik ke bait
+                        // sebelumnya lalu berbalik arah.
+                        el = lineViews.get(d.lineIndex);
+                        break;
+                    }
                 }
             }
             int target = Math.max(0, Math.round(el.getTop()
@@ -3545,9 +3565,17 @@ public class PlayerActivity extends Activity {
             return;
         }
         if (lyrics.hasLines()) {
+            // Spacer atas setinggi titik fokus (cermin spacer
+            // bawah): tanpa ini bait pertama/kedua tidak bisa
+            // mencapai focal (target terpotong 0, blok diam)
+            // lalu bait ketiga melompat jauh sekaligus --
+            // itulah patah-patah interlude->bait1->bait2,
+            // sedangkan bait lanjut jaraknya teratur mulus.
             View topSpacer = new View(this);
+            int topSpacerH = Math.max(dp(14),
+                    Math.round(lyricFocalPx()) - dp(20));
             lyricsBox.addView(topSpacer, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, dp(14)));
+                    ViewGroup.LayoutParams.MATCH_PARENT, topSpacerH));
             List<LyricsEngine.Line> lines = lyrics.lines;
             for (int i = 0; i < lines.size(); i++) {
                 LyricsEngine.Line line = lines.get(i);
@@ -4000,6 +4028,7 @@ public class PlayerActivity extends Activity {
         // In an interlude gap no line is active: previous line
         // settles back, dots take the focus (Music space).
         InterludeDotsView activeDots = null;
+        InterludeDotsView upcomingDots = null;
         for (InterludeDotsView d : dotsViews) {
             boolean inGap = pos >= d.gapStartMs
                     && pos < d.gapEndMs - 350;
@@ -4015,7 +4044,11 @@ public class PlayerActivity extends Activity {
                         + (dotsTarget - d.getAlpha()) * windowEaseF);
             }
             if (inGap) activeDots = d;
+            if (pos >= d.gapEndMs - 350 && pos < d.gapEndMs) {
+                upcomingDots = d;
+            }
         }
+        String romMode = SettingsActivity.romanisationMode(this);
         for (int i = 0; i < lineViews.size() && i < lines.size(); i++) {
             LyricsEngine.Line line = lines.get(i);
             // v1.6.2 (Denny): sorotan per span sendiri, boleh
@@ -4045,8 +4078,6 @@ public class PlayerActivity extends Activity {
             // romanisasinya berbarengan selama span-nya jalan.
             int romEnd = Math.min(line.effectiveEndMs() + 200,
                     line.startMs + 20000);
-            String romMode = SettingsActivity
-                    .romanisationMode(this);
             float romTarget = "always".equals(romMode) ? 1f
                     : pos >= line.startMs - 120
                             && pos < romEnd ? 1f : 0f;
@@ -4123,6 +4154,12 @@ public class PlayerActivity extends Activity {
                 boolean sustained = anyLineActiveAt(pos);
                 View el = activeDots != null && !sustained
                         ? activeDots
+                        : upcomingDots != null && !sustained
+                                && upcomingDots.lineIndex >= 0
+                                && upcomingDots.lineIndex
+                                        < lineViews.size()
+                                ? lineViews.get(
+                                        upcomingDots.lineIndex)
                         : focusIdx >= 0
                                 && focusIdx < lineViews.size()
                                 ? lineViews.get(focusIdx)
@@ -4131,7 +4168,9 @@ public class PlayerActivity extends Activity {
                 if (el != null) {
                     int key = activeDots != null && !sustained
                             ? -1000 - activeDots.lineIndex
-                            : focusIdx;
+                            : upcomingDots != null && !sustained
+                                    ? upcomingDots.lineIndex
+                                    : focusIdx;
                     float target = Math.max(0, el.getTop()
                             + (el instanceof LyricLineView
                                     ? dp(14) : 0)

@@ -477,6 +477,22 @@ public class MainActivity extends Activity implements Host {
         selectTab(Math.max(0, Math.min(4,
                 getIntent().getIntExtra("tab", startTab))), false);
         tabHistoryReady = true;
+        // Minibar pulih sesudah aplikasi terbunuh total:
+        // keadaan antrean memang tersimpan, tetapi restore
+        // hanya jalan di PlayerService.onCreate yang tidak
+        // pernah dimulai saat membuka aplikasi. Mulai
+        // service hanya bila ada keadaan tersimpan (minibar
+        // memang ada sebelum terbunuh); bila pengguna sudah
+        // menutup antrean sendiri keadaannya kosong, jadi
+        // tidak muncul lagi. Pulih dalam keadaan jeda,
+        // tidak bunyi sendiri.
+        if (PlayerService.currentSong() == null
+                && NativeData.loadPlayerState(this) != null) {
+            try {
+                startService(new Intent(this,
+                        PlayerService.class));
+            } catch (Throwable ignored) {}
+        }
         if (compactProgress > 0f) {
             root.post(() -> applyCompactProgress(compactProgress));
         }

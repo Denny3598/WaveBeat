@@ -1525,7 +1525,11 @@ public final class Ui {
                 // v1.7.5 (Denny): unduh offline.
                 DOWNLOAD = 44, NEXT2 = 45,
                 // Kartu Eksplorasi Beranda (Denny, 2026-12-28).
-                CHART = 46, SMILE = 47;
+                CHART = 46, SMILE = 47,
+                // Kartu Radio mock disetujui Denny 2026-12-30:
+                // ikon beda tiap kartu, ukuran visual sama.
+                SPARKLE = 48, TOP_SPARKLE = 49, MUSIC_NOTE = 50,
+                CHILL_WAVES = 51, BOLT = 52;
 
         private int type;
         private int color = Color.BLACK;
@@ -1616,6 +1620,83 @@ public final class Ui {
                     c.drawCircle(15.2f, 10, 1.15f, fill);
                     c.drawArc(new RectF(7.5f, 8.5f, 16.5f, 16.5f),
                             25, 130, false, stroke);
+                    break;
+                case SPARKLE: {
+                    // Kilau empat ujung + kilau kecil.
+                    Path p = new Path();
+                    p.moveTo(11, 3); p.quadTo(12.2f, 8.8f, 18, 10);
+                    p.quadTo(12.2f, 11.2f, 11, 17);
+                    p.quadTo(9.8f, 11.2f, 4, 10);
+                    p.quadTo(9.8f, 8.8f, 11, 3); p.close();
+                    c.drawPath(p, fill);
+                    Path q = new Path();
+                    q.moveTo(18.5f, 14.5f);
+                    q.quadTo(19.1f, 17.4f, 22, 18);
+                    q.quadTo(19.1f, 18.6f, 18.5f, 21.5f);
+                    q.quadTo(17.9f, 18.6f, 15, 18);
+                    q.quadTo(17.9f, 17.4f, 18.5f, 14.5f);
+                    q.close();
+                    c.drawPath(q, fill);
+                    Path r = new Path();
+                    r.moveTo(5, 16);
+                    r.quadTo(5.4f, 18.1f, 7.5f, 18.5f);
+                    r.quadTo(5.4f, 18.9f, 5, 21);
+                    r.quadTo(4.6f, 18.9f, 2.5f, 18.5f);
+                    r.quadTo(4.6f, 18.1f, 5, 16); r.close();
+                    c.drawPath(r, fill);
+                    break;
+                }
+                case TOP_SPARKLE: {
+                    Path p = new Path();
+                    p.moveTo(12, 2.8f);
+                    p.quadTo(13.1f, 8.4f, 18.5f, 9.5f);
+                    p.quadTo(13.1f, 10.6f, 12, 16.2f);
+                    p.quadTo(10.9f, 10.6f, 5.5f, 9.5f);
+                    p.quadTo(10.9f, 8.4f, 12, 2.8f); p.close();
+                    c.drawPath(p, fill);
+                    Path arc = new Path();
+                    arc.moveTo(6, 18.5f);
+                    arc.quadTo(12, 22.5f, 18, 18.5f);
+                    c.drawPath(arc, stroke);
+                    break;
+                }
+                case MUSIC_NOTE: {
+                    // Not berpasangan rapi: dua kepala sama,
+                    // tangkai tegak sama tebal, balok sejajar.
+                    c.save();
+                    c.rotate(-18, 6.8f, 18);
+                    c.drawOval(new RectF(3.6f, 15.6f, 10, 20.4f),
+                            fill);
+                    c.restore();
+                    c.save();
+                    c.rotate(-18, 17, 16.8f);
+                    c.drawOval(new RectF(13.8f, 14.4f, 20.2f, 19.2f),
+                            fill);
+                    c.restore();
+                    c.drawRect(9.3f, 3.8f, 11.1f, 17.6f, fill);
+                    c.drawRect(19.5f, 6, 21.3f, 16.4f, fill);
+                    path(c, new float[][]{{9.3f, 3.8f},
+                            {21.3f, 6}, {21.3f, 9.2f},
+                            {9.3f, 7}}, true, fill);
+                    break;
+                }
+                case CHILL_WAVES: {
+                    for (float y : new float[]{7f, 12f, 17f}) {
+                        Path p = new Path();
+                        p.moveTo(3.5f, y);
+                        p.cubicTo(6.5f, y - 2.6f, 9, y + 2.6f,
+                                12, y);
+                        p.cubicTo(15, y - 2.6f, 17.5f, y + 2.6f,
+                                20.5f, y);
+                        c.drawPath(p, stroke);
+                    }
+                    break;
+                }
+                case BOLT:
+                    path(c, new float[][]{{13.5f, 2.8f},
+                            {6, 13.5f}, {11, 13.5f},
+                            {9.5f, 21.2f}, {18, 10},
+                            {12.8f, 10}}, true, fill);
                     break;
                 case RADIO:
                     c.drawCircle(12, 12, 2.2f, stroke);
@@ -2810,8 +2891,26 @@ public final class Ui {
             // (31dp) supaya tetap ada napas di lingkaran.
             FrameLayout logoCircle = new FrameLayout(ctx);
             logoCircle.setBackground(topGlass(ctx));
-            logoCircle.setImportantForAccessibility(
-                    View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            // Denny: logo diklik naik ke paling atas tab
+            // yang sedang dibuka (Beranda/Jelajahi/Radio).
+            ripple(logoCircle, 999, host.dark());
+            a11y(logoCircle, "Kembali ke atas", null);
+            logoCircle.setOnClickListener(v -> {
+                View cur = v;
+                while (cur != null
+                        && !(cur instanceof ScrollView)) {
+                    cur = cur.getParent() instanceof View
+                            ? (View) cur.getParent() : null;
+                }
+                if (cur instanceof ScrollView) {
+                    ScrollView sv = (ScrollView) cur;
+                    if (reduceAnimations(ctx)) {
+                        sv.scrollTo(0, 0);
+                    } else {
+                        sv.smoothScrollTo(0, 0);
+                    }
+                }
+            });
             WaveBeatLogoView logo = new WaveBeatLogoView(ctx);
             logo.setBrandGradient(true);
             logo.setImportantForAccessibility(

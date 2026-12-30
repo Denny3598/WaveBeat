@@ -454,7 +454,7 @@ public final class TabsExploreRadio {
             final int myGen = gen;
             int cols = columnsFor(ctx, root, 2);
             int pad = Ui.dp(ctx, 20);
-            int gap = Ui.dp(ctx, 12);
+            int gap = Ui.dp(ctx, 6);
             int tileW = (contentW(ctx, root) - pad * 2
                     - gap * (cols - 1)) / cols;
             int tileH = Math.round(tileW / 1.72f);
@@ -464,7 +464,7 @@ public final class TabsExploreRadio {
                 row.setPadding(pad, 0, pad, 0);
                 LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, tileH);
-                rowLp.topMargin = Ui.dp(ctx, i == 0 ? 14 : 12);
+                rowLp.topMargin = Ui.dp(ctx, i == 0 ? 14 : 9);
                 row.setLayoutParams(rowLp);
                 for (int c = 0; c < cols && i + c < moods.size(); c++) {
                     LinearLayout.LayoutParams lp2 =
@@ -825,16 +825,41 @@ public final class TabsExploreRadio {
     // Radio
     // ==================================================================
 
-    /** Fallback tile gradients (from the approved RADIO_TILES defs). */
-    // v1.6.7 gradien contoh disetujui Denny, urut 6 kartu.
+    /** Gradien 6 kartu Radio mock disetujui Denny
+     *  2026-12-30, urut Rilis Baru/Musik yang lagi naik/
+     *  Top Indonesia/K-Pop Hits/Santai/Workout,
+     *  bawah-kiri -> tengah -> atas-kanan. */
     private static final int[][] TILE_GRADS = {
-            {0xFFFF2E88, 0xFFFF8A00},
-            {0xFF5B2EE5, 0xFF1E6BFF},
-            {0xFFFF2E2E, 0xFFFF7A00},
-            {0xFFFF2EA6, 0xFF7B2EE5},
-            {0xFF00C9A7, 0xFF2EE56B},
-            {0xFFFF7A00, 0xFFD81F3E},
+            {0xFFFF3363, 0xFFFF5335, 0xFFFFB659},
+            {0xFF553BF1, 0xFF2441E0, 0xFF5E9BFF},
+            {0xFFFC4E29, 0xFFF26318, 0xFFFD9D3F},
+            {0xFFD224CE, 0xFF9232EA, 0xFF9F5CFC},
+            {0xFF10BD97, 0xFF09A772, 0xFF3BB98F},
+            {0xFFFD7C0B, 0xFFF43E3E, 0xFFEA4E6D},
     };
+
+    private static int tileStyleIndex(String tileKey, int index) {
+        switch (tileKey == null ? "" : tileKey) {
+            case "new": return 0;
+            case "trending": return 1;
+            case "top": return 2;
+            case "kpop": return 3;
+            case "chill": return 4;
+            case "workout": return 5;
+            default: return Math.abs(index) % TILE_GRADS.length;
+        }
+    }
+
+    private static int tileIconType(String tileKey, int index) {
+        switch (tileStyleIndex(tileKey, index)) {
+            case 0: return Ui.IconView.SPARKLE;
+            case 1: return Ui.IconView.CHART;
+            case 2: return Ui.IconView.TOP_SPARKLE;
+            case 3: return Ui.IconView.MUSIC_NOTE;
+            case 4: return Ui.IconView.CHILL_WAVES;
+            default: return Ui.IconView.BOLT;
+        }
+    }
 
     private static class RadioPage implements Host.TabPage {
         private final Host host;
@@ -887,6 +912,16 @@ public final class TabsExploreRadio {
             Ui.pullRefresh(h, scroll, () -> refresh(true));
 
             body.addView(Ui.loading(h, "Memuat mix untukmu…"));
+            // 6 kartu Radio murni lokal: tampil sinkron di
+            // frame pertama, tidak antre di pool io yang
+            // sibuk memuat Beranda saat aplikasi baru dibuka
+            // (oval sudah pindah tapi halaman terasa lama).
+            tiles = Api.radioTiles();
+            if (tiles != null) {
+                tiles.removeIf(i -> i == null);
+            }
+            tilesDone = tiles != null && !tiles.isEmpty();
+            renderTiles();
         }
 
         @Override public View view() { return root; }
@@ -955,7 +990,12 @@ public final class TabsExploreRadio {
         private void load() {
             loading = true;
             final int myGen = ++gen;
-            tilesDone = false;
+            if (tiles == null || tiles.isEmpty()) {
+                tiles = Api.radioTiles();
+                if (tiles != null) tiles.removeIf(i -> i == null);
+                tilesDone = tiles != null && !tiles.isEmpty();
+                renderTiles();
+            }
             shelvesDone = false;
             shelvesFailed = false;
             shelvesAuthExpired = false;
@@ -963,20 +1003,6 @@ public final class TabsExploreRadio {
                 body.removeAllViews();
                 body.addView(Ui.loading(host, "Memuat mix untukmu…"));
             }
-            Ui.io(() -> {
-                List<Api.Item> result = Api.radioTiles();
-                final List<Api.Item> clean = new ArrayList<>();
-                if (result != null) {
-                    for (Api.Item i : result) if (i != null) clean.add(i);
-                }
-                Ui.main(() -> {
-                    if (myGen != gen) return;
-                    tiles = clean;
-                    tilesDone = true;
-                    renderTiles();
-                    finishLoad(myGen);
-                });
-            });
             Ui.io(() -> Api.radioShelvesProgressiveResult(
                     (res, done) -> {
                 final List<Api.Section> clean = cleanSections(
@@ -1036,8 +1062,10 @@ public final class TabsExploreRadio {
             // gagal dicoba lagi saat tab dibuka kembali.
             loaded = hasTiles && !shelvesFailed;
             if (!shelvesFailed) autoRetryCount = 0;
-            renderTiles();
-            renderShelves();
+            // Kartu/rak sudah dirender saat tiba; render
+            // ulang penuh di sini membuat halaman pertama
+            // Radio dibangun berkali-kali.
+            if (!hasShelves) renderShelves();
             if (shelvesFailed && hasShelves
                     && autoRetryCount < 2) {
                 // Isi yang sudah ada tetap tampil; sumber
@@ -1084,7 +1112,7 @@ public final class TabsExploreRadio {
             int gap = Ui.dp(ctx, 12);
             int tileW = (contentW(ctx, root) - pad * 2
                     - gap * (cols - 1)) / cols;
-            int tileH = Math.round(tileW * 1.38f);
+            int tileH = Math.round(tileW * 1.30f);
             for (int i = 0; i < tiles.size(); i += cols) {
                 LinearLayout row = new LinearLayout(ctx);
                 row.setOrientation(LinearLayout.HORIZONTAL);
@@ -1141,64 +1169,83 @@ public final class TabsExploreRadio {
         private View radioTile(final Api.Item item, int tileW, int index) {
             final String label = tileLabel(item);
             final String subtitle = tileSubtitle(item);
-            ClipFrame tile = new ClipFrame(ctx, 18);
-            int[] grad = TILE_GRADS[Math.abs(index) % TILE_GRADS.length];
+            ClipFrame tile = new ClipFrame(ctx, 20);
+            int[] grad = TILE_GRADS[
+                    tileStyleIndex(item.tileKey, index)];
             GradientDrawable bg = new GradientDrawable(
-                    GradientDrawable.Orientation.TL_BR, grad);
-            bg.setCornerRadius(Ui.dp(ctx, 18));
+                    GradientDrawable.Orientation.BL_TR, grad);
+            bg.setCornerRadius(Ui.dp(ctx, 20));
             tile.setBackground(bg);
-            tile.setElevation(Ui.dp(ctx, 5));
-            Ui.rippleWhite(tile, 18);
+            tile.setElevation(0f); // tanpa bayangan sudut
+            Ui.rippleWhite(tile, 20);
             tile.setClickable(true);
             Ui.a11y(tile, label
                     + (subtitle.isEmpty() ? "" : ", " + subtitle),
                     null);
 
-            // Lingkaran lembut dekoratif seperti contoh.
+            // Dekorasi mock: cakram pucat terpotong kanan
+            // atas, pita gelombang tembus pandang, titik/
+            // kilau kecil. Tanpa bayangan/vignette sudut.
             View deco = new View(ctx) {
                 @Override protected void onDraw(Canvas canvas) {
                     super.onDraw(canvas);
                     Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-                    paint.setColor(0x22FFFFFF);
-                    canvas.drawCircle(getWidth() * 0.92f,
-                            getHeight() * 0.16f, getWidth() * 0.52f, paint);
-                    paint.setColor(0x18FFFFFF);
-                    canvas.drawCircle(getWidth() * 0.78f,
-                            getHeight() * 0.30f, getWidth() * 0.42f, paint);
+                    float w = getWidth(), h = getHeight();
+                    paint.setColor(0x24FFFFFF);
+                    canvas.drawCircle(w * 0.88f, h * 0.13f,
+                            w * 0.42f, paint);
+                    paint.setStyle(Paint.Style.STROKE);
+                    paint.setStrokeCap(Paint.Cap.ROUND);
+                    for (int i = 0; i < 3; i++) {
+                        paint.setColor(i == 1
+                                ? 0x1FFFFFFF : 0x14FFFFFF);
+                        paint.setStrokeWidth(h * 0.055f);
+                        float y = h * (0.34f + i * 0.17f);
+                        android.graphics.Path wave =
+                                new android.graphics.Path();
+                        wave.moveTo(-w * 0.05f, y);
+                        wave.cubicTo(w * 0.30f, y - h * 0.05f,
+                                w * 0.55f, y + h * 0.05f,
+                                w * 1.05f, y - h * 0.02f);
+                        canvas.drawPath(wave, paint);
+                    }
+                    paint.setStyle(Paint.Style.FILL);
+                    paint.setColor(0x55FFFFFF);
+                    canvas.drawCircle(w * 0.82f, h * 0.42f,
+                            Ui.dp(ctx, 1.6f), paint);
+                    canvas.drawCircle(w * 0.68f, h * 0.62f,
+                            Ui.dp(ctx, 1.2f), paint);
+                    canvas.drawCircle(w * 0.90f, h * 0.72f,
+                            Ui.dp(ctx, 1.4f), paint);
                 }
             };
             tile.addView(deco, Ui.matchParent());
 
-            Ui.IconView wave = new Ui.IconView(ctx, Ui.IconView.WAVE);
-            wave.setIconColor(0xF2FFFFFF);
-            wave.setStrokeUnits(2.6f);
-            int waveSize = Math.round(tileW * 0.52f);
-            FrameLayout.LayoutParams waveLp =
-                    new FrameLayout.LayoutParams(waveSize, waveSize);
-            waveLp.gravity = Gravity.TOP | Gravity.START;
-            waveLp.leftMargin = Ui.dp(ctx, 10);
-            waveLp.topMargin = Ui.dp(ctx, 16);
-            tile.addView(wave, waveLp);
-
-            // Shade gelap lokal di belakang label supaya
-            // teks putih terbaca di gradien terang.
-            tile.addView(new Shade(ctx,
-                    new int[]{0x00000000, 0x59000000},
-                    new float[]{0.45f, 1f}), Ui.matchParent());
+            // Ikon beda tiap kartu, kotak 30x30dp sama semua
+            // (sedang, tidak terlalu besar/kecil), langsung
+            // di atas gradasi tanpa kaca/gelembung.
+            Ui.IconView icon = new Ui.IconView(ctx,
+                    tileIconType(item.tileKey, index));
+            icon.setIconColor(0xFFFFFFFF);
+            icon.setStrokeUnits(2.4f);
+            FrameLayout.LayoutParams iconLp =
+                    new FrameLayout.LayoutParams(
+                            Ui.dp(ctx, 30), Ui.dp(ctx, 30));
+            iconLp.gravity = Gravity.TOP | Gravity.START;
+            iconLp.leftMargin = Ui.dp(ctx, 12);
+            iconLp.topMargin = Ui.dp(ctx, 12);
+            tile.addView(icon, iconLp);
 
             LinearLayout meta = new LinearLayout(ctx);
             meta.setOrientation(LinearLayout.VERTICAL);
-            TextView labelView = Ui.text(ctx, label, 15, true, Color.WHITE);
+            TextView labelView = Ui.text(ctx, label, 16, true, Color.WHITE);
             labelView.setMaxLines(2);
             labelView.setEllipsize(TextUtils.TruncateAt.END);
-            labelView.setShadowLayer(Ui.dp(ctx, 5), 0, Ui.dp(ctx, 1),
-                    0x66000000);
+            labelView.setLineSpacing(0, 1.05f);
             meta.addView(labelView);
             if (!subtitle.isEmpty()) {
-                TextView sub = Ui.text(ctx, subtitle, 11.5f, false,
+                TextView sub = Ui.text(ctx, subtitle, 11, false,
                         Color.WHITE);
-                sub.setShadowLayer(Ui.dp(ctx, 4), 0,
-                        Ui.dp(ctx, 1), 0x66000000);
                 sub.setMaxLines(1);
                 sub.setEllipsize(TextUtils.TruncateAt.END);
                 LinearLayout.LayoutParams subLp =
@@ -1213,7 +1260,7 @@ public final class TabsExploreRadio {
                     ViewGroup.LayoutParams.WRAP_CONTENT);
             metaLp.gravity = Gravity.BOTTOM | Gravity.START;
             metaLp.leftMargin = Ui.dp(ctx, 12);
-            metaLp.rightMargin = Ui.dp(ctx, 9);
+            metaLp.rightMargin = Ui.dp(ctx, 10);
             metaLp.bottomMargin = Ui.dp(ctx, 12);
             tile.addView(meta, metaLp);
 
