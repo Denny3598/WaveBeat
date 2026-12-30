@@ -2227,6 +2227,7 @@ fadeBody.addView(wrap);
             heroLp.rightMargin = dp(host, 20);
             hero.setLayoutParams(heroLp);
             LinearLayout heroTop = row(ctx);
+            heroTop.setGravity(Gravity.CENTER_VERTICAL);
             Ui.IconView clock = new Ui.IconView(ctx, Ui.IconView.CLOCK);
             clock.setIconColor(Color.WHITE);
             clock.setStrokeUnits(1.9f);
@@ -2238,6 +2239,12 @@ fadeBody.addView(wrap);
                     ViewGroup.LayoutParams.WRAP_CONTENT);
             hlLp.leftMargin = dp(host, 10);
             heroTop.addView(heroLabel, hlLp);
+            // v1.27.4 lokal (Denny): garis logo dipindah dari
+            // kanan bawah ke kanan atas kartu, supaya teks
+            // bawah (jumlah lagu + rentang) tampil penuh
+            // tanpa kepotong. Ukuran garis sama (72x30).
+            heroTop.addView(new View(ctx), weightLp());
+            heroTop.addView(waveBars(host, Color.WHITE, 72, 30));
             hero.addView(heroTop);
             TextView heroBig = Ui.text(ctx, fmtJamMnt(totalSec), 38,
                     true, Color.WHITE);
@@ -2258,7 +2265,6 @@ fadeBody.addView(wrap);
                                     allEvents.size()),
                     15, false, 0xE6FFFFFF)),
                     weightLp());
-            heroBottom.addView(waveBars(host, Color.WHITE, 72, 30));
             hero.addView(heroBottom);
             body.addView(hero);
 

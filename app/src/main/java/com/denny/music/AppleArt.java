@@ -31,10 +31,13 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.zip.GZIPInputStream;
 
 /**
  * v1.7.1 (Denny): Apple Music motion album artwork + artist logo,
@@ -123,6 +126,10 @@ public final class AppleArt {
     private static final int ST_SHORT = 3;      // candidates left untried
     private static final int ST_TRANSIENT = 4;  // network/token/rate limit
     private static final int ST_VERIFIED_PARTIAL = 5; // exact empty, extra store unknown
+    // v1.27.4: token katalog gagal/ditolak. Ini BUKAN bukti
+    // tentang rilisan, jadi tidak pernah menulis kunci
+    // negatif motion/barcode; hanya throttle token yang jalan.
+    private static final int ST_TOKEN_FAIL = 6;
 
     private static String token = "";
     private static long tokenUntil = 0;
@@ -140,14 +147,68 @@ public final class AppleArt {
 
     private AppleArt() {}
 
-    // v1.27.3 diagnostik cover bergerak terakhir: identitas,
-    // kandidat, status lookup, sisa kunci negatif, gate.
-    // Tanpa token/email; hanya judul/artis rilisan yang
+    // v1.27.4 diagnostik tahap terakhir cover bergerak +
+    // barcode: kandidat, query gagal, token ok/gagal (TANPA
+    // nilai token), HTTP katalog per storefront, identitas
+    // terverifikasi, editorial/UPC ada/kosong, unduhan, sisa
+    // kunci negatif, gate. Hanya judul/artis rilisan yang
     // memang tampil di halaman.
     private static volatile String lastMotionDiag = "";
+    private static volatile String lastInfoDiag = "";
 
     public static String lastMotionDiag() {
         return lastMotionDiag;
+    }
+
+    public static String lastInfoDiag() {
+        return lastInfoDiag;
+    }
+
+    /** Jejak satu lookup; diisi collectCandidates/fetch*. */
+    private static final class Diag {
+        int candCount = -1;
+        int failCount = -1;
+        String candSource = "belum dicari";
+        String queryFails = "";
+        String token = "belum diminta";
+        final List<String> catalog = new ArrayList<>();
+        String verified = "belum";
+        String editorial = "belum dicek";
+        String upc = "belum dicek";
+        String download = "belum diunduh";
+        String extra = "";
+
+        void catalogAdd(String entry) {
+            if (catalog.size() < 24) catalog.add(entry);
+        }
+
+        String stageText() {
+            StringBuilder sb = new StringBuilder();
+            sb.append("kandidat=")
+                    .append(candCount < 0 ? "?" : candCount)
+                    .append(" (").append(candSource).append(")")
+                    .append(" query-gagal=")
+                    .append(failCount < 0 ? "?" : failCount);
+            if (!queryFails.isEmpty()) {
+                sb.append(" [").append(queryFails).append("]");
+            }
+            sb.append(" | token=").append(token)
+                    .append(" | katalog=");
+            if (catalog.isEmpty()) sb.append("belum ada");
+            else {
+                for (int i = 0; i < catalog.size(); i++) {
+                    if (i > 0) sb.append(", ");
+                    sb.append(catalog.get(i));
+                }
+            }
+            sb.append(" | identitas-terverifikasi=")
+                    .append(verified)
+                    .append(" | editorial=").append(editorial)
+                    .append(" | UPC=").append(upc)
+                    .append(" | unduhan=").append(download);
+            if (!extra.isEmpty()) sb.append(" | ").append(extra);
+            return sb.toString();
+        }
     }
 
     private static String motionStatusName(int st) {
@@ -157,33 +218,59 @@ public final class AppleArt {
             case ST_NO_MATCH: return "tidak-cocok";
             case ST_SHORT: return "kandidat-belum-habis";
             case ST_VERIFIED_PARTIAL: return "terverifikasi-parsial";
+            case ST_TOKEN_FAIL: return "token-gagal";
             default: return "sementara-gagal";
         }
     }
 
+    private static long negRemainMin(Context ctx, String key) {
+        SharedPreferences p = prefs(ctx);
+        long negAt = p.getLong(key + ":negAt", 0);
+        long negMs = p.getLong(key + ":negMs", 0);
+        long remain = negAt > 0
+                ? Math.max(0, negMs
+                        - (System.currentTimeMillis() - negAt))
+                : 0;
+        return remain / 60000;
+    }
+
     private static void recordMotionDiag(Context ctx, String key,
                                          ReleaseIdentity id,
-                                         String outcome) {
+                                         String outcome, Diag diag) {
         try {
-            SharedPreferences p = prefs(ctx);
-            long negAt = p.getLong(key + ":negAt", 0);
-            long negMs = p.getLong(key + ":negMs", 0);
-            long remain = negAt > 0
-                    ? Math.max(0, negMs
-                            - (System.currentTimeMillis() - negAt))
-                    : 0;
             lastMotionDiag = "Cover bergerak: album="
                     + id.album + " | artis=" + id.artist
                     + " | lagu=" + id.title
                     + " | tipe=" + id.type + " tahun=" + id.year
-                    + " lagu=" + id.trackCount
+                    + " jumlahLagu=" + id.trackCount
                     + "\nHasil: " + outcome
+                    + "\nTahap: "
+                    + (diag == null ? "-" : diag.stageText())
                     + " | sisa kunci negatif: "
-                    + (remain / 60000) + " menit"
-                    + " | cover bergerak aktif: "
+                    + negRemainMin(ctx, key) + " menit"
+                    + " | gate cover-bergerak-aktif: "
                     + SettingsActivity.coverMotionEnabled(ctx)
-                    + " | hemat data menahan: "
+                    + " hemat-data-menahan-lookup: "
                     + motionBlockedByDataSaver(ctx);
+        } catch (Throwable ignored) {}
+    }
+
+    private static void recordInfoDiag(Context ctx, String key,
+                                       ReleaseIdentity id,
+                                       String outcome, Diag diag) {
+        try {
+            lastInfoDiag = "Barcode UPC: album="
+                    + id.album + " | artis=" + id.artist
+                    + " | lagu=" + id.title
+                    + " | tipe=" + id.type + " tahun=" + id.year
+                    + " jumlahLagu=" + id.trackCount
+                    + "\nHasil: " + outcome
+                    + "\nTahap: "
+                    + (diag == null ? "-" : diag.stageText())
+                    + " | sisa kunci negatif: "
+                    + negRemainMin(ctx, key) + " menit"
+                    + " | gate: cover-bergerak/hemat-data tidak"
+                    + " menahan barcode (JSON katalog kecil)";
         } catch (Throwable ignored) {}
     }
 
@@ -792,7 +879,7 @@ public final class AppleArt {
      * concatenated to cache and play the file looped instead.
      * Callback receives the file path, or "" for still cover.
      *
-     * Cache identity (motion7; motion6 positive files migrated): raw release title (Single/EP/edition
+     * Cache identity (motion9; motion8/7/6 positive files migrated): raw release title (Single/EP/edition
      * words kept) + full artist + stated type/year/track-count.
      * Album, Single, EP and other editions with the same base title
      * therefore never share a file. The key moved from motion5 so
@@ -825,13 +912,6 @@ public final class AppleArt {
     public static void motionFile(Context ctx, String album,
                                   String artist, String title,
                                   String meta, Callback cb) {
-        // Cover bergerak Mati di Pengaturan: cover diam
-        // saja di pemutar + hero album (identitas rilisan
-        // persis tidak berubah saat Aktif).
-        if (!SettingsActivity.coverMotionEnabled(ctx)) {
-            deliver(cb, "");
-            return;
-        }
         final ReleaseIdentity identity =
                 releaseIdentity(album, artist, title, meta);
         final String albumPart = album != null && !album.trim().isEmpty()
@@ -844,9 +924,25 @@ public final class AppleArt {
             deliver(cb, "");
             return;
         }
-        final String key = "motion8:" + albumPart + "|" + artistPart
+        // v1.27.4: kunci naik motion8 -> motion9. Negatif
+        // motion8 bisa lahir dari token kosong (halaman
+        // browse Apple membengkak melewati batas baca lama)
+        // dan tidak boleh menahan rilisan persis lagi; hanya
+        // file positif suffix persis sama yang dimigrasi.
+        final String key = "motion9:" + albumPart + "|" + artistPart
                 + "|" + identity.type + "|" + identity.year
                 + "|" + identity.trackCount;
+        // Cover bergerak Mati di Pengaturan: cover diam
+        // saja di pemutar + hero album (identitas rilisan
+        // persis tidak berubah saat Aktif).
+        if (!SettingsActivity.coverMotionEnabled(ctx)) {
+            Diag diag = new Diag();
+            diag.download = "tidak diunduh (gate mati)";
+            recordMotionDiag(ctx, key, identity,
+                    "gate cover bergerak mati", diag);
+            deliver(cb, "");
+            return;
+        }
         // F61: file cache lokal tetap jalan saat hemat
         // data/offline; gate hanya untuk lookup/unduhan baru.
         try {
@@ -866,6 +962,10 @@ public final class AppleArt {
                         artistPart, identity, key);
             }
             if (!cached.isEmpty()) {
+                Diag diag = new Diag();
+                diag.download = "file cache lokal (tidak unduh)";
+                recordMotionDiag(ctx, key, identity,
+                        "file cache lokal", diag);
                 deliver(cb, cached);
                 return;
             }
@@ -949,12 +1049,21 @@ public final class AppleArt {
             deliverInfo(cb, null);
             return;
         }
-        final String key = "releaseinfo3:" + albumPart + "|"
+        // v1.27.4: kunci naik releaseinfo3 -> releaseinfo4
+        // dengan alasan yang sama seperti motion9; negatif
+        // lama (termasuk dari token kosong) tidak dibawa,
+        // UPC positif suffix persis sama dimigrasi.
+        final String key = "releaseinfo4:" + albumPart + "|"
                 + artistPart + "|" + identity.type + "|"
                 + identity.year + "|" + identity.trackCount;
         final Context app = ctx.getApplicationContext();
         ReleaseInfo cached = readInfoCache(app, key);
         if (cached != null) {
+            Diag diag = new Diag();
+            diag.upc = "ada (cache)";
+            diag.download = "tidak diunduh (cache)";
+            recordInfoDiag(app, key, identity,
+                    "cache lokal", diag);
             deliverInfo(cb, cached);
             return;
         }
@@ -998,25 +1107,31 @@ public final class AppleArt {
             SharedPreferences p = prefs(app);
             ReleaseInfo current = readInfoCacheKey(p, key);
             if (current != null) return current;
-            if (key.startsWith("releaseinfo3:")) {
-                // Cache negatif releaseinfo2 sengaja tidak
-                // dibawa (lookup lama terlalu mudah terkunci),
+            if (key.startsWith("releaseinfo4:")) {
+                // Cache negatif releaseinfo3/2 sengaja tidak
+                // dibawa (bisa lahir dari token kosong),
                 // tetapi UPC positif yang sudah terbukti
-                // dimigrasi dengan suffix identitas sama.
-                String legacyKey = "releaseinfo2:"
-                        + key.substring("releaseinfo3:".length());
-                ReleaseInfo legacy = readInfoCacheKey(p, legacyKey);
-                if (legacy != null) {
-                    long at = p.getLong(legacyKey + ":at", 0);
-                    p.edit().putLong(key + ":at", at)
-                            .putString(key + ":upc", legacy.upc)
-                            .putString(key + ":copyright",
-                                    legacy.copyright)
-                            .putString(key + ":releaseDate",
-                                    legacy.releaseDate)
-                            .remove(key + ":negAt")
-                            .remove(key + ":negMs").apply();
-                    return legacy;
+                // dimigrasi hanya dengan suffix identitas
+                // persis sama (releaseinfo3 dulu, lalu 2).
+                String suffix =
+                        key.substring("releaseinfo4:".length());
+                for (String prefix : new String[]{
+                        "releaseinfo3:", "releaseinfo2:"}) {
+                    String legacyKey = prefix + suffix;
+                    ReleaseInfo legacy =
+                            readInfoCacheKey(p, legacyKey);
+                    if (legacy != null) {
+                        long at = p.getLong(legacyKey + ":at", 0);
+                        p.edit().putLong(key + ":at", at)
+                                .putString(key + ":upc", legacy.upc)
+                                .putString(key + ":copyright",
+                                        legacy.copyright)
+                                .putString(key + ":releaseDate",
+                                        legacy.releaseDate)
+                                .remove(key + ":negAt")
+                                .remove(key + ":negMs").apply();
+                        return legacy;
+                    }
                 }
             }
             return null;
@@ -1042,11 +1157,20 @@ public final class AppleArt {
     private static ReleaseInfo releaseInfoSync(Context app, String key,
                                                ReleaseIdentity identity) {
         ReleaseInfo cached = readInfoCache(app, key);
-        if (cached != null) return cached;
+        if (cached != null) {
+            Diag diag = new Diag();
+            diag.upc = "ada (cache)";
+            diag.download = "tidak diunduh (cache)";
+            recordInfoDiag(app, key, identity,
+                    "cache lokal", diag);
+            return cached;
+        }
         SharedPreferences p = prefs(app);
         long negAt = p.getLong(key + ":negAt", 0);
         long negMs = p.getLong(key + ":negMs", 0);
         if (negAt > 0 && System.currentTimeMillis() - negAt < negMs) {
+            recordInfoDiag(app, key, identity,
+                    "kunci negatif masih aktif", new Diag());
             return null;
         }
         InfoResult r = fetchReleaseInfo(identity);
@@ -1075,7 +1199,19 @@ public final class AppleArt {
             noTrack.edition = identity.edition;
             noTrack.allowVariousNoTrack = true;
             InfoResult retry = fetchReleaseInfo(noTrack);
-            if (retry.info != null) r = retry;
+            if (retry.info != null
+                    || retry.status == ST_TOKEN_FAIL) {
+                // Token gagal pada retry: jangan kunci
+                // negatif dari hasil pertama; throttle
+                // token saja, buka berikutnya mencoba lagi.
+                r = retry;
+            } else if (r.diag != null && retry.diag != null) {
+                r.diag.extra = "retry-tanpa-bukti-lagu: "
+                        + motionStatusName(retry.status)
+                        + " kandidat=" + retry.diag.candCount
+                        + " query-gagal=" + retry.diag.failCount
+                        + " token=" + retry.diag.token;
+            }
         }
         if (r.info != null) {
             p.edit().putLong(key + ":at", System.currentTimeMillis())
@@ -1084,18 +1220,33 @@ public final class AppleArt {
                     .putString(key + ":releaseDate", r.info.releaseDate)
                     .remove(key + ":negAt").remove(key + ":negMs")
                     .apply();
+            recordInfoDiag(app, key, identity,
+                    "ketemu", r.diag);
             return r.info;
+        }
+        if (r.status == ST_TOKEN_FAIL) {
+            // v1.27.4: kegagalan token bukan bukti rilisan;
+            // negatif barcode TIDAK ditulis.
+            recordInfoDiag(app, key, identity,
+                    "token-gagal, negatif tidak ditulis"
+                            + " (throttle token saja)", r.diag);
+            return null;
         }
         if (r.status == ST_VERIFIED_PARTIAL) {
             // Rilisan persis terverifikasi di inti, UPC
             // kosong, storefront tambahan belum menjawab:
             // jangan kunci negatif.
+            recordInfoDiag(app, key, identity,
+                    "terverifikasi-parsial, negatif tidak"
+                            + " ditulis", r.diag);
             return null;
         }
         long duration = r.status == ST_TRANSIENT
                 ? NEG_TRANSIENT_MS : NEG_NO_MATCH_MS;
         p.edit().putLong(key + ":negAt", System.currentTimeMillis())
                 .putLong(key + ":negMs", duration).apply();
+        recordInfoDiag(app, key, identity,
+                motionStatusName(r.status), r.diag);
         return null;
     }
 
@@ -1218,10 +1369,11 @@ public final class AppleArt {
     // catalogMatches tetap satu-satunya jalan unduhan baru).
 
     private static String[] motionKeyParts(String key) {
-        // v1.27.3: entri indeks lama motion6/motion7 tetap
+        // v1.27.4: entri indeks lama motion6/7/8 tetap
         // terbaca; file positifnya dimigrasi, negatifnya
-        // tidak pernah dibawa ke kunci motion8.
-        if (key == null || !(key.startsWith("motion8:")
+        // tidak pernah dibawa ke kunci motion9.
+        if (key == null || !(key.startsWith("motion9:")
+                || key.startsWith("motion8:")
                 || key.startsWith("motion7:")
                 || key.startsWith("motion6:"))) {
             return null;
@@ -1443,10 +1595,14 @@ public final class AppleArt {
                         String suffix = albumPart + "|"
                                 + artistPart + "|" + type
                                 + "|" + year + "|" + count;
-                        String candidate = "motion8:" + suffix;
+                        String candidate = "motion9:" + suffix;
                         if (candidate.equals(exactKey)) continue;
                         if (!fileNames.contains(
                                         sha256Hex(candidate)
+                                                + ".mp4")
+                                && !fileNames.contains(
+                                        sha256Hex("motion8:"
+                                                        + suffix)
                                                 + ".mp4")
                                 && !fileNames.contains(
                                         sha256Hex("motion7:"
@@ -1499,17 +1655,18 @@ public final class AppleArt {
                     rememberMotionFile(ctx, key);
                     return current.getAbsolutePath();
                 }
-                if (!key.startsWith("motion8:")) return "";
-                // v1.27.3: kunci naik motion7 -> motion8
+                if (!key.startsWith("motion9:")) return "";
+                // v1.27.4: kunci naik motion8 -> motion9
                 // supaya kunci negatif lama (termasuk yang
-                // lahir dari pencarian tidak lengkap) tidak
-                // lagi menahan DRIP/WE GO UP/soundtrack;
-                // hanya file positif suffix persis sama yang
-                // dimigrasi (motion7 dulu, lalu motion6).
-                String suffix = key.substring("motion8:".length());
+                // lahir dari token kosong saat halaman browse
+                // Apple melewati batas baca 2 MiB) tidak lagi
+                // menahan DRIP/WE GO UP/soundtrack; hanya file
+                // positif suffix persis sama yang dimigrasi
+                // (motion8 dulu, lalu motion7, motion6).
+                String suffix = key.substring("motion9:".length());
                 File legacy = null;
                 for (String prefix : new String[]{
-                        "motion7:", "motion6:"}) {
+                        "motion8:", "motion7:", "motion6:"}) {
                     File f = new File(dir,
                             sha256Hex(prefix + suffix) + ".mp4");
                     if (validMp4(f)) { legacy = f; break; }
@@ -1554,13 +1711,18 @@ public final class AppleArt {
                     albumPart, artistPart, identity, key);
         }
         if (!cached.isEmpty()) {
+            Diag diag = new Diag();
+            diag.download = "file cache lokal (tidak unduh)";
             recordMotionDiag(app, key, identity,
-                    "file cache lokal");
+                    "file cache lokal", diag);
             return cached;
         }
         if (!allowNetwork) {
+            Diag diag = new Diag();
+            diag.download = "ditahan hemat data";
             recordMotionDiag(app, key, identity,
-                    "ditahan hemat data, belum ada file lokal");
+                    "ditahan hemat data, belum ada file lokal",
+                    diag);
             return ""; // hemat data: lokal saja
         }
         if (out.exists()) out.delete(); // partial/corrupt, refetch
@@ -1569,13 +1731,14 @@ public final class AppleArt {
         long negMs = p.getLong(key + ":negMs", 0);
         if (negAt > 0 && System.currentTimeMillis() - negAt < negMs) {
             recordMotionDiag(app, key, identity,
-                    "kunci negatif masih aktif");
+                    "kunci negatif masih aktif", new Diag());
             return "";
         }
         MotionResult r = fetchMotion(identity);
         if (r.status != ST_FOUND
                 && r.status != ST_DEFINITIVE
                 && r.status != ST_VERIFIED_PARTIAL
+                && r.status != ST_TOKEN_FAIL
                 && !identity.title.isEmpty()
                 && !identity.album.isEmpty()) {
             // Lagu pertama bisa beda nama di katalog
@@ -1597,8 +1760,17 @@ public final class AppleArt {
             noTrack.edition = identity.edition;
             MotionResult retry = fetchMotion(noTrack);
             if (retry.status == ST_FOUND
-                    || retry.status == ST_VERIFIED_PARTIAL) {
+                    || retry.status == ST_VERIFIED_PARTIAL
+                    || retry.status == ST_TOKEN_FAIL) {
+                // Token gagal pada retry: jangan kunci
+                // negatif dari hasil pertama.
                 r = retry;
+            } else if (r.diag != null && retry.diag != null) {
+                r.diag.extra = "retry-tanpa-bukti-lagu: "
+                        + motionStatusName(retry.status)
+                        + " kandidat=" + retry.diag.candCount
+                        + " query-gagal=" + retry.diag.failCount
+                        + " token=" + retry.diag.token;
             }
         }
         boolean downloaded = false;
@@ -1607,11 +1779,21 @@ public final class AppleArt {
             // (persegi dulu, lalu tall) sebelum menyerah:
             // satu URL/varian gagal tidak boleh membuat
             // cover yang sebenarnya ada tetap diam.
+            int tries = 0;
             for (String url : r.urls) {
+                tries++;
                 if (downloadMotion(url, out)) {
                     downloaded = true;
                     break;
                 }
+            }
+            if (r.diag != null) {
+                r.diag.download = downloaded
+                        ? "berhasil (" + out.length()
+                                + " byte, percobaan " + tries
+                                + "/" + r.urls.size() + " URL)"
+                        : "gagal semua " + r.urls.size()
+                                + " URL editorial";
             }
         }
         if (downloaded) {
@@ -1620,9 +1802,17 @@ public final class AppleArt {
             rememberMotionFile(app, key);
             pruneMotion(dir);
             recordMotionDiag(app, key, identity,
-                    "ketemu, kandidat=" + r.candCount
-                            + " query-gagal=" + r.failCount);
+                    "ketemu", r.diag);
             return out.getAbsolutePath();
+        }
+        if (r.status == ST_TOKEN_FAIL) {
+            // v1.27.4: kegagalan token bukan bukti rilisan;
+            // negatif cover TIDAK ditulis, hanya throttle
+            // token yang menahan percobaan berikutnya.
+            recordMotionDiag(app, key, identity,
+                    "token-gagal, negatif tidak ditulis"
+                            + " (throttle token saja)", r.diag);
+            return "";
         }
         if (r.status == ST_VERIFIED_PARTIAL) {
             // Rilisan persis terverifikasi kosong di
@@ -1630,9 +1820,8 @@ public final class AppleArt {
             // menjawab: jangan kunci negatif; buka
             // berikutnya mencoba storefront tambahan lagi.
             recordMotionDiag(app, key, identity,
-                    "terverifikasi-parsial, kandidat="
-                            + r.candCount + " query-gagal="
-                            + r.failCount);
+                    "terverifikasi-parsial, negatif tidak"
+                            + " ditulis", r.diag);
             return "";
         }
         long duration;
@@ -1649,9 +1838,9 @@ public final class AppleArt {
         p.edit().putLong(key + ":negAt", System.currentTimeMillis())
                 .putLong(key + ":negMs", duration).apply();
         recordMotionDiag(app, key, identity,
-                motionStatusName(r.status)
-                        + ", kandidat=" + r.candCount
-                        + " query-gagal=" + r.failCount);
+                r.status == ST_FOUND
+                        ? "editorial ketemu, unduhan gagal"
+                        : motionStatusName(r.status), r.diag);
         return "";
     }
 
@@ -1981,8 +2170,7 @@ public final class AppleArt {
     private static final class MotionResult {
         final int status;
         final List<String> urls;
-        int candCount = 0;
-        int failCount = 0;
+        Diag diag;
         MotionResult(int status, String url) {
             this.status = status;
             this.urls = url == null || url.isEmpty()
@@ -2022,11 +2210,28 @@ public final class AppleArt {
             new HashMap<>();
 
     private static String candidateCacheKey(ReleaseIdentity id) {
+        List<String> edition = new ArrayList<>(id.edition);
+        Collections.sort(edition);
         return id.album + "|" + id.artist + "|" + id.title
                 + "|" + id.type + "|" + id.year + "|"
-                + id.trackCount + "|" + id.edition + "|"
+                + id.trackCount + "|" + edition + "|"
                 + id.allowVariousNoTrack;
     }
+
+    // v1.27.4 dedupe in-flight: cover bergerak (thread IO)
+    // dan barcode (thread INFO_IO) yang membuka rilisan
+    // yang sama bersamaan berbagi SATU collectCandidates,
+    // bukan dua rentetan query iTunes yang saling memicu
+    // 429. Penunggu menerima hasil yang sama persis
+    // (termasuk hasil gagal; hasil gagal tetap tidak masuk
+    // CAND_CACHE, jadi buka berikutnya mencari lagi).
+    private static final class CandFlight {
+        final CountDownLatch done = new CountDownLatch(1);
+        volatile SearchState result;
+    }
+
+    private static final Map<String, CandFlight> CAND_INFLIGHT =
+            new HashMap<>();
 
     /** Kandidat judul+artis persis sudah ketemu: berhenti
      *  mencari, jangan bakar kuota iTunes untuk query
@@ -2050,6 +2255,8 @@ public final class AppleArt {
         /** collectionId -> best candidate, first-seen order kept. */
         final LinkedHashMap<Long, Candidate> cands = new LinkedHashMap<>();
         int failCount = 0;
+        /** "ID:429, US:0" ringkas untuk diagnostik tahap. */
+        final List<String> queryFails = new ArrayList<>();
 
         void add(Candidate cand) {
             if (cand == null || cand.id <= 0 || cand.score < 0) return;
@@ -2096,14 +2303,25 @@ public final class AppleArt {
                 + "&limit=100&country=" + country, null, 1024 * 1024);
         if (h.code != 200) {
             st.failCount++;
+            if (st.queryFails.size() < 12) {
+                st.queryFails.add(country + ":" + h.code);
+            }
             return null;
         }
         try {
             JSONArray rs = new JSONObject(h.body).optJSONArray("results");
-            if (rs == null) st.failCount++;
+            if (rs == null) {
+                st.failCount++;
+                if (st.queryFails.size() < 12) {
+                    st.queryFails.add(country + ":tanpa-results");
+                }
+            }
             return rs;
         } catch (Throwable t) {
             st.failCount++;
+            if (st.queryFails.size() < 12) {
+                st.queryFails.add(country + ":parse-gagal");
+            }
             return null;
         }
     }
@@ -2175,26 +2393,96 @@ public final class AppleArt {
      * dan barcode UPC: pencarian hanya untuk rilisan yang
      * dibuka, tidak pernah diperluas ke versi tetangga.
      */
-    private static SearchState collectCandidates(ReleaseIdentity id) {
+    private static void fillCandDiag(Diag diag, SearchState st,
+                                     String source) {
+        if (diag == null || st == null) return;
+        diag.candCount = st.cands.size();
+        diag.failCount = st.failCount;
+        diag.candSource = source;
+        StringBuilder sb = new StringBuilder();
+        for (String f : st.queryFails) {
+            if (sb.length() > 0) sb.append(", ");
+            sb.append(f);
+        }
+        diag.queryFails = sb.toString();
+    }
+
+    private static SearchState collectCandidates(ReleaseIdentity id,
+                                                 Diag diag) {
         String cacheKey = candidateCacheKey(id);
-        synchronized (CAND_CACHE) {
-            SearchState hit = CAND_CACHE.get(cacheKey);
-            Long at = CAND_CACHE_AT.get(cacheKey);
-            if (hit != null && at != null
-                    && System.currentTimeMillis() - at
-                            < 10L * 60 * 1000) {
-                return hit;
-            }
-        }
-        SearchState st = collectCandidatesFresh(id);
-        if (st.failCount == 0 && !st.cands.isEmpty()) {
+        while (true) {
             synchronized (CAND_CACHE) {
-                CAND_CACHE.put(cacheKey, st);
-                CAND_CACHE_AT.put(cacheKey,
-                        System.currentTimeMillis());
+                SearchState hit = CAND_CACHE.get(cacheKey);
+                Long at = CAND_CACHE_AT.get(cacheKey);
+                if (hit != null && at != null
+                        && System.currentTimeMillis() - at
+                                < 10L * 60 * 1000) {
+                    fillCandDiag(diag, hit, "cache kandidat");
+                    return hit;
+                }
+            }
+            CandFlight flight;
+            boolean owner;
+            synchronized (CAND_INFLIGHT) {
+                flight = CAND_INFLIGHT.get(cacheKey);
+                if (flight == null) {
+                    flight = new CandFlight();
+                    CAND_INFLIGHT.put(cacheKey, flight);
+                    owner = true;
+                } else {
+                    owner = false;
+                }
+            }
+            if (!owner) {
+                // Lookup kandidat rilisan yang sama sedang
+                // jalan (motion/barcode): tunggu hasilnya,
+                // jangan query iTunes kedua kalinya. Batas
+                // tunggu longgar; pemilik yang macet di
+                // jaringan akhirnya ditinggal dan dicari
+                // sendiri daripada menggantung selamanya.
+                boolean finished = false;
+                try {
+                    finished = flight.done.await(
+                            240, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                if (finished && flight.result != null) {
+                    fillCandDiag(diag, flight.result,
+                            "dedup in-flight motion/barcode");
+                    return flight.result;
+                }
+                if (!finished) {
+                    // Pemilik belum selesai: cari sendiri
+                    // tanpa mendaftar flight baru.
+                    SearchState own = collectCandidatesFresh(id);
+                    fillCandDiag(diag, own,
+                            "cari sendiri (dedup timeout)");
+                    return own;
+                }
+                continue; // pemilik gagal total: coba jadi pemilik
+            }
+            try {
+                SearchState st = collectCandidatesFresh(id);
+                if (st.failCount == 0 && !st.cands.isEmpty()) {
+                    synchronized (CAND_CACHE) {
+                        CAND_CACHE.put(cacheKey, st);
+                        CAND_CACHE_AT.put(cacheKey,
+                                System.currentTimeMillis());
+                    }
+                }
+                flight.result = st;
+                fillCandDiag(diag, st, "pencarian baru");
+                return st;
+            } finally {
+                synchronized (CAND_INFLIGHT) {
+                    if (CAND_INFLIGHT.get(cacheKey) == flight) {
+                        CAND_INFLIGHT.remove(cacheKey);
+                    }
+                }
+                flight.done.countDown();
             }
         }
-        return st;
     }
 
     private static SearchState collectCandidatesFresh(
@@ -2301,23 +2589,28 @@ public final class AppleArt {
         return st;
     }
 
-    private static volatile int lastCandCount = 0;
-    private static volatile int lastFailCount = 0;
+    private static String verifiedText(Candidate cand,
+                                       JSONObject attrs) {
+        return attrs.optString("name") + " | "
+                + attrs.optString("artistName")
+                + " | tahun="
+                + releaseYear(attrs.optString("releaseDate"))
+                + " tipe=" + cand.type + " id=" + cand.id;
+    }
 
     private static MotionResult fetchMotion(ReleaseIdentity id) {
-        MotionResult r = fetchMotionInner(id);
-        r.candCount = lastCandCount;
-        r.failCount = lastFailCount;
+        Diag diag = new Diag();
+        MotionResult r = fetchMotionInner(id, diag);
+        r.diag = diag;
         return r;
     }
 
     private static MotionResult fetchMotionInner(
-            ReleaseIdentity id) {
-        SearchState st = collectCandidates(id);
-        lastCandCount = st.cands.size();
-        lastFailCount = st.failCount;
+            ReleaseIdentity id, Diag diag) {
+        SearchState st = collectCandidates(id, diag);
         boolean titleKnown = !id.title.isEmpty();
         if (st.cands.isEmpty()) {
+            diag.token = "belum diminta (tidak ada kandidat)";
             return new MotionResult(
                     st.failCount > 0 ? ST_TRANSIENT : ST_NO_MATCH, "");
         }
@@ -2357,6 +2650,8 @@ public final class AppleArt {
             Set<Integer> types = new HashSet<>();
             for (Candidate cand : tier) types.add(cand.type);
             if (types.size() > 1) {
+                diag.token = "belum diminta (tipe ambigu)";
+                diag.extra = "tipe kandidat ambigu, tidak ditebak";
                 return new MotionResult(
                         st.failCount > 0
                                 ? ST_TRANSIENT : ST_NO_MATCH,
@@ -2364,8 +2659,10 @@ public final class AppleArt {
             }
         }
 
-        String tok = appleToken(false);
-        if (tok.isEmpty()) return new MotionResult(ST_TRANSIENT, "");
+        String tok = appleToken(false, diag);
+        if (tok.isEmpty()) {
+            return new MotionResult(ST_TOKEN_FAIL, "");
+        }
 
         // Kegagalan query pencarian redundan tidak boleh
         // membatalkan verifikasi katalog yang sudah
@@ -2406,6 +2703,7 @@ public final class AppleArt {
                 // storefront dicek (catalogMatches tetap
                 // wajib tiap kali) sebelum definitif.
                 if (++catalogCalls > 36) {
+                    diag.catalogAdd(stores[s] + ":batas-katalog");
                     return new MotionResult(
                             verifiedNoMotion || successData
                                     ? ST_VERIFIED_PARTIAL
@@ -2420,17 +2718,32 @@ public final class AppleArt {
                     // it as rejected, scrape the NEXT bundle JWT
                     // and retry once, instead of re-accepting the
                     // same token and failing every album again.
+                    diag.catalogAdd(stores[s] + ":" + h.code
+                            + "-token-ditolak,refresh");
                     rejectedTokens.add(tok);
                     tokenRefreshed = true;
-                    tok = appleToken(true);
+                    tok = appleToken(true, diag);
                     if (tok.isEmpty()) {
                         return new MotionResult(
                                 verifiedNoMotion || successData
                                         ? ST_VERIFIED_PARTIAL
-                                        : ST_TRANSIENT, "");
+                                        : ST_TOKEN_FAIL, "");
                     }
                     h = getHttpRetry(url, tok, 512 * 1024);
                 }
+                if (h.code == 401 || h.code == 403) {
+                    // Token hasil refresh pun ditolak: berhenti,
+                    // jangan bakar katalog dengan token mati dan
+                    // jangan kunci negatif rilisan.
+                    diag.catalogAdd(stores[s] + ":" + h.code
+                            + "-token-ditolak");
+                    invalidateToken(tok);
+                    return new MotionResult(
+                            verifiedNoMotion || successData
+                                    ? ST_VERIFIED_PARTIAL
+                                    : ST_TOKEN_FAIL, "");
+                }
+                diag.catalogAdd(stores[s] + ":" + h.code);
                 if (h.code == 429) {
                     // 429 storefront tambahan tidak membatalkan
                     // US/ID terverifikasi / kunci 30 menit.
@@ -2444,6 +2757,8 @@ public final class AppleArt {
                         JSONArray data = new JSONObject(h.body)
                                 .optJSONArray("data");
                         if (data == null || data.length() == 0) {
+                            diag.catalogAdd(stores[s]
+                                    + ":data-kosong");
                             notFound = true;
                             continue;
                         }
@@ -2453,11 +2768,22 @@ public final class AppleArt {
                         if (!catalogMatches(albumObj, attrs, id)) {
                             // Search metadata and catalog identity
                             // disagree: never take this cover.
+                            diag.catalogAdd(stores[s]
+                                    + ":identitas-ditolak");
                             notFound = true;
                             continue;
                         }
                         successData = true;
+                        diag.verified = verifiedText(cand, attrs);
                         List<String> videos = editorialUrls(attrs);
+                        diag.editorial = videos.isEmpty()
+                                ? "kosong (" + stores[s] + ")"
+                                : "ada (" + stores[s] + ", "
+                                        + videos.size() + " URL)";
+                        diag.upc = normalizeUpc(
+                                attrs.optString("upc")).isEmpty()
+                                ? "kosong (" + stores[s] + ")"
+                                : "ada (" + stores[s] + ")";
                         if (!videos.isEmpty()) {
                             return new MotionResult(ST_FOUND, videos);
                         }
@@ -2508,6 +2834,7 @@ public final class AppleArt {
     private static final class InfoResult {
         final int status;
         final ReleaseInfo info;
+        Diag diag;
         InfoResult(int status, ReleaseInfo info) {
             this.status = status;
             this.info = info;
@@ -2526,8 +2853,17 @@ public final class AppleArt {
      * seperti kosong.
      */
     private static InfoResult fetchReleaseInfo(ReleaseIdentity id) {
-        SearchState st = collectCandidates(id);
+        Diag diag = new Diag();
+        InfoResult r = fetchReleaseInfoInner(id, diag);
+        r.diag = diag;
+        return r;
+    }
+
+    private static InfoResult fetchReleaseInfoInner(
+            ReleaseIdentity id, Diag diag) {
+        SearchState st = collectCandidates(id, diag);
         if (st.cands.isEmpty()) {
+            diag.token = "belum diminta (tidak ada kandidat)";
             return new InfoResult(
                     st.failCount > 0 ? ST_TRANSIENT : ST_NO_MATCH,
                     null);
@@ -2550,14 +2886,18 @@ public final class AppleArt {
             Set<Integer> types = new HashSet<>();
             for (Candidate cand : tier) types.add(cand.type);
             if (types.size() > 1) {
+                diag.token = "belum diminta (tipe ambigu)";
+                diag.extra = "tipe kandidat ambigu, tidak ditebak";
                 return new InfoResult(
                         st.failCount > 0
                                 ? ST_TRANSIENT : ST_NO_MATCH,
                         null);
             }
         }
-        String tok = appleToken(false);
-        if (tok.isEmpty()) return new InfoResult(ST_TRANSIENT, null);
+        String tok = appleToken(false, diag);
+        if (tok.isEmpty()) {
+            return new InfoResult(ST_TOKEN_FAIL, null);
+        }
         // Kegagalan query pencarian redundan tidak membatalkan
         // verifikasi katalog; kandidat tetap wajib
         // catalogMatches. US/ID adalah inti: storefront
@@ -2589,6 +2929,7 @@ public final class AppleArt {
             for (int s = 0; s < stores.length; s++) {
                 if (s >= 2 && !successData) break;
                 if (++catalogCalls > 24) {
+                    diag.catalogAdd(stores[s] + ":batas-katalog");
                     return new InfoResult(
                             verifiedKey != null || successData
                                     ? ST_VERIFIED_PARTIAL
@@ -2603,17 +2944,29 @@ public final class AppleArt {
                 Http h = getHttpRetry(url, tok, 512 * 1024);
                 if ((h.code == 401 || h.code == 403)
                         && !tokenRefreshed) {
+                    diag.catalogAdd(stores[s] + ":" + h.code
+                            + "-token-ditolak,refresh");
                     rejectedTokens.add(tok);
                     tokenRefreshed = true;
-                    tok = appleToken(true);
+                    tok = appleToken(true, diag);
                     if (tok.isEmpty()) {
                         return new InfoResult(
                                 verifiedKey != null || successData
                                         ? ST_VERIFIED_PARTIAL
-                                        : ST_TRANSIENT, null);
+                                        : ST_TOKEN_FAIL, null);
                     }
                     h = getHttpRetry(url, tok, 512 * 1024);
                 }
+                if (h.code == 401 || h.code == 403) {
+                    diag.catalogAdd(stores[s] + ":" + h.code
+                            + "-token-ditolak");
+                    invalidateToken(tok);
+                    return new InfoResult(
+                            verifiedKey != null || successData
+                                    ? ST_VERIFIED_PARTIAL
+                                    : ST_TOKEN_FAIL, null);
+                }
+                diag.catalogAdd(stores[s] + ":" + h.code);
                 if (h.code == 429) {
                     // 429 satu storefront tidak langsung
                     // membatalkan storefront inti lain atau
@@ -2627,6 +2980,8 @@ public final class AppleArt {
                         JSONArray data = new JSONObject(h.body)
                                 .optJSONArray("data");
                         if (data == null || data.length() == 0) {
+                            diag.catalogAdd(stores[s]
+                                    + ":data-kosong");
                             notFound = true;
                             continue;
                         }
@@ -2634,12 +2989,22 @@ public final class AppleArt {
                         JSONObject attrs = albumObj == null ? null
                                 : albumObj.optJSONObject("attributes");
                         if (!catalogMatches(albumObj, attrs, id)) {
+                            diag.catalogAdd(stores[s]
+                                    + ":identitas-ditolak");
                             notFound = true;
                             continue;
                         }
                         successData = true;
+                        diag.verified = verifiedText(cand, attrs);
+                        diag.editorial = editorialUrls(attrs)
+                                .isEmpty()
+                                ? "kosong (" + stores[s] + ")"
+                                : "ada (" + stores[s] + ")";
                         String upc = normalizeUpc(
                                 attrs.optString("upc"));
+                        diag.upc = upc.isEmpty()
+                                ? "kosong (" + stores[s] + ")"
+                                : "ada (" + stores[s] + ")";
                         if (!upc.isEmpty()) {
                             return new InfoResult(ST_FOUND,
                                     new ReleaseInfo(upc,
@@ -2839,10 +3204,106 @@ public final class AppleArt {
      * Cached until the JWT's own exp (minus margin) when readable;
      * a failed scrape is throttled in-process so a broken bundle or
      * dead network does not re-download megabytes per album.
+     *
+     * v1.27.4 akar token kosong: halaman /us/browse kini
+     * 2.589.559 byte, melewati batas tampung getHttp 2 MiB,
+     * sehingga respons dibuang utuh, aset JS tidak pernah
+     * ketemu, token kosong, dan fetchMotion/fetchReleaseInfo
+     * mengunci negatif rilisan 30 menit. Sekarang HTML dan
+     * bundle JS dibaca STREAMING dengan jendela geser kecil:
+     * tidak ada tampungan penuh dan tidak ada batas ukuran
+     * yang membuang respons, jadi halaman/bundle yang
+     * membesar lagi tetap terbaca. Kegagalan token hanya
+     * men-throttle token (tokenFailAt), tidak pernah menulis
+     * negatif rilisan (ST_TOKEN_FAIL di pemanggil).
+     * Diag hanya mencatat ok/gagal + tahap, TANPA nilai token.
      */
-    private static synchronized String appleToken(boolean forceRefresh) {
+    private static final class StreamScan {
+        int code = 0;
+        long bytes = 0;
+        boolean stoppedEarly = false;
+        final LinkedHashSet<String> found = new LinkedHashSet<>();
+    }
+
+    /**
+     * Baca URL sebagai aliran, ekstrak grup regex 1 dari
+     * jendela geser (chunk 16 KiB + ekor 8 KiB supaya pola
+     * yang terpotong di batas chunk tetap utuh). Memori
+     * tetap kecil berapa pun ukuran respons; satu-satunya
+     * batas adalah deadline waktu. stopWhen (boleh null)
+     * dipanggil sekali per nilai baru; true menghentikan
+     * aliran lebih awal (JWT diterima). Byte didekode
+     * ISO-8859-1 (1 byte = 1 char) supaya pola ASCII aset
+     * JS/JWT utuh di tengah konten UTF-8 apa pun.
+     */
+    private static StreamScan streamScan(
+            String url, Pattern pattern, int maxFound,
+            long deadlineMs,
+            java.util.function.Predicate<String> stopWhen) {
+        StreamScan scan = new StreamScan();
+        HttpURLConnection c = null;
+        try {
+            c = (HttpURLConnection) new URL(url).openConnection();
+            c.setConnectTimeout(10000);
+            c.setReadTimeout(15000);
+            c.setRequestProperty("User-Agent",
+                    "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36");
+            scan.code = c.getResponseCode();
+            if (scan.code != 200) return scan;
+            InputStream in = c.getInputStream();
+            if ("gzip".equalsIgnoreCase(c.getContentEncoding())) {
+                in = new GZIPInputStream(in);
+            }
+            byte[] buf = new byte[16384];
+            StringBuilder window = new StringBuilder(32768);
+            // Nilai yang sudah dilihat (termasuk yang tidak
+            // masuk found karena cap) tidak dicek ulang tiap
+            // jendela bergeser.
+            Set<String> seen = new HashSet<>();
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                scan.bytes += n;
+                window.append(new String(buf, 0, n,
+                        "ISO-8859-1"));
+                Matcher m = pattern.matcher(window);
+                while (m.find()) {
+                    String value = m.group(1);
+                    if (value == null || seen.contains(value)) {
+                        continue;
+                    }
+                    if (seen.size() < 1024) seen.add(value);
+                    if (scan.found.size() < maxFound) {
+                        scan.found.add(value);
+                    }
+                    if (stopWhen != null && stopWhen.test(value)) {
+                        scan.stoppedEarly = true;
+                        in.close();
+                        return scan;
+                    }
+                }
+                if (window.length() > 16384) {
+                    window.delete(0, window.length() - 8192);
+                }
+                if (System.currentTimeMillis() > deadlineMs) {
+                    scan.code = 0;
+                    break;
+                }
+            }
+            in.close();
+            return scan;
+        } catch (Throwable t) {
+            scan.code = 0;
+            return scan;
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
+    private static synchronized String appleToken(
+            boolean forceRefresh, Diag diag) {
         long now = System.currentTimeMillis();
         if (!forceRefresh && !token.isEmpty() && now < tokenUntil) {
+            if (diag != null) diag.token = "ok (cache)";
             return token;
         }
         if (forceRefresh) {
@@ -2850,32 +3311,76 @@ public final class AppleArt {
             tokenUntil = 0;
         } else if (now - tokenFailAt < 10L * 60 * 1000
                 && tokenFailAt > 0) {
+            if (diag != null) {
+                diag.token = "gagal (throttle token, sisa "
+                        + Math.max(1, (10L * 60 * 1000
+                                - (now - tokenFailAt)) / 60000)
+                        + " menit)";
+            }
+            return "";
+        }
+        long deadline = System.currentTimeMillis() + 90000;
+        // Only the JS bundle route is proven; a JWT embedded in the
+        // HTML itself may belong to another service.
+        StreamScan html = streamScan(
+                "https://music.apple.com/us/browse",
+                Pattern.compile("(?:src|href)=\""
+                        + "(/assets/[^\"]+\\.js(?:\\?[^\"]*)?)\""),
+                32, deadline, null);
+        // Aset yang sudah ketemu tetap dipakai walau aliran
+        // HTML terputus/deadline sesudahnya.
+        if (html.found.isEmpty()) {
+            tokenFailAt = System.currentTimeMillis();
+            if (diag != null) {
+                diag.token = "gagal (stream HTML http="
+                        + html.code + " byte=" + html.bytes
+                        + " asetJS=" + html.found.size() + ")";
+            }
             return "";
         }
         Pattern jwt = Pattern.compile(
-                "eyJ[A-Za-z0-9_-]+\\.eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+");
-        String html = get("https://music.apple.com/us/browse", null,
-                2 * 1024 * 1024);
-        // Only the JS bundle route is proven; a JWT embedded in the
-        // HTML itself may belong to another service.
-        LinkedHashSet<String> assets = new LinkedHashSet<>();
-        for (String attrName : new String[]{"src", "href"}) {
-            Matcher sm = Pattern.compile(
-                    attrName + "=\"(/assets/[^\"]+\\.js(?:\\?[^\"]*)?)\"").matcher(html);
-            while (sm.find()) assets.add(sm.group(1));
-        }
+                "(eyJ[A-Za-z0-9_-]+\\.eyJ[A-Za-z0-9_-]+"
+                        + "\\.[A-Za-z0-9_-]+)");
         int tried = 0;
-        for (String asset : assets) {
+        StringBuilder jsStages = new StringBuilder();
+        for (String asset : html.found) {
             if (++tried > 8) break;
-            String js = get("https://music.apple.com" + asset, null,
-                    8 * 1024 * 1024);
-            Matcher tm = jwt.matcher(js);
-            while (tm.find()) {
-                if (acceptToken(tm.group())) return token;
+            StreamScan js = streamScan(
+                    "https://music.apple.com" + asset, jwt, 64,
+                    deadline, candidate -> acceptToken(candidate));
+            if (jsStages.length() > 0) jsStages.append(", ");
+            jsStages.append("http=").append(js.code)
+                    .append(" byte=").append(js.bytes)
+                    .append(" jwt=").append(js.found.size());
+            if (js.stoppedEarly && !token.isEmpty()) {
+                if (diag != null) {
+                    diag.token = "ok (stream HTML byte="
+                            + html.bytes + " asetJS="
+                            + html.found.size() + "; JS "
+                            + jsStages + ")";
+                }
+                return token;
             }
         }
         tokenFailAt = System.currentTimeMillis();
+        if (diag != null) {
+            diag.token = "gagal (stream HTML byte=" + html.bytes
+                    + " asetJS=" + html.found.size() + "; JS "
+                    + jsStages + "; JWT tidak diterima)";
+        }
         return "";
+    }
+
+    /** Token ditolak katalog sesudah refresh: buang + throttle. */
+    private static synchronized void invalidateToken(String used) {
+        if (used != null && !used.isEmpty()) {
+            rejectedTokens.add(used);
+            if (used.equals(token)) {
+                token = "";
+                tokenUntil = 0;
+            }
+        }
+        tokenFailAt = System.currentTimeMillis();
     }
 
     /** Store a scraped JWT only if it looks like a real bearer token. */

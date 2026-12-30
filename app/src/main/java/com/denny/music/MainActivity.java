@@ -511,10 +511,14 @@ public class MainActivity extends Activity implements Host {
             }
         });
         // Animasi pembuka/splash dihapus (Denny: kadang
-        // keluar). Cold start langsung Beranda; cek update
-        // cold-start tetap jalan seperti sebelumnya.
-        if (savedInstanceState == null)
-            Updater.checkColdStart(MainActivity.this);
+        // keluar). Cold start langsung Beranda. Cek update
+        // selalu dipanggil di sini; Updater yang membedakan
+        // peluncuran baru / proses baru (cek) dari recreate
+        // seproses (tidak cek lagi) -- gate savedInstanceState
+        // di sini dulu membuat restore sesudah proses mati
+        // tidak pernah mengecek.
+        Updater.checkColdStart(MainActivity.this,
+                savedInstanceState != null);
         schedulePrefetch();
         runOneShotExport();
         if (Auth.isLoggedIn(this)) fetchAccount();
@@ -647,9 +651,15 @@ public class MainActivity extends Activity implements Host {
             rebuildShellForTheme();
         }
         checkAccountChanged();
-        Updater.resumePendingInstall(this);
         // v1.5.7 (Denny): dialog pembaruan hanya saat aplikasi
-        // baru dibuka, jangan setiap saat -- tidak cek di resume.
+        // baru dibuka, jangan setiap saat -- tidak ada cek
+        // baru di resume. deliverPendingUpdate hanya
+        // menyampaikan hasil cek cold-start yang tertunda
+        // (activity belum fokus / aplikasi sempat di latar),
+        // dan hanya bila installer pending tidak dibuka.
+        if (!Updater.resumePendingInstall(this)) {
+            Updater.deliverPendingUpdate(this);
+        }
         main.removeCallbacks(poll);
         main.post(poll);
         try {

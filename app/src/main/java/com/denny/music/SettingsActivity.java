@@ -6244,14 +6244,19 @@ public class SettingsActivity extends Activity {
 
     private String albumDiagText() {
         String raw = AlbumDiag.text(this);
+        // v1.27.4: tahap cover bergerak + barcode UPC
+        // (kandidat/query gagal/token ok-gagal tanpa nilai
+        // token/HTTP katalog/identitas/editorial-UPC/
+        // unduhan/sisa kunci/gate) dari AppleArt.
         String motion = AppleArt.lastMotionDiag();
+        String info = AppleArt.lastInfoDiag();
+        String apple = (motion.isEmpty() ? "" : "\n\n" + motion)
+                + (info.isEmpty() ? "" : "\n\n" + info);
         if (raw == null || raw.isEmpty()) {
             return t("Belum ada album yang dibuka.",
-                    "No album has been opened yet.")
-                    + (motion.isEmpty() ? "" : "\n\n" + motion);
+                    "No album has been opened yet.") + apple;
         }
-        return sanitizeDiagnostics(raw)
-                + (motion.isEmpty() ? "" : "\n\n" + motion);
+        return sanitizeDiagnostics(raw) + apple;
     }
 
     private String playlistDiagText() {

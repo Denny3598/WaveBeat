@@ -53,7 +53,33 @@ public final class Updater {
             "https://github.com/Denny3598/WaveBeat/releases/latest";
     private static volatile boolean inFlight = false;
     private static boolean checkedThisLaunch = false;
-    private static volatile long lastCheckMs = 0;
+    // MainActivity pertama di proses ini sudah dibuat.
+    // Membedakan restore sesudah proses mati (cold start
+    // sungguhan, savedInstanceState terisi) dari recreate
+    // di proses yang sama (rotasi/restore activity).
+    private static boolean mainCreatedThisProcess = false;
+    // Activity cold-start terbaru yang menunggu hasil cek
+    // yang sedang berjalan dari activity sebelumnya
+    // (hapus recent lalu buka lagi selagi cek belum
+    // selesai): hasil dialihkan ke sini, bukan dibuang
+    // bersama activity lama yang sudah mati.
+    private static volatile java.lang.ref.WeakReference<Activity>
+            awaitingActivity;
+    private static volatile int checkGen = 0;
+    private static volatile int awaitingGen = -1;
+    // Hasil cek "ada update" yang belum bisa ditampilkan
+    // (activity mati / belum fokus / aplikasi di latar):
+    // disampaikan ke cold start / resume berikutnya,
+    // bukan hilang diam-diam. Kedaluwarsa 15 menit
+    // supaya resume lama tidak memunculkan dialog basi;
+    // cold start sesudah itu mengecek ulang dari awal.
+    private static volatile String pendingLatest;
+    private static volatile String pendingNotes;
+    private static volatile String pendingApkUrl;
+    private static volatile String pendingApkName;
+    private static volatile long pendingAtMs = 0;
+    private static final android.os.Handler MAIN_HANDLER =
+            new android.os.Handler(android.os.Looper.getMainLooper());
     private static volatile boolean dialogShowing = false;
     private static volatile String dismissedVersion = "";
     private static volatile boolean downloadCancelled = false;
@@ -114,22 +140,141 @@ public final class Updater {
      * dibuka setelah dihapus dari recent apps. Hapus recent
      * tidak selalu membunuh proses (layanan pemutar masih
      * hidup), jadi penjaga sekali-per-proses di atas membuat
-     * cek tidak pernah jalan lagi. Cold start = MainActivity
-     * dibuat baru tanpa savedInstanceState; di titik itu cek
-     * selalu jalan lagi dan penolakan versi sebelumnya di
-     * proses yang sama tidak menahannya. Resume dari recent
-     * tanpa hapus tidak membuat activity baru, jadi dialog
-     * tidak muncul setiap saat.
+     * cek tidak pernah jalan lagi. Resume dari recent tanpa
+     * hapus tidak membuat activity baru, jadi dialog tidak
+     * muncul setiap saat.
+     *
+     * v1.27.4 (Denny): dialog tetap tidak keluar sesudah
+     * hapus recent lalu buka lagi. Akarnya throttle 5 menit
+     * (G47) di sini: proses yang selamat dari hapus recent
+     * membawa lastCheckMs cek sebelumnya, jadi buka lagi
+     * dalam 5 menit langsung ditolak sebelum mengecek --
+     * persis pola tes hapus-lalu-buka-lagi. Throttle waktu
+     * dihapus: batasnya sekarang pembuatan MainActivity
+     * itu sendiri. MainActivity baru tanpa keadaan
+     * tersimpan = peluncuran baru (hapus recent / buka
+     * sesudah keluar), selalu cek dan "Nanti saja" lama
+     * tidak menahan. MainActivity pertama di proses baru
+     * dengan keadaan tersimpan = proses mati lalu dipulih
+     * sistem, juga cold start sungguhan, selalu cek.
+     * Recreate berkeadaan-tersimpan di proses yang sama
+     * (rotasi di luar configChanges, activity dipulih dari
+     * tumpukan) bukan peluncuran baru: tidak cek lagi,
+     * dialog tidak berulang.
      */
-    public static void checkColdStart(Activity activity) {
-        if (activity == null || dialogAlive()) return;
-        // Fan-out cold start dibatasi (G47): cek otomatis
-        // paling sering 5 menit sekali per proses.
-        if (System.currentTimeMillis() - lastCheckMs < 5L * 60 * 1000
-                && lastCheckMs > 0) return;
+    public static void checkColdStart(Activity activity,
+                                      boolean restored) {
+        if (activity == null) return;
+        boolean firstInProcess = !mainCreatedThisProcess;
+        mainCreatedThisProcess = true;
+        if (restored && !firstInProcess) return;
+        if (dialogAlive()) return;
         checkedThisLaunch = true;
         dismissedVersion = "";
+        // Hasil cek sebelumnya yang tertunda (activity lama
+        // mati/belum fokus) ditampilkan di sini; bila sudah
+        // kedaluwarsa deliverPendingUpdate membuangnya dan
+        // cek segar di bawah yang jalan.
+        if (deliverPendingUpdate(activity)) return;
+        if (inFlight) {
+            // Cek dari peluncuran sebelumnya masih berjalan:
+            // jangan mulai cek kedua, alihkan hasilnya ke
+            // activity baru ini (activity lama sudah mati
+            // sesudah hapus recent).
+            awaitingGen = checkGen;
+            awaitingActivity =
+                    new java.lang.ref.WeakReference<>(activity);
+            return;
+        }
         check(activity);
+    }
+
+    /**
+     * Sampaikan hasil cek cold-start yang tertunda karena
+     * activity saat itu mati, belum dapat fokus jendela,
+     * atau aplikasi sedang di latar. Ini BUKAN cek baru:
+     * resume biasa tidak pernah mengecek, hanya menerima
+     * hasil yang memang sudah ditemukan. Mengembalikan
+     * true bila ada hasil tertunda yang masih berlaku
+     * (sudah ditampilkan, atau sedang menunggu fokus).
+     */
+    public static boolean deliverPendingUpdate(Activity activity) {
+        String latest = pendingLatest;
+        if (latest == null || activity == null) return false;
+        if (System.currentTimeMillis() - pendingAtMs
+                > 15L * 60 * 1000
+                || latest.equals(dismissedVersion)
+                || compareVersions(latest,
+                        currentVersion(activity)) <= 0) {
+            clearPendingUpdate();
+            return false;
+        }
+        if (dialogAlive() || activity.isFinishing()
+                || activity.isDestroyed()) return true;
+        if (!activity.hasWindowFocus()) {
+            // onResume berjalan sebelum fokus jendela
+            // didapat, dan izin notifikasi bisa menahan
+            // fokus sesaat: tunggu fokus, jangan buang.
+            schedulePendingRetry(activity, 0);
+            return true;
+        }
+        String notes = pendingNotes;
+        String apkUrl = pendingApkUrl;
+        String apkName = pendingApkName;
+        clearPendingUpdate();
+        showUpdateDialog(activity, currentVersion(activity),
+                latest, notes, apkUrl, apkName);
+        return true;
+    }
+
+    /** Activity penerima hasil cek gen ini: cold start
+     *  terbaru yang menunggu, bila masih hidup; selain itu
+     *  activity asal cek. */
+    private static Activity awaitingTarget(int gen,
+                                           Activity fallback) {
+        if (awaitingGen == gen && awaitingActivity != null) {
+            Activity a = awaitingActivity.get();
+            if (a != null && !a.isFinishing() && !a.isDestroyed()) {
+                return a;
+            }
+            if (a != null && (fallback.isFinishing()
+                    || fallback.isDestroyed())) return a;
+        }
+        return fallback;
+    }
+
+    private static void clearAwaiting(int gen) {
+        if (awaitingGen == gen) {
+            awaitingActivity = null;
+            awaitingGen = -1;
+        }
+    }
+
+    private static void clearPendingUpdate() {
+        pendingLatest = null;
+        pendingNotes = null;
+        pendingApkUrl = null;
+        pendingApkName = null;
+        pendingAtMs = 0;
+    }
+
+    /** Tunggu fokus jendela sampai ~30 detik; sesudah itu
+     *  hasil tetap tertunda untuk resume/cold start
+     *  berikutnya (belum kedaluwarsa 15 menit). */
+    private static void schedulePendingRetry(Activity activity,
+                                             int attempt) {
+        if (attempt >= 75) return;
+        final java.lang.ref.WeakReference<Activity> ref =
+                new java.lang.ref.WeakReference<>(activity);
+        MAIN_HANDLER.postDelayed(() -> {
+            if (pendingLatest == null || dialogAlive()) return;
+            Activity a = ref.get();
+            if (a == null || a.isFinishing() || a.isDestroyed()) {
+                return;
+            }
+            if (a.hasWindowFocus()) deliverPendingUpdate(a);
+            else schedulePendingRetry(a, attempt + 1);
+        }, 400);
     }
 
     /**
@@ -146,6 +291,9 @@ public final class Updater {
         if (activity == null) return;
         dismissedVersion = ""; // manual abaikan Nanti saja
         pendingResumeTried = false;
+        // Hasil tertunda lama digantikan cek segar ini,
+        // supaya dialog yang sama tidak keluar dua kali.
+        clearPendingUpdate();
         // F65: pending lama tidak mengalahkan rilis lebih
         // baru; cek latest dulu, pending setara dipakai di
         // dalam check().
@@ -244,7 +392,7 @@ public final class Updater {
             return;
         }
         inFlight = true;
-        lastCheckMs = System.currentTimeMillis();
+        final int gen = ++checkGen;
         new Thread(() -> {
             HttpURLConnection conn = null;
             try {
@@ -254,6 +402,7 @@ public final class Updater {
                 String loc = conn.getHeaderField("Location");
                 if ((code != 301 && code != 302 && code != 307 && code != 308)
                         || loc == null) {
+                    clearAwaiting(gen);
                     reportManual(activity, manual,
                             tr(activity, "Cek pembaruan gagal")
                                     + " (HTTP " + code + ")");
@@ -267,6 +416,7 @@ public final class Updater {
                 try { tag = java.net.URLDecoder.decode(tag, "UTF-8"); }
                 catch (Throwable ignored) {}
                 if (!tag.matches("v[0-9]{1,9}(\\.[0-9]{1,9}){1,3}")) {
+                    clearAwaiting(gen);
                     reportManual(activity, manual,
                             tr(activity, "Cek pembaruan gagal"));
                     return;
@@ -275,6 +425,7 @@ public final class Updater {
                 String current = currentVersion(activity);
                 if (latest.isEmpty() || compareVersions(latest, current) <= 0
                         || (!manual && latest.equals(dismissedVersion))) {
+                    clearAwaiting(gen);
                     reportManual(activity, manual,
                             tr(activity, "Sudah versi terbaru")
                                     + " (v" + current + ")");
@@ -294,12 +445,21 @@ public final class Updater {
                         clearPending(activity);
                         pruneOldApks(activity);
                     } else if (latest.equals(pendV)
-                            && resumePendingInstall(activity)) {
+                            && !awaitingTarget(gen, activity)
+                                    .isFinishing()
+                            && !awaitingTarget(gen, activity)
+                                    .isDestroyed()
+                            && resumePendingInstall(
+                                    awaitingTarget(gen, activity))) {
+                        clearAwaiting(gen);
                         return;
                     }
                     String badV = pp.getString(
                             "updaterBadVersion", "");
-                    if (latest.equals(badV) && !manual) return;
+                    if (latest.equals(badV) && !manual) {
+                        clearAwaiting(gen);
+                        return;
+                    }
                 } catch (Throwable ignored) {}
                 String apkName = "WaveBeat-v" + latest + ".apk";
                 String apkUrl = "https://github.com/Denny3598/WaveBeat"
@@ -310,18 +470,47 @@ public final class Updater {
                 // Sekarang diambil dari description Release versi
                 // itu sendiri (atom GitHub, tanpa kuota API).
                 String notes = fetchReleaseNotes(tag);
-                activity.runOnUiThread(() -> {
-                    if (activity.isFinishing() || activity.isDestroyed()
-                            || !activity.hasWindowFocus()) {
-                        reportManual(activity, manual,
-                                tr(activity, "Pembaruan tersedia")
+                MAIN_HANDLER.post(() -> {
+                    // Activity cold-start terbaru yang
+                    // menunggu cek ini menang atas activity
+                    // asal (yang bisa sudah mati sesudah
+                    // hapus recent).
+                    Activity target = awaitingTarget(gen, activity);
+                    clearAwaiting(gen);
+                    if (dialogAlive()) return;
+                    if (!manual && latest.equals(dismissedVersion)) {
+                        return;
+                    }
+                    if (target.isFinishing() || target.isDestroyed()
+                            || !target.hasWindowFocus()) {
+                        // Dulu hasil dibuang diam-diam di
+                        // sini (fokus belum didapat / activity
+                        // mati / aplikasi di latar) dan tidak
+                        // ada cek ulang sampai cold start
+                        // berikutnya yang pun ditahan throttle.
+                        // Sekarang ditunda: disampaikan saat
+                        // fokus kembali, resume, atau cold
+                        // start berikutnya.
+                        pendingLatest = latest;
+                        pendingNotes = notes;
+                        pendingApkUrl = apkUrl;
+                        pendingApkName = apkName;
+                        pendingAtMs = System.currentTimeMillis();
+                        if (!target.isFinishing()
+                                && !target.isDestroyed()) {
+                            schedulePendingRetry(target, 0);
+                        }
+                        reportManual(target, manual,
+                                tr(target, "Pembaruan tersedia")
                                         + " v" + latest);
                         return;
                     }
-                    showUpdateDialog(activity, current, latest, notes,
+                    clearPendingUpdate();
+                    showUpdateDialog(target, current, latest, notes,
                             apkUrl, apkName);
                 });
             } catch (Throwable t) {
+                clearAwaiting(gen);
                 reportManual(activity, manual,
                         tr(activity, "Cek pembaruan gagal"));
             } finally {
@@ -467,13 +656,31 @@ public final class Updater {
         bar.setProgressDrawable(layers);
         card.addView(bar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(activity, 10)));
+        // Label unduhan di kiri, persentase di pinggir
+        // kanan bawah bar progress (mock Denny 2026-12-30).
+        LinearLayout progressRow = new LinearLayout(activity);
+        progressRow.setOrientation(LinearLayout.HORIZONTAL);
+        progressRow.setGravity(Gravity.CENTER_VERTICAL);
         TextView progressLabel = Ui.text(activity,
                 tr(activity, "Siap diunduh") + " 🎧", 13, false, pal.muted);
+        progressLabel.setSingleLine(true);
+        progressLabel.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        progressRow.addView(progressLabel,
+                new LinearLayout.LayoutParams(0,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView percentLabel = Ui.text(activity, "", 13, false, pal.muted);
+        percentLabel.setGravity(Gravity.END);
+        percentLabel.setSingleLine(true);
+        LinearLayout.LayoutParams pctLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        pctLp.leftMargin = Ui.dp(activity, 12);
+        progressRow.addView(percentLabel, pctLp);
         LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         plp.topMargin = Ui.dp(activity, 8);
-        card.addView(progressLabel, plp);
+        card.addView(progressRow, plp);
 
         // Thin divider below the progress bar (Denny, 2026-12-17).
         View divider2 = new View(activity);
@@ -608,10 +815,10 @@ public final class Updater {
             update.setAlpha(0.6f);
             later.setText(tr(activity, "Batal"));
             dialog.setCancelable(true);
-            progressLabel.setText(
-                    tr(activity, "Mengunduh update…") + " 0%");
+            progressLabel.setText(tr(activity, "Mengunduh update…"));
+            percentLabel.setText("0%");
             downloadAndInstall(activity, apkUrl, apkName, latest,
-                    dialog, bar, progressLabel);
+                    dialog, bar, progressLabel, percentLabel);
         });
         dialog.setOnDismissListener(d -> {
             dialogShowing = false;
@@ -812,7 +1019,8 @@ public final class Updater {
                                            String latest,
                                            Dialog dialog,
                                            ProgressBar bar,
-                                           TextView progressLabel) {
+                                           TextView progressLabel,
+                                           TextView percentLabel) {
         final int gen = DOWNLOAD_GEN.get();
         new Thread(() -> {
             File part = null;
@@ -904,8 +1112,8 @@ public final class Updater {
                             activity.runOnUiThread(() -> {
                                 bar.setProgress(shown);
                                 progressLabel.setText(tr(activity,
-                                        "Mengunduh update…")
-                                        + " " + shown + "%");
+                                        "Mengunduh update…"));
+                                percentLabel.setText(shown + "%");
                             });
                         }
                     }
@@ -955,6 +1163,7 @@ public final class Updater {
                     progressLabel.setText(tr(activity,
                             "Selesai diunduh, memasang…")
                             + " 🎉");
+                    percentLabel.setText("100%");
                     dialog.dismiss();
                     install(activity, apk);
                 });

@@ -1670,26 +1670,29 @@ public final class Ui {
                     break;
                 }
                 case MUSIC_NOTE: {
-                    // v1.27.3 (Denny): ikon K-Pop Hits rusak
-                    // karena kepala kanan lebih tinggi, tangkai
-                    // beda panjang, balok miring. Sekarang dua
-                    // kepala sejajar sama besar, tangkai sama
-                    // panjang/tebal, balok mendatar — sejajar
-                    // ikon kartu Radio lain (kotak 3,5-20,5 x
-                    // 4-20, tengah 12).
+                    // v1.27.4 lokal (Denny): siluet digambar
+                    // ulang ramping — kepala oval lebih kecil
+                    // (4,6x3,4, dulu 6x4,5), tangkai tipis 1,15
+                    // (dulu 1,8) berakhir di DALAM kepala
+                    // (dasar 17,6 di atas pusat 17,9, tepi kanan
+                    // tangkai 8,5/19,7 tidak melewati ujung
+                    // kepala 8,59/19,79) jadi tidak ada tonjolan/
+                    // takik, balok tipis 2,1 (dulu 3,2).
+                    // Siluet 4,2-19,8 x 4,2-19,7: lebar optik
+                    // sejajar ikon kartu Radio lain.
                     c.save();
-                    c.rotate(-18, 6.5f, 17.75f);
-                    c.drawOval(new RectF(3.5f, 15.5f, 9.5f, 20),
+                    c.rotate(-18, 6.4f, 17.9f);
+                    c.drawOval(new RectF(4.1f, 16.2f, 8.7f, 19.6f),
                             fill);
                     c.restore();
                     c.save();
-                    c.rotate(-18, 17f, 17.75f);
-                    c.drawOval(new RectF(14, 15.5f, 20, 20),
+                    c.rotate(-18, 17.6f, 17.9f);
+                    c.drawOval(new RectF(15.3f, 16.2f, 19.9f, 19.6f),
                             fill);
                     c.restore();
-                    c.drawRect(8.7f, 4, 10.5f, 17.75f, fill);
-                    c.drawRect(19.2f, 4, 21, 17.75f, fill);
-                    c.drawRect(8.7f, 4, 21, 7.2f, fill);
+                    c.drawRect(7.35f, 4.2f, 8.5f, 17.6f, fill);
+                    c.drawRect(18.55f, 4.2f, 19.7f, 17.6f, fill);
+                    c.drawRect(7.35f, 4.2f, 19.7f, 6.3f, fill);
                     break;
                 }
                 case CHILL_WAVES: {
