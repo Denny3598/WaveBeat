@@ -43,7 +43,6 @@ public interface Host {
         if (item == null || item.videoId == null
                 || item.videoId.isEmpty()) return;
         final long gen = VIDEO_AUDIO_GEN.incrementAndGet();
-        toast("Memuat versi audio\u2026");
         InnerTube.Song before = PlayerService.currentSong();
         String beforeId = before == null || before.videoId == null
                 ? "" : before.videoId;
@@ -77,6 +76,12 @@ public interface Host {
 
     /** Long-press: same menu, floating centre popup (v1.6.6). */
     default void songMenuLong(InnerTube.Song song) { songMenu(song); }
+
+    /** Tahan lama kartu Album/Single/EP: menu rilisan
+     *  melayang di tengah, sama di semua tempat. */
+    default void albumMenuLong(Api.Item item) {
+        SongMenu.showAlbum(this, item);
+    }
 
     void toast(String msg);
 

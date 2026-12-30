@@ -1645,7 +1645,13 @@ public final class Api {
                 // Kartu mix lagu benih di rak mix diubah jadi
                 // kartu mix dulu, bukan dibuang sebagai video.
                 List<Item> source = s.items;
-                if (!s.videoShelf && isMixShelf(s)) {
+                if (!s.videoShelf && isSongMixShelf(s)) {
+                    // Mix lagu struktural/judul: benih tetap
+                    // lagu, bukan kartu mix; minoritas bukan
+                    // lagu di rak umum tetap terjangkau.
+                    source = normalizeSongMixSection(
+                            s, false, false).items;
+                } else if (!s.videoShelf && isMixShelf(s)) {
                     source = new ArrayList<>();
                     for (Item i : s.items) {
                         source.add(isPlaylistCardInMixShelf(i)
@@ -3012,12 +3018,148 @@ public final class Api {
             Pattern.compile("^(podcast|episode)\\b", Pattern.CASE_INSENSITIVE);
     private static final Pattern LISTEN_AGAIN_RE =
             Pattern.compile("dengarkan lagi|dengar semula|listen again|escuchar de nuevo|ouvir novamente|\uB2E4\uC2DC \uB4E3\uAE30|\u3082\u3046\u4E00\u5EA6\u805E\u304F|\u518D\u542C\u4E00\u6B21|\u092B\u093F\u0930 \u0938\u0941\u0928\u0947\u0902|\u0627\u0633\u062A\u0645\u0639 \u0645\u062C\u062F\u062F\u064B\u0627", Pattern.CASE_INSENSITIVE);
+    // Cadangan judul saja; bentuk jamak server (en "Song
+    // mixes", es "Mixes de canciones", pt "Mixes de
+    // m\u00fasicas") ikut. Deteksi utama struktural di
+    // isSongMixShelf, jadi judul bahasa lain (ko/ja/ar/zh
+    // dll) tidak perlu ditebak di sini.
     private static final Pattern SONG_MIX_RE = Pattern.compile(
-            "^\\s*(mix lagu|song mix|mix de canciones|"
-                    + "mix de m\\u00fasicas)\\s*$",
+            "^\\s*(mix lagu|song mix(?:es)?|"
+                    + "mix(?:es)? de canciones|"
+                    + "mix(?:es)? de m\\u00fasicas|"
+                    + "mix(?:es)? de musicas)\\s*$",
             Pattern.CASE_INSENSITIVE);
     private static final Pattern LAGU_PREFIX_RE =
             Pattern.compile("^lagu\\b", Pattern.CASE_INSENSITIVE);
+
+    /** Playlist radio benih satu item: playlistId, atau
+     *  browseId VL-nya dibuka bila playlistId kosong. */
+    private static String songMixSeedPlaylistId(Item i) {
+        if (i == null) return "";
+        String pl = nz(i.playlistId);
+        if (!pl.isEmpty()) return pl;
+        String b = nz(i.browseId);
+        return b.startsWith("VL") && b.length() > 2
+                ? b.substring(2) : b;
+    }
+
+    /** Item Mix lagu: lagu yang bisa diputar, identitas
+     *  radionya persis RDAMVM + videoId-nya sendiri.
+     *  Beda dari kartu mix sungguhan (kind mix/playlist,
+     *  playlistId RDCLAK/RDTMAK dll) dan dari lagu di
+     *  antrean/playlist (playlistId sama untuk semua
+     *  item atau kosong, bukan RDAMVM+videoId sendiri). */
+    private static boolean isSongMixSeedItem(Item i) {
+        return i != null && "song".equals(i.kind)
+                && !nz(i.videoId).isEmpty()
+                && ("RDAMVM" + i.videoId)
+                        .equals(songMixSeedPlaylistId(i));
+    }
+
+    /** Bentuk terlanjur terkonversi kartu mix oleh jalur
+     *  lama (kind mix, identitas benih sama persis);
+     *  hanya untuk normalisasi cache Beranda. */
+    private static boolean isConvertedSongMixSeedItem(Item i) {
+        return i != null && "mix".equals(i.kind)
+                && !nz(i.videoId).isEmpty()
+                && ("RDAMVM" + i.videoId)
+                        .equals(songMixSeedPlaylistId(i));
+    }
+
+    /** Rak Mix lagu secara struktural, bahasa judul apa
+     *  pun: mayoritas item lagu benih RDAMVM+videoId
+     *  sendiri. Ini daftar lagu (4 baris di Beranda),
+     *  bukan rak kartu mix dan bukan isi Radio. */
+    private static boolean isStructuralSongMixShelf(Section s) {
+        if (s == null || s.items == null || s.items.isEmpty()) {
+            return false;
+        }
+        int seeds = 0;
+        for (Item i : s.items) {
+            if (isSongMixSeedItem(i)) seeds++;
+        }
+        return seeds > 0 && seeds * 2 >= s.items.size();
+    }
+
+    private static boolean isSongMixShelf(Section s) {
+        return s != null && (isStructuralSongMixShelf(s)
+                || SONG_MIX_RE.matcher(nz(s.title)).matches());
+    }
+
+    /** Rak Beranda lama yang item Mix lagunya sudah
+     *  terlanjur jadi kartu mix: mayoritas identitas
+     *  benih (kind song/mix), minimal satu terkonversi,
+     *  dan bukan rak Mix Anda. Hanya dipakai saat
+     *  membaca/menulis cache Beranda; rak mix sungguhan
+     *  dari server tidak pernah dinilai dari sini. */
+    private static boolean isConvertedSongMixShelf(Section s) {
+        if (s == null || s.items == null || s.items.isEmpty()
+                || YOUR_MIX_RE.matcher(nz(s.title)).find()) {
+            return false;
+        }
+        int seeds = 0, converted = 0;
+        for (Item i : s.items) {
+            if (isSongMixSeedItem(i)) {
+                seeds++;
+            } else if (isConvertedSongMixSeedItem(i)) {
+                seeds++;
+                converted++;
+            }
+        }
+        return converted > 0 && seeds * 2 >= s.items.size();
+    }
+
+    /** Salinan item benih sebagai lagu: kind song,
+     *  playlistId radio dipertahankan, browseId kartu
+     *  (VL+RDAMVM+videoId) hasil konversi lama dibuang
+     *  supaya bentuknya lagu lagi, bukan kartu. */
+    private static Item asSongMixSongItem(Item i) {
+        Item c = copyItem(i);
+        c.kind = "song";
+        String seedPl = "RDAMVM" + nz(c.videoId);
+        if (nz(c.playlistId).isEmpty()) c.playlistId = seedPl;
+        if (seedPl.equals(nz(c.browseId))
+                || ("VL" + seedPl).equals(nz(c.browseId))) {
+            c.browseId = "";
+        }
+        return c;
+    }
+
+    /** Normalisasi rak Mix lagu (struktural/judul/bentuk
+     *  terkonversi cache): benih jadi lagu. dropNonSongs
+     *  (Beranda/cache Beranda) membuang minoritas bukan
+     *  lagu tercatat, supaya rak tampil murni 4 baris;
+     *  tanpa itu minoritas tetap terjangkau apa adanya.
+     *  Rak lain dikembalikan apa adanya. */
+    private static Section normalizeSongMixSection(
+            Section s, boolean dropNonSongs,
+            boolean allowConverted) {
+        if (s == null || s.items == null
+                || (!isSongMixShelf(s)
+                    && !(allowConverted
+                        && isConvertedSongMixShelf(s)))) {
+            return s;
+        }
+        List<Item> items = new ArrayList<>();
+        int dropped = 0;
+        for (Item i : s.items) {
+            if (i == null) { dropped++; continue; }
+            if (isSongMixSeedItem(i)
+                    || isConvertedSongMixSeedItem(i)) {
+                items.add(asSongMixSongItem(i));
+            } else if ("song".equals(i.kind)
+                    && !nz(i.videoId).isEmpty()) {
+                items.add(copyItem(i));
+            } else if (dropNonSongs) {
+                dropped++;
+            } else {
+                items.add(i);
+            }
+        }
+        Section out = copySectionWithItems(s, items);
+        out.droppedCount += dropped;
+        return out;
+    }
 
     public static boolean isListenAgainShelf(String title) {
         return title != null && LISTEN_AGAIN_RE.matcher(title).find();
@@ -3075,19 +3217,34 @@ public final class Api {
         Set<String> seen = new HashSet<>();
         List<Item> items = new ArrayList<>();
         int dropped = 0;
-        boolean mixShelf = isMixShelf(s);
-        boolean songMix = SONG_MIX_RE.matcher(nz(s.title)).matches();
+        // Struktural dulu (mayoritas lagu benih
+        // RDAMVM+videoId sendiri), judul hanya cadangan:
+        // "Song mixes"/judul bahasa lain tetap daftar
+        // lagu 4 baris, tidak jadi kartu mix.
+        boolean songMix = isSongMixShelf(s);
+        boolean mixShelf = !songMix && isMixShelf(s);
         for (Item raw : s.items == null ? Collections.<Item>emptyList() : s.items) {
             Item i = mixShelf && isPlaylistCardInMixShelf(raw)
                     ? asMixItem(raw) : raw;
             if (songMix && i != null) {
                 // Mix lagu is a song list, not mix cards: RD
                 // playlistId is only the radio identity of
-                // each playable song. Reclassify so Beranda
-                // renders the 4-row swipeable paged list.
-                if (nz(i.videoId).isEmpty()) { dropped++; continue; }
-                i = copyItem(i);
-                i.kind = "song";
+                // each playable song. Benih (termasuk bentuk
+                // kartu terkonversi) dan lagu lain jadi
+                // kind song supaya Beranda render 4 baris;
+                // minoritas bukan lagu gugur tercatat, tidak
+                // disamarkan jadi lagu dan tidak merusak
+                // kemurnian rak lagu.
+                if (isSongMixSeedItem(i)
+                        || isConvertedSongMixSeedItem(i)) {
+                    i = asSongMixSongItem(i);
+                } else if ("song".equals(i.kind)
+                        && !nz(i.videoId).isEmpty()) {
+                    i = copyItem(i);
+                } else {
+                    dropped++;
+                    continue;
+                }
             }
             if (i == null || nz(i.title).isEmpty()) continue;
             // Rak campuran: item bukan-lagu (album/artis/
@@ -3760,7 +3917,11 @@ public final class Api {
     // sections, 20 items each) so a normal Beranda is never
     // truncated, while a corrupt/hostile value stays bounded.
 
-    private static final int HOME_CACHE_VERSION = 4;
+    // v5: cache lama bisa menyimpan Mix lagu bahasa
+    // lain sebagai kartu kind mix; versi lama dibuang,
+    // bukan ditampilkan, dan rak Mix lagu dinormalisasi
+    // jadi lagu saat dibaca/ditulis di bawah.
+    private static final int HOME_CACHE_VERSION = 5;
     private static final int HOME_CACHE_MAX_SECTIONS = 24;
     private static final int HOME_CACHE_MAX_ITEMS = 64;
     private static final int HOME_CACHE_MAX_CHARS = 512 * 1024;
@@ -3862,7 +4023,15 @@ public final class Api {
                             so.optInt("droppedCount", 0));
                     // Cache versi lama tidak menghidupkan lagi
                     // section Jenis musik & suasana di Beranda.
-                    if (!isMoodGenreHomeShelf(sec)) out.add(sec);
+                    // Mix lagu yang terlanjur tersimpan sebagai
+                    // kartu mix dinormalisasi jadi lagu murni
+                    // (4 baris), minoritas bukan lagu gugur.
+                    sec = normalizeSongMixSection(
+                            sec, true, true);
+                    if (!sec.items.isEmpty()
+                            && !isMoodGenreHomeShelf(sec)) {
+                        out.add(sec);
+                    }
                 }
             }
             return out;
@@ -3893,8 +4062,13 @@ public final class Api {
         }
         try {
             JSONArray arr = new JSONArray();
-            for (Section s : sections) {
+            for (Section rawSection : sections) {
                 if (arr.length() >= HOME_CACHE_MAX_SECTIONS) break;
+                // Jangan pernah menulis Mix lagu sebagai
+                // kartu mix ke cache v5, dari jalur mana pun
+                // section ini datang.
+                Section s = normalizeSongMixSection(
+                        rawSection, true, true);
                 if (s == null || nz(s.title).trim().isEmpty()
                         || s.items == null || s.items.isEmpty()) continue;
                 JSONArray items = new JSONArray();
@@ -5412,8 +5586,12 @@ public final class Api {
         // "Mix lagu" is a list of playable songs carrying
         // RD radio identity, not a shelf of mix cards. It
         // belongs on Beranda as 4-row pages and must not
-        // leak into Radio as cards.
-        if (SONG_MIX_RE.matcher(nz(sh.title)).matches()) {
+        // leak into Radio as cards. Struktural (mayoritas
+        // lagu benih RDAMVM+videoId sendiri) bahasa apa
+        // pun; judul hanya cadangan. Tanpa ini judul
+        // jamak/bahasa lain lolos jadi rak mix karena
+        // playlistId benih berawalan RD.
+        if (isSongMixShelf(sh)) {
             return false;
         }
         if (!YOUR_MIX_RE.matcher(nz(sh.title)).find()
@@ -5487,7 +5665,9 @@ public final class Api {
      * atau kosong sesudah dibersihkan.
      */
     private static Section cleanRadioMixShelf(Section sh) {
-        if (!isMixShelf(sh)) return null;
+        // Mix lagu tidak pernah masuk Radio sebagai kartu,
+        // judul bahasa apa pun (struktural).
+        if (isSongMixShelf(sh) || !isMixShelf(sh)) return null;
         List<Item> items = new ArrayList<>();
         Set<String> seen = new HashSet<>();
         int dropped = 0;
@@ -5551,7 +5731,8 @@ public final class Api {
     private static int yourMixCardCount(List<Section> shelves) {
         int n = 0;
         for (Section sh : shelves) {
-            if (!YOUR_MIX_RE.matcher(nz(sh.title)).find()) {
+            if (isSongMixShelf(sh)
+                    || !YOUR_MIX_RE.matcher(nz(sh.title)).find()) {
                 continue;
             }
             for (Item i : sh.items) {
@@ -5673,12 +5854,15 @@ public final class Api {
                     List<Section> shelves =
                             parseShelvesOrdered(root);
                     for (Section sh : shelves) {
-                        if (YOUR_MIX_RE.matcher(nz(sh.title))
-                                .find() || isMixShelf(sh)) {
+                        if (!isSongMixShelf(sh)
+                                && (YOUR_MIX_RE.matcher(
+                                        nz(sh.title)).find()
+                                    || isMixShelf(sh))) {
                             items.addAll(sh.items);
                         }
                     }
-                    if (items.isEmpty() && shelves.size() == 1) {
+                    if (items.isEmpty() && shelves.size() == 1
+                            && !isSongMixShelf(shelves.get(0))) {
                         items.addAll(shelves.get(0).items);
                     }
                     return items;
@@ -5694,6 +5878,12 @@ public final class Api {
                 if (i == null) continue;
                 if (isLikedMusicCard(i)) {
                     out.likedFiltered++;
+                    continue;
+                }
+                if (isSongMixSeedItem(i)) {
+                    // Lagu benih Mix lagu, bukan kartu mix:
+                    // jangan bocor ke Mix Anda Radio.
+                    out.nonCards++;
                     continue;
                 }
                 if (!isPlaylistCardInMixShelf(i)) {
@@ -5993,7 +6183,8 @@ public final class Api {
             // atau menyusut jadi satu kartu dari banyak:
             // hasil belum lengkap, jangan di-cache final
             // seolah memang hanya segitu isinya.
-            if (YOUR_MIX_RE.matcher(nz(sh.title)).find()
+            if (!isSongMixShelf(sh)
+                    && YOUR_MIX_RE.matcher(nz(sh.title)).find()
                     && sh.items != null && sh.items.size() > 1
                     && (clean == null
                         || clean.items.size() <= 1)) {
@@ -6108,6 +6299,9 @@ public final class Api {
                     List<Item> items = new ArrayList<>();
                     Set<String> seen = new HashSet<>();
                     for (Section sh : parseShelves(r.root)) {
+                        // Rak Mix lagu bukan rak kartu mix
+                        // Radio, bahasa judul apa pun.
+                        if (isSongMixShelf(sh)) continue;
                         for (Item i : sh.items) {
                             // Hanya mix sungguhan (F54): album/
                             // artis/podcast tidak berlabel Mix,
@@ -6115,7 +6309,11 @@ public final class Api {
                             // Bentuk watchEndpoint (browseId
                             // kosong, playlistId RD) sah juga:
                             // asMixItem melengkapi browseId-nya.
-                            if (!isPlaylistCardInMixShelf(i)) {
+                            // Lagu benih Mix lagu (kind song,
+                            // RDAMVM+videoId sendiri) bukan
+                            // kartu, jangan bocor ke Radio.
+                            if (isSongMixSeedItem(i)
+                                    || !isPlaylistCardInMixShelf(i)) {
                                 continue;
                             }
                             Item c = asMixItem(i);
@@ -10146,6 +10344,18 @@ public final class Api {
     public static Item resolveAlbum(InnerTube.Song s) {
         try {
             if (s == null) return null;
+            // Album kosong: lengkapi ketat dari lagu yang
+            // sama (judul+artis+durasi, ambigu tidak
+            // ditebak) supaya Lihat Album yang selalu
+            // tampil benar-benar mencari, bukan langsung
+            // menyerah.
+            if (InnerTube.cleanAlbumText(nz(s.album),
+                    nz(s.albumId)).isEmpty()
+                    && !albumIdSane(s.albumId)) {
+                InnerTube.Song filled =
+                        LyricsEngine.enrichAlbumStrict(s);
+                if (filled != null) s = filled;
+            }
             String album = InnerTube.cleanAlbumText(
                     nz(s.album), nz(s.albumId));
             String artist = InnerTube.cleanArtistText(

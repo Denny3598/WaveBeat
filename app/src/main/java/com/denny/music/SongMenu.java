@@ -22,6 +22,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 import org.json.JSONArray;
+import org.json.JSONObject;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -137,20 +138,458 @@ public final class SongMenu {
                 panel.addView(menuRow(host, Ui.IconView.PERSON, "Lihat Artis",
                         false, () -> openArtist(host, song)));
             }
-            // Lihat Album hanya bila album memang diketahui;
-            // tebakan album yang tidak ada jangan dijanjikan.
-            if (albumIdSane(song.albumId)
-                    || !nz(song.album).trim().isEmpty()) {
-                panel.addView(divider(ctx, p));
-                panel.addView(menuRow(host, Ui.IconView.DISC,
-                        "Lihat Album", false,
-                        () -> openAlbum(host, song)));
-            }
+            // Lihat Album selalu ada di menu lagu; album
+            // kosong dicari ketat saat dipilih (openAlbum),
+            // bukan pilihannya disembunyikan.
+            panel.addView(divider(ctx, p));
+            panel.addView(menuRow(host, Ui.IconView.DISC,
+                    "Lihat Album", false,
+                    () -> openAlbum(host, song)));
 
             showSheet(host, panel, center);
         } catch (Throwable t) {
             host.toast("Menu lagu tidak tersedia");
         }
+    }
+
+
+    // ---- menu rilisan Album/Single/EP (tahan lama) ----
+
+    private static final java.util.concurrent.atomic.AtomicInteger
+            ALBUM_PLAY_GEN =
+                    new java.util.concurrent.atomic.AtomicInteger();
+    private static final java.util.Set<String> ALBUM_SAVING =
+            java.util.Collections.synchronizedSet(
+                    new java.util.HashSet<>());
+
+    /**
+     * Menu tahan lama kartu Album/Single/EP di semua
+     * tempat (termasuk Dengarkan lagi, yang ketuknya
+     * tetap langsung memutar): Putar, Acak, Lihat Album,
+     * Simpan ke Perpustakaan, Bagikan, Lihat Artis.
+     * Popup melayang di tengah seperti menu lagu.
+     */
+    public static void showAlbum(final Host host,
+                                 final Api.Item item) {
+        if (host == null || item == null) return;
+        final Context ctx = host.ctx();
+        if (ctx == null) return;
+        try {
+            Ui.P p = Ui.palette(host.dark());
+            LinearLayout panel = newPanel(ctx, p);
+            panel.addView(menuRow(host, Ui.IconView.PLAY, "Putar",
+                    false, () -> playAlbum(host, item, false)));
+            panel.addView(divider(ctx, p));
+            panel.addView(menuRow(host, Ui.IconView.SHUFFLE, "Acak",
+                    false, () -> playAlbum(host, item, true)));
+            panel.addView(divider(ctx, p));
+            panel.addView(menuRow(host, Ui.IconView.DISC,
+                    "Lihat Album", false,
+                    () -> openReleaseAlbum(host, item)));
+            panel.addView(divider(ctx, p));
+            boolean saved = savedReleaseLocal(host, item);
+            panel.addView(menuRow(host, Ui.IconView.PLUS,
+                    saved ? "Hapus dari Perpustakaan"
+                            : "Simpan ke Perpustakaan",
+                    saved, () -> saveAlbum(host, item, !saved)));
+            panel.addView(divider(ctx, p));
+            panel.addView(menuRow(host, Ui.IconView.SHARE, "Bagikan",
+                    false, () -> shareAlbum(host, item)));
+            panel.addView(divider(ctx, p));
+            panel.addView(menuRow(host, Ui.IconView.PERSON,
+                    "Lihat Artis", false,
+                    () -> openReleaseArtist(host, item)));
+            showSheet(host, panel, true);
+        } catch (Throwable t) {
+            host.toast("Menu album tidak tersedia");
+        }
+    }
+
+    /** Item rilisan dinormalisasi kind album supaya
+     *  halaman yang dibuka halaman Album/Single/EP,
+     *  identitas aslinya utuh. */
+    private static Api.Item releaseItem(Api.Item item) {
+        Api.Item out = new Api.Item();
+        out.kind = "album";
+        out.videoId = nz(item.videoId);
+        out.title = nz(item.title);
+        out.artist = InnerTube.cleanArtistText(
+                nz(item.artist), nz(item.artistId));
+        out.artistId = nz(item.artistId);
+        out.album = InnerTube.cleanAlbumText(
+                nz(item.album), nz(item.albumId));
+        if (out.album.isEmpty()) out.album = nz(item.title);
+        out.albumId = nz(item.albumId);
+        out.thumbnail = nz(item.thumbnail);
+        out.browseId = nz(item.browseId);
+        out.playlistId = nz(item.playlistId);
+        out.subtitle = nz(item.subtitle);
+        out.params = nz(item.params);
+        out.pageType = nz(item.pageType);
+        out.displayArtist = InnerTube.cleanDisplayArtistText(
+                nz(item.displayArtist), nz(item.artistId));
+        out.explicit = item.explicit;
+        if (out.browseId.isEmpty() && albumIdSane(out.albumId)) {
+            out.browseId = out.albumId;
+        }
+        if (out.browseId.isEmpty() && !out.playlistId.isEmpty()) {
+            out.browseId = "VL" + out.playlistId;
+        }
+        return out;
+    }
+
+
+    private static void openReleaseAlbum(final Host host,
+                                         final Api.Item item) {
+        Api.Item rel = releaseItem(item);
+        if (!nz(rel.browseId).isEmpty()
+                || !nz(rel.playlistId).isEmpty()) {
+            host.openItem(rel);
+            return;
+        }
+        // Kartu benih tanpa identitas halaman: cari
+        // rilisan persisnya, jangan buka halaman kosong.
+        host.toast("Mencari album…");
+        Ui.io(() -> {
+            Api.Item found = null;
+            try {
+                InnerTube.Song probe = new InnerTube.Song();
+                probe.videoId = nz(item.videoId);
+                probe.title = nz(item.title);
+                probe.artist = releaseArtistName(item);
+                probe.album = nz(item.title);
+                found = Api.resolveAlbum(probe);
+            } catch (Throwable ignored) {}
+            final Api.Item result = found;
+            Ui.main(() -> {
+                if (!hostAlive(host)) return;
+                if (result != null) host.openItem(result);
+                else host.toast("Halaman album tidak ditemukan");
+            });
+        });
+    }
+
+    /** Putar/Acak isi rilisan. Pilihan terbaru menang:
+     *  hasil muatan lama tidak membajak pilihan baru. */
+    private static void playAlbum(final Host host,
+                                  final Api.Item item,
+                                  final boolean shuffle) {
+        if (AudioFx.isOfflineMode(host.ctx())) {
+            host.toast("Mode offline aktif");
+            return;
+        }
+        final int gen = ALBUM_PLAY_GEN.incrementAndGet();
+        Ui.io(() -> {
+            Api.GridResult result = null;
+            try {
+                result = Api.browseSongsResult(releaseItem(item));
+            } catch (Throwable ignored) {}
+            final Api.GridResult got = result;
+            Ui.main(() -> {
+                if (gen != ALBUM_PLAY_GEN.get()
+                        || !hostAlive(host)) return;
+                List<InnerTube.Song> songs = new ArrayList<>();
+                if (got != null && got.items != null) {
+                    for (Api.Item c : got.items) {
+                        if (c != null && "song".equals(c.kind)
+                                && !nz(c.videoId).isEmpty()) {
+                            songs.add(c.toSong());
+                        }
+                    }
+                }
+                if (songs.isEmpty()
+                        && !nz(item.videoId).isEmpty()) {
+                    // Kartu Dengarkan lagi tanpa identitas
+                    // halaman: lagu benihnya tetap bisa
+                    // diputar, bukan halaman kosong.
+                    songs.add(item.toSong());
+                }
+                if (songs.isEmpty()) {
+                    host.toast(got != null && got.authExpired
+                            ? "Sesi berakhir. Masuk lagi lalu coba lagi"
+                            : "Tidak ada lagu yang bisa diputar");
+                    return;
+                }
+                if (got != null && (got.incomplete
+                        || got.droppedCount > 0)) {
+                    host.toast("Sebagian lagu belum bisa dimuat");
+                }
+                if (shuffle) Collections.shuffle(songs);
+                host.playSongs(songs, 0);
+            });
+        });
+    }
+
+    /** Kunci simpanan lokal sama persis halaman detail:
+     *  pemilik akun/lokal + semua alias identitas. */
+    private static String savedReleaseKey(Host host,
+                                          Api.Item item) {
+        String owner = Auth.isLoggedIn(host.ctx())
+                ? "akun-nama:" + nz(host.accountName()) : "lokal";
+        java.util.TreeSet<String> ids = new java.util.TreeSet<>();
+        for (String id : new String[]{nz(item.browseId),
+                nz(item.playlistId), nz(item.albumId)}) {
+            if (!id.isEmpty()) ids.add(id);
+        }
+        String key = ids.isEmpty()
+                ? "judul:" + nz(item.title).trim()
+                        .toLowerCase(java.util.Locale.ROOT)
+                : String.join("|", ids);
+        return owner + "\u0001" + key;
+    }
+
+    /** Kunci lama halaman detail bisa memuat alias ID
+     *  tambahan (OLAK/MPRE); cocokkan irisan aliasnya
+     *  supaya status simpan tidak beda antar tempat. */
+    private static List<String> matchingSavedKeys(
+            Host host, Api.Item item, JSONObject o) {
+        List<String> out = new ArrayList<>();
+        String owner = savedReleaseKey(host, item)
+                .split("\u0001")[0] + "\u0001";
+        java.util.Set<String> ids = new java.util.HashSet<>();
+        for (String id : new String[]{nz(item.browseId),
+                nz(item.playlistId), nz(item.albumId)}) {
+            if (!id.isEmpty()) ids.add(id);
+        }
+        java.util.Iterator<String> keys = o.keys();
+        while (keys.hasNext()) {
+            String key = keys.next();
+            if (!key.startsWith(owner)) continue;
+            String rest = key.substring(owner.length());
+            if (ids.isEmpty()) {
+                if (rest.equals("judul:" + nz(item.title).trim()
+                        .toLowerCase(java.util.Locale.ROOT))) {
+                    out.add(key);
+                }
+                continue;
+            }
+            for (String id : rest.split("\\|")) {
+                if (ids.contains(id)) {
+                    out.add(key);
+                    break;
+                }
+            }
+        }
+        return out;
+    }
+
+    private static boolean savedReleaseLocal(Host host,
+                                             Api.Item item) {
+        try {
+            JSONObject o = new JSONObject(NativeData.getRaw(
+                    host.ctx(), "__saved_pages__", "{}"));
+            for (String key : matchingSavedKeys(host, item, o)) {
+                if (o.optBoolean(key, false)) return true;
+            }
+            return false;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static void setSavedReleaseLocal(Host host,
+                                             Api.Item item,
+                                             boolean now) {
+        try {
+            String key = savedReleaseKey(host, item);
+            JSONObject o = new JSONObject(NativeData.getRaw(
+                    host.ctx(), "__saved_pages__", "{}"));
+            JSONObject meta = new JSONObject(NativeData.getRaw(
+                    host.ctx(), "__saved_pages_meta__", "{}"));
+            if (!now) {
+                for (String oldKey
+                        : matchingSavedKeys(host, item, o)) {
+                    o.put(oldKey, false);
+                    meta.remove(oldKey);
+                }
+            }
+            o.put(key, now);
+            NativeData.setRaw(host.ctx(), "__saved_pages__",
+                    o.toString());
+            if (now) {
+                JSONObject m = new JSONObject();
+                m.put("kind", "album");
+                m.put("browseId", nz(item.browseId));
+                m.put("playlistId", nz(item.playlistId));
+                m.put("albumId", nz(item.albumId));
+                m.put("title", nz(item.title));
+                m.put("subtitle", nz(item.subtitle));
+                m.put("thumbnail", nz(item.thumbnail));
+                m.put("artist", nz(item.artist));
+                m.put("artistId", nz(item.artistId));
+                m.put("album", InnerTube.cleanAlbumText(
+                        nz(item.album), nz(item.albumId)));
+                m.put("displayArtist",
+                        InnerTube.cleanDisplayArtistText(
+                                nz(item.displayArtist),
+                                nz(item.artistId)));
+                meta.put(key, m);
+            } else {
+                meta.remove(key);
+            }
+            NativeData.setRaw(host.ctx(),
+                    "__saved_pages_meta__", meta.toString());
+        } catch (Throwable ignored) {}
+    }
+
+    /** Simpan/hapus rilisan: akun bila masuk (mutasi
+     *  server yang sama dengan tombol + halaman album,
+     *  gagal dinyatakan), lokal di HP ini bila belum. */
+    private static void saveAlbum(final Host host,
+                                  final Api.Item item,
+                                  final boolean want) {
+        final String key = savedReleaseKey(host, item);
+        if (!ALBUM_SAVING.add(key)) {
+            host.toast("Sedang menyimpan…");
+            return;
+        }
+        if (!Auth.isLoggedIn(host.ctx())) {
+            ALBUM_SAVING.remove(key);
+            setSavedReleaseLocal(host, item, want);
+            host.toast(want
+                    ? "Disimpan di HP ini. Masuk untuk "
+                            + "menyimpan ke akun"
+                    : "Dihapus dari simpanan HP ini");
+            return;
+        }
+        Ui.io(() -> {
+            Api.MutationResult r;
+            try {
+                r = Api.setAlbumSaved(releaseItem(item), want);
+            } catch (Throwable t) {
+                r = new Api.MutationResult();
+            }
+            final Api.MutationResult result = r;
+            ALBUM_SAVING.remove(key);
+            Ui.main(() -> {
+                if (!hostAlive(host)) return;
+                if (result.ok) {
+                    setSavedReleaseLocal(host, item, want);
+                    host.toast(want ? "Disimpan ke akunmu"
+                            : "Dihapus dari akunmu");
+                } else {
+                    host.toast(result.authExpired
+                            ? "Sesi berakhir. Masuk lagi lalu coba lagi"
+                            : "Belum bisa menyimpan ke akun. "
+                                    + "Coba lagi.");
+                }
+            });
+        });
+    }
+
+    private static void shareAlbum(Host host, Api.Item item) {
+        try {
+            String title = cleanShareText(item.title);
+            String artist = cleanShareText(releaseArtistName(item));
+            String link = "";
+            String pid = nz(item.playlistId);
+            if (pid.isEmpty() && nz(item.browseId)
+                    .startsWith("OLAK")) {
+                pid = nz(item.browseId);
+            }
+            if (!pid.isEmpty()) {
+                link = "\nhttps://music.youtube.com/playlist?list="
+                        + android.net.Uri.encode(pid);
+            } else if (albumIdSane(item.browseId)) {
+                link = "\nhttps://music.youtube.com/browse/"
+                        + android.net.Uri.encode(
+                                nz(item.browseId));
+            } else if (albumIdSane(item.albumId)) {
+                link = "\nhttps://music.youtube.com/browse/"
+                        + android.net.Uri.encode(
+                                nz(item.albumId));
+            } else if (!nz(item.videoId).isEmpty()) {
+                link = "\nhttps://music.youtube.com/watch?v="
+                        + android.net.Uri.encode(
+                                nz(item.videoId));
+            }
+            if (title.isEmpty() && link.isEmpty()) {
+                host.toast("Bagikan tidak tersedia");
+                return;
+            }
+            String text = title
+                    + (artist.isEmpty() ? "" : " — " + artist)
+                    + link;
+            Intent send = new Intent(Intent.ACTION_SEND)
+                    .setType("text/plain")
+                    .putExtra(Intent.EXTRA_TEXT, text);
+            Intent chooser = Intent.createChooser(send,
+                    Lang.t(host.ctx(), "Bagikan"));
+            if (!(host.ctx() instanceof android.app.Activity)) {
+                chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            }
+            host.ctx().startActivity(chooser);
+        } catch (Throwable t) {
+            host.toast("Bagikan tidak tersedia");
+        }
+    }
+
+    /** Nama artis rilisan: field artis, atau segmen
+     *  subtitle sesudah jenis/tahun (bukan jenisnya). */
+    private static String releaseArtistName(Api.Item item) {
+        String artist = InnerTube.cleanArtistText(
+                nz(item.artist), nz(item.artistId));
+        if (!artist.isEmpty()) return artist;
+        String display = InnerTube.cleanDisplayArtistText(
+                nz(item.displayArtist), nz(item.artistId));
+        if (!display.isEmpty()) return display;
+        for (String part : nz(item.subtitle)
+                .split("\\s*[\\u2022\\u00b7|]\\s*")) {
+            String t = part.trim();
+            String low = t.toLowerCase(java.util.Locale.ROOT);
+            if (t.isEmpty() || low.equals("album")
+                    || low.equals("single") || low.equals("singel")
+                    || low.equals("ep") || t.matches("(19|20)\\d{2}")
+                    || InnerTube.isPlayCountText(t)) {
+                continue;
+            }
+            return InnerTube.cleanArtistText(t, "");
+        }
+        return "";
+    }
+
+    private static void openReleaseArtist(final Host host,
+                                          final Api.Item item) {
+        if (artistIdSane(item.artistId)) {
+            Api.Item artist = new Api.Item();
+            artist.kind = "artist";
+            artist.browseId = nz(item.artistId);
+            artist.title = releaseArtistName(item);
+            artist.artist = artist.title;
+            artist.artistId = nz(item.artistId);
+            host.openItem(artist);
+            return;
+        }
+        host.toast("Mencari artis…");
+        Ui.io(() -> {
+            Api.Item found = null;
+            try {
+                InnerTube.Song probe = new InnerTube.Song();
+                probe.title = nz(item.title);
+                probe.artist = releaseArtistName(item);
+                probe.album = nz(item.title);
+                if (!probe.artist.isEmpty()) {
+                    found = Api.resolveArtist(probe);
+                }
+                if (found == null) {
+                    // Artis belum terbawa kartu: halaman
+                    // rilisan sendiri yang membuktikannya.
+                    Api.Detail d = Api.detail(releaseItem(item));
+                    if (d != null
+                            && !nz(d.artist).isEmpty()) {
+                        probe.artist = InnerTube.cleanArtistText(
+                                nz(d.artist), "");
+                        found = Api.resolveArtist(probe);
+                    }
+                }
+            } catch (Throwable ignored) {}
+            final Api.Item result = found;
+            Ui.main(() -> {
+                if (!hostAlive(host)) return;
+                if (result != null) host.openItem(result);
+                else host.toast("Halaman artis tidak ditemukan");
+            });
+        });
     }
 
     /** Konfirmasi hapus unduhan (konsisten halaman Unduhan). */

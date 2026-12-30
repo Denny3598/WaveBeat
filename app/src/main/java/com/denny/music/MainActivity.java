@@ -202,7 +202,6 @@ public class MainActivity extends Activity implements Host {
             if (!songs.isEmpty()) playSongs(songs, index);
             return;
         }
-        toast("Memuat lagu…");
         Ui.io(() -> {
             List<Api.Item> found = Api.browseSongs(item);
             List<InnerTube.Song> songs = new ArrayList<>();

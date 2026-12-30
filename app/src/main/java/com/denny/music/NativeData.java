@@ -278,6 +278,13 @@ public final class NativeData {
                 o.toString()).apply();
     }
 
+    /** Buang semua browseId tab Lirik YTM persisten
+     *  (hook Hapus cache di LyricsEngine.clearCaches). */
+    public static void clearYtmLyricsBrowse(Context ctx) {
+        if (ctx == null) return;
+        prefs(ctx).edit().remove(KEY_YTM_LYRICS_BROWSE).apply();
+    }
+
     /** Pending handback action(s) for the WebView; null when none. */
     public static volatile String pendingWebAction = null;
     private static final List<String> pendingQueue = new ArrayList<>();

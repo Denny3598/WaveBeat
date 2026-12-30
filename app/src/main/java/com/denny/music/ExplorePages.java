@@ -518,6 +518,12 @@ public final class ExplorePages {
                 if (videoShelf) {
                     card.setOnClickListener(v ->
                             host.playVideoAsAudio(item));
+                    // Menu lagu versi video dicabut, menu
+                    // rilisan Album/Single/EP dipertahankan.
+                    if (!Ui.isReleaseItem(item)) {
+                        card.setOnLongClickListener(null);
+                        card.setLongClickable(false);
+                    }
                 } else if (Ui.isSongItem(item)) {
                     card.setOnClickListener(v ->
                             host.playItem(item, queue));

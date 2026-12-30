@@ -3397,6 +3397,29 @@ public final class Ui {
                 && item.videoId != null && !item.videoId.isEmpty();
     }
 
+    /** Kartu Album/Single/EP. Parser menormalisasi
+     *  Single/EP jadi kind album; kind single/ep dan
+     *  identitas halaman album dari cache/jalur lain
+     *  tetap dikenali, playlist/podcast tidak ikut. */
+    public static boolean isReleaseItem(Api.Item item) {
+        if (item == null) return false;
+        String kind = item.kind == null ? "" : item.kind;
+        if ("album".equals(kind) || "single".equals(kind)
+                || "ep".equals(kind)) return true;
+        if ("MUSIC_PAGE_TYPE_ALBUM".equals(item.pageType)) {
+            return true;
+        }
+        String browse = item.browseId == null ? "" : item.browseId;
+        if (browse.startsWith("MPRE")) return true;
+        String sub = item.subtitle == null ? "" : item.subtitle;
+        String first = sub.split("\\s*[\\u2022\\u00b7|]\\s*")[0]
+                .trim().toLowerCase(java.util.Locale.ROOT);
+        return ("playlist".equals(kind) || kind.isEmpty())
+                && (first.equals("album") || first.equals("single")
+                        || first.equals("singel")
+                        || first.equals("ep"));
+    }
+
     /** Aksi tekan-lama yang bisa ditemukan TalkBack
      *  (menu lagu dari kartu/baris tanpa tombol titik).
      *  Menghormati longClickable saat aksi dijalankan,
@@ -3530,6 +3553,12 @@ public final class Ui {
                 return true;
             });
             addLongPressA11y(row, "Menu lagu");
+        } else if (isReleaseItem(item)) {
+            row.setOnLongClickListener(v -> {
+                host.albumMenuLong(item);
+                return true;
+            });
+            addLongPressA11y(row, "Menu album");
         }
         return row;
     }
@@ -3575,17 +3604,24 @@ public final class Ui {
         col.setOnClickListener(v -> host.openItem(item));
         a11y(col, nzTitle(item) + ", " + captionOf(item)
                 + (item.explicit ? ", eksplisit" : ""), null);
-        // v1.3.0 (Denny): cards without a three-dot can be
-        // long-pressed for the same pop-up -- lagu saja.
-        // Album/EP/single/artis/playlist/podcast tidak lagi
-        // membuka menu lagu rusak (Putar/Favorit untuk item
-        // tanpa videoId); ketuk biasa membuka halamannya.
+        // Tahan lama: lagu membuka menu lagu, Album/
+        // Single/EP membuka menu rilisan sendiri (bukan
+        // menu lagu rusak untuk item tanpa videoId).
+        // Berlaku di semua rak/grid yang memakai kartu
+        // ini, termasuk Dengarkan lagi (ketuknya tetap
+        // langsung memutar di sana).
         if (isSongItem(item)) {
             col.setOnLongClickListener(v -> {
                 host.songMenuLong(item.toSong());
                 return true;
             });
             addLongPressA11y(col, "Menu lagu");
+        } else if (isReleaseItem(item)) {
+            col.setOnLongClickListener(v -> {
+                host.albumMenuLong(item);
+                return true;
+            });
+            addLongPressA11y(col, "Menu album");
         }
         return col;
     }
@@ -3807,9 +3843,13 @@ public final class Ui {
                                     host.playVideoAsAudio(item));
                             // Tekan lama tidak boleh membuka
                             // menu lagu versi video (melewati
-                            // tukar ke versi audio resmi).
-                            card.setOnLongClickListener(null);
-                            card.setLongClickable(false);
+                            // tukar ke versi audio resmi);
+                            // menu rilisan Album/Single/EP
+                            // tetap aman dan dipertahankan.
+                            if (!isReleaseItem(item)) {
+                                card.setOnLongClickListener(null);
+                                card.setLongClickable(false);
+                            }
                         } else if (playCards) {
                             // Dengarkan lagi: ketuk kartu
                             // langsung memutar, bukan membuka
@@ -3840,8 +3880,10 @@ public final class Ui {
                     if (section.videoShelf) {
                         card.setOnClickListener(v ->
                                 host.playVideoAsAudio(item));
-                        card.setOnLongClickListener(null);
-                        card.setLongClickable(false);
+                        if (!isReleaseItem(item)) {
+                            card.setOnLongClickListener(null);
+                            card.setLongClickable(false);
+                        }
                     } else if (playCards) {
                         final List<Api.Item> ctxItems = items;
                         card.setOnClickListener(v ->

@@ -73,6 +73,11 @@ public final class Lang {
         put("Lihat semua", "See all", "Lihat semua", "Deleng kabeh", "Tingali sadayana", "모두 보기", "すべて見る", "查看全部", "Ver todo", "Ver tudo", "सभी देखें", "عرض الكل");
         put("Lihat Semua", "See all", "Lihat Semua", "Deleng kabeh", "Tingali sadayana", "모두 보기", "すべて見る", "查看全部", "Ver todo", "Ver tudo", "सभी देखें", "عرض الكل");
         put("Lihat Album", "View album", "Lihat album", "Deleng album", "Tingali album", "앨범 보기", "アルバムを見る", "查看专辑", "Ver álbum", "Ver álbum", "एल्बम देखें", "عرض الألبوم");
+        put("Menu album", "Album menu", "Menu album", "Menu album", "Menu album", "앨범 메뉴", "アルバムメニュー", "专辑菜单", "Menú del álbum", "Menu do álbum", "एल्बम मेनू", "قائمة الألبوم");
+        put("Simpan ke Perpustakaan", "Save to library", "Simpan ke perpustakaan", "Simpen menyang perpustakaan", "Simpen kana perpustakaan", "보관함에 저장", "ライブラリに保存", "保存到资料库", "Guardar en la biblioteca", "Salvar na biblioteca", "लाइब्रेरी में सहेजें", "حفظ في المكتبة");
+        put("Hapus dari Perpustakaan", "Remove from library", "Alih keluar dari perpustakaan", "Busak saka perpustakaan", "Hapus tina perpustakaan", "보관함에서 삭제", "ライブラリから削除", "从资料库中删除", "Quitar de la biblioteca", "Remover da biblioteca", "लाइब्रेरी से हटाएँ", "إزالة من المكتبة");
+        put("Sedang menyimpan…", "Saving…", "Sedang menyimpan…", "Lagi nyimpen…", "Keur nyimpen…", "저장 중…", "保存中…", "正在保存…", "Guardando…", "Salvando…", "सहेजा जा रहा है…", "جارٍ الحفظ…");
+        put("Menu album tidak tersedia", "Album menu unavailable", "Menu album tidak tersedia", "Menu album ora kasedhiya", "Menu album teu sayogi", "앨범 메뉴를 사용할 수 없음", "アルバムメニューは利用できません", "专辑菜单不可用", "Menú del álbum no disponible", "Menu do álbum indisponível", "एल्बम मेनू उपलब्ध नहीं है", "قائمة الألبوم غير متاحة");
         put("Lihat Artis", "View artist", "Lihat artis", "Deleng artis", "Tingali artis", "아티스트 보기", "アーティストを見る", "查看艺人", "Ver artista", "Ver artista", "कलाकार देखें", "عرض الفنان");
         put("Rilisan terbaru", "Latest release", "Keluaran terkini", "Rilisan paling anyar", "Rilisan panganyarna", "최신 발매", "最新リリース", "最新发行", "Último lanzamiento", "Último lançamento", "नवीनतम रिलीज़", "أحدث إصدار");
         put("Top songs", "Top songs", "Lagu teratas", "Lagu paling dhuwur", "Lagu pangluhurna", "인기곡", "トップソング", "热门歌曲", "Canciones principales", "Músicas principais", "टॉप गाने", "أفضل الأغاني");

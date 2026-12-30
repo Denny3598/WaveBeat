@@ -1278,7 +1278,6 @@ public final class TabsExploreRadio {
                 InnerTube.Song before = PlayerService.currentSong();
                 final String beforeId = before == null
                         ? "" : nz(before.videoId);
-                host.toast("Memuat " + label + "\u2026");
                 Ui.io(() -> {
                     Api.GridResult grid =
                             Api.radioDailySongsResult(item);

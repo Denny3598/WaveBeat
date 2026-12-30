@@ -117,6 +117,11 @@ public class DetailActivity extends Activity implements Host {
 
     private FrameLayout root;
     private ImageView bgBlur;
+    private View bgFade;
+    // Poin 5 v1.27.5 (mock disetujui Denny): latar cover
+    // album/playlist/podcast lebih menyatu. Artis tidak
+    // ikut berubah.
+    private boolean coverBlendPage = false;
     private ScrollView scroll;
     private LinearLayout content;
     private FrameLayout backBtn;
@@ -510,6 +515,39 @@ public class DetailActivity extends Activity implements Host {
         return Ui.dp(this, 24);
     }
 
+    /** Warna overlay tema di atas blur cover, 3 stop
+     *  atas/tengah/bawah. Album/playlist/podcast memakai
+     *  overlay mock v1.27.5 yang dikurangi (gelap
+     *  14% -> 38% -> 64%, terang dikurangi sebanding)
+     *  supaya warna cover tidak putus jadi tema polos di
+     *  bawah judul; halaman lain (artis) tetap overlay
+     *  lama v1.7.6. Dipakai bgFade DAN shade backdropMelt
+     *  heroFade supaya sambungan di tepi cover persis. */
+    private int[] coverOverlayColors() {
+        Ui.P p = Ui.palette(darkTheme);
+        if (coverBlendPage) {
+            return darkTheme
+                    ? new int[]{withAlpha(p.bg, 0x24),
+                            withAlpha(p.bg, 0x61),
+                            withAlpha(p.bg, 0xA3)}
+                    : new int[]{withAlpha(p.bg, 0x0D),
+                            withAlpha(p.bg, 0x3B),
+                            withAlpha(p.bg, 0x75)};
+        }
+        return new int[]{withAlpha(p.bg, darkTheme ? 0x59 : 0x1F),
+                withAlpha(p.bg, darkTheme ? 0xA6 : 0x66),
+                withAlpha(p.bg, darkTheme ? 0xE6 : 0xA6)};
+    }
+
+    private void updateBgFade() {
+        if (bgFade == null) return;
+        GradientDrawable fade = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                coverOverlayColors());
+        fade.setGradientType(GradientDrawable.LINEAR_GRADIENT);
+        bgFade.setBackground(fade);
+    }
+
     private void buildShell() {
         miniForVid = ""; // v1.5.7 mini baru harus terisi lagi
         Ui.P p = Ui.palette(darkTheme);
@@ -528,17 +566,8 @@ public class DetailActivity extends Activity implements Host {
         bgBlur.setScaleX(1.18f);
         bgBlur.setScaleY(1.18f);
         root.addView(bgBlur, Ui.matchParent());
-        View bgFade = new View(this);
-        GradientDrawable fade = new GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                // v1.7.6 (Denny): tema hitam di semua tempat --
-                // overlay gelap diperkuat, cover terang tidak
-                // lagi bikin halaman detail ikut terang.
-                new int[]{withAlpha(p.bg, darkTheme ? 0x59 : 0x1F),
-                        withAlpha(p.bg, darkTheme ? 0xA6 : 0x66),
-                        withAlpha(p.bg, darkTheme ? 0xE6 : 0xA6)});
-        fade.setGradientType(GradientDrawable.LINEAR_GRADIENT);
-        bgFade.setBackground(fade);
+        bgFade = new View(this);
+        updateBgFade();
         root.addView(bgFade, Ui.matchParent());
 
         scroll = new ScrollView(this);
@@ -1001,6 +1030,10 @@ public class DetailActivity extends Activity implements Host {
         pageIsArtist = isArtist;
         pageIsPlaylist = isPlaylist;
         pageIsPodcast = isPodcast;
+        // Klasifikasi progresif playlist<->album/podcast
+        // sama-sama true; artis tetap false.
+        coverBlendPage = isAlbum || isPlaylist || isPodcast;
+        updateBgFade();
 
         // Update progresif (daftar lagu ditukar/dilengkapi,
         // meta menyusul) TIDAK membangun ulang hero: subtree
@@ -1036,7 +1069,7 @@ public class DetailActivity extends Activity implements Host {
         // Hero + judul.
         if (!cover.isEmpty()) {
             heroAlbum = isAlbum;
-            heroLongMelt = isAlbum || isPlaylist;
+            heroLongMelt = isAlbum || isPlaylist || isPodcast;
             if (keepHero) {
                 refreshPreservedHero();
             } else {
@@ -1253,8 +1286,10 @@ public class DetailActivity extends Activity implements Host {
         }
 
         // Denny v1.24: Tentang album di bawah daftar
-        // lagu (sebelumnya di atasnya), barcode tetap
-        // paling bawah sesudah rak-rak.
+        // lagu (sebelumnya di atasnya). v1.27.5:
+        // barcode pas di bawah Tentang ini, sebelum
+        // rak-rak/Rilis untuk Anda (mock
+        // wavebeat-barcode-album).
         if (isAlbum && d != null) {
             String about = nz(d.description);
             if (!about.isEmpty()) {
@@ -1263,28 +1298,14 @@ public class DetailActivity extends Activity implements Host {
             }
         }
 
-        for (Api.Section s : ordered) {
-            content.addView(isArtist ? artistSectionView(s)
-                    : detailSectionView(s));
-        }
-
-        String bio = d == null ? "" : nz(d.description);
-        if (!bio.isEmpty() && !bio.equals(subtitle) && !isAlbum) {
-            // v1.7.2: section About artis (album About di atas
-            // daftar lagu seperti foto DRIP).
-            content.addView(aboutView(p, "About", bio));
-        }
-
-        for (Api.Section s : rilis) {
-            content.addView(isArtist ? artistSectionView(s)
-                    : detailSectionView(s));
-        }
-
-        // Barcode UPC di paling bawah Album/EP/Single
-        // (mock disetujui Denny), sesudah daftar lagu,
-        // Tentang, dan rak-rak. Wadahnya tersembunyi sampai
-        // katalog Apple membuktikan rilisan persis ini dan
-        // memberi UPC sah; tidak ketemu = tidak tampil.
+        // Barcode UPC Album/EP/Single pas di bawah
+        // Tentang album, sebelum rak-rak dan "Rilis
+        // untuk Anda". Album tanpa Tentang: barcode
+        // tetap di posisi ini, sesudah daftar lagu
+        // dan sebelum rak pertama. Wadahnya
+        // tersembunyi sampai katalog Apple membuktikan
+        // rilisan persis ini dan memberi UPC sah;
+        // tidak ketemu = tidak tampil.
         if (isAlbum && d != null) {
             final LinearLayout footer = new LinearLayout(this);
             footer.setOrientation(LinearLayout.VERTICAL);
@@ -1340,6 +1361,23 @@ public class DetailActivity extends Activity implements Host {
                             }
                         });
             }
+        }
+
+        for (Api.Section s : ordered) {
+            content.addView(isArtist ? artistSectionView(s)
+                    : detailSectionView(s));
+        }
+
+        String bio = d == null ? "" : nz(d.description);
+        if (!bio.isEmpty() && !bio.equals(subtitle) && !isAlbum) {
+            // v1.7.2: section About artis (album About di atas
+            // daftar lagu seperti foto DRIP).
+            content.addView(aboutView(p, "About", bio));
+        }
+
+        for (Api.Section s : rilis) {
+            content.addView(isArtist ? artistSectionView(s)
+                    : detailSectionView(s));
         }
     }
 
@@ -1716,9 +1754,11 @@ public class DetailActivity extends Activity implements Host {
             // baru naik di 92% cover sehingga tulisan di
             // bawah cover (DEADLINE) tetap terbaca, lalu
             // turun smootherstep 300dp di bawah tepi.
-            // Playlist: naik dari 58% seperti fade cover
-            // diamnya. Podcast tidak berubah (alpha 0,
-            // ekor lama 56dp).
+            // Playlist/podcast: naik dari 58% seperti fade
+            // cover diamnya. Podcast disamakan ekor melt
+            // 300dp-nya dengan album/playlist (mock
+            // v1.27.5); batas bawah cover sendiri (tepi
+            // hero + fade cover diam) tidak digeser.
             heroFade.setClickable(false);
             heroFade.setFocusable(false);
             heroFade.setImportantForAccessibility(
@@ -2009,7 +2049,8 @@ public class DetailActivity extends Activity implements Host {
     private void loadHeroBitmaps(final String cover,
                                  final boolean shortFade,
                                  final int size) {
-        final String key = cover + "|" + shortFade;
+        final String key = cover + "|" + shortFade
+                + "|" + coverBlendPage;
         // Render progresif cover yang sama: bitmap fade/
         // blur yang sudah diproses dipasang sinkron,
         // tidak kosong berkedip + proses ulang tiap render.
@@ -2092,8 +2133,14 @@ public class DetailActivity extends Activity implements Host {
                     .getDisplayMetrics().widthPixels
                     / Math.max(1, getResources()
                             .getDisplayMetrics().heightPixels);
+            // Blur latar album/playlist/podcast dibuat
+            // lebih hidup (mock v1.27.5): saturasi naik,
+            // tanpa dim, supaya cover rame tidak kusam
+            // keabu-abuan hasil rata-rata blur. Artis lama.
             Bitmap blurred = Img.blurBg(bmp,
-                    shortFade ? seamF : seamF * 1.1f);
+                    shortFade ? seamF : seamF * 1.1f,
+                    coverBlendPage ? 1.45f : 1.08f,
+                    coverBlendPage ? 1.0f : 0.97f);
             Ui.main(() -> {
                 if (destroyed || gen != heroGen) return;
                 heroBitmapKey = key;
@@ -2356,9 +2403,7 @@ public class DetailActivity extends Activity implements Host {
                     heroFadeEdge,
                     getResources().getDisplayMetrics().widthPixels,
                     getResources().getDisplayMetrics().heightPixels,
-                    new int[]{withAlpha(p.bg, darkTheme ? 0x59 : 0x1F),
-                            withAlpha(p.bg, darkTheme ? 0xA6 : 0x66),
-                            withAlpha(p.bg, darkTheme ? 0xE6 : 0xA6)},
+                    coverOverlayColors(),
                     heroAlbum ? 0.92f : 0.58f));
             return;
         }
@@ -3346,6 +3391,11 @@ public class DetailActivity extends Activity implements Host {
         // tidak disentuh.
         Ui.ripple(card, 20, p.dark);
         card.setOnClickListener(v -> openItem(rel));
+        card.setOnLongClickListener(v -> {
+            albumMenuLong(rel);
+            return true;
+        });
+        Ui.addLongPressA11y(card, "Menu album");
         return card;
     }
 
@@ -4530,9 +4580,14 @@ public class DetailActivity extends Activity implements Host {
                 }
             }
             r /= n; g /= n; b /= n;
-            // Blend with fade overlay (theme bg, ~55% at song list).
+            // Blend with fade overlay at song list. Overlay
+            // album/playlist/podcast dikurangi (mock
+            // v1.27.5), jadi baurannya ikut lebih tipis
+            // supaya pilihan teks terang/gelap tetap jujur
+            // terhadap latar yang benar-benar tampil.
             Ui.P p = Ui.palette(darkTheme);
-            float a = 0.55f;
+            float a = coverBlendPage
+                    ? (darkTheme ? 0.45f : 0.28f) : 0.55f;
             r = Math.round(r * (1 - a) + Color.red(p.bg) * a);
             g = Math.round(g * (1 - a) + Color.green(p.bg) * a);
             b = Math.round(b * (1 - a) + Color.blue(p.bg) * a);
@@ -4768,7 +4823,6 @@ public class DetailActivity extends Activity implements Host {
         // Ketukan terakhir menang: hasil muatan lama tidak
         // membajak pilihan terbaru.
         final int gen = ++playGen;
-        toast("Memuat " + nz(target.title) + "…");
         Ui.io(() -> {
             Api.GridResult result = null;
             try { result = Api.browseSongsResult(target); }

@@ -512,6 +512,15 @@ public final class Img {
      *  cover dicerminkan. v1.7.8 menaruh baris itu di dasar
      *  bitmap = dasar layar, tidak menyatu di tepi cover. */
     public static Bitmap blurBg(Bitmap src, float seamFraction) {
+        return blurBg(src, seamFraction, 1.08f, 0.97f);
+    }
+
+    /** saturation/dim: halaman detail album/playlist/
+     *  podcast memakai saturasi lebih tinggi tanpa dim
+     *  (mock v1.27.5) supaya warna cover rame tetap hidup
+     *  sesudah blur merata-ratakan warnanya. */
+    public static Bitmap blurBg(Bitmap src, float seamFraction,
+                                float saturation, float dimScale) {
         if (src == null || src.isRecycled()) return null;
         try {
             int size = 64;
@@ -540,10 +549,10 @@ public final class Img {
             Canvas c = new Canvas(out);
             Paint p = new Paint();
             android.graphics.ColorMatrix cm = new android.graphics.ColorMatrix();
-            cm.setSaturation(1.08f);
+            cm.setSaturation(saturation);
             android.graphics.ColorMatrix dim = new android.graphics.ColorMatrix(
-                    new float[]{0.97f, 0, 0, 0, 0, 0, 0.97f, 0, 0, 0,
-                            0, 0, 0.97f, 0, 0, 0, 0, 0, 1f, 0});
+                    new float[]{dimScale, 0, 0, 0, 0, 0, dimScale, 0, 0, 0,
+                            0, 0, dimScale, 0, 0, 0, 0, 0, 1f, 0});
             cm.postConcat(dim);
             p.setColorFilter(new android.graphics.ColorMatrixColorFilter(cm));
             c.drawBitmap(seamed, 0, 0, p);

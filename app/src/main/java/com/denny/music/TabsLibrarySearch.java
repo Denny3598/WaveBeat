@@ -2039,14 +2039,21 @@ fadeBody.addView(wrap);
             cell.setOnClickListener(v -> host.openItem(item));
             Ui.a11y(cell, nz(item.title) + ", "
                     + Ui.captionOf(item), null);
-            // Long-press menu lagu hanya untuk lagu sungguhan;
-            // album/artis/playlist/podcast membuka halamannya
-            // dengan ketuk biasa, bukan menu rusak.
+            // Tahan lama: lagu menu lagu, Album/Single/EP
+            // menu rilisan; artis/playlist/podcast tetap
+            // ketuk biasa membuka halamannya.
             if (Ui.isSongItem(item)) {
                 longPressA11y(cell, "Menu lagu",
                         () -> host.songMenuLong(item.toSong()));
                 cell.setOnLongClickListener(v -> {
                     host.songMenuLong(item.toSong());
+                    return true;
+                });
+            } else if (Ui.isReleaseItem(item)) {
+                longPressA11y(cell, "Menu album",
+                        () -> host.albumMenuLong(item));
+                cell.setOnLongClickListener(v -> {
+                    host.albumMenuLong(item);
                     return true;
                 });
             }
