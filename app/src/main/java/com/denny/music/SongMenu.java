@@ -163,14 +163,22 @@ public final class SongMenu {
                     new java.util.HashSet<>());
 
     /**
-     * Menu tahan lama kartu Album/Single/EP di semua
-     * tempat (termasuk Dengarkan lagi, yang ketuknya
-     * tetap langsung memutar): Putar, Acak, Lihat Album,
-     * Simpan ke Perpustakaan, Bagikan, Lihat Artis.
-     * Popup melayang di tengah seperti menu lagu.
+     * Menu kartu Album/Single/EP di semua tempat
+     * (termasuk Dengarkan lagi, yang ketuknya tetap
+     * langsung memutar): Putar, Acak, Simpan ke
+     * Perpustakaan, Bagikan, Lihat Artis, Lihat Album
+     * (Denny 2026-12-31: di semua popup Lihat Artis
+     * tepat di atas Lihat Album). Tahan lama melayang
+     * di tengah; titik tiga Dengarkan lagi dari bawah.
      */
     public static void showAlbum(final Host host,
                                  final Api.Item item) {
+        showAlbum(host, item, true);
+    }
+
+    public static void showAlbum(final Host host,
+                                 final Api.Item item,
+                                 boolean center) {
         if (host == null || item == null) return;
         final Context ctx = host.ctx();
         if (ctx == null) return;
@@ -182,10 +190,6 @@ public final class SongMenu {
             panel.addView(divider(ctx, p));
             panel.addView(menuRow(host, Ui.IconView.SHUFFLE, "Acak",
                     false, () -> playAlbum(host, item, true)));
-            panel.addView(divider(ctx, p));
-            panel.addView(menuRow(host, Ui.IconView.DISC,
-                    "Lihat Album", false,
-                    () -> openReleaseAlbum(host, item)));
             panel.addView(divider(ctx, p));
             boolean saved = savedReleaseLocal(host, item);
             panel.addView(menuRow(host, Ui.IconView.PLUS,
@@ -199,7 +203,11 @@ public final class SongMenu {
             panel.addView(menuRow(host, Ui.IconView.PERSON,
                     "Lihat Artis", false,
                     () -> openReleaseArtist(host, item)));
-            showSheet(host, panel, true);
+            panel.addView(divider(ctx, p));
+            panel.addView(menuRow(host, Ui.IconView.DISC,
+                    "Lihat Album", false,
+                    () -> openReleaseAlbum(host, item)));
+            showSheet(host, panel, center);
         } catch (Throwable t) {
             host.toast("Menu album tidak tersedia");
         }

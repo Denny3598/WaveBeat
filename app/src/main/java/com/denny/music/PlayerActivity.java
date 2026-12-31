@@ -2756,7 +2756,8 @@ public class PlayerActivity extends Activity {
                 });
             });
         }
-        AppleArt.motionFile(this, cur.album, cur.artist, cur.title, url -> {
+        AppleArt.motionFile(this, cur.album, cur.artist, cur.title, "",
+                cur.explicit ? 1 : -1, nz(cur.thumbnail), url -> {
             if (finishing || url.isEmpty() || !vid.equals(motionForVid)) return;
             try {
                 // Callback dobel lagu yang sama tidak boleh

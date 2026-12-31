@@ -384,11 +384,21 @@ public class SettingsActivity extends Activity {
         g1.addView(switchRowCompact(Ui.IconView.DISC, 0xFFEC4899, 0xFF8B5CF6,
                 t("Cover bergerak", "Animated cover"),
                 t("Cover bergerak di pemutar dan halaman "
-                                + "album/artis",
+                                + "album",
                         "Moving cover in the player and on "
-                                + "album/artist pages"),
+                                + "album pages"),
                 coverMotionEnabled(this), on ->
                         prefs.edit().putBoolean("coverMotion", on)
+                                .apply()));
+        g1.addView(divider(true));
+        g1.addView(switchRowCompact(Ui.IconView.ARTIST_MOTION,
+                0xFF06B6D4, 0xFFEC4899,
+                t("Video cover artis", "Artist video cover"),
+                t("Video cover di halaman artis",
+                        "Video cover on artist pages"),
+                artistMotionEnabled(this), on ->
+                        prefs.edit()
+                                .putBoolean("artistMotion", on)
                                 .apply()));
         g1.addView(divider(true));
         g1.addView(valueRowCompact(Ui.IconView.HOME, 0xFFFA2D55, 0xFFF97316,
@@ -702,12 +712,12 @@ public class SettingsActivity extends Activity {
         col.addView(g6);
 
         // ---- DIAGNOSTIK ----
-        // Denny 2026-12-31: baris diagnostik tetap
-        // sendiri-sendiri, hanya dikelompokkan (Lagu /
-        // Halaman / Aplikasi); Salin laporan tetap di
+        // Denny 2026-12-31 (mock disetujui): satu section
+        // DIAGNOSTIK saja, kelompok hanya dipisah kartu
+        // tanpa label LAGU/HALAMAN/APLIKASI; baris tetap
+        // sendiri-sendiri, Salin laporan kartu sendiri di
         // bawah dan pilihan salinnya tetap satu-satu.
         col.addView(sectionLabel(t("DIAGNOSTIK", "DIAGNOSTICS")));
-        col.addView(diagGroupLabel(t("LAGU", "SONG")));
         LinearLayout g7 = group();
         g7.addView(valueRow(Ui.IconView.HEADPHONE, 0xFF64748B, 0xFF334155,
                 t("Diagnostik pemutaran lagu",
@@ -728,8 +738,8 @@ public class SettingsActivity extends Activity {
                         "Check lyrics for every song on the last opened album"),
                 "", this::showAlbumLyricDiagnostics));
         col.addView(g7);
-        col.addView(diagGroupLabel(t("HALAMAN", "PAGES")));
         g7 = group();
+        g7.setLayoutParams(topLp(14));
         g7.addView(valueRow(Ui.IconView.DISC, 0xFF0EA5E9, 0xFF7C3AED,
                 t("Diagnostik album", "Album diagnostics"),
                 t("Album terakhir dibuka dan lagu yang hilang",
@@ -756,8 +766,8 @@ public class SettingsActivity extends Activity {
                         "Last release, candidates, cache, and rejection reasons"),
                 "", this::showCoverBarcodeDiagnostics));
         col.addView(g7);
-        col.addView(diagGroupLabel(t("APLIKASI", "APP")));
         g7 = group();
+        g7.setLayoutParams(topLp(14));
         g7.addView(valueRow(Ui.IconView.BUG, 0xFFEF4444, 0xFFF97316,
                 t("Diagnostik aplikasi", "App diagnostics"),
                 t("Catatan crash terakhir dan penyebabnya",
@@ -1069,19 +1079,6 @@ public class SettingsActivity extends Activity {
         LinearLayout.LayoutParams lp = topLp(26);
         lp.leftMargin = Ui.dp(this, 6);
         lp.bottomMargin = Ui.dp(this, 8);
-        tv.setLayoutParams(lp);
-        return tv;
-    }
-
-    /** Label kelompok kecil di dalam section DIAGNOSTIK. */
-    private TextView diagGroupLabel(String s) {
-        TextView tv = Ui.text(this, s, 12, true, p.muted);
-        if (Build.VERSION.SDK_INT >= 28) {
-            tv.setAccessibilityHeading(true);
-        }
-        LinearLayout.LayoutParams lp = topLp(14);
-        lp.leftMargin = Ui.dp(this, 6);
-        lp.bottomMargin = Ui.dp(this, 6);
         tv.setLayoutParams(lp);
         return tv;
     }
@@ -5507,7 +5504,8 @@ public class SettingsActivity extends Activity {
             return false;
         }
         switch (key) {
-            case "coverMotion": case "reduceAnimations":
+            case "coverMotion": case "artistMotion":
+            case "reduceAnimations":
             case "wifiOnlyDownloads": case "dataSaver":
             case "keepScreen": case "autoplay":
             case "offlineMode": case "eqEnabled":
@@ -5685,7 +5683,8 @@ public class SettingsActivity extends Activity {
      *  restore menghapus/mengembalikan kunci yang absen,
      *  bukan hanya merge. */
     private static final Object[][] BACKUP_DEFAULTS = {
-            {"coverMotion", true}, {"reduceAnimations", false},
+            {"coverMotion", true}, {"artistMotion", true},
+            {"reduceAnimations", false},
             {"wifiOnlyDownloads", false}, {"dataSaver", false},
             {"keepScreen", true}, {"autoplay", true},
             {"offlineMode", false}, {"eqEnabled", false},
@@ -6714,6 +6713,21 @@ public class SettingsActivity extends Activity {
             android.content.Context ctx) {
         try { return sp(ctx).getBoolean("coverMotion", true); }
         catch (Throwable t) { return true; }
+    }
+
+    /** Video cover artis (Tampilan), bawaan Aktif,
+     *  terpisah dari Cover bergerak album. */
+    public static boolean artistMotionEnabled(
+            android.content.Context ctx) {
+        try { return sp(ctx).getBoolean("artistMotion", true); }
+        catch (Throwable t) { return true; }
+    }
+
+    public static boolean reduceAnimationsEnabled(
+            android.content.Context ctx) {
+        try {
+            return sp(ctx).getBoolean("reduceAnimations", false);
+        } catch (Throwable t) { return false; }
     }
 
     /** Kualitas unduhan terpisah dari kualitas streaming. */

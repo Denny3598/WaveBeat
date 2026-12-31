@@ -8589,6 +8589,34 @@ public final class Api {
      *  download menukarnya sebelum bunyi; lagu video rak
      *  rekomendasi disaring sampai versi audionya ketemu
      *  supaya tidak tampil lalu hilang. */
+    /** v1.29 podcast: subjudul = nama channel/author
+     *  (strapline/artis), tidak pernah catatan feed RSS
+     *  server dalam bahasa apa pun. Channel tidak ada =
+     *  kosong, bukan catatan RSS. */
+    private static String podcastSubtitle(Item item, Header head,
+                                          String headArtist,
+                                          String sub) {
+        String channel = nz(headArtist).trim();
+        if (channel.isEmpty() && head != null) {
+            channel = nz(head.strapline).trim();
+        }
+        if (channel.isEmpty()) channel = nz(item.artist).trim();
+        if (!channel.isEmpty()
+                && !channel.toLowerCase(Locale.ROOT)
+                        .contains("rss")) {
+            return channel;
+        }
+        StringBuilder kept = new StringBuilder();
+        for (String line : nz(sub).split("\n")) {
+            if (line.toLowerCase(Locale.ROOT).contains("rss")) {
+                continue;
+            }
+            if (kept.length() > 0) kept.append("\n");
+            kept.append(line);
+        }
+        return kept.toString().trim();
+    }
+
     private static Detail detailSnapshot(Item item,
             List<Section> shelves, Header head,
             String headTitle, String headArtist,
@@ -8625,6 +8653,10 @@ public final class Api {
             }
         }
         if (d.subtitle.isEmpty()) d.subtitle = nz(item.subtitle);
+        if ("podcast".equals(d.kind)) {
+            d.subtitle = podcastSubtitle(item, head,
+                    headArtist, d.subtitle);
+        }
         d.shelves = copySections(shelves);
         for (int si = 0; si < d.shelves.size(); si++) {
             Section sh = d.shelves.get(si);
@@ -9316,6 +9348,10 @@ public final class Api {
                 }
             }
             d.subtitle = sub.isEmpty() ? nz(item.subtitle) : sub;
+            if ("podcast".equals(d.kind)) {
+                d.subtitle = podcastSubtitle(item, head,
+                        headArtist, d.subtitle);
+            }
             d.thumbnail = cover;
             d.description = head == null ? "" : head.description;
             d.artist = headArtist;

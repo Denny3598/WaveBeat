@@ -147,6 +147,8 @@ public class DetailActivity extends Activity implements Host {
     private android.graphics.Bitmap heroFadedBitmap;
     private String barcodeCacheKey = "";
     private AppleArt.ReleaseInfo barcodeCacheInfo;
+    private int detailExplicitState = -1;
+    private String detailCoverUrl = "";
     private String barcodeRequestedKey = "";
     private LinearLayout barcodeFooter;
     private String barcodeFooterKey = "";
@@ -866,6 +868,7 @@ public class DetailActivity extends Activity implements Host {
                 }
             }
         }
+        detailCoverUrl = cover;
         String title = firstNonEmpty(d == null ? "" : d.title, item.title);
         if (title.isEmpty()) title = "Music";
         String subtitle = firstNonEmpty(d == null ? "" : d.subtitle,
@@ -1026,10 +1029,42 @@ public class DetailActivity extends Activity implements Host {
                     || "mix".equals(kindOf(d)));
         boolean isPodcast = !isAlbum && !isArtist
                 && "podcast".equals(kindOf(d));
+        // Kembaran explicit/clean: explicit terbukti dari
+        // flag item/lagu; clean hanya dari penanda clean
+        // eksplisit, selain itu tidak diketahui.
+        detailExplicitState = -1;
+        if (item.explicit) detailExplicitState = 1;
+        for (Api.Item song : originalSongs) {
+            if (song != null && song.explicit) {
+                detailExplicitState = 1;
+                break;
+            }
+        }
+        if (detailExplicitState < 0 && (nz(title)
+                + " " + nz(subtitle)).toLowerCase(Locale.ROOT)
+                .contains("(clean")) {
+            detailExplicitState = 0;
+        }
         pageIsAlbum = isAlbum;
         pageIsArtist = isArtist;
         pageIsPlaylist = isPlaylist;
         pageIsPodcast = isPodcast;
+        if (isPodcast) {
+            // v1.29: bawah judul podcast = nama channel
+            // seperti Meja Mongol, tidak pernah catatan
+            // feed RSS; channel tidak ada = kosong.
+            String channel = firstNonEmpty(
+                    d == null ? "" : d.artist, item.artist,
+                    originalSongs.isEmpty() ? ""
+                            : nz(originalSongs.get(0).artist));
+            if (!channel.isEmpty() && !channel
+                    .toLowerCase(Locale.ROOT).contains("rss")) {
+                subtitle = channel;
+            } else if (subtitle.toLowerCase(Locale.ROOT)
+                    .contains("rss")) {
+                subtitle = "";
+            }
+        }
         // Klasifikasi progresif playlist<->album/podcast
         // sama-sama true; artis tetap false.
         coverBlendPage = isAlbum || isPlaylist || isPodcast;
@@ -1077,8 +1112,11 @@ public class DetailActivity extends Activity implements Host {
                         heroView(p, cover, isArtist, title));
             }
             loadHeroBitmaps(cover, isAlbum);
-            if (isArtist) loadArtistLogo(title);
-            if (!isAlbum && !renderLoading) {
+            if (isArtist) {
+                loadArtistLogo(title);
+                loadArtistMotion(title);
+            }
+            if (!isAlbum && !isArtist && !renderLoading) {
                 // Cover bergerak hanya milik Album/EP/Single;
                 // klasifikasi final berubah menjauh =
                 // berhenti, bukan video album lama di hero
@@ -1321,7 +1359,8 @@ public class DetailActivity extends Activity implements Host {
             final String bcMeta =
                     firstNonEmpty(d.meta, subtitle);
             final String bcKey = title + "|" + bcArtist + "|"
-                    + bcFirst + "|" + bcMeta;
+                    + bcFirst + "|" + bcMeta + "|"
+                    + detailExplicitState;
             barcodeFooterKey = bcKey;
             if (bcKey.equals(barcodeCacheKey)
                     && barcodeCacheInfo != null
@@ -1332,7 +1371,8 @@ public class DetailActivity extends Activity implements Host {
             } else if (!bcKey.equals(barcodeRequestedKey)) {
                 barcodeRequestedKey = bcKey;
                 AppleArt.releaseInfo(this, title, bcArtist,
-                        bcFirst, bcMeta, info -> {
+                        bcFirst, bcMeta, detailExplicitState,
+                        detailCoverUrl, info -> {
                             if (info != null
                                     && !info.upc.isEmpty()) {
                                 barcodeCacheKey = bcKey;
@@ -1780,6 +1820,28 @@ public class DetailActivity extends Activity implements Host {
             hero.addView(heroFade, fadeLp);
         }
         if (isArtist) {
+            // v1.29 video cover artis: TextureView persegi
+            // di atas foto diam, di bawah nama/signature.
+            // Melt hero, signature, dan warna Putar tidak
+            // berubah; tidak ada editorial = foto diam.
+            if (heroMotion == null) {
+                heroMotion = new TextureView(this);
+                heroMotion.setOpaque(false);
+                heroMotion.setTag("heroMotion");
+            } else if (heroMotion.getParent() != null) {
+                ((ViewGroup) heroMotion.getParent())
+                        .removeView(heroMotion);
+            }
+            attachHeroSurfaceListener();
+            heroMotion.setAlpha(
+                    heroMotionPlayer != null ? 1f : 0f);
+            FrameLayout.LayoutParams motionLp =
+                    new FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            width);
+            motionLp.gravity = Gravity.TOP;
+            hero.addView(heroMotion, motionLp);
+            reattachRetainedHeroSurfaceTexture();
             // Tanpa signature nama besarnya hitam (Denny);
             // mock 5 v1.21: putih + bayangan lembut hanya
             // bila cover di belakang nama gelap, diputuskan
@@ -2415,6 +2477,71 @@ public class DetailActivity extends Activity implements Host {
                 heroAlbum ? 0.92f : 0.58f));
     }
 
+    private void loadArtistMotion(String title) {
+        final String key = "artist|" + nz(title).trim()
+                .toLowerCase(java.util.Locale.ROOT);
+        if (key.equals(heroMotionFor)
+                && heroMotionPlayer != null
+                && !heroMotionPath.isEmpty()
+                && resumed && !destroyed && !offlineBlocked) {
+            attachHeroSurfaceListener();
+            if (heroMotion != null) {
+                heroMotion.setAlpha(1f);
+                reattachRetainedHeroSurfaceTexture();
+                if (heroMotion.isAvailable()
+                        && heroMotionRecovery == null) {
+                    attachHeroSurface(heroMotionPlayer);
+                }
+            }
+            return;
+        }
+        if (key.equals(heroMotionRequestedKey)
+                && key.equals(heroMotionFor)
+                && resumed && !destroyed && !offlineBlocked) {
+            attachHeroSurfaceListener();
+            return;
+        }
+        stopHeroMotion();
+        if (!resumed || destroyed || offlineBlocked) return;
+        heroMotionFor = key;
+        heroMotionRequestedKey = key;
+        List<String> titles = new ArrayList<>();
+        for (Api.Item song : originalSongs) {
+            if (!nz(song.title).isEmpty()) titles.add(song.title);
+            if (!nz(song.album).isEmpty()) titles.add(song.album);
+        }
+        AppleArt.artistMotionFile(this, title, titles, path -> {
+            if (path.isEmpty()
+                    && key.equals(heroMotionRequestedKey)) {
+                heroMotionRequestedKey = "";
+            }
+            if (destroyed || !resumed || path.isEmpty()
+                    || !key.equals(heroMotionFor)
+                    || heroMotion == null) return;
+            if (heroMotionPlayer != null
+                    && path.equals(heroMotionPath)) {
+                attachHeroSurfaceListener();
+                reattachRetainedHeroSurfaceTexture();
+                if (heroMotionRecovery == null) {
+                    attachHeroSurface(heroMotionPlayer);
+                }
+                return;
+            }
+            if (heroMotionPlayer != null) stopHeroMotion();
+            heroMotionFor = key;
+            heroMotionPath = path;
+            heroMotionErrorRetries = 0;
+            try {
+                heroMotionPlayer = new MediaPlayer();
+                attachHeroSurfaceListener();
+                prepareHeroMotionPlayer(
+                        heroMotionPlayer, path, key);
+            } catch (Throwable t) {
+                stopHeroMotion();
+            }
+        });
+    }
+
     private void loadHeroMotion(String album, String artist,
                                 String firstTrack, String meta) {
         heroMotionArgs = new String[]{nz(album), nz(artist),
@@ -2432,7 +2559,8 @@ public class DetailActivity extends Activity implements Host {
         final String key = nz(album).trim().toLowerCase(
                 java.util.Locale.ROOT) + "|"
                 + nz(artist).trim().toLowerCase(
-                        java.util.Locale.ROOT);
+                        java.util.Locale.ROOT) + "|"
+                + detailExplicitState;
         // Render progresif rilisan persis yang sama:
         // player cover bergerak yang sedang jalan tidak
         // dihentikan/di-restart, surface dipindah ke
@@ -2480,7 +2608,7 @@ public class DetailActivity extends Activity implements Host {
         heroMotionTriedSignatures.add(signature);
         heroMotionRetryPending = false;
         AppleArt.motionFile(this, album, artist, firstTrack, meta,
-                path -> {
+                detailExplicitState, detailCoverUrl, path -> {
             if (!path.isEmpty()) {
                 heroMotionRetryPending = false;
             }

@@ -1541,7 +1541,11 @@ public final class Ui {
                 ARCHIVE = 65, LAYERS = 66, LOGIN = 67,
                 // v1.27.6: diagnostik cover bergerak +
                 // barcode, ikon barcode flat standar.
-                BARCODE = 68;
+                BARCODE = 68,
+                // v1.29: video cover artis, ikon khusus
+                // beda dari semua ikon Pengaturan lain
+                // (orang + putar + busur gerak).
+                ARTIST_MOTION = 69;
 
         private int type;
         private int color = Color.BLACK;
@@ -2278,6 +2282,27 @@ public final class Ui {
                         c.drawRect(new RectF(b[0], 5,
                                 b[0] + b[1], 19), fill);
                     }
+                    break;
+                }
+                case ARTIST_MOTION: {
+                    // Orang (kepala+bahu) di kiri, lingkaran
+                    // putar kecil kanan bawah, dua busur
+                    // gerak di kanan atas. Beda dari PERSON,
+                    // DISC cover album, dan SLOW_MOTION.
+                    c.drawCircle(9, 8, 3.6f, stroke);
+                    c.drawArc(new RectF(2.5f, 12.5f, 15.5f, 26),
+                            180, 180, false, stroke);
+                    c.drawArc(new RectF(14.5f, 3.5f, 21.5f, 10.5f),
+                            -70, 110, false, stroke);
+                    c.drawArc(new RectF(16.5f, 5.5f, 20.5f, 9.5f),
+                            -70, 110, false, stroke);
+                    // Segitiga putar dilubangi warna tile.
+                    int save = c.saveLayer(11, 11, 23, 23, null);
+                    c.drawCircle(17, 17, 4.6f, fill);
+                    path(c, new float[][]{{15.6f, 14.6f},
+                            {15.6f, 19.4f}, {19.8f, 17}},
+                            true, clear);
+                    c.restoreToCount(save);
                     break;
                 }
                 case LOGIN: {
@@ -3392,6 +3417,15 @@ public final class Ui {
                     || "ep".equals(item.kind)) {
                 sub = InnerTube.cleanDisplayArtistText(sub, "");
             }
+            // Podcast: catatan feed RSS tidak pernah jadi
+            // caption; nama channel/artis yang tampil.
+            if ("podcast".equals(item.kind)
+                    && sub.toLowerCase(java.util.Locale.ROOT)
+                            .contains("rss")) {
+                String ch = displayArtistOf(item);
+                return (ch.isEmpty() ? "Podcast" : ch)
+                        + badgeSuffix(item);
+            }
             if (!sub.isEmpty()) return sub + badgeSuffix(item);
         }
         String artist = displayArtistOf(item);
@@ -3592,6 +3626,19 @@ public final class Ui {
     /** Large square (or round for artists) card, title+caption 1 line. */
     public static View itemCard(Host host, Api.Item item, boolean round,
                                 int widthDp) {
+        return itemCard(host, item, round, widthDp, false);
+    }
+
+    /**
+     * menuDots=true hanya Dengarkan lagi (Denny
+     * 2026-12-31: tahan lama di sana tidak bisa, jadi
+     * titik tiga di samping judul): lagu membuka popup
+     * lagu dari bawah, Album/Single/EP popup rilisan
+     * dari bawah; tipe lain (playlist/mix/artis/podcast)
+     * tanpa titik tiga, ketuk kartu tidak berubah.
+     */
+    public static View itemCard(Host host, Api.Item item, boolean round,
+                                int widthDp, boolean menuDots) {
         Context ctx = host.ctx();
         P p = palette(host.dark());
         LinearLayout col = new LinearLayout(ctx);
@@ -3607,11 +3654,44 @@ public final class Ui {
         col.addView(coverWrap, new LinearLayout.LayoutParams(w, w));
         TextView title = oneLine(text(ctx, item.title, 15, false, p.text));
         title.setTypeface(font(ctx, 700));
-        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
-                w, ViewGroup.LayoutParams.WRAP_CONTENT);
-        tlp.topMargin = dp(ctx, 8);
-        if (round) title.setGravity(Gravity.CENTER);
-        col.addView(title, tlp);
+        boolean dots = menuDots && !round
+                && (isSongItem(item) || isReleaseItem(item));
+        if (dots) {
+            LinearLayout titleRow = new LinearLayout(ctx);
+            titleRow.setOrientation(LinearLayout.HORIZONTAL);
+            titleRow.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            titleRow.addView(title, tlp);
+            FrameLayout dotBtn = new FrameLayout(ctx);
+            IconView dotIcon = new IconView(ctx, IconView.DOTS);
+            dotIcon.setIconColor(p.muted);
+            dotBtn.addView(dotIcon, centered(dp(ctx, 20), dp(ctx, 20)));
+            a11y(dotBtn, (isSongItem(item) ? "Menu lagu "
+                    : "Menu album ") + nzTitle(item), null);
+            ripple(dotBtn, 999, p.dark);
+            dotBtn.setOnClickListener(v -> {
+                if (isSongItem(item)) {
+                    host.songMenu(item.toSong());
+                } else {
+                    SongMenu.showAlbum(host, item, false);
+                }
+            });
+            expandTouch(dotBtn);
+            titleRow.addView(dotBtn, new LinearLayout.LayoutParams(
+                    dp(ctx, 32), dp(ctx, 32)));
+            LinearLayout.LayoutParams rowLp =
+                    new LinearLayout.LayoutParams(
+                            w, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rowLp.topMargin = dp(ctx, 8);
+            col.addView(titleRow, rowLp);
+        } else {
+            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                    w, ViewGroup.LayoutParams.WRAP_CONTENT);
+            tlp.topMargin = dp(ctx, 8);
+            if (round) title.setGravity(Gravity.CENTER);
+            col.addView(title, tlp);
+        }
         TextView cap = oneLine(text(ctx, captionOf(item), 13, false, p.muted));
         if (round) cap.setGravity(Gravity.CENTER);
         col.addView(cap, new LinearLayout.LayoutParams(
@@ -3863,7 +3943,8 @@ public final class Ui {
                     for (int r = 0; r < 2 && i + r < cap; r++) {
                         Api.Item item = items.get(i + r);
                         View card = itemCard(host, item,
-                                "artist".equals(item.kind), 128);
+                                "artist".equals(item.kind), 128,
+                                playCards && !section.videoShelf);
                         if (section.videoShelf) {
                             card.setOnClickListener(v ->
                                     host.playVideoAsAudio(item));
@@ -3902,7 +3983,8 @@ public final class Ui {
                 for (Api.Item item : items) {
                     shown++;
                     View card = itemCard(host, item,
-                            "artist".equals(item.kind), 158);
+                            "artist".equals(item.kind), 158,
+                            playCards && !section.videoShelf);
                     if (section.videoShelf) {
                         card.setOnClickListener(v ->
                                 host.playVideoAsAudio(item));
