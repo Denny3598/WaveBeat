@@ -7608,6 +7608,12 @@ public class PlayerActivity extends Activity {
         private int col1 = 0xFFFF9EC6, col2 = 0xFFB388FF;
         private boolean wordMode = false;
         private boolean interlude = false;
+        // v1.29.1 (Denny): titik interlude tidak lagi
+        // boolean instan. interludeF 0..1 didamp seperti
+        // alpha/y slot: titik memudar+ membesar masuk
+        // selagi bait lama memudar keluar, lalu memudar
+        // keluar selagi bait berikut naik+memudar masuk.
+        private float interludeF = 0f;
         private boolean reduceSlotAnim = false;
         // Snap (seek/panel/pertama): frame gambar berikut
         // langsung ke target, termasuk fallback dua bait
@@ -7820,6 +7826,8 @@ public class PlayerActivity extends Activity {
         /** Satu bait saja, langsung (snap): teks awal /
          *  preload interlude. */
         void setLine(LyricsEngine.Line l, String t) {
+            interlude = false;
+            interludeF = 0f;
             desiredUpper = null;
             desiredLower = l;
             desiredLowerText = t == null ? "" : t;
@@ -7845,8 +7853,59 @@ public class PlayerActivity extends Activity {
             if (l == null) return;
             if (desiredUpper == null && desiredLower == l)
                 return;
-            setLine(l, l.text);
+            // v1.29.1: bait lama TIDAK dibuang seketika
+            // (dulu setLine membersihkan slot, bait pop
+            // hilang dan titik pop muncul). Bait lama
+            // jadi slot keluar yang memudar+naik, bait
+            // berikut disiapkan tersembunyi (alpha 0)
+            // supaya layout-nya siap sebelum mulai.
+            reduceSlotAnim =
+                    Ui.reduceAnimations(getContext());
+            Slot next = null;
+            for (Slot cand : slots) {
+                if (cand.line == l && next == null) {
+                    next = cand;
+                } else if (!cand.exiting) {
+                    cand.exiting = true;
+                    cand.exitY = cand.ySet
+                            ? cand.yCur - dp(6) : 0f;
+                    cand.order = 90;
+                }
+            }
+            desiredUpper = null;
+            desiredLower = l;
+            desiredLowerText = l.text == null ? "" : l.text;
+            dualSuppressed = false;
+            if (next == null) {
+                next = new Slot();
+                fillSlot(next, l, desiredLowerText);
+                slots.add(next);
+            } else if (!next.text.equals(desiredLowerText)) {
+                fillSlot(next, l, desiredLowerText);
+            }
+            next.alphaF = 0f;
+            next.swapF = 0f;
+            next.backingF = 0f;
+            next.backingOnly = false;
+            next.exiting = false;
+            next.order = 0;
+            while (slots.size() > 4) {
+                Slot weakest = null;
+                for (Slot cand : slots) {
+                    if (!cand.exiting) continue;
+                    if (weakest == null
+                            || cand.alphaF < weakest.alphaF)
+                        weakest = cand;
+                }
+                if (weakest == null) break;
+                slots.remove(weakest);
+            }
+            layoutsDirty = true;
+            snapNextDraw = false;
+            lastSlotFrameAt = 0;
+            updateContentDescription();
             if (getWidth() > 0) ensureLayout(getWidth());
+            invalidate();
         }
 
         boolean hasLine(LyricsEngine.Line l, String t) {
@@ -7873,6 +7932,11 @@ public class PlayerActivity extends Activity {
             posMs = pos;
             reduceSlotAnim = Ui.reduceAnimations(getContext());
             if (forceClear) slots.clear();
+            // Snap (seek jauh/panel/morph/ganti lagu):
+            // titik ikut snap hilang. Transisi interlude
+            // normal animate=true: interludeF memudar
+            // keluar berbarengan bait naik (onDraw).
+            if (!animate || forceClear) interludeF = 0f;
             desiredUpper = upper;
             desiredLower = lower;
             desiredLowerText = lowerText == null ? "" : lowerText;
@@ -8009,7 +8073,16 @@ public class PlayerActivity extends Activity {
         }
 
         void setInterlude(boolean v) {
-            if (v != interlude) { interlude = v; invalidate(); }
+            if (v == interlude) return;
+            interlude = v;
+            // Kurangi animasi: titik snap seperti dulu.
+            // Selain itu interludeF didamp di onDraw
+            // (masuk dan keluar sama-sama mulus).
+            if (Ui.reduceAnimations(getContext())) {
+                interludeF = v ? 1f : 0f;
+            }
+            lastSlotFrameAt = 0;
+            invalidate();
         }
 
         void setPos(int pos) {
@@ -8238,21 +8311,21 @@ public class PlayerActivity extends Activity {
         @Override
         protected void onDraw(Canvas canvas) {
             super.onDraw(canvas);
-            if (interlude) {
-                // v1.7.8 tiga titik besar tengah berdenyut.
-                Paint dp2 = new Paint(Paint.ANTI_ALIAS_FLAG);
-                float cx = getWidth() / 2f, cy = getHeight() / 2f; // v1.8.0 tengah
-                for (int i = 0; i < 3; i++) {
-                    double ph = (posMs % 1200) / 1200.0 * Math.PI * 2
-                            - i * 0.9;
-                    float pulse = (float) (0.55 + 0.45
-                            * Math.max(0, Math.sin(ph)));
-                    dp2.setColor(withAlpha(
-                            i == 1 ? col1 : col2, 0.35f + 0.6f * pulse));
-                    canvas.drawCircle(cx + (i - 1) * dp(34), cy,
-                            dp(9) * (0.7f + 0.45f * pulse), dp2);
-                }
-                return;
+            // v1.29.1: satu dt bersama untuk slot dan
+            // titik interlude, supaya crossfade-nya
+            // seirama (tau mirip alpha slot 140ms).
+            long nowMs = SystemClock.elapsedRealtime();
+            float dt = lastSlotFrameAt == 0 ? 16f
+                    : Math.min(100f, Math.max(0f,
+                            nowMs - lastSlotFrameAt));
+            lastSlotFrameAt = nowMs;
+            float interludeTarget = interlude ? 1f : 0f;
+            if (reduceSlotAnim
+                    || Ui.reduceAnimations(getContext())) {
+                interludeF = interludeTarget;
+            } else {
+                interludeF = damp(interludeF,
+                        interludeTarget, dt, 150f, 0.01f);
             }
             ensureLayout(getWidth());
             Slot upper = desiredUpper == null ? null
@@ -8282,16 +8355,15 @@ public class PlayerActivity extends Activity {
                 lowerY = Math.max(dp(4),
                         (height - lower.blockH) / 2f);
             }
-            long nowMs = SystemClock.elapsedRealtime();
-            float dt = lastSlotFrameAt == 0 ? 16f
-                    : Math.min(100f, Math.max(0f,
-                            nowMs - lastSlotFrameAt));
-            lastSlotFrameAt = nowMs;
-            boolean needFrame = false;
+            boolean needFrame = interludeF != interludeTarget;
             List<Slot> remove = new ArrayList<>();
             for (Slot s : slots) {
                 boolean isPresent = present.contains(s);
-                float alphaTarget = isPresent ? 1f : 0f;
+                // Selagi interlude bait berikut yang
+                // sudah di-preload tetap tersembunyi;
+                // bait lama keluar memudar ke 0.
+                float alphaTarget = interlude ? 0f
+                        : isPresent ? 1f : 0f;
                 // Bait bawah keluarga warna col2, bait atas/
                 // tunggal keluarga col1; bait bawah yang
                 // bertahan sendirian warnanya beralih mulus
@@ -8349,6 +8421,29 @@ public class PlayerActivity extends Activity {
                         continue;
                     if (drawSlot(canvas, s, w))
                         needFrame = true;
+                }
+            }
+            // Titik interlude digambar di atas slot yang
+            // sedang crossfade, alpha+skala mengikuti
+            // interludeF: masuk mulus, keluar mulus
+            // selagi bait berikut naik.
+            if (interludeF > 0.01f) {
+                Paint dp2 = new Paint(Paint.ANTI_ALIAS_FLAG);
+                float cx = getWidth() / 2f;
+                float cy = getHeight() / 2f;
+                float enterScale = 0.85f + 0.15f * interludeF;
+                for (int i = 0; i < 3; i++) {
+                    double ph = (posMs % 1200) / 1200.0
+                            * Math.PI * 2 - i * 0.9;
+                    float pulse = (float) (0.55 + 0.45
+                            * Math.max(0, Math.sin(ph)));
+                    dp2.setColor(withAlpha(
+                            i == 1 ? col1 : col2,
+                            (0.35f + 0.6f * pulse)
+                                    * interludeF));
+                    canvas.drawCircle(cx + (i - 1) * dp(34), cy,
+                            dp(9) * (0.7f + 0.45f * pulse)
+                                    * enterScale, dp2);
                 }
             }
             snapNextDraw = false;
