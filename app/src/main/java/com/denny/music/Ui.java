@@ -3654,8 +3654,23 @@ public final class Ui {
         col.addView(coverWrap, new LinearLayout.LayoutParams(w, w));
         TextView title = oneLine(text(ctx, item.title, 15, false, p.text));
         title.setTypeface(font(ctx, 700));
-        boolean dots = menuDots && !round
-                && (isSongItem(item) || isReleaseItem(item));
+        // v1.29.4 (Denny: titik tiga Dengarkan lagi
+        // tidak ada di HP): kartu lagu riwayat sering
+        // membawa playlistId radio (RD...) sehingga
+        // parser menandainya kind "mix", bukan "song",
+        // dan syarat lama menyembunyikan titik tiganya
+        // walau videoId lagu benihnya ada. Di rak ini
+        // (menuDots) item bervideoId yang bukan rilisan/
+        // artis/podcast adalah lagu yang ketuknya
+        // memutar, jadi titik tiganya menu lagu.
+        boolean songDots = menuDots && !round
+                && item.videoId != null
+                && !item.videoId.isEmpty()
+                && !isReleaseItem(item)
+                && !"artist".equals(item.kind)
+                && !"podcast".equals(item.kind);
+        boolean dots = songDots
+                || (menuDots && !round && isReleaseItem(item));
         if (dots) {
             LinearLayout titleRow = new LinearLayout(ctx);
             titleRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -3667,11 +3682,11 @@ public final class Ui {
             IconView dotIcon = new IconView(ctx, IconView.DOTS);
             dotIcon.setIconColor(p.muted);
             dotBtn.addView(dotIcon, centered(dp(ctx, 20), dp(ctx, 20)));
-            a11y(dotBtn, (isSongItem(item) ? "Menu lagu "
+            a11y(dotBtn, (songDots ? "Menu lagu "
                     : "Menu album ") + nzTitle(item), null);
             ripple(dotBtn, 999, p.dark);
             dotBtn.setOnClickListener(v -> {
-                if (isSongItem(item)) {
+                if (songDots) {
                     host.songMenu(item.toSong());
                 } else {
                     SongMenu.showAlbum(host, item, false);

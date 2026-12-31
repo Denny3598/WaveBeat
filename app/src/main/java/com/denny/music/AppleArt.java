@@ -5603,4 +5603,262 @@ public final class AppleArt {
         return "";
     }
 
+
+    // ---- v1.29.4 foto cover artis Apple ------------------------------
+    // Denny: foto artis punya dua sumber. Foto Apple
+    // (attributes.artwork, endpoint yang sama dengan
+    // video artis) dipakai dulu bila artis persis
+    // terbukti; tidak ada/gagal = foto YouTube Music
+    // seperti semula. Ini foto diam: tetap tampil
+    // walau toggle video artis mati / kurangi animasi.
+    // Penjaga identitas sama persis logo/video: nama
+    // persis + bukti judul tumpang tindih, dan nama
+    // yang huruf besar-kecilnya persis sama didahulukan
+    // (duplikat "Katseye" juga lolos bukti judul tapi
+    // fotonya beda; yang menang harus "KATSEYE").
+
+    private static final Map<String, List<Callback>>
+            ARTIST_PHOTO_INFLIGHT = new HashMap<>();
+
+    public static void artistPhotoUrl(Context ctx, String name,
+                                        List<String> knownTitles,
+                                        Callback cb) {
+        if (cb == null) return;
+        final Context app = ctx.getApplicationContext();
+        final String nameKey = norm(name == null ? "" : name);
+        final Set<String> wanted = normTitles(knownTitles);
+        if (nameKey.isEmpty() || wanted.isEmpty()) {
+            deliver(cb, "");
+            return;
+        }
+        final String key = "artistPhoto1:" + nameKey;
+        String cachedUrl = "";
+        try {
+            SharedPreferences p = prefs(app);
+            String url = p.getString(key + ":url", "");
+            String titles = p.getString(key + ":titles", "");
+            long at = p.getLong(key + ":at", 0);
+            boolean proof = false;
+            if (titles != null) {
+                for (String t : titles.split("\n")) {
+                    if (wanted.contains(t)) { proof = true; break; }
+                }
+            }
+            if (url != null && !url.isEmpty() && proof
+                    && isAppleHost(url)) {
+                cachedUrl = url;
+                if (System.currentTimeMillis() - at
+                        < 7L * 24 * 3600 * 1000) {
+                    deliver(cb, url);
+                    return;
+                }
+            }
+            long negAt = p.getLong(key + ":negAt", 0);
+            long negMs = p.getLong(key + ":negMs", 0);
+            if (cachedUrl.isEmpty() && negAt > 0
+                    && System.currentTimeMillis() - negAt < negMs) {
+                deliver(cb, "");
+                return;
+            }
+        } catch (Throwable ignored) {}
+        if (motionBlockedByDataSaver(app)) {
+            deliver(cb, cachedUrl);
+            return;
+        }
+        synchronized (ARTIST_PHOTO_INFLIGHT) {
+            List<Callback> waiting =
+                    ARTIST_PHOTO_INFLIGHT.get(key);
+            if (waiting != null) {
+                waiting.add(cb);
+                return;
+            }
+            List<Callback> first = new ArrayList<>();
+            first.add(cb);
+            ARTIST_PHOTO_INFLIGHT.put(key, first);
+        }
+        final String fallback = cachedUrl;
+        IO.execute(() -> {
+            String url = "";
+            try {
+                url = fetchArtistPhoto(app, name, key, wanted);
+            } catch (Throwable ignored) {}
+            if (url.isEmpty()) url = fallback;
+            List<Callback> waiting;
+            synchronized (ARTIST_PHOTO_INFLIGHT) {
+                waiting = ARTIST_PHOTO_INFLIGHT.remove(key);
+            }
+            if (waiting != null) {
+                for (Callback w : waiting) deliver(w, url);
+            }
+        });
+    }
+
+    private static String fetchArtistPhoto(Context app, String name,
+                                            String key,
+                                            Set<String> wanted) {
+        // Kandidat: [artistId, caseExact(1/0)] + bukti judul.
+        LinkedHashMap<Long, Boolean> candidates =
+                new LinkedHashMap<>();
+        Map<Long, Set<String>> proofById = new HashMap<>();
+        LinkedHashSet<String> countries = new LinkedHashSet<>();
+        try {
+            String gl = ContentLocale.gl();
+            if (gl != null && gl.length() == 2) {
+                countries.add(gl.toUpperCase(Locale.ROOT));
+            }
+        } catch (Throwable ignored) {}
+        countries.addAll(Arrays.asList(
+                "US", "ID", "KR", "JP", "GB"));
+        countries.addAll(scriptCountries(name));
+        boolean transientFail = false;
+        boolean caseExactFound = false;
+        for (String country : countries) {
+            if (caseExactFound) break;
+            String body = get("https://itunes.apple.com/search"
+                    + "?term=" + enc(name)
+                    + "&entity=musicArtist&limit=25&country="
+                    + country, null, 256 * 1024);
+            if (body == null || body.isEmpty()) {
+                transientFail = true;
+                continue;
+            }
+            JSONArray rs;
+            try {
+                rs = new JSONObject(body).optJSONArray("results");
+            } catch (Throwable t) {
+                transientFail = true;
+                continue;
+            }
+            if (rs == null) { transientFail = true; continue; }
+            for (int i = 0; i < rs.length(); i++) {
+                JSONObject r = rs.optJSONObject(i);
+                if (r == null) continue;
+                String artistName = r.optString("artistName");
+                if (!normRaw(artistName).equals(normRaw(name))) {
+                    continue;
+                }
+                long aid = r.optLong("artistId");
+                if (aid <= 0 || candidates.containsKey(aid)) {
+                    continue;
+                }
+                Shares sh = sharesTitles(aid, wanted);
+                if (!sh.ok) { transientFail = true; continue; }
+                if (!sh.matched) continue;
+                boolean caseExact = artistName.trim()
+                        .equals(name.trim());
+                candidates.put(aid, caseExact);
+                proofById.put(aid, new HashSet<>(sh.appleTitles));
+                if (caseExact) caseExactFound = true;
+            }
+        }
+        if (candidates.isEmpty()) {
+            // Kandidat 0 bukan bukti ketiadaan (pencarian
+            // Apple berlubang): tanpa kunci negatif.
+            return "";
+        }
+        // Huruf persis dulu, baru kandidat terbukti lain.
+        List<Long> ordered = new ArrayList<>();
+        for (Map.Entry<Long, Boolean> e : candidates.entrySet()) {
+            if (Boolean.TRUE.equals(e.getValue())) {
+                ordered.add(e.getKey());
+            }
+        }
+        for (Map.Entry<Long, Boolean> e : candidates.entrySet()) {
+            if (!Boolean.TRUE.equals(e.getValue())) {
+                ordered.add(e.getKey());
+            }
+        }
+        Diag diag = new Diag();
+        String tok = appleToken(false, diag);
+        if (tok.isEmpty()) return "";
+        LinkedHashSet<String> stores = new LinkedHashSet<>();
+        try {
+            String gl = ContentLocale.gl();
+            if (gl != null && gl.length() == 2) {
+                stores.add(gl.toLowerCase(Locale.ROOT));
+            }
+        } catch (Throwable ignored) {}
+        stores.addAll(Arrays.asList("id", "us", "kr", "jp", "gb"));
+        boolean verifiedEmpty = false;
+        boolean unknownStore = transientFail;
+        for (Long aid : ordered) {
+            for (String store : stores) {
+                String url = "https://amp-api.music.apple.com"
+                        + "/v1/catalog/" + store + "/artists/"
+                        + aid + "?extend=editorialVideo";
+                Http h = getHttpRetry(url, tok, 512 * 1024);
+                if (h.code == 429 || h.code == 0 || h.code >= 500) {
+                    unknownStore = true;
+                    continue;
+                }
+                if (h.code != 200) {
+                    if (h.code != 404) unknownStore = true;
+                    continue;
+                }
+                try {
+                    JSONArray data = new JSONObject(h.body)
+                            .optJSONArray("data");
+                    JSONObject obj = data == null
+                            || data.length() == 0 ? null
+                            : data.optJSONObject(0);
+                    JSONObject attrs = obj == null ? null
+                            : obj.optJSONObject("attributes");
+                    if (attrs == null) {
+                        unknownStore = true;
+                        continue;
+                    }
+                    if (!normRaw(attrs.optString("name"))
+                            .equals(normRaw(name))) continue;
+                    JSONObject art = attrs.optJSONObject("artwork");
+                    String template = art == null ? ""
+                            : art.optString("url");
+                    if (template.isEmpty()) {
+                        verifiedEmpty = true;
+                        continue;
+                    }
+                    String photo = template
+                            .replace("{w}x{h}", "1200x1200")
+                            .replace("{w}", "1200")
+                            .replace("{h}", "1200")
+                            .replace("{c}", "bb")
+                            .replace("{f}", "jpg");
+                    if (!isAppleHost(photo)) continue;
+                    StringBuilder titles = new StringBuilder();
+                    Set<String> proof = proofById.get(aid);
+                    int n = 0;
+                    if (proof != null) {
+                        for (String t : proof) {
+                            if (n++ >= 60) break;
+                            if (titles.length() > 0) {
+                                titles.append('\n');
+                            }
+                            titles.append(t);
+                        }
+                    }
+                    prefs(app).edit()
+                            .putString(key + ":url", photo)
+                            .putLong(key + ":artistId", aid)
+                            .putString(key + ":titles",
+                                    titles.toString())
+                            .putLong(key + ":at",
+                                    System.currentTimeMillis())
+                            .remove(key + ":negAt")
+                            .remove(key + ":negMs")
+                            .apply();
+                    return photo;
+                } catch (Throwable t) {
+                    unknownStore = true;
+                }
+            }
+        }
+        if (verifiedEmpty && !unknownStore) {
+            prefs(app).edit()
+                    .putLong(key + ":negAt",
+                            System.currentTimeMillis())
+                    .putLong(key + ":negMs", NEG_DEFINITIVE_MS)
+                    .apply();
+        }
+        return "";
+    }
+
 }

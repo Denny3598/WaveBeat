@@ -122,6 +122,7 @@ public class DetailActivity extends Activity implements Host {
 
     private FrameLayout root;
     private ImageView bgBlur;
+    private ImageView bgBlurNext;
     private View bgFade;
     // Poin 5 v1.27.5 (mock disetujui Denny): latar cover
     // album/playlist/podcast lebih menyatu. Artis tidak
@@ -190,6 +191,22 @@ public class DetailActivity extends Activity implements Host {
     private View artistMotionFade;
     private int heroFadeColor = 0;
     private android.graphics.Bitmap heroBackdrop; // v1.8.1
+    // v1.29.4: latar mengikuti foto/video terbaru.
+    private android.graphics.Bitmap heroBackdropPhoto;
+    private android.graphics.Bitmap heroBackdropPrev;
+    private long heroBackdropBlendAt = 0;
+    private boolean artistVideoBackdropActive = false;
+    private int artistBackdropAvg = 0;
+    private boolean artistBackdropSampling = false;
+    private String artistPhotoRequestedFor = "";
+    private String artistPhotoUrl = "";
+    private int photoDominantColor = 0;
+    private final Runnable artistBackdropSample = new Runnable() {
+        @Override public void run() {
+            artistBackdropSampling = false;
+            sampleArtistVideoBackdrop();
+        }
+    };
     private float heroFadeEdge = 0.7f;
     private boolean heroAlbum = false;
     private boolean heroLongMelt = false;
@@ -308,6 +325,10 @@ public class DetailActivity extends Activity implements Host {
         if (bgBlur != null) {
             bgBlur.animate().cancel();
             bgBlur.setAlpha(0f);
+        }
+        if (bgBlurNext != null) {
+            bgBlurNext.animate().cancel();
+            bgBlurNext.setAlpha(0f);
         }
         heroMotionArgs = null;
         stopHeroMotion();
@@ -575,6 +596,15 @@ public class DetailActivity extends Activity implements Host {
         bgBlur.setScaleX(1.18f);
         bgBlur.setScaleY(1.18f);
         root.addView(bgBlur, Ui.matchParent());
+        // Lapisan crossfade latar video artis v1.29.4:
+        // frame baru memudar masuk di atas latar lama,
+        // tidak ada kedip/ganti mendadak.
+        bgBlurNext = new ImageView(this);
+        bgBlurNext.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        bgBlurNext.setAlpha(0f);
+        bgBlurNext.setScaleX(1.18f);
+        bgBlurNext.setScaleY(1.18f);
+        root.addView(bgBlurNext, Ui.matchParent());
         bgFade = new View(this);
         updateBgFade();
         root.addView(bgFade, Ui.matchParent());
@@ -1121,6 +1151,7 @@ public class DetailActivity extends Activity implements Host {
             loadHeroBitmaps(cover, isAlbum);
             if (isArtist) {
                 loadArtistLogo(title);
+                loadArtistPhoto(title, cover);
                 loadArtistMotion(title);
             }
             if (!isAlbum && !isArtist && !renderLoading) {
@@ -1720,15 +1751,19 @@ public class DetailActivity extends Activity implements Host {
      * signature bila ada signature; ikon menyesuaikan kontras.
      */
     private void applyArtistPlayColor() {
-        if (artistPlayBtn == null || signatureColor == 0) return;
+        // v1.29.4: warna Putar dari signature bila ada,
+        // selain itu dari foto cover terbaru terpilih.
+        int color = signatureColor != 0
+                ? signatureColor : photoDominantColor;
+        if (artistPlayBtn == null || color == 0) return;
         GradientDrawable bg = new GradientDrawable();
         bg.setShape(GradientDrawable.OVAL);
-        bg.setColor(signatureColor);
+        bg.setColor(color);
         artistPlayBtn.setBackground(bg);
         if (artistPlayIcon != null) {
-            double lum = (0.299 * Color.red(signatureColor)
-                    + 0.587 * Color.green(signatureColor)
-                    + 0.114 * Color.blue(signatureColor)) / 255.0;
+            double lum = (0.299 * Color.red(color)
+                    + 0.587 * Color.green(color)
+                    + 0.114 * Color.blue(color)) / 255.0;
             artistPlayIcon.setIconColor(
                     lum > 0.6 ? 0xFF1D1D1F : Color.WHITE);
             artistPlayIcon.invalidate();
@@ -1779,6 +1814,21 @@ public class DetailActivity extends Activity implements Host {
             int save = canvas.saveLayer(
                     new RectF(0, 0, w, h), null);
             Bitmap bmp = heroBackdrop;
+            Bitmap prev = heroBackdropPrev;
+            float blend = heroBackdropBlendAt > 0
+                    ? Math.min(1f, (System.currentTimeMillis()
+                            - heroBackdropBlendAt) / 700f) : 1f;
+            if (prev != null && !prev.isRecycled()
+                    && blend < 1f) {
+                float size0 = Math.max(screenW, screenH) * 1.18f;
+                canvas.drawBitmap(prev, null, new RectF(
+                        (screenW - size0) / 2f,
+                        (screenH - size0) / 2f,
+                        (screenW + size0) / 2f,
+                        (screenH + size0) / 2f), bitmapPaint);
+                bitmapPaint.setAlpha(Math.round(blend * 255f));
+                postInvalidateOnAnimation();
+            }
             if (bmp != null && !bmp.isRecycled()) {
                 // Pemetaan sama seperti bgBlur di
                 // buildShell / Ui.backdropMelt: persegi
@@ -1792,6 +1842,7 @@ public class DetailActivity extends Activity implements Host {
                         (screenW + size) / 2f,
                         (screenH + size) / 2f),
                         bitmapPaint);
+                bitmapPaint.setAlpha(255);
             } else {
                 Paint base = new Paint();
                 base.setColor(Ui.palette(darkTheme).bg);
@@ -2389,7 +2440,16 @@ public class DetailActivity extends Activity implements Host {
         }
         applyDynamicContrast(raw);
         applyArtistNameContrast(raw);
+        if (pageIsArtist && raw != null) {
+            photoDominantColor = dominantColor(raw);
+            applyArtistPlayColor();
+        }
         if (blurred != null && !blurred.isRecycled()) {
+            heroBackdropPhoto = blurred;
+            // Video artis sedang tampil: latar tetap
+            // mengikuti frame video, foto terbaru hanya
+            // jadi latar cadangan saat video berhenti.
+            if (artistVideoBackdropActive) return;
             heroBackdrop = blurred;
             updateHeroFade();
             bgBlur.setImageBitmap(blurred);
@@ -2703,6 +2763,168 @@ public class DetailActivity extends Activity implements Host {
                 heroAlbum ? 0.92f : 0.58f));
     }
 
+
+    /** v1.29.4 (Denny): foto cover artis dua sumber,
+     *  Apple Music dulu, YouTube Music cadangan. Foto
+     *  diam tetap tampil walau toggle video artis mati.
+     *  Latar/Putar/backdrop lebur diturunkan dari foto
+     *  terpilih lewat loadHeroBitmaps yang sama. */
+    private void loadArtistPhoto(String title, String ytmCover) {
+        if (title == null || title.isEmpty()) return;
+        if (title.equals(artistPhotoRequestedFor)) {
+            if (!artistPhotoUrl.isEmpty()
+                    && !artistPhotoUrl.equals(ytmCover)) {
+                loadHeroBitmaps(artistPhotoUrl, false);
+            }
+            return;
+        }
+        artistPhotoRequestedFor = title;
+        artistPhotoUrl = "";
+        List<String> titles = new ArrayList<>();
+        for (Api.Item song : originalSongs) {
+            if (!nz(song.title).isEmpty()) titles.add(song.title);
+            if (!nz(song.album).isEmpty()) titles.add(song.album);
+        }
+        final int gen = loadGen;
+        AppleArt.artistPhotoUrl(this, title, titles, url -> {
+            if (destroyed || url == null || url.isEmpty()
+                    || gen != loadGen || !pageIsArtist
+                    || !title.equals(artistPhotoRequestedFor)) {
+                return;
+            }
+            artistPhotoUrl = url;
+            if (!url.equals(ytmCover)) {
+                loadHeroBitmaps(url, false);
+            }
+        });
+    }
+
+    /** v1.29.4: latar halaman artis mengikuti video
+     *  yang sedang tampil. Frame TextureView disampel
+     *  kecil berkala (bukan tiap frame), diblur di luar
+     *  main thread, lalu crossfade 700ms di bgBlurNext
+     *  dan replika backdrop overlay lebur bersamaan,
+     *  jadi tidak kedip dan tidak ada garis sambungan.
+     *  Perubahan warna kecil dilewati. */
+    private void scheduleArtistBackdropSample(long delayMs) {
+        if (!pageIsArtist || destroyed || !resumed
+                || heroMotionPlayer == null) return;
+        if (artistBackdropSampling) return;
+        artistBackdropSampling = true;
+        mainHandler.postDelayed(artistBackdropSample, delayMs);
+    }
+
+    private void sampleArtistVideoBackdrop() {
+        if (!pageIsArtist || destroyed || !resumed
+                || offlineBlocked || heroMotionPlayer == null
+                || heroMotion == null || !heroMotion.isAvailable()
+                || heroMotion.getAlpha() < 0.5f) {
+            return;
+        }
+        Bitmap frame;
+        try {
+            frame = heroMotion.getBitmap(96, 96);
+        } catch (Throwable t) {
+            frame = null;
+        }
+        if (frame == null) {
+            scheduleArtistBackdropSample(1200);
+            return;
+        }
+        final Bitmap sample = frame;
+        Ui.io(() -> {
+            int avg = dominantColor(sample);
+            float seamF = (float) getResources()
+                    .getDisplayMetrics().widthPixels
+                    / Math.max(1, getResources()
+                            .getDisplayMetrics().heightPixels);
+            Bitmap blurred = Img.blurBg(sample, seamF * 1.1f,
+                    1.08f, 0.97f);
+            sample.recycle();
+            Ui.main(() -> {
+                if (destroyed || !resumed || !pageIsArtist
+                        || heroMotionPlayer == null
+                        || blurred == null) {
+                    scheduleArtistBackdropSample(1200);
+                    return;
+                }
+                int prevAvg = artistBackdropAvg;
+                int diff = prevAvg == 0 ? 999
+                        : Math.abs(Color.red(avg)
+                                - Color.red(prevAvg))
+                        + Math.abs(Color.green(avg)
+                                - Color.green(prevAvg))
+                        + Math.abs(Color.blue(avg)
+                                - Color.blue(prevAvg));
+                if (!artistVideoBackdropActive || diff >= 18) {
+                    artistBackdropAvg = avg;
+                    crossfadeArtistBackdrop(blurred);
+                }
+                scheduleArtistBackdropSample(900);
+            });
+        });
+    }
+
+    private void crossfadeArtistBackdrop(Bitmap blurred) {
+        if (blurred == null || blurred.isRecycled()) return;
+        artistVideoBackdropActive = true;
+        heroBackdropPrev = heroBackdrop;
+        heroBackdrop = blurred;
+        heroBackdropBlendAt = System.currentTimeMillis();
+        if (artistMotionFade != null) {
+            artistMotionFade.invalidate();
+        }
+        if (bgBlurNext != null) {
+            bgBlurNext.animate().cancel();
+            bgBlurNext.setImageBitmap(blurred);
+            bgBlurNext.setAlpha(0f);
+            bgBlurNext.animate().alpha(1f).setDuration(700)
+                    .withEndAction(() -> {
+                        if (bgBlur != null) {
+                            bgBlur.animate().cancel();
+                            bgBlur.setImageBitmap(blurred);
+                            bgBlur.setAlpha(1f);
+                        }
+                        bgBlurNext.setAlpha(0f);
+                    }).start();
+        } else if (bgBlur != null) {
+            bgBlur.setImageBitmap(blurred);
+            bgBlur.setAlpha(1f);
+        }
+    }
+
+    private void restorePhotoBackdrop() {
+        mainHandler.removeCallbacks(artistBackdropSample);
+        artistBackdropSampling = false;
+        if (!artistVideoBackdropActive) return;
+        artistVideoBackdropActive = false;
+        artistBackdropAvg = 0;
+        if (heroBackdropPhoto != null
+                && !heroBackdropPhoto.isRecycled()) {
+            Bitmap photo = heroBackdropPhoto;
+            heroBackdropPrev = heroBackdrop;
+            heroBackdrop = photo;
+            heroBackdropBlendAt = System.currentTimeMillis();
+            if (artistMotionFade != null) {
+                artistMotionFade.invalidate();
+            }
+            if (bgBlurNext != null) {
+                bgBlurNext.animate().cancel();
+                bgBlurNext.setImageBitmap(photo);
+                bgBlurNext.setAlpha(0f);
+                bgBlurNext.animate().alpha(1f).setDuration(500)
+                        .withEndAction(() -> {
+                            if (bgBlur != null) {
+                                bgBlur.animate().cancel();
+                                bgBlur.setImageBitmap(photo);
+                                bgBlur.setAlpha(1f);
+                            }
+                            bgBlurNext.setAlpha(0f);
+                        }).start();
+            }
+        }
+    }
+
     private void loadArtistMotion(String title) {
         final String key = "artist|" + nz(title).trim()
                 .toLowerCase(java.util.Locale.ROOT);
@@ -2922,6 +3144,9 @@ public class DetailActivity extends Activity implements Host {
                 artistMotionFade.animate().alpha(1f)
                         .setDuration(500).start();
             }
+            if (pageIsArtist) {
+                scheduleArtistBackdropSample(350);
+            }
         });
         mp.setOnErrorListener((errored, what, extra) -> {
             if (errored != heroMotionPlayer) return true;
@@ -3123,6 +3348,7 @@ public class DetailActivity extends Activity implements Host {
     }
 
     private void stopHeroMotion() {
+        restorePhotoBackdrop();
         heroMotionStopping = true;
         if (heroMotionRecovery != null) {
             mainHandler.removeCallbacks(heroMotionRecovery);
