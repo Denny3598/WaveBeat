@@ -3809,11 +3809,13 @@ public class PlayerActivity extends Activity {
                 return;
             }
             idx = Math.min(idx, lines.size() - 1);
-            // v1.27.6 (Denny): bait tumpang tindih tanpa
-            // backing vocal ditampilkan berdua; ada backing
-            // di salah satunya = langsung bait terbaru saja.
+            // v1.27.10 (Denny): preview bergulir; bait atas
+            // yang utama/backing-nya belum habis tetap
+            // tampil, tidak dilompati bait terbaru.
             upperIdx = previewUpperIndexAt(posMs, idx);
             if (upperIdx >= 0
+                    && !previewBackingActiveAt(
+                            lines.get(upperIdx), posMs)
                     && posMs >= lines.get(idx).effectiveEndMs()
                     && idx + 1 < lines.size()
                     && lines.get(idx + 1).startMs
@@ -3960,42 +3962,47 @@ public class PlayerActivity extends Activity {
         return posMs >= line.startMs && posMs < end;
     }
 
+    /** Backing vocal bait ini masih dinyanyikan di posMs
+     *  (cap 20dtk dari mulai backing, sama pengaman span
+     *  utama, supaya data end rusak tidak menahan preview). */
+    private boolean previewBackingActiveAt(
+            LyricsEngine.Line line, int posMs) {
+        if (line == null || !line.hasBacking()) return false;
+        int start = line.backingStartMs > 0
+                ? line.backingStartMs : line.startMs;
+        int end = Math.min(backingEndEff(line) + 200,
+                start + 20000);
+        return posMs >= start - 250 && posMs < end;
+    }
+
     /**
-     * v1.27.6 (Denny): bait atas untuk preview dua bait.
-     * Akar cacat lama: previewIndexAt v1.8.4 menahan bait
-     * awal sampai habis bila tumpang tindihnya <=3,5dtk
-     * (antre: bait berikut sudah dinyanyikan tapi belum
-     * tampil), dan tumpang tindih panjang hanya menampilkan
-     * bait terbaru (sustained ala Prince Aaa- hilang dari
-     * preview). Aturan disetujui Denny 2026-12-31:
-     * - tumpang tindih TANPA backing vocal: tampil berdua,
-     *   bait awal naik ke atas, bait terbaru muncul mulus
-     *   di bawahnya;
-     * - salah satu bait punya backing vocal: langsung bait
-     *   terbaru saja, tidak ditumpuk;
-     * - sustained panjang melewati banyak bait: bait
-     *   sustained tetap di atas sampai habis, di bawahnya
-     *   hanya bait berjalan terbaru yang berganti satu-satu
-     *   (maksimal dua bait: paling awal yang masih aktif +
-     *   terbaru, bukan tumpukan lima).
-     * Umum, tanpa kasus khusus judul lagu. Mengembalikan
-     * indeks bait atas, atau -1 bila preview satu bait.
+     * v1.27.10 (Denny): preview bergulir seperti halaman
+     * lirik, menggantikan aturan v1.27.6 yang melompat ke
+     * bait terbaru bila ada backing vocal -- aturan itu
+     * ternyata memotong backing vocal bait pertama sebelum
+     * habis. Sekarang bait atas adalah bait aktif paling
+     * awal, baik bait utamanya maupun backing vocal-nya
+     * yang belum habis, jadi tidak ada yang terpotong:
+     * tanpa backing vocal dua bait tampil berdua; dengan
+     * backing vocal bait berjalan di tengah, backing bait
+     * sebelumnya tetap di atas sampai habis, backing bait
+     * berjalan di bawahnya. Sustained panjang (Prince
+     * Aaa-) tetap di atas, bait bawah berganti satu-satu.
+     * Maksimal dua bait, umum tanpa kasus judul lagu.
      */
     private int previewUpperIndexAt(int posMs, int latest) {
         if (latest <= 0) return -1;
         List<LyricsEngine.Line> lines = lyrics.lines;
-        LyricsEngine.Line last = lines.get(latest);
-        if (last.hasBacking() || last.text == null
-                || last.text.trim().isEmpty()) return -1;
+        if (lines.get(latest).text == null
+                || lines.get(latest).text.trim().isEmpty())
+            return -1;
         for (int i = 0; i < latest; i++) {
             LyricsEngine.Line line = lines.get(i);
             if (line.text == null
                     || line.text.trim().isEmpty()) continue;
-            if (!previewMainActiveAt(line, posMs)) continue;
-            // Bait aktif paling awal = sustained/awal. Bila
-            // ia punya backing vocal, jangan ditumpuk dan
-            // jangan lompat ke kandidat berikutnya.
-            return line.hasBacking() ? -1 : i;
+            if (previewMainActiveAt(line, posMs)
+                    || previewBackingActiveAt(line, posMs))
+                return i;
         }
         return -1;
     }
@@ -7553,6 +7560,11 @@ public class PlayerActivity extends Activity {
             float alphaF = 1f, swapF = 0f, drawScaleF = 1f;
             float yCur = 0f, enterDy = 0f, exitY = 0f;
             boolean ySet = false, exiting = false;
+            // v1.27.10: slot atas yang bait utamanya sudah
+            // habis tetapi backing-nya belum: gambar backing
+            // saja di atas bait berjalan.
+            boolean backingOnly = false;
+            int backingGapDp = 12;
             int order = 0, builtMode = -1, blockH = 0;
             float builtScale = 1f;
 
@@ -7789,8 +7801,13 @@ public class PlayerActivity extends Activity {
 
         private void updateContentDescription() {
             StringBuilder cd = new StringBuilder();
-            if (desiredUpper != null)
+            if (desiredUpper != null) {
                 cd.append(desiredUpper.text).append(". ");
+                if (desiredUpper.hasBacking())
+                    cd.append("Backing: ")
+                            .append(desiredUpper.backingText)
+                            .append(". ");
+            }
             cd.append(desiredLowerText);
             if (desiredLower != null
                     && desiredLower.hasBacking())
@@ -7919,6 +7936,35 @@ public class PlayerActivity extends Activity {
                 }
                 s.order = i;
                 s.exiting = false;
+                boolean newBackingOnly = dLines.length == 2
+                        && i == 0 && dLines[i] != null
+                        && previewBackingActiveAt(dLines[i], pos)
+                        && !previewMainActiveAt(dLines[i], pos);
+                // v1.28 (Denny): pas bait utama habis dan
+                // tinggal backing-nya, backing jangan loncat
+                // ke atas seketika. Geser titik awal slot
+                // sebesar tinggi bait utama + jaraknya supaya
+                // backing tetap di posisi layar yang sama,
+                // lalu naik mulus ke target barunya (animasi
+                // yang sama, hanya dimulusin).
+                if (newBackingOnly != s.backingOnly && s.ySet
+                        && s.layout != null && animate) {
+                    float mainH = s.layout.getHeight()
+                            + (s.romLayout != null
+                                    ? dp(2) + s.romLayout
+                                            .getHeight() : 0)
+                            + dp(s.backingGapDp);
+                    s.yCur += newBackingOnly ? mainH : -mainH;
+                }
+                s.backingOnly = newBackingOnly;
+                // Backing yang sudah berjalan saat pasangan
+                // terbentuk tampil penuh seketika, tidak
+                // memudar masuk terlambat.
+                if (backingActiveAt(s, pos)
+                        && (i == 0 || dLines.length == 1
+                                || pos > dLines[i].backingStartMs
+                                        + 300))
+                    s.backingF = 1f;
                 matched.add(s);
             }
             // Slot yang tidak lagi diinginkan: keluar
@@ -8033,26 +8079,41 @@ public class PlayerActivity extends Activity {
             s.romLayout = s.romText == null ? null
                     : fitLayout(s.romText, s.romPaint,
                             12.5f * scale, w, 2);
-            if (!dual && s.line != null && s.line.hasBacking()) {
+            // v1.27.10: backing ikut digambar juga di mode
+            // dua bait (di atas bait berjalan untuk bait
+            // sebelumnya, di bawahnya untuk bait berjalan),
+            // diskala sebanding supaya muat ruang tetap.
+            if (s.line != null && s.line.hasBacking()) {
                 s.backingLayout = fitLayout(
                         "(" + s.line.backingText.trim() + ")",
-                        s.backingPaint, 13.5f, w, 1);
+                        s.backingPaint, 13.5f * scale, w, 1);
                 s.backingRomLayout = s.backingRomText == null
                         ? null
                         : fitLayout(s.backingRomText,
-                                s.backingRomPaint, 11.5f, w, 1);
+                                s.backingRomPaint,
+                                11.5f * scale, w, 1);
             } else {
                 s.backingLayout = null;
                 s.backingRomLayout = null;
             }
-            int h = s.layout.getHeight();
-            if (s.romLayout != null)
-                h += dp(2) + s.romLayout.getHeight();
-            if (s.backingLayout != null) {
-                h += (s.romLayout != null ? dp(3) : dp(12))
-                        + s.backingLayout.getHeight();
+            s.backingGapDp = s.romLayout != null ? 3
+                    : dual ? 6 : 12;
+            int h;
+            if (s.backingOnly && s.backingLayout != null) {
+                h = s.backingLayout.getHeight();
                 if (s.backingRomLayout != null)
                     h += dp(2) + s.backingRomLayout.getHeight();
+            } else {
+                h = s.layout.getHeight();
+                if (s.romLayout != null)
+                    h += dp(2) + s.romLayout.getHeight();
+                if (s.backingLayout != null) {
+                    h += dp(s.backingGapDp)
+                            + s.backingLayout.getHeight();
+                    if (s.backingRomLayout != null)
+                        h += dp(2)
+                                + s.backingRomLayout.getHeight();
+                }
             }
             s.blockH = h;
             s.builtMode = dual ? 1 : 0;
@@ -8068,9 +8129,9 @@ public class PlayerActivity extends Activity {
             if (oldMode < 0 || oldScale <= 0 || newScale <= 0)
                 return;
             if (Math.abs(oldScale - newScale) < 0.001f) return;
-            float ratio = Math.max(0.92f, Math.min(1.08f,
+            float ratio = Math.max(0.75f, Math.min(1.33f,
                     oldScale / newScale));
-            s.drawScaleF = Math.max(0.92f, Math.min(1.08f,
+            s.drawScaleF = Math.max(0.75f, Math.min(1.33f,
                     s.drawScaleF * ratio));
         }
 
@@ -8105,22 +8166,27 @@ public class PlayerActivity extends Activity {
             buildSlotLayouts(lower, w, true, scale);
             int total = upper.blockH + dp(6) + lower.blockH;
             if (total > avail) {
-                // Romanisasi ikut tampil: kecilkan kedua
-                // bait sebanding sampai muat di 124dp
-                // (batas bawah 0,66 = utama ~13,5sp).
-                scale = Math.max(0.66f, Math.min(1f,
+                // Romanisasi/backing ikut tampil: kecilkan
+                // kedua bait sebanding sampai muat di 124dp
+                // (batas bawah 0,44; backing tidak dibuang).
+                scale = Math.max(0.44f, Math.min(1f,
                         avail / (float) total));
                 while (true) {
                     buildSlotLayouts(upper, w, true, scale);
                     buildSlotLayouts(lower, w, true, scale);
                     total = upper.blockH + dp(6)
                             + lower.blockH;
-                    if (total <= avail || scale <= 0.66f)
+                    if (total <= avail || scale <= 0.44f)
                         break;
-                    scale = Math.max(0.66f, scale - 0.04f);
+                    scale = Math.max(0.44f, scale - 0.04f);
                 }
             }
-            dualSuppressed = total > avail;
+            // Pasangan dengan backing vocal tidak pernah
+            // ditekan jadi satu bait: itu memotong backing
+            // sebelum habis (cacat yang Denny laporkan).
+            dualSuppressed = total > avail
+                    && !upper.line.hasBacking()
+                    && !lower.line.hasBacking();
             if (dualSuppressed) {
                 // Benar-benar tidak muat: bait terbaru saja
                 // ukuran penuh + romanisasinya, bait atas
@@ -8257,11 +8323,11 @@ public class PlayerActivity extends Activity {
                     s.drawScaleF = 1f;
                 } else {
                     s.alphaF = damp(s.alphaF, alphaTarget,
-                            dt, 100f, 0.01f);
+                            dt, 140f, 0.01f);
                     s.swapF = damp(s.swapF, swapTarget,
                             dt, 150f, 0.01f);
                     s.yCur = damp(s.yCur, yTarget,
-                            dt, 130f, 0.5f);
+                            dt, 190f, 0.5f);
                     s.drawScaleF = damp(s.drawScaleF, 1f,
                             dt, 130f, 0.002f);
                 }
@@ -8307,6 +8373,8 @@ public class PlayerActivity extends Activity {
             // bawah teks terang (akar kabut "night"), tanpa
             // shadow/saveLayer/DST_OUT.
             s.paint.clearShadowLayer();
+            boolean backingOnly = s.backingOnly
+                    && s.backingLayout != null;
             boolean active = false;
             if (s.line != null) {
                 int spanEnd = s.line.effectiveEndMs();
@@ -8324,7 +8392,8 @@ public class PlayerActivity extends Activity {
             final int dim = withAlpha(lerpColor(
                     lighten(col2, 0.15f), lighten(col1, 0.15f),
                     s.swapF), 0.68f * s.alphaF);
-            if (s.line != null && s.mainWords != null
+            if (!backingOnly && s.line != null
+                    && s.mainWords != null
                     && !s.mainWords.isEmpty() && s.offs != null) {
                 drawSweep(canvas, s.layout, s.mainWords,
                         s.offs, 0,
@@ -8336,7 +8405,7 @@ public class PlayerActivity extends Activity {
                             s.paint.setShader(null);
                             s.paint.setColor(bright);
                         });
-            } else {
+            } else if (!backingOnly) {
                 // Bait per bait: sebaris utuh terang selama
                 // aktif, redup di luar span-nya.
                 s.paint.setShader(null);
@@ -8345,10 +8414,10 @@ public class PlayerActivity extends Activity {
             }
             s.paint.setShader(null);
 
-            int y = s.layout.getHeight();
+            int y = backingOnly ? 0 : s.layout.getHeight();
             // v1.6.9: romanisasi di bawah preview, kata
             // per kata, keluarga warna mengikuti baitnya.
-            if (s.romLayout != null) {
+            if (!backingOnly && s.romLayout != null) {
                 y += dp(2);
                 final int romDim = withAlpha(lerpColor(
                         lighten(col2, 0.35f),
@@ -8408,7 +8477,7 @@ public class PlayerActivity extends Activity {
                 }
                 if (s.backingF != bTarget) needFrame = true;
                 if (s.backingF > 0.01f) {
-                    y += s.romLayout != null ? dp(3) : dp(12);
+                    if (!backingOnly) y += dp(s.backingGapDp);
                     boolean bSweep = s.backingWordsEff != null
                             && !s.backingWordsEff.isEmpty()
                             && s.backingOffs != null;

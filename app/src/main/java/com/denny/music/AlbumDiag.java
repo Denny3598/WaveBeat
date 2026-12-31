@@ -623,8 +623,116 @@ public final class AlbumDiag {
             Context ctx = InnerTube.appContext;
             if (ctx != null) {
                 NativeData.setRaw(ctx, KEY, lastText);
+                persistTracks(ctx, session);
             }
         } catch (Throwable ignored) {}
+    }
+
+    /** v1.27.7 (Denny): lagu album terakhir dibuka
+     *  disimpan terstruktur supaya Diagnostik lirik album
+     *  (Pengaturan) bisa memeriksa lirik semua lagunya
+     *  sekaligus tanpa memutar satu-satu, juga sesudah
+     *  aplikasi dibuka ulang. */
+    /** "3:12" / "1:02:03" -> detik, 0 bila tidak terbaca.
+     *  Trek album kadang hanya membawa teks durasi
+     *  (durationSec 0): diagnostik lirik album yang
+     *  menanya provider dengan durasi 0 membuat gerbang
+     *  artis ter-lokal soundtrack gagal ambang durasi. */
+    private static int parseDurationRaw(String raw) {
+        if (raw == null) return 0;
+        String t = raw.trim();
+        if (!t.matches("\\d{1,3}(:\\d{2}){1,2}")) return 0;
+        int sec = 0;
+        for (String part : t.split(":")) {
+            sec = sec * 60 + Integer.parseInt(part);
+        }
+        return sec > 0 && sec <= 86400 ? sec : 0;
+    }
+
+    private static void persistTracks(Context ctx, Session s) {
+        if (ctx == null || s == null) return;
+        try {
+            org.json.JSONObject root = new org.json.JSONObject();
+            root.put("album", s.title == null ? "" : s.title);
+            root.put("artist", s.artist == null ? "" : s.artist);
+            org.json.JSONArray arr = new org.json.JSONArray();
+            for (Track t : s.tracks.values()) {
+                org.json.JSONObject o = new org.json.JSONObject();
+                o.put("title", t.title == null ? "" : t.title);
+                o.put("artist", t.artist == null ? "" : t.artist);
+                // Album lagu kosong -> judul album halaman.
+                o.put("album", t.album == null
+                        || t.album.trim().isEmpty()
+                        ? (s.title == null ? "" : s.title)
+                        : t.album);
+                o.put("videoId",
+                        t.videoId == null ? "" : t.videoId);
+                o.put("durationSec", t.durationSec > 0
+                        ? t.durationSec
+                        : parseDurationRaw(t.durationRaw));
+                o.put("durationRaw",
+                        t.durationRaw == null ? "" : t.durationRaw);
+                arr.put(o);
+            }
+            root.put("tracks", arr);
+            NativeData.setRaw(ctx, "__album_tracks__",
+                    root.toString());
+        } catch (Throwable ignored) {}
+    }
+
+    public static String lastAlbumTitle(Context ctx) {
+        try {
+            String raw = ctx == null ? ""
+                    : NativeData.getRaw(ctx, "__album_tracks__",
+                            "");
+            if (raw == null || raw.isEmpty()) return "";
+            return new org.json.JSONObject(raw)
+                    .optString("album", "");
+        } catch (Throwable ignored) { return ""; }
+    }
+
+    public static String lastAlbumArtist(Context ctx) {
+        try {
+            String raw = ctx == null ? ""
+                    : NativeData.getRaw(ctx, "__album_tracks__",
+                            "");
+            if (raw == null || raw.isEmpty()) return "";
+            return new org.json.JSONObject(raw)
+                    .optString("artist", "");
+        } catch (Throwable ignored) { return ""; }
+    }
+
+    public static java.util.List<InnerTube.Song>
+            lastAlbumSongs(Context ctx) {
+        java.util.List<InnerTube.Song> out =
+                new java.util.ArrayList<>();
+        try {
+            String raw = ctx == null ? ""
+                    : NativeData.getRaw(ctx, "__album_tracks__",
+                            "");
+            if (raw == null || raw.isEmpty()) return out;
+            org.json.JSONArray arr = new org.json.JSONObject(raw)
+                    .optJSONArray("tracks");
+            if (arr == null) return out;
+            for (int i = 0; i < arr.length(); i++) {
+                org.json.JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                InnerTube.Song song = new InnerTube.Song();
+                song.title = o.optString("title", "");
+                song.artist = o.optString("artist", "");
+                song.album = o.optString("album", "");
+                song.videoId = o.optString("videoId", "");
+                song.durationSec = o.optInt("durationSec", 0);
+                if (song.durationSec <= 0) {
+                    song.durationSec = parseDurationRaw(
+                            o.optString("durationRaw", ""));
+                }
+                song.durationRaw =
+                        o.optString("durationRaw", "");
+                if (!song.title.isEmpty()) out.add(song);
+            }
+        } catch (Throwable ignored) {}
+        return out;
     }
 
     private static String time(long ms) {

@@ -702,7 +702,12 @@ public class SettingsActivity extends Activity {
         col.addView(g6);
 
         // ---- DIAGNOSTIK ----
+        // Denny 2026-12-31: baris diagnostik tetap
+        // sendiri-sendiri, hanya dikelompokkan (Lagu /
+        // Halaman / Aplikasi); Salin laporan tetap di
+        // bawah dan pilihan salinnya tetap satu-satu.
         col.addView(sectionLabel(t("DIAGNOSTIK", "DIAGNOSTICS")));
+        col.addView(diagGroupLabel(t("LAGU", "SONG")));
         LinearLayout g7 = group();
         g7.addView(valueRow(Ui.IconView.HEADPHONE, 0xFF64748B, 0xFF334155,
                 t("Diagnostik pemutaran lagu",
@@ -716,6 +721,15 @@ public class SettingsActivity extends Activity {
                         "Last song lyric service results"),
                 "", this::showLyricDiagnostics));
         g7.addView(divider());
+        g7.addView(valueRow(Ui.IconView.LIST, 0xFFEC4899, 0xFF0EA5E9,
+                t("Diagnostik lirik album",
+                        "Album lyrics diagnostics"),
+                t("Periksa lirik semua lagu album terakhir dibuka",
+                        "Check lyrics for every song on the last opened album"),
+                "", this::showAlbumLyricDiagnostics));
+        col.addView(g7);
+        col.addView(diagGroupLabel(t("HALAMAN", "PAGES")));
+        g7 = group();
         g7.addView(valueRow(Ui.IconView.DISC, 0xFF0EA5E9, 0xFF7C3AED,
                 t("Diagnostik album", "Album diagnostics"),
                 t("Album terakhir dibuka dan lagu yang hilang",
@@ -741,13 +755,17 @@ public class SettingsActivity extends Activity {
                 t("Rilisan terakhir, kandidat, cache, dan alasan ditolak",
                         "Last release, candidates, cache, and rejection reasons"),
                 "", this::showCoverBarcodeDiagnostics));
-        g7.addView(divider());
+        col.addView(g7);
+        col.addView(diagGroupLabel(t("APLIKASI", "APP")));
+        g7 = group();
         g7.addView(valueRow(Ui.IconView.BUG, 0xFFEF4444, 0xFFF97316,
                 t("Diagnostik aplikasi", "App diagnostics"),
                 t("Catatan crash terakhir dan penyebabnya",
                         "Last crash log and its cause"),
                 "", this::showAppDiagnostics));
-        g7.addView(divider());
+        col.addView(g7);
+        g7 = group();
+        g7.setLayoutParams(topLp(14));
         g7.addView(valueRow(Ui.IconView.COPY, 0xFF22C55E, 0xFF0EA5E9,
                 t("Salin laporan diagnostik",
                         "Copy diagnostics report"),
@@ -1051,6 +1069,19 @@ public class SettingsActivity extends Activity {
         LinearLayout.LayoutParams lp = topLp(26);
         lp.leftMargin = Ui.dp(this, 6);
         lp.bottomMargin = Ui.dp(this, 8);
+        tv.setLayoutParams(lp);
+        return tv;
+    }
+
+    /** Label kelompok kecil di dalam section DIAGNOSTIK. */
+    private TextView diagGroupLabel(String s) {
+        TextView tv = Ui.text(this, s, 12, true, p.muted);
+        if (Build.VERSION.SDK_INT >= 28) {
+            tv.setAccessibilityHeading(true);
+        }
+        LinearLayout.LayoutParams lp = topLp(14);
+        lp.leftMargin = Ui.dp(this, 6);
+        lp.bottomMargin = Ui.dp(this, 6);
         tv.setLayoutParams(lp);
         return tv;
     }
@@ -6249,6 +6280,49 @@ public class SettingsActivity extends Activity {
                 "Lyrics diagnostics"), lyricDiagText());
     }
 
+    private String albumLyricDiagText() {
+        String raw = LyricsEngine.albumLyricDiagnostics(this);
+        if (raw == null || raw.isEmpty()) {
+            return t("Belum ada album yang dibuka. Buka album dulu, lalu kembali ke sini.",
+                    "No album opened yet. Open an album first, then come back here.");
+        }
+        return sanitizeDiagnostics(raw);
+    }
+
+    /** Diagnostik lirik album (Denny, v1.27.7): membuka
+     *  panel ini memeriksa lirik semua lagu album
+     *  terakhir dibuka sekaligus (berurutan, hanya saat
+     *  dibuka, tidak mengganggu pemutaran); teks panel
+     *  diperbarui tiap lagu selesai. Laporan akhir
+     *  tersimpan persisten untuk disalin sendiri/Semua. */
+    private void showAlbumLyricDiagnostics() {
+        java.util.List<InnerTube.Song> songs =
+                AlbumDiag.lastAlbumSongs(this);
+        TextView tv = Ui.text(this, songs.isEmpty()
+                ? albumLyricDiagText()
+                : t("Memeriksa lirik semua lagu album…",
+                        "Checking lyrics for every album song…"),
+                12.5f, false, p.text);
+        tv.setTextIsSelectable(true);
+        int pad = Ui.dp(this, 20);
+        tv.setPadding(pad, pad, pad, pad);
+        LinearLayout panel = SongMenu.newPanel(this, p);
+        panel.addView(popupTitle(
+                t("Diagnostik lirik album",
+                        "Album lyrics diagnostics")));
+        panel.addView(tv);
+        frostedPanel(panel);
+        if (!songs.isEmpty()) {
+            LyricsEngine.probeAlbumLyrics(this,
+                    AlbumDiag.lastAlbumTitle(this),
+                    AlbumDiag.lastAlbumArtist(this), songs,
+                    (text, done) -> {
+                        if (isFinishing() || isDestroyed()) return;
+                        tv.setText(sanitizeDiagnostics(text));
+                    });
+        }
+    }
+
     private String albumDiagText() {
         String raw = AlbumDiag.text(this);
         if (raw == null || raw.isEmpty()) {
@@ -6378,6 +6452,8 @@ public class SettingsActivity extends Activity {
                         "Artist page diagnostics"),
                 t("Diagnostik cover bergerak + barcode",
                         "Animated cover + barcode diagnostics"),
+                t("Diagnostik lirik album",
+                        "Album lyrics diagnostics"),
                 t("Semua", "All")};
         pick(t("Salin laporan diagnostik",
                         "Copy diagnostics report"),
@@ -6386,7 +6462,7 @@ public class SettingsActivity extends Activity {
 
     /** Satu bagian laporan: 0 pemutaran lagu, 1 lirik,
      *  2 aplikasi, 3 album, 4 playlist, 5 artis,
-     *  6 cover bergerak + barcode. */
+     *  6 cover bergerak + barcode, 7 lirik album. */
     private String diagnosticsSection(int which) {
         return diagnosticsSection(which, false);
     }
@@ -6424,6 +6500,10 @@ public class SettingsActivity extends Activity {
                 return t("Diagnostik cover bergerak + barcode",
                         "Animated cover + barcode diagnostics")
                         + ":\n" + coverBarcodeDiagText();
+            case 7:
+                return t("Diagnostik lirik album",
+                        "Album lyrics diagnostics")
+                        + ":\n" + albumLyricDiagText();
             default:
                 return t("Diagnostik playlist",
                         "Playlist diagnostics") + ":\n"
@@ -6432,9 +6512,9 @@ public class SettingsActivity extends Activity {
     }
 
     /**
-     * Menyalin bagian terpilih (0-6) dengan header
+     * Menyalin bagian terpilih (0-7) dengan header
      * versi/tanggal/perangkat, atau laporan lengkap
-     * (7 = Semua). Semua menaruh playlist + album di depan
+     * (8 = Semua). Semua menaruh playlist + album di depan
      * dan aplikasi bentuk ringkas di belakang, supaya
      * bukti album tidak terpotong saat ditempel ke chat;
      * stack trace lengkap tetap di Diagnostik aplikasi
@@ -6450,13 +6530,14 @@ public class SettingsActivity extends Activity {
                 + "\n" + t("Perangkat", "Device") + ": "
                 + Build.MANUFACTURER + " " + Build.MODEL
                 + " (Android " + Build.VERSION.RELEASE + ")";
-        String report = header + "\n\n" + (which == 7
+        String report = header + "\n\n" + (which == 8
                 ? diagnosticsSection(4) + "\n\n"
                         + diagnosticsSection(3) + "\n\n"
                         + diagnosticsSection(6) + "\n\n"
                         + diagnosticsSection(5) + "\n\n"
                         + diagnosticsSection(0) + "\n\n"
                         + diagnosticsSection(1) + "\n\n"
+                        + diagnosticsSection(7) + "\n\n"
                         + diagnosticsSection(2, true)
                 : diagnosticsSection(which));
         report = sanitizeDiagnostics(report);

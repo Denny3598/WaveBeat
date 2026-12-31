@@ -1242,12 +1242,14 @@ public class DetailActivity extends Activity implements Host {
         }
 
         if (!originalSongs.isEmpty()) {
-            content.addView(isAlbum || isArtist
-                    ? playRowBitChord(p, isArtist) : playRow(p));
-            if (isPlaylist) {
-                content.addView(playlistActionSearchRow(p));
-            } else if (isPodcast) {
-                content.addView(saveDownloadRow(p));
+            if (isPodcast) {
+                content.addView(podcastPlayRow(p));
+            } else {
+                content.addView(isAlbum || isArtist
+                        ? playRowBitChord(p, isArtist) : playRow(p));
+                if (isPlaylist) {
+                    content.addView(playlistActionSearchRow(p));
+                }
             }
             if (isArtist) {
                 View latest = latestReleaseView(p, ordered);
@@ -2892,6 +2894,66 @@ public class DetailActivity extends Activity implements Host {
         return row;
     }
 
+
+    /** v1.27.9 (mock Denny): semua halaman podcast
+     *  tombol simbol saja satu baris berjarak:
+     *  +, Acak, Putar, Unduh lingkaran 52dp jarak 24dp
+     *  (v1.27.10: + paling kiri, Acak/Putar di tengah),
+     *  tanpa
+     *  label terlihat. Fungsi dan label aksesibilitas
+     *  sama; album/playlist/artis tidak berubah. */
+    private View podcastPlayRow(Ui.P p) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER);
+        row.setPadding(Ui.dp(this, 20), Ui.dp(this, 18),
+                Ui.dp(this, 20), Ui.dp(this, 20));
+        FrameLayout shuffle = new FrameLayout(this);
+        GradientDrawable shuffleBg = new GradientDrawable();
+        shuffleBg.setShape(GradientDrawable.OVAL);
+        shuffleBg.setColor(p.surface2);
+        shuffle.setBackground(shuffleBg);
+        shuffle.addView(new ShuffleIcon(this, Ui.ACCENT),
+                Ui.centered(Ui.dp(this, 24), Ui.dp(this, 24)));
+        Ui.a11y(shuffle, "Acak", null);
+        shuffle.setOnClickListener(v -> {
+            List<Api.Item> list = new ArrayList<>(displayedSongs);
+            Collections.shuffle(list, new Random());
+            playItems(list, 0);
+        });
+        FrameLayout save = makeSaveButton(p, false);
+        row.addView(save, new LinearLayout.LayoutParams(
+                Ui.dp(this, 52), Ui.dp(this, 52)));
+        LinearLayout.LayoutParams shuffleLp =
+                new LinearLayout.LayoutParams(
+                        Ui.dp(this, 52), Ui.dp(this, 52));
+        shuffleLp.leftMargin = Ui.dp(this, 24);
+        row.addView(shuffle, shuffleLp);
+        FrameLayout play = new FrameLayout(this);
+        GradientDrawable playBg = new GradientDrawable();
+        playBg.setShape(GradientDrawable.OVAL);
+        playBg.setColor(p.text);
+        play.setBackground(playBg);
+        Ui.IconView playIcon = new Ui.IconView(this,
+                Ui.IconView.PLAY);
+        playIcon.setIconColor(p.bg);
+        play.addView(playIcon, Ui.centered(Ui.dp(this, 24),
+                Ui.dp(this, 24)));
+        Ui.a11y(play, "Putar", null);
+        play.setOnClickListener(v -> playItems(displayedSongs, 0));
+        LinearLayout.LayoutParams playLp =
+                new LinearLayout.LayoutParams(
+                        Ui.dp(this, 52), Ui.dp(this, 52));
+        playLp.leftMargin = Ui.dp(this, 24);
+        row.addView(play, playLp);
+        FrameLayout dl = makeDownloadButton(p);
+        LinearLayout.LayoutParams dlLp =
+                new LinearLayout.LayoutParams(
+                        Ui.dp(this, 52), Ui.dp(this, 52));
+        dlLp.leftMargin = Ui.dp(this, 24);
+        row.addView(dl, dlLp);
+        return row;
+    }
 
     /** Baris Simpan + Unduh untuk playlist/podcast (Acak/
      *  Putar oval di atasnya tidak diubah). */

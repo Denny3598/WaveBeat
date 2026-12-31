@@ -387,6 +387,20 @@ public final class Updater {
     }
 
     private static void check(Activity activity, boolean manual) {
+        // Aturan Denny (2026-12-31): versi bnerin angka
+        // belakang adalah WaveBeat Beta terpisah
+        // (com.denny.music.beta) yang hanya dikirim lewat
+        // chat; versi update tanpa angka belakang yang
+        // naik GitHub stabil. Beta tidak mengecek GitHub:
+        // APK stabil paketnya beda dan tidak boleh
+        // ditawarkan sebagai update beta.
+        if (activity != null
+                && activity.getPackageName() != null
+                && activity.getPackageName().endsWith(".beta")) {
+            reportManual(activity, manual,
+                    "WaveBeat Beta: update lewat chat");
+            return;
+        }
         if (inFlight || dialogAlive()) {
             reportManual(activity, manual, tr(activity, "Cek pembaruan sedang berjalan…"));
             return;

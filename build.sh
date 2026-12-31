@@ -103,6 +103,10 @@ AAPT_ARGS=(-o "$BUILD/unsigned.apk" -I "$ANDROID_JAR"
   --manifest "$MANIFEST" --java "$BUILD/gen"
   --min-sdk-version 26 --target-sdk-version 34)
 [ -d "$APP/assets" ] && AAPT_ARGS+=(-A "$APP/assets")
+# Beta (tools/build-beta.sh): manifest package beda
+# (com.denny.music.beta) tetapi R tetap paket kode
+# com.denny.music. Stabil/CI tidak menyetel ini.
+[ -n "${CUSTOM_PACKAGE:-}" ] && AAPT_ARGS+=(--custom-package "$CUSTOM_PACKAGE")
 "$AAPT2" link "${AAPT_ARGS[@]}" "$BUILD/compiled.zip"
 
 # --- compile Java (source 8 for clean d8 desugaring) ---
@@ -135,6 +139,6 @@ PY
 echo "=== verify ==="
 "$APKSIGNER" verify --verbose "$OUT"
 "$AAPT2" dump badging "$OUT" | head -20
-"$AAPT2" dump badging "$OUT" | grep -q "package: name='com.denny.music'" || { echo "PACKAGE SALAH"; exit 1; }
+"$AAPT2" dump badging "$OUT" | grep -q "package: name='${EXPECT_PACKAGE:-com.denny.music}'" || { echo "PACKAGE SALAH"; exit 1; }
 "$AAPT2" dump permissions "$OUT"
 ls -lh "$OUT"
