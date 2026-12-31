@@ -418,6 +418,26 @@ public final class LyricsEngine {
         return out;
     }
 
+    /** Bentuk query tanpa apostrof untuk lrc.red saja:
+     *  terbukti live 2026-12-31 match artist "Auli'i
+     *  Cravalho" 0 hit, "Auli i Cravalho" (apostrof ->
+     *  spasi) ketemu; search "Were Back" (apostrof
+     *  dibuang) ketemu, "We're Back" tidak di halaman
+     *  pertama. Termasuk okina Hawai'i (ʻ/ʼ). Sengaja
+     *  TIDAK masuk titleForms/artistForms bersama:
+     *  bentuk itu dipakai Better/LRCLIB/LyricsPlus/
+     *  UNISON juga dan akan melipatgandakan query
+     *  semua provider; gerbang judul/artis/durasi
+     *  tetap yang menentukan kandidat lolos. */
+    private static String apostropheForm(String s, boolean space) {
+        if (s == null) return "";
+        String out = s.replaceAll(
+                "['\u2018\u2019\u02BB\u02BC`´]",
+                space ? " " : "")
+                .replaceAll("\\s+", " ").trim();
+        return out.isEmpty() ? s : out;
+    }
+
     /** Judul tanpa penanda remaster ("(Remastered 2011)",
      *  "- 2011 Remaster"): rekaman yang sama, tapi kunci
      *  cache Better Lyrics memakai judul bersihnya
@@ -1881,6 +1901,15 @@ public final class LyricsEngine {
         int titleAlbumCount = 0;
         for (JSONObject x : hits) {
             if (!titleMatches(jsonStr(x, "title"), song)) continue;
+            // Edisi bahasa/versi lain bukan pesaing
+            // keunikan: kandidat Inggris tidak boleh
+            // terhalang duplikat Rusia/Jepang berjudul +
+            // durasi sama (Moana 2, terbukti live).
+            if (versionMismatch(jsonStr(x, "title"), song)
+                    || versionMismatchAlbum(
+                            jsonStr(x, "album"), song)) {
+                continue;
+            }
             double dur = x.optDouble("duration");
             if (song.durationSec > 0 && dur > 0
                     && Math.abs(dur - song.durationSec) <= 4) {
@@ -1926,6 +1955,23 @@ public final class LyricsEngine {
                         || (albumOk && dur <= 0
                             && titleAlbumCount == 1)
                         || (durDiff <= 2 && titleDurCount == 1));
+            // Campuran aksara (Moana 2: nama pertama
+            // ter-lokal Jepang/Cina, ansambel Latin
+            // tetap): scriptMismatch murni gagal karena
+            // kedua sisi punya Latin, artistMatches
+            // gagal karena token ter-lokal tidak sama.
+            // Diterima hanya judul dasar persis + album
+            // cocok (albumMatches kini menolak edisi
+            // bahasa eksplisit) + durasi dekat <=5 dtk
+            // + mayoritas token Latin ansambel hasil
+            // cocok ke artis lagu (ansambel panjang yang
+            // sebagian besar namanya ter-lokal memang
+            // hanya menyisakan sedikit token Latin).
+            if (!script && !exact && albumOk && durDiff <= 5
+                    && baseTitleExact(jsonStr(x, "title"), song)
+                    && mixedScriptArtistMatches(hitArtist, na)) {
+                script = true;
+            }
             if (!exact && !script) continue;
             int score = (albumOk ? 100 : 0)
                     - (script ? 1000 : 0)
@@ -1986,6 +2032,19 @@ public final class LyricsEngine {
                 firstAlbum, "1"});
         matchQueries.add(new String[]{titles.get(0), artists.get(0),
                 titleAlbum, "1"});
+        // Apostrof: pasangan judul+artis spasi lalu
+        // dibuang, tepat sesudah query utama supaya
+        // tidak terpotong batas 16 (dedupe di bawah
+        // membuang yang sama dengan aslinya).
+        for (boolean space : new boolean[]{true, false}) {
+            String t2 = apostropheForm(titles.get(0), space);
+            String a2 = apostropheForm(artists.get(0), space);
+            if (!t2.equals(titles.get(0))
+                    || !a2.equals(artists.get(0))) {
+                matchQueries.add(new String[]{t2, a2,
+                        firstAlbum, "1"});
+            }
+        }
         String cleanTitle2 = remasterCleanTitle(song);
         if (!cleanTitle2.isEmpty()) {
             matchQueries.add(new String[]{cleanTitle2,
@@ -2012,6 +2071,23 @@ public final class LyricsEngine {
             if (i < artists.size()) {
                 matchQueries.add(new String[]{titles.get(0),
                         artists.get(i), firstAlbum, "1"});
+                // Bentuk artis lain (ansambel penuh)
+                // berapostrof: varian spasi/dibuang
+                // cukup dengan album utama, terbatas.
+                if (i > 0) {
+                    for (boolean space
+                            : new boolean[]{true, false}) {
+                        String t2 = apostropheForm(
+                                titles.get(0), space);
+                        String a2 = apostropheForm(
+                                artists.get(i), space);
+                        if (!t2.equals(titles.get(0))
+                                || !a2.equals(artists.get(i))) {
+                            matchQueries.add(new String[]{t2,
+                                    a2, firstAlbum, "1"});
+                        }
+                    }
+                }
                 matchQueries.add(new String[]{titles.get(0),
                         artists.get(i), titleAlbum, "1"});
                 matchQueries.add(new String[]{titles.get(0),
@@ -2083,6 +2159,19 @@ public final class LyricsEngine {
             String artist = cleanArtist(song.artist);
             List<String> queries = new ArrayList<>();
             if (!artist.isEmpty()) queries.add(title + " " + artist);
+            // Search apostrof dibuang terbukti ketemu
+            // ("Were Back", "Beyond Aulii Cravalho"),
+            // bentuk spasi sesudahnya; dedupe membuang
+            // yang sama, batas halaman tetap 10.
+            for (boolean space : new boolean[]{false, true}) {
+                String t2 = apostropheForm(title, space);
+                String a2 = apostropheForm(artist, space);
+                if (!artist.isEmpty()
+                        && (!t2.equals(title)
+                            || !a2.equals(artist))) {
+                    queries.add(t2 + " " + a2);
+                }
+            }
             String cleanQ = remasterCleanTitle(song);
             if (!cleanQ.isEmpty() && !artist.isEmpty()) {
                 queries.add(cleanQ + " " + artist);
@@ -2091,11 +2180,19 @@ public final class LyricsEngine {
                 queries.add(titles.get(1) + " " + artist);
             }
             queries.add(title);
+            queries.add(apostropheForm(title, false));
             if (!cleanQ.isEmpty()) queries.add(cleanQ);
             if (titles.size() > 1) queries.add(titles.get(1));
-            if (!artist.isEmpty()) queries.add(artist);
+            if (!artist.isEmpty()) {
+                queries.add(artist);
+                queries.add(apostropheForm(artist, false));
+            }
             if (song.album != null && !song.album.trim().isEmpty()) {
                 queries.add(cleanTitle(cleanAlbum(song)));
+            }
+            queries.add(apostropheForm(title, true));
+            if (!artist.isEmpty()) {
+                queries.add(apostropheForm(artist, true));
             }
             java.util.Set<String> seenQ = new java.util.HashSet<>();
             queries.removeIf(q -> !seenQ.add(q));
@@ -2112,6 +2209,12 @@ public final class LyricsEngine {
                 for (String q : queries) {
                     if (pagesLeft <= 0 || lrcExactEnough(ev)) break;
                     boolean specific = q.equals(title + " " + artist)
+                            || q.equals(apostropheForm(title, false)
+                                    + " " + apostropheForm(
+                                            artist, false))
+                            || q.equals(apostropheForm(title, true)
+                                    + " " + apostropheForm(
+                                            artist, true))
                             || (titles.size() > 1 && q.equals(
                                     titles.get(1) + " " + artist))
                             || (!cleanQ.isEmpty() && q.equals(
@@ -2274,6 +2377,60 @@ public final class LyricsEngine {
         return out;
     }
 
+    /** Judul dasar persis (segmen kurung dibuang dua
+     *  sisi), lebih ketat dari titleMatches yang juga
+     *  menerima segmen alternatif/awalan artis. */
+    private static boolean baseTitleExact(String hitTitle,
+                                          InnerTube.Song song) {
+        String hit = normText(stripBracketed(
+                dashTailClean(cleanTitle(hitTitle))));
+        String want = normText(stripBracketed(
+                dashTailClean(cleanTitle(song.title))));
+        return !hit.isEmpty() && hit.equals(want);
+    }
+
+    private static boolean hasNonLatinLetter(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c > 127 && Character.isLetter(c)) return true;
+        }
+        return false;
+    }
+
+    /** Artis campuran aksara: satu sisi nama ter-lokal
+     *  (Jepang/Cina/dll) + ansambel Latin, sisi lain
+     *  Latin. Mayoritas token Latin sisi campuran
+     *  harus cocok ke sisi Latin, minimal 2 token.
+     *  Pemanggil wajib judul persis + album + durasi. */
+    private static boolean mixedScriptArtistMatches(
+            String hitArtist, String want) {
+        if (hasLatin(want) && !hasNonLatinLetter(want)
+                && hasLatin(hitArtist)
+                && hasNonLatinLetter(hitArtist)) {
+            java.util.Set<String> wantTok =
+                    significantTokens(want);
+            java.util.Set<String> hitLatin =
+                    new java.util.HashSet<>();
+            for (String tok : significantTokens(hitArtist)) {
+                if (hasLatin(tok) && !hasNonLatinLetter(tok)) {
+                    hitLatin.add(tok);
+                }
+            }
+            int matched = 0;
+            for (String tok : hitLatin) {
+                if (wantTok.contains(tok)) matched++;
+            }
+            return matched >= 2
+                    && matched * 2 > hitLatin.size();
+        }
+        // Cermin: artis lagu yang campuran, katalog Latin.
+        if (hasLatin(hitArtist) && !hasNonLatinLetter(hitArtist)
+                && hasLatin(want) && hasNonLatinLetter(want)) {
+            return mixedScriptArtistMatches(want, hitArtist);
+        }
+        return false;
+    }
+
     /** Judul ketat (v1.10.0 diperketat): persis
      *  ternormalisasi setelah segmen kurung dibuang, atau
      *  judul lagu YTM berawalan "Artis - ". Aturan lama
@@ -2404,6 +2561,76 @@ public final class LyricsEngine {
             "reverb", "8d", "explicit", "clean version",
             "japanese version", "english version", "korean version"};
 
+    // Bahasa edisi eksplisit (Disney dkk): "Japanese
+    // Soundtrack Version", album "(Russian Original
+    // Motion Picture Soundtrack)", "(Hindi)". Token
+    // ternormalisasi; nama asli setempat ikut supaya
+    // deskriptor non-Inggris tidak lolos terstrip.
+    private static final String[] LANGUAGE_MARKS = {
+            "japanese", "korean", "chinese", "mandarin",
+            "cantonese", "hindi", "tamil", "telugu",
+            "malayalam", "kannada", "bengali", "marathi",
+            "punjabi", "gujarati", "urdu", "russian",
+            "ukrainian", "spanish", "castilian", "portuguese",
+            "brazilian", "french", "german", "italian",
+            "dutch", "polish", "turkish", "arabic", "hebrew",
+            "greek", "swedish", "norwegian", "danish",
+            "finnish", "czech", "hungarian", "romanian",
+            "bulgarian", "croatian", "serbian", "slovak",
+            "slovenian", "estonian", "latvian", "lithuanian",
+            "indonesian", "malay", "thai", "vietnamese",
+            "tagalog", "filipino", "persian", "farsi",
+            "english", "maori", "hawaiian", "samoan",
+            "tahitian", "francais", "deutsch", "espanol",
+            "portugues", "italiano", "nederlands", "polski",
+            "turkce", "norsk", "dansk", "svenska", "suomi",
+            "magyar", "romana", "hrvatski", "srpski"};
+
+    private static java.util.Set<String> languageTokensIn(
+            String norm) {
+        java.util.Set<String> out = new java.util.HashSet<>();
+        if (norm == null || norm.isEmpty()) return out;
+        java.util.Set<String> toks = new java.util.HashSet<>(
+                java.util.Arrays.asList(norm.split(" ")));
+        for (String lang : LANGUAGE_MARKS) {
+            if (toks.contains(lang)) out.add(lang);
+        }
+        return out;
+    }
+
+    /** Bahasa yang dinyatakan segmen edisi teks ini:
+     *  segmen berisi soundtrack/version/edition/dub,
+     *  atau segmen yang isinya hanya bahasa (+kata
+     *  edisi). Judul biasa ber kata bahasa ("Russian
+     *  Roulette") bukan edisi dan tidak masuk. */
+    private static java.util.Set<String> languageEditionTokens(
+            String raw) {
+        java.util.Set<String> out = new java.util.HashSet<>();
+        for (String seg : versionSegments(raw)) {
+            java.util.Set<String> langs = languageTokensIn(seg);
+            if (langs.isEmpty()) continue;
+            boolean editionWord = seg.contains("soundtrack")
+                    || seg.contains("version")
+                    || seg.contains("edition")
+                    || seg.contains("dubbed")
+                    || seg.contains(" dub");
+            if (!editionWord) {
+                String rest = seg;
+                for (String lang : langs) {
+                    rest = (" " + rest + " ")
+                            .replace(" " + lang + " ", " ");
+                }
+                rest = rest.replaceAll(
+                        "\\b(original|motion|picture|film|movie"
+                                + "|single|ep|the)\\b", " ")
+                        .replaceAll("\\s+", " ").trim();
+                editionWord = rest.isEmpty();
+            }
+            if (editionWord) out.addAll(langs);
+        }
+        return out;
+    }
+
     /** Segmen kurung + ekor dash sebuah judul/album. */
     private static java.util.List<String> versionSegments(
             String raw) {
@@ -2422,13 +2649,51 @@ public final class LyricsEngine {
     /** Segmen ini penanda versi keras yang tidak ada di
      *  teks lagu (judul+album)? "Dave Aude Remix",
      *  "Japanese Version", "[A Capella]" tertangkap;
-     *  "(feat. X)", "(Remastered 2011)", "- Single" tidak. */
+     *  "(feat. X)", "(Remastered 2011)", "- Single" tidak.
+     *  Deskriptor soundtrack BUKAN versi lain: kata
+     *  "version" di [From "Moana 2"/Soundtrack Version]
+     *  / (Soundtrack Version) dulu menolak 12/16 trek
+     *  Moana 2 yang benar (dan Disney lain). Frasa itu
+     *  dibuang lalu sisa segmen tetap diperiksa keras
+     *  (Remix/Live/dll di segmen sama tetap tertolak),
+     *  dan bahasa eksplisit di segmen soundtrack
+     *  ("Japanese/Korean/Russian Soundtrack Version")
+     *  tetap versi bahasa lain kecuali lagu sendiri
+     *  menyatakan edisi bahasa yang sama. */
     private static boolean segmentVersionMismatch(
-            String seg, String wantNorm) {
+            String seg, String wantNorm,
+            java.util.Set<String> wantLangEdition) {
         if (seg == null || seg.isEmpty()) return false;
         if (seg.startsWith("feat ") || seg.startsWith("ft ")
                 || seg.startsWith("featuring ")) {
             return false;
+        }
+        if ((" " + seg + " ").contains(" soundtrack ")) {
+            for (String lang : languageTokensIn(seg)) {
+                if (!wantLangEdition.contains(lang)) return true;
+            }
+            seg = seg.replace("soundtrack version", " ")
+                    .replaceAll("\\s+", " ").trim();
+            if (seg.isEmpty()) return false;
+        } else {
+            // Segmen hanya bahasa ("(Japanese)",
+            // "(Hindi)") = edisi bahasa eksplisit.
+            java.util.Set<String> langs = languageTokensIn(seg);
+            if (!langs.isEmpty()) {
+                String rest = seg;
+                for (String lang : langs) {
+                    rest = (" " + rest + " ")
+                            .replace(" " + lang + " ", " ");
+                }
+                if (rest.trim().isEmpty()) {
+                    for (String lang : langs) {
+                        if (!wantLangEdition.contains(lang)) {
+                            return true;
+                        }
+                    }
+                    return false;
+                }
+            }
         }
         String bare = seg.replaceAll("\\bremaster(?:ed)?\\b", " ")
                 .replaceAll("\\d{2,4}", " ")
@@ -2456,16 +2721,25 @@ public final class LyricsEngine {
         if (hitTitle == null || song == null) return false;
         String want = normText(cleanTitle(song.title)) + " "
                 + normText(cleanTitle(cleanAlbum(song)));
+        java.util.Set<String> wantLang = languageEditionTokens(
+                cleanTitle(song.title) + " "
+                        + cleanTitle(cleanAlbum(song)));
         for (String seg : versionSegments(hitTitle)) {
-            if (segmentVersionMismatch(seg, want)) return true;
+            if (segmentVersionMismatch(seg, want, wantLang)) {
+                return true;
+            }
         }
         // Sebaliknya: lagu yang diminta versi keras
         // (mis. "... (Remix)") tidak boleh dijawab versi
         // bersihnya.
         String hitNorm = normText(cleanTitle(hitTitle));
+        java.util.Set<String> hitLang =
+                languageEditionTokens(hitTitle);
         for (String seg : versionSegments(
                 cleanTitle(song.title))) {
-            if (segmentVersionMismatch(seg, hitNorm)) return true;
+            if (segmentVersionMismatch(seg, hitNorm, hitLang)) {
+                return true;
+            }
         }
         return false;
     }
@@ -2490,8 +2764,20 @@ public final class LyricsEngine {
         }
         String want = normText(cleanTitle(song.title)) + " "
                 + normText(cleanTitle(cleanAlbum(song)));
+        java.util.Set<String> wantLang = languageEditionTokens(
+                cleanTitle(song.title) + " "
+                        + cleanTitle(cleanAlbum(song)));
         for (String seg : versionSegments(hitAlbum)) {
-            if (segmentVersionMismatch(seg, want)) return true;
+            // Edisi bahasa album eksplisit ("(Russian
+            // Original Motion Picture Soundtrack)",
+            // "(Hindi)") tidak boleh terstrip jadi album
+            // yang sama dengan edisi Inggris.
+            for (String lang : languageTokensIn(seg)) {
+                if (!wantLang.contains(lang)) return true;
+            }
+            if (segmentVersionMismatch(seg, want, wantLang)) {
+                return true;
+            }
         }
         return false;
     }
@@ -2532,6 +2818,27 @@ public final class LyricsEngine {
         String want = normText(stripBracketed(
                 dashTailClean(cleanTitle(cleanAlbum(song)))));
         if (hit.isEmpty() || want.isEmpty()) return false;
+        // Penanda bahasa eksplisit di album hasil tidak
+        // boleh hilang terstrip kurung: "Moana 2
+        // (Russian Original Motion Picture Soundtrack)"
+        // bukan album yang sama dengan edisi Inggris,
+        // terutama di jalur beda/campuran aksara yang
+        // bersandar pada album cocok. Bahasa yang memang
+        // bagian nama dasar album lagu ("French
+        // Dispatch") atau edisi bahasa lagu sendiri
+        // tetap boleh.
+        java.util.Set<String> wantLang = languageEditionTokens(
+                cleanTitle(cleanAlbum(song)));
+        java.util.Set<String> wantBaseTok =
+                new java.util.HashSet<>(
+                        java.util.Arrays.asList(want.split(" ")));
+        for (String lang : languageTokensIn(
+                normText(cleanTitle(hitAlbum)))) {
+            if (!wantLang.contains(lang)
+                    && !wantBaseTok.contains(lang)) {
+                return false;
+            }
+        }
         if (hit.equals(want)) return true;
         return hit.equals(want + " single")
                 || hit.equals(want + " ep")

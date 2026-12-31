@@ -735,6 +735,13 @@ public class SettingsActivity extends Activity {
                         "Last opened artist and failed parts"),
                 "", this::showArtistDiagnostics));
         g7.addView(divider());
+        g7.addView(valueRow(Ui.IconView.BARCODE, 0xFF111827, 0xFF475569,
+                t("Diagnostik cover bergerak + barcode",
+                        "Animated cover + barcode diagnostics"),
+                t("Rilisan terakhir, kandidat, cache, dan alasan ditolak",
+                        "Last release, candidates, cache, and rejection reasons"),
+                "", this::showCoverBarcodeDiagnostics));
+        g7.addView(divider());
         g7.addView(valueRow(Ui.IconView.BUG, 0xFFEF4444, 0xFFF97316,
                 t("Diagnostik aplikasi", "App diagnostics"),
                 t("Catatan crash terakhir dan penyebabnya",
@@ -6244,19 +6251,51 @@ public class SettingsActivity extends Activity {
 
     private String albumDiagText() {
         String raw = AlbumDiag.text(this);
-        // v1.27.4: tahap cover bergerak + barcode UPC
-        // (kandidat/query gagal/token ok-gagal tanpa nilai
-        // token/HTTP katalog/identitas/editorial-UPC/
-        // unduhan/sisa kunci/gate) dari AppleArt.
-        String motion = AppleArt.lastMotionDiag();
-        String info = AppleArt.lastInfoDiag();
-        String apple = (motion.isEmpty() ? "" : "\n\n" + motion)
-                + (info.isEmpty() ? "" : "\n\n" + info);
         if (raw == null || raw.isEmpty()) {
             return t("Belum ada album yang dibuka.",
-                    "No album has been opened yet.") + apple;
+                    "No album has been opened yet.");
         }
-        return sanitizeDiagnostics(raw) + apple;
+        return sanitizeDiagnostics(raw);
+    }
+
+    /** Diagnostik cover bergerak + barcode (Denny,
+     *  v1.27.6): rilisan terakhir yang dicek, kandidat
+     *  lolos/ditolak beserta alasannya, kandidat
+     *  terverifikasi katalog, dan sumbernya (cache kunci
+     *  persis/migrasi/indeks/penemuan file lama/unduhan
+     *  baru; UPC cache persis/migrasi/lookup baru).
+     *  Tersimpan persisten di AppleArt, jadi tetap bisa
+     *  dibuka/disalin sesudah aplikasi tertutup. */
+    private String coverBarcodeDiagText() {
+        String motion = AppleArt.lastMotionDiag(this);
+        String info = AppleArt.lastInfoDiag(this);
+        StringBuilder b = new StringBuilder();
+        if (motion != null && !motion.isEmpty()) {
+            b.append(motion);
+        }
+        if (info != null && !info.isEmpty()) {
+            if (b.length() > 0) b.append("\n\n");
+            b.append(info);
+        }
+        if (b.length() == 0) {
+            return t("Belum ada cover bergerak atau barcode yang dicek.",
+                    "No animated cover or barcode has been checked yet.");
+        }
+        return sanitizeDiagnostics(b.toString());
+    }
+
+    private void showCoverBarcodeDiagnostics() {
+        TextView tv = Ui.text(this, coverBarcodeDiagText(),
+                12.5f, false, p.text);
+        tv.setTextIsSelectable(true);
+        int pad = Ui.dp(this, 20);
+        tv.setPadding(pad, pad, pad, pad);
+        LinearLayout panel = SongMenu.newPanel(this, p);
+        panel.addView(popupTitle(
+                t("Diagnostik cover bergerak + barcode",
+                        "Animated cover + barcode diagnostics")));
+        panel.addView(tv);
+        frostedPanel(panel);
     }
 
     private String playlistDiagText() {
@@ -6337,6 +6376,8 @@ public class SettingsActivity extends Activity {
                         "Playlist diagnostics"),
                 t("Diagnostik halaman artis",
                         "Artist page diagnostics"),
+                t("Diagnostik cover bergerak + barcode",
+                        "Animated cover + barcode diagnostics"),
                 t("Semua", "All")};
         pick(t("Salin laporan diagnostik",
                         "Copy diagnostics report"),
@@ -6344,7 +6385,8 @@ public class SettingsActivity extends Activity {
     }
 
     /** Satu bagian laporan: 0 pemutaran lagu, 1 lirik,
-     *  2 aplikasi, 3 album, 4 playlist, 5 artis. */
+     *  2 aplikasi, 3 album, 4 playlist, 5 artis,
+     *  6 cover bergerak + barcode. */
     private String diagnosticsSection(int which) {
         return diagnosticsSection(which, false);
     }
@@ -6378,6 +6420,10 @@ public class SettingsActivity extends Activity {
                 return t("Diagnostik halaman artis",
                         "Artist page diagnostics") + ":\n"
                         + artistDiagText();
+            case 6:
+                return t("Diagnostik cover bergerak + barcode",
+                        "Animated cover + barcode diagnostics")
+                        + ":\n" + coverBarcodeDiagText();
             default:
                 return t("Diagnostik playlist",
                         "Playlist diagnostics") + ":\n"
@@ -6386,9 +6432,9 @@ public class SettingsActivity extends Activity {
     }
 
     /**
-     * Menyalin bagian terpilih (0-5) dengan header
+     * Menyalin bagian terpilih (0-6) dengan header
      * versi/tanggal/perangkat, atau laporan lengkap
-     * (6 = Semua). Semua menaruh playlist + album di depan
+     * (7 = Semua). Semua menaruh playlist + album di depan
      * dan aplikasi bentuk ringkas di belakang, supaya
      * bukti album tidak terpotong saat ditempel ke chat;
      * stack trace lengkap tetap di Diagnostik aplikasi
@@ -6404,9 +6450,10 @@ public class SettingsActivity extends Activity {
                 + "\n" + t("Perangkat", "Device") + ": "
                 + Build.MANUFACTURER + " " + Build.MODEL
                 + " (Android " + Build.VERSION.RELEASE + ")";
-        String report = header + "\n\n" + (which == 6
+        String report = header + "\n\n" + (which == 7
                 ? diagnosticsSection(4) + "\n\n"
                         + diagnosticsSection(3) + "\n\n"
+                        + diagnosticsSection(6) + "\n\n"
                         + diagnosticsSection(5) + "\n\n"
                         + diagnosticsSection(0) + "\n\n"
                         + diagnosticsSection(1) + "\n\n"

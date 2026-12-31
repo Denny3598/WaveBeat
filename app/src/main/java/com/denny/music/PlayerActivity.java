@@ -254,6 +254,8 @@ public class PlayerActivity extends Activity {
     private final List<LyricLineView> lineViews = new ArrayList<>();
     private final List<InterludeDotsView> dotsViews = new ArrayList<>();
     private int previewIdx = -2;
+    // v1.27.6: indeks bait atas preview dua bait, -1 = satu bait.
+    private int previewUpperIdx = -1;
     private LyricsEngine.Result previewModeFor;
     private boolean previewWordMode = false;
     private long lyricsUserScrollAt = 0;
@@ -3740,7 +3742,9 @@ public class PlayerActivity extends Activity {
     private void updatePreview(int posMs) {
         String next;
         int idx;
+        int upperIdx = -1;
         LyricsEngine.Line previewLine = null;
+        LyricsEngine.Line upperLine = null;
         // v1.27.3 (Denny): mode preview diinisialisasi SEBELUM
         // return interlude. Dulu blok ini di bawah, jadi selama
         // intro titik previewIdx=-3, lalu frame bait pertama
@@ -3766,10 +3770,11 @@ public class PlayerActivity extends Activity {
             previewWordMode = total > 0 && withWords > 0;
             preview.setWordMode(previewWordMode);
             previewIdx = -2;
+            previewUpperIdx = -1;
         }
         if (lyrics != null && lyrics.hasLines()) {
             List<LyricsEngine.Line> lines = lyrics.lines;
-            idx = previewIndexAt(posMs); // v1.8.4 habisin bait dulu
+            idx = activeIndexAt(posMs);
             // v1.27.3: intro >=3dtk titiknya dipertahankan
             // sampai bait pertama benar-benar mulai; dulu
             // 3dtk terakhir bait sudah tampil padahal
@@ -3781,6 +3786,7 @@ public class PlayerActivity extends Activity {
                 preview.setInterlude(true); // v1.8.0 intro dots
                 preview.setPos(posMs);
                 previewIdx = -3;
+                previewUpperIdx = -1;
                 return;
             }
             if (idx < 0) {
@@ -3792,15 +3798,39 @@ public class PlayerActivity extends Activity {
                     && !anyLineActiveAt(posMs)) {
                 // v1.7.8 interlude: tiga titik besar berdenyut
                 // di tengah preview, bukan baris berikutnya.
+                // Bait sustained yang masih aktif menahan
+                // titik ini (anyLineActiveAt), preview tetap
+                // menampilkan bait itu.
                 preview.preloadLine(lines.get(idx + 1));
                 preview.setInterlude(true);
                 preview.setPos(posMs);
                 previewIdx = -3;
+                previewUpperIdx = -1;
                 return;
             }
             idx = Math.min(idx, lines.size() - 1);
+            // v1.27.6 (Denny): bait tumpang tindih tanpa
+            // backing vocal ditampilkan berdua; ada backing
+            // di salah satunya = langsung bait terbaru saja.
+            upperIdx = previewUpperIndexAt(posMs, idx);
+            if (upperIdx >= 0
+                    && posMs >= lines.get(idx).effectiveEndMs()
+                    && idx + 1 < lines.size()
+                    && lines.get(idx + 1).startMs
+                            - lines.get(idx).effectiveEndMs()
+                                    >= 3000) {
+                // Bait bawah sudah habis dan bait berikutnya
+                // masih >=3dtk lagi: jangan tampilkan bait
+                // basi di bawah bait sustained; sustained
+                // sendirian di tengah sampai bait berikut
+                // benar-benar mulai.
+                idx = upperIdx;
+                upperIdx = -1;
+            }
             previewLine = lines.get(idx);
             next = previewLine.text;
+            upperLine = upperIdx >= 0
+                    ? lines.get(upperIdx) : null;
         } else if (lyrics != null && lyrics.plain != null
                 && !lyrics.plain.trim().isEmpty()) {
             idx = -1;
@@ -3827,44 +3857,40 @@ public class PlayerActivity extends Activity {
                             "Lirik untuk lagu ini tidak ditemukan.");
         }
         preview.setInterlude(false);
-        if (idx == previewIdx && next.equals(preview.text())) {
-            // v1.6.6: baris sama, sweep kata tetap jalan live.
+        if (idx == previewIdx && upperIdx == previewUpperIdx
+                && next.equals(preview.text())) {
+            // Pasangan bait sama, sweep kata tetap jalan
+            // live di kedua bait.
             preview.setPos(posMs);
             return;
         }
         boolean first = previewIdx == -2;
         boolean fromInterlude = previewIdx == -3;
+        // Animasi hanya untuk perpindahan yang berhubungan:
+        // bait yang sama bertahan (satu->dua, dua->satu,
+        // sustained + bait bawah berganti, mundur satu
+        // bait) atau maju tepat satu bait. Seek jauh /
+        // ganti lagu / sumber / panel / morph = snap,
+        // tidak ada crossfade dari bait yang tidak terkait.
+        boolean shared = idx == previewIdx
+                || idx == previewUpperIdx
+                || (upperIdx >= 0
+                        && (upperIdx == previewIdx
+                                || upperIdx == previewUpperIdx));
+        boolean animate = !first && panelMode == MODE_NONE
+                && !panelAnimating && !sheetMorphing
+                && (fromInterlude || shared
+                        || idx == previewIdx + 1);
         previewIdx = idx;
-        if (first || panelMode != MODE_NONE
-                || panelAnimating || sheetMorphing) {
-            if (!preview.hasLine(previewLine, next))
-                preview.setLine(previewLine, next);
-            preview.setPos(posMs);
-            preview.setAlpha(1f);
-            preview.setTranslationY(0f);
-            preview.setScaleX(1f);
-            preview.setScaleY(1f);
-            return;
-        }
-        // v1.27 (Denny): interlude -> bait pertama sesudah
-        // pemutar baru dibuka terasa patah karena preview
-        // dipaksa alpha 0 + geser 14dp + skala dari titik
-        // interlude. Transisi itu sekarang lembut: teks
-        // langsung tampil, naik 6dp saja, tanpa skala.
+        previewUpperIdx = upperIdx;
         preview.animate().cancel();
-        if (!preview.hasLine(previewLine, next))
-            preview.setLine(previewLine, next);
+        preview.setAlpha(1f);
+        preview.setTranslationY(0f);
+        preview.setScaleX(1f);
+        preview.setScaleY(1f);
+        preview.setPreviewLines(upperLine, previewLine, next,
+                posMs, animate, fromInterlude, first);
         preview.setPos(posMs);
-        preview.setAlpha(fromInterlude ? 0.35f : 0f);
-        preview.setTranslationY(dp(fromInterlude ? 6 : 14));
-        preview.setScaleX(fromInterlude ? 1f : 0.985f);
-        preview.setScaleY(fromInterlude ? 1f : 0.985f);
-        preview.animate().alpha(1f).translationY(0f)
-                .scaleX(1f).scaleY(1f)
-                .setDuration(Ui.animMs(this, 380))
-                .setInterpolator(new PathInterpolator(
-                        0.32f, 0.72f, 0.24f, 1f))
-                .start();
     }
 
     private static int backingEndEff(LyricsEngine.Line line) {
@@ -3922,26 +3948,56 @@ public class PlayerActivity extends Activity {
      * tahanannya supaya baris berjalan tidak hilang di bawah
      * layar. Cap span 20 dtk sama seperti sorotan.
      */
-    /** v1.8.4 (Denny): bait dihabisin dulu baru lanjut.
-     *  Akar: preview = baris terbaru yang sudah MULAI, jadi
-     *  bait berikutnya tampil padahal bait sebelumnya belum
-     *  habis (end/backing melewati start berikutnya).
-     *  Tahan bait lama sampai effectiveEnd-nya bila tumpang
-     *  tindihnya pendek (<=3,5dtk); sustained panjang ala
-     *  Prince Aaa- tetap berbarengan seperti disetujui. */
-    private int previewIndexAt(int posMs) {
-        int idx = activeIndexAt(posMs);
-        if (idx <= 0) return idx;
+    /** Bait utama masih benar-benar dinyanyikan di posMs:
+     *  span utama (backing tidak dihitung), cap 20dtk sama
+     *  seperti sorotan halaman lirik supaya end rusak yang
+     *  sangat panjang tidak menahan preview selamanya. */
+    private boolean previewMainActiveAt(LyricsEngine.Line line,
+                                        int posMs) {
+        int end = line.mainEndMs();
+        if (end <= line.startMs) return false;
+        end = Math.min(end, line.startMs + 20000);
+        return posMs >= line.startMs && posMs < end;
+    }
+
+    /**
+     * v1.27.6 (Denny): bait atas untuk preview dua bait.
+     * Akar cacat lama: previewIndexAt v1.8.4 menahan bait
+     * awal sampai habis bila tumpang tindihnya <=3,5dtk
+     * (antre: bait berikut sudah dinyanyikan tapi belum
+     * tampil), dan tumpang tindih panjang hanya menampilkan
+     * bait terbaru (sustained ala Prince Aaa- hilang dari
+     * preview). Aturan disetujui Denny 2026-12-31:
+     * - tumpang tindih TANPA backing vocal: tampil berdua,
+     *   bait awal naik ke atas, bait terbaru muncul mulus
+     *   di bawahnya;
+     * - salah satu bait punya backing vocal: langsung bait
+     *   terbaru saja, tidak ditumpuk;
+     * - sustained panjang melewati banyak bait: bait
+     *   sustained tetap di atas sampai habis, di bawahnya
+     *   hanya bait berjalan terbaru yang berganti satu-satu
+     *   (maksimal dua bait: paling awal yang masih aktif +
+     *   terbaru, bukan tumpukan lima).
+     * Umum, tanpa kasus khusus judul lagu. Mengembalikan
+     * indeks bait atas, atau -1 bila preview satu bait.
+     */
+    private int previewUpperIndexAt(int posMs, int latest) {
+        if (latest <= 0) return -1;
         List<LyricsEngine.Line> lines = lyrics.lines;
-        for (int i = 0; i < idx; i++) {
-            int end = lines.get(i).effectiveEndMs();
-            if (end <= lines.get(i).startMs) continue;
-            int overlap = end - lines.get(i + 1).startMs;
-            if (posMs < end && overlap > 0 && overlap <= 3500) {
-                return i;
-            }
+        LyricsEngine.Line last = lines.get(latest);
+        if (last.hasBacking() || last.text == null
+                || last.text.trim().isEmpty()) return -1;
+        for (int i = 0; i < latest; i++) {
+            LyricsEngine.Line line = lines.get(i);
+            if (line.text == null
+                    || line.text.trim().isEmpty()) continue;
+            if (!previewMainActiveAt(line, posMs)) continue;
+            // Bait aktif paling awal = sustained/awal. Bila
+            // ia punya backing vocal, jangan ditumpuk dan
+            // jangan lompat ke kandidat berikutnya.
+            return line.hasBacking() ? -1 : i;
         }
-        return idx;
+        return -1;
     }
 
     private int scrollFocusIndexAt(int posMs) {
@@ -7458,59 +7514,110 @@ public class PlayerActivity extends Activity {
      * barisnya aktif. Sebelumnya teks polos redup diam.
      */
     class PreviewLyricView extends View {
-        private final TextPaint paint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
-        private final TextPaint backingPaint =
-                new TextPaint(Paint.ANTI_ALIAS_FLAG);
-        // v1.6.9 (Denny): romanisasi di bawah preview lirik,
-        // ikut kata per kata; backing vocal preview juga
-        // kata per kata. Simbol musik kanan-kiri dihilangkan.
-        private final TextPaint romPaint =
-                new TextPaint(Paint.ANTI_ALIAS_FLAG);
-        private final TextPaint backingRomPaint =
-                new TextPaint(Paint.ANTI_ALIAS_FLAG);
-        private LyricsEngine.Line line;
-        private String text = "";
-        private int posMs = 0;
-        private StaticLayout layout, romLayout;
-        private StaticLayout backingLayout, backingRomLayout;
-        private int layoutWidth = -1;
-        private int[] offs, romOffs, backingOffs, backingRomOffs;
-        private String romText, backingRomText;
-        private List<LyricsEngine.Word> mainWords, romWords, backingWordsEff, backingRomWords;
-        private int col1 = 0xFFFF9EC6, col2 = 0xFFB388FF;
-        private float backingF = 0f; // v1.8.2 animasi backing
-        private boolean wordMode = false;
-        void setWordMode(boolean v) {
-            if (v != wordMode) { wordMode = v; line = null; }
+        // v1.27.6 (Denny): preview bisa menampilkan DUA bait
+        // yang tumpang tindih (tanpa backing vocal): bait awal/
+        // sustained di atas, bait terbaru di bawah, warna
+        // dinamis berbeda + sweep sendiri-sendiri. Slot =
+        // satu bait preview (layout/paint sendiri supaya dua
+        // bait tidak saling menimpa ukuran/warna paint).
+        // Slot lama yang keluar memudar, slot yang bertahan
+        // bergeser mulus ke posisi barunya (tidak teleport).
+        private class Slot {
+            final TextPaint paint =
+                    new TextPaint(Paint.ANTI_ALIAS_FLAG);
+            final TextPaint backingPaint =
+                    new TextPaint(Paint.ANTI_ALIAS_FLAG);
+            // v1.6.9 (Denny): romanisasi di bawah preview
+            // lirik, ikut kata per kata; backing vocal
+            // preview juga kata per kata. Simbol musik
+            // kanan-kiri dihilangkan.
+            final TextPaint romPaint =
+                    new TextPaint(Paint.ANTI_ALIAS_FLAG);
+            final TextPaint backingRomPaint =
+                    new TextPaint(Paint.ANTI_ALIAS_FLAG);
+            LyricsEngine.Line line;
+            String text = "";
+            StaticLayout layout, romLayout;
+            StaticLayout backingLayout, backingRomLayout;
+            int[] offs, romOffs, backingOffs, backingRomOffs;
+            String romText, backingRomText;
+            List<LyricsEngine.Word> mainWords, romWords,
+                    backingWordsEff, backingRomWords;
+            float backingF = 0f; // v1.8.2 animasi backing
+            long backingFrameAt = 0;
+            // Keadaan animasi slot: alpha, warna tukar
+            // (0 = keluarga col1, 1 = keluarga col2 untuk
+            // bait bawah), skala gambar (menghaluskan
+            // perubahan ukuran font saat masuk/keluar mode
+            // dua bait), posisi Y atas blok.
+            float alphaF = 1f, swapF = 0f, drawScaleF = 1f;
+            float yCur = 0f, enterDy = 0f, exitY = 0f;
+            boolean ySet = false, exiting = false;
+            int order = 0, builtMode = -1, blockH = 0;
+            float builtScale = 1f;
+
+            Slot() {
+                // v1.6.7 ekspresif: besar, miring, tengah,
+                // glow warna dinamis cover.
+                float sp = getResources().getDisplayMetrics()
+                        .scaledDensity;
+                paint.setTypeface(Ui.font(getContext(), 700));
+                paint.setTextSize(20.5f * sp);
+                paint.setTextSkewX(-0.14f);
+                paint.setLinearText(false);
+                paint.setSubpixelText(false);
+                paint.setHinting(Paint.HINTING_ON);
+                backingPaint.setTypeface(
+                        Ui.font(getContext(), 400));
+                backingPaint.setTextSize(13.5f * sp);
+                backingPaint.setTextSkewX(-0.14f);
+                romPaint.setTypeface(Ui.font(getContext(), 400));
+                romPaint.setTextSize(12.5f * sp);
+                romPaint.setTextSkewX(-0.14f);
+                backingRomPaint.setTypeface(
+                        Ui.font(getContext(), 400));
+                backingRomPaint.setTextSize(11.5f * sp);
+                backingRomPaint.setTextSkewX(-0.14f);
+            }
         }
-        private long backingFrameAt = 0;
+
+        private final List<Slot> slots = new ArrayList<>();
+        private LyricsEngine.Line desiredUpper, desiredLower;
+        private String desiredLowerText = "";
+        // Dua bait + romanisasi tidak muat walau sudah
+        // mengecil sampai batas bawah: tampil bait terbaru
+        // saja (fallback), dievaluasi ulang saat lebar
+        // berubah / pasangan bait berganti.
+        private boolean dualSuppressed = false;
+        private boolean layoutsDirty = true;
+        private int layoutWidth = -1;
+        private int posMs = 0;
+        private int col1 = 0xFFFF9EC6, col2 = 0xFFB388FF;
+        private boolean wordMode = false;
+        private boolean interlude = false;
+        private boolean reduceSlotAnim = false;
+        // Snap (seek/panel/pertama): frame gambar berikut
+        // langsung ke target, termasuk fallback dua bait
+        // yang baru diketahui saat layout dihitung.
+        private boolean snapNextDraw = false;
+        private long lastSlotFrameAt = 0;
 
         PreviewLyricView() {
             super(PlayerActivity.this);
-            // v1.6.7 ekspresif: besar, miring, tengah, glow
-            // warna dinamis cover.
-            float sp = getResources().getDisplayMetrics().scaledDensity;
-            paint.setTypeface(Ui.font(getContext(), 700));
-            paint.setTextSize(20.5f * sp);
-            paint.setTextSkewX(-0.14f);
-            paint.setLinearText(false);
-            paint.setSubpixelText(false);
-            paint.setHinting(Paint.HINTING_ON);
-            backingPaint.setTypeface(Ui.font(getContext(), 400));
-            backingPaint.setTextSize(13.5f * sp);
-            backingPaint.setTextSkewX(-0.14f);
-            romPaint.setTypeface(Ui.font(getContext(), 400));
-            romPaint.setTextSize(12.5f * sp);
-            romPaint.setTextSkewX(-0.14f);
-            backingRomPaint.setTypeface(Ui.font(getContext(), 400));
-            backingRomPaint.setTextSize(11.5f * sp);
-            backingRomPaint.setTextSkewX(-0.14f);
         }
 
-        String text() { return text; }
+        String text() { return desiredLowerText; }
 
         void setDynamic(int c1, int c2) {
             col1 = c1; col2 = c2; invalidate();
+        }
+
+        void setWordMode(boolean v) {
+            // Mode dikunci per lagu/sumber di updatePreview;
+            // effectiveWords hanya memakai timing kata asli,
+            // jadi bait per bait tidak dipaksakan kata
+            // perkata dan sebaliknya.
+            if (v != wordMode) wordMode = v;
         }
 
         private int[] wordOffsets(String t,
@@ -7622,73 +7729,247 @@ public class PlayerActivity extends Activity {
             return null;
         }
 
-        void setLine(LyricsEngine.Line l, String t) {
-            if (l != line) backingF = 0f; // v1.8.2 baris baru
-            line = l;
-            text = t == null ? "" : t;
-            setContentDescription(text
-                    + (l != null && l.hasBacking()
-                            ? ". Backing: " + l.backingText : ""));
-            layout = null;
-            romLayout = null;
-            backingLayout = null;
-            backingRomLayout = null;
-            layoutWidth = -1;
-            mainWords = l == null ? null : effectiveWords(text, l.words,
-                    l.startMs, l.mainEndMs());
-            offs = mainWords == null ? null : wordOffsets(text, mainWords);
+        private void fillSlot(Slot s, LyricsEngine.Line l,
+                              String t) {
+            s.line = l;
+            s.text = t == null ? "" : t;
+            s.layout = null;
+            s.romLayout = null;
+            s.backingLayout = null;
+            s.backingRomLayout = null;
+            s.builtMode = -1;
+            s.blockH = 0;
+            s.backingF = 0f;
+            s.backingFrameAt = 0;
+            s.mainWords = l == null ? null
+                    : effectiveWords(s.text, l.words,
+                            l.startMs, l.mainEndMs());
+            s.offs = s.mainWords == null ? null
+                    : wordOffsets(s.text, s.mainWords);
             @SuppressWarnings("unchecked")
             List<LyricsEngine.Word>[] rw = new List[1];
             String[] rom = l == null ? null
-                    : buildRom(text, l.words, rw);
-            romText = rom == null ? null : rom[0];
-            romWords = rw[0];
-            if (romText != null && l != null)
-                romWords = effectiveWords(romText, romWords,
+                    : buildRom(s.text, l.words, rw);
+            s.romText = rom == null ? null : rom[0];
+            s.romWords = rw[0];
+            if (s.romText != null && l != null)
+                s.romWords = effectiveWords(s.romText, s.romWords,
                         l.startMs, l.mainEndMs());
-            romOffs = romText == null ? null
-                    : wordOffsets(romText, romWords);
+            s.romOffs = s.romText == null ? null
+                    : wordOffsets(s.romText, s.romWords);
             @SuppressWarnings("unchecked")
             List<LyricsEngine.Word>[] brw = new List[1];
             String[] brom = l == null || !l.hasBacking() ? null
-                    : buildRom(l.backingText.trim(), l.backingWords, brw);
-            backingRomText = brom == null ? null : brom[0];
-            backingRomWords = brw[0];
-            if (backingRomText != null && l != null)
-                backingRomWords = effectiveWords(backingRomText,
-                        backingRomWords, l.backingStartMs,
-                        backingEndEff(l) + 200);
-            backingRomOffs = backingRomText == null ? null
-                    : wordOffsets(backingRomText, backingRomWords);
-            backingWordsEff = l == null || !l.hasBacking() ? null
-                    : effectiveWords(l.backingText.trim(), l.backingWords,
-                            l.backingStartMs,
+                    : buildRom(l.backingText.trim(),
+                            l.backingWords, brw);
+            s.backingRomText = brom == null ? null : brom[0];
+            s.backingRomWords = brw[0];
+            if (s.backingRomText != null && l != null)
+                s.backingRomWords = effectiveWords(
+                        s.backingRomText, s.backingRomWords,
+                        l.backingStartMs, backingEndEff(l) + 200);
+            s.backingRomOffs = s.backingRomText == null ? null
+                    : wordOffsets(s.backingRomText,
+                            s.backingRomWords);
+            s.backingWordsEff = l == null || !l.hasBacking()
+                    ? null
+                    : effectiveWords(l.backingText.trim(),
+                            l.backingWords, l.backingStartMs,
                             backingEndEff(l) + 200);
-            backingOffs = backingWordsEff == null ? null
-                    : wordOffsets(l.backingText.trim(), backingWordsEff);
+            s.backingOffs = s.backingWordsEff == null ? null
+                    : wordOffsets(l.backingText.trim(),
+                            s.backingWordsEff);
+        }
+
+        private boolean backingActiveAt(Slot s, int pos) {
+            return s.line != null && s.line.hasBacking()
+                    && pos >= s.line.backingStartMs - 250
+                    && pos < backingEndEff(s.line) + 200;
+        }
+
+        private void updateContentDescription() {
+            StringBuilder cd = new StringBuilder();
+            if (desiredUpper != null)
+                cd.append(desiredUpper.text).append(". ");
+            cd.append(desiredLowerText);
+            if (desiredLower != null
+                    && desiredLower.hasBacking())
+                cd.append(". Backing: ")
+                        .append(desiredLower.backingText);
+            setContentDescription(cd.toString());
+        }
+
+        /** Satu bait saja, langsung (snap): teks awal /
+         *  preload interlude. */
+        void setLine(LyricsEngine.Line l, String t) {
+            desiredUpper = null;
+            desiredLower = l;
+            desiredLowerText = t == null ? "" : t;
+            slots.clear();
+            Slot s = new Slot();
+            fillSlot(s, l, desiredLowerText);
+            s.alphaF = 1f;
+            s.swapF = 0f;
+            s.backingF = backingActiveAt(s, posMs) ? 1f : 0f;
+            slots.add(s);
+            dualSuppressed = false;
+            layoutsDirty = true;
+            lastSlotFrameAt = 0;
+            snapNextDraw = true;
+            updateContentDescription();
             invalidate();
         }
 
-        private boolean interlude = false;
         // v1.27.3: bangun kata/roman/backing + layout baris
         // berikut selagi titik interlude tampil, supaya frame
         // bait pertama tidak menanggung kerja itu (patah).
         void preloadLine(LyricsEngine.Line l) {
-            if (l == null || l == line) return;
+            if (l == null) return;
+            if (desiredUpper == null && desiredLower == l)
+                return;
             setLine(l, l.text);
             if (getWidth() > 0) ensureLayout(getWidth());
         }
+
         boolean hasLine(LyricsEngine.Line l, String t) {
-            return l != null && l == line && t != null
-                    && t.equals(text);
+            return l != null && l == desiredLower && t != null
+                    && t.equals(desiredLowerText);
         }
+
+        /**
+         * v1.27.6: pasang bait preview yang diinginkan:
+         * upper != null = dua bait tumpang tindih (upper di
+         * atas, lower di bawah); upper == null = satu bait
+         * (lower, boleh teks polos bila lower == null).
+         * Slot bait yang sama dipakai ulang supaya posisinya
+         * bergeser mulus; bait baru muncul dari bawah,
+         * bait yang keluar memudar ke atas. animate=false
+         * (pertama/seek jauh/panel/morph) = snap persis.
+         */
+        void setPreviewLines(LyricsEngine.Line upper,
+                             LyricsEngine.Line lower,
+                             String lowerText, int pos,
+                             boolean animate,
+                             boolean fromInterlude,
+                             boolean forceClear) {
+            posMs = pos;
+            reduceSlotAnim = Ui.reduceAnimations(getContext());
+            if (forceClear) slots.clear();
+            desiredUpper = upper;
+            desiredLower = lower;
+            desiredLowerText = lowerText == null ? "" : lowerText;
+            dualSuppressed = false;
+            LyricsEngine.Line[] dLines = upper != null
+                    ? new LyricsEngine.Line[]{upper, lower}
+                    : new LyricsEngine.Line[]{lower};
+            String[] dTexts = upper != null
+                    ? new String[]{upper.text, desiredLowerText}
+                    : new String[]{desiredLowerText};
+            List<Slot> matched = new ArrayList<>();
+            boolean reusedAny = false;
+            for (int i = 0; i < dLines.length; i++) {
+                Slot s = null;
+                for (Slot cand : slots) {
+                    if (matched.contains(cand)) continue;
+                    boolean same = dLines[i] != null
+                            ? cand.line == dLines[i]
+                            : cand.line == null
+                                    && cand.text.equals(dTexts[i]);
+                    if (same) { s = cand; break; }
+                }
+                float swapTarget =
+                        dLines.length == 2 && i == 1 ? 1f : 0f;
+                if (s == null) {
+                    s = new Slot();
+                    fillSlot(s, dLines[i], dTexts[i]);
+                    // v1.27: dari interlude muncul lembut
+                    // (alpha 0,35, naik 6dp, tanpa skala);
+                    // pergantian bait biasa alpha 0, naik
+                    // 14dp, skala 0,985 seperti sebelumnya.
+                    s.alphaF = animate
+                            ? (fromInterlude ? 0.35f : 0f) : 1f;
+                    s.enterDy = animate
+                            ? dp(fromInterlude ? 6 : 14) : 0;
+                    s.drawScaleF = animate && !fromInterlude
+                            ? 0.985f : 1f;
+                    s.swapF = swapTarget;
+                    s.backingF = !animate
+                            && backingActiveAt(s, pos) ? 1f : 0f;
+                    slots.add(s);
+                } else {
+                    reusedAny = true;
+                    if (!s.text.equals(dTexts[i]))
+                        fillSlot(s, dLines[i], dTexts[i]);
+                    if (!animate) {
+                        s.alphaF = 1f;
+                        s.ySet = false;
+                        s.enterDy = 0f;
+                        s.drawScaleF = 1f;
+                        s.swapF = swapTarget;
+                        s.backingF = backingActiveAt(s, pos)
+                                ? 1f : 0f;
+                    } else if (fromInterlude
+                            && dLines.length == 1) {
+                        // Bait hasil preload interlude: mulai
+                        // dari alpha/geser lembut v1.27.
+                        s.alphaF = 0.35f;
+                        if (s.ySet) s.yCur += dp(6);
+                        else s.enterDy = dp(6);
+                    }
+                }
+                s.order = i;
+                s.exiting = false;
+                matched.add(s);
+            }
+            // Slot yang tidak lagi diinginkan: keluar
+            // memudar bila ada bait yang bertahan (dua->satu,
+            // bait bawah sustained berganti). Bila tidak ada
+            // bait bertahan (satu->satu biasa, seek, snap)
+            // slot lama langsung hilang seperti transisi
+            // lama, tanpa crossfade teks ganda.
+            List<Slot> drop = new ArrayList<>();
+            for (Slot s : slots) {
+                if (matched.contains(s)) continue;
+                if (!animate || !reusedAny) {
+                    drop.add(s);
+                } else {
+                    if (!s.exiting) {
+                        s.exiting = true;
+                        s.exitY = s.ySet ? s.yCur - dp(6) : 0f;
+                    }
+                    s.order = 90;
+                }
+            }
+            slots.removeAll(drop);
+            // Pergantian bait sangat cepat tidak menumpuk
+            // slot keluar tanpa batas.
+            while (slots.size() > 4) {
+                Slot weakest = null;
+                for (Slot s : slots) {
+                    if (!s.exiting) continue;
+                    if (weakest == null
+                            || s.alphaF < weakest.alphaF)
+                        weakest = s;
+                }
+                if (weakest == null) break;
+                slots.remove(weakest);
+            }
+            layoutsDirty = true;
+            lastSlotFrameAt = 0;
+            snapNextDraw = !animate;
+            updateContentDescription();
+            invalidate();
+        }
+
         void setInterlude(boolean v) {
             if (v != interlude) { interlude = v; invalidate(); }
         }
+
         void setPos(int pos) {
             if (pos == posMs) return;
             posMs = pos;
-            if (line != null || interlude) invalidate();
+            if (interlude || desiredUpper != null
+                    || desiredLower != null) invalidate();
         }
 
         private StaticLayout makeLayout(String t, TextPaint tp,
@@ -7727,20 +8008,129 @@ public class PlayerActivity extends Activity {
             return lay;
         }
 
+        private Slot slotFor(LyricsEngine.Line l, String t) {
+            Slot fallback = null;
+            for (Slot s : slots) {
+                boolean same = l != null
+                        ? s.line == l
+                        : s.line == null && s.text.equals(
+                                t == null ? "" : t);
+                if (!same) continue;
+                if (!s.exiting) return s;
+                if (fallback == null) fallback = s;
+            }
+            return fallback;
+        }
+
+        /** Bangun layout satu slot. dual = mode dua bait:
+         *  backing tidak digambar (pasangan dua bait hanya
+         *  bila tidak ada backing vocal) dan ukuran dasar
+         *  diskala supaya kedua bait + romanisasi muat. */
+        private void buildSlotLayouts(Slot s, int w,
+                                      boolean dual, float scale) {
+            s.layout = fitLayout(s.text, s.paint,
+                    20.5f * scale, w, 2);
+            s.romLayout = s.romText == null ? null
+                    : fitLayout(s.romText, s.romPaint,
+                            12.5f * scale, w, 2);
+            if (!dual && s.line != null && s.line.hasBacking()) {
+                s.backingLayout = fitLayout(
+                        "(" + s.line.backingText.trim() + ")",
+                        s.backingPaint, 13.5f, w, 1);
+                s.backingRomLayout = s.backingRomText == null
+                        ? null
+                        : fitLayout(s.backingRomText,
+                                s.backingRomPaint, 11.5f, w, 1);
+            } else {
+                s.backingLayout = null;
+                s.backingRomLayout = null;
+            }
+            int h = s.layout.getHeight();
+            if (s.romLayout != null)
+                h += dp(2) + s.romLayout.getHeight();
+            if (s.backingLayout != null) {
+                h += (s.romLayout != null ? dp(3) : dp(12))
+                        + s.backingLayout.getHeight();
+                if (s.backingRomLayout != null)
+                    h += dp(2) + s.backingRomLayout.getHeight();
+            }
+            s.blockH = h;
+            s.builtMode = dual ? 1 : 0;
+            s.builtScale = scale;
+        }
+
+        /** Ukuran font berubah karena masuk/keluar mode dua
+         *  bait: mulai dari skala gambar lama supaya huruf
+         *  mengecil/membesar mulus, bukan pop. */
+        private void applyScaleSmoothing(Slot s, int oldMode,
+                                         float oldScale,
+                                         float newScale) {
+            if (oldMode < 0 || oldScale <= 0 || newScale <= 0)
+                return;
+            if (Math.abs(oldScale - newScale) < 0.001f) return;
+            float ratio = Math.max(0.92f, Math.min(1.08f,
+                    oldScale / newScale));
+            s.drawScaleF = Math.max(0.92f, Math.min(1.08f,
+                    s.drawScaleF * ratio));
+        }
+
         private void ensureLayout(int width) {
-            if (layout != null && width == layoutWidth) return;
+            if (width <= 0) return;
+            if (!layoutsDirty && width == layoutWidth) return;
             layoutWidth = width;
+            layoutsDirty = false;
             int w = Math.max(1, width - dp(16));
-            // v1.6.9: tanpa simbol musik kanan-kiri.
-            layout = fitLayout(text, paint, 20.5f, w, 2);
-            romLayout = romText == null ? null
-                    : fitLayout(romText, romPaint, 12.5f, w, 2);
-            backingLayout = line == null || !line.hasBacking() ? null
-                    : fitLayout("(" + line.backingText.trim() + ")",
-                            backingPaint, 13.5f, w, 1);
-            backingRomLayout = backingRomText == null ? null
-                    : fitLayout(backingRomText, backingRomPaint,
-                            11.5f, w, 1);
+            Slot upper = desiredUpper == null ? null
+                    : slotFor(desiredUpper, desiredUpper.text);
+            Slot lower = slotFor(desiredLower, desiredLowerText);
+            if (lower == null) return;
+            int lowerOldMode = lower.builtMode;
+            float lowerOldScale = lower.builtScale;
+            if (upper == null) {
+                dualSuppressed = false;
+                // Satu bait: persis perilaku lama (20,5sp,
+                // romanisasi, backing + romanisasi backing,
+                // mengecil otomatis bila baris panjang).
+                buildSlotLayouts(lower, w, false, 1f);
+                applyScaleSmoothing(lower, lowerOldMode,
+                        lowerOldScale, 1f);
+                return;
+            }
+            int upperOldMode = upper.builtMode;
+            float upperOldScale = upper.builtScale;
+            int avail = (getHeight() > 0 ? getHeight()
+                    : dp(124)) - dp(4);
+            float scale = 1f;
+            buildSlotLayouts(upper, w, true, scale);
+            buildSlotLayouts(lower, w, true, scale);
+            int total = upper.blockH + dp(6) + lower.blockH;
+            if (total > avail) {
+                // Romanisasi ikut tampil: kecilkan kedua
+                // bait sebanding sampai muat di 124dp
+                // (batas bawah 0,66 = utama ~13,5sp).
+                scale = Math.max(0.66f, Math.min(1f,
+                        avail / (float) total));
+                while (true) {
+                    buildSlotLayouts(upper, w, true, scale);
+                    buildSlotLayouts(lower, w, true, scale);
+                    total = upper.blockH + dp(6)
+                            + lower.blockH;
+                    if (total <= avail || scale <= 0.66f)
+                        break;
+                    scale = Math.max(0.66f, scale - 0.04f);
+                }
+            }
+            dualSuppressed = total > avail;
+            if (dualSuppressed) {
+                // Benar-benar tidak muat: bait terbaru saja
+                // ukuran penuh + romanisasinya, bait atas
+                // memudar keluar.
+                buildSlotLayouts(lower, w, false, 1f);
+            }
+            applyScaleSmoothing(upper, upperOldMode,
+                    upperOldScale, scale);
+            applyScaleSmoothing(lower, lowerOldMode,
+                    lowerOldScale, dualSuppressed ? 1f : scale);
         }
 
         @Override
@@ -7748,8 +8138,34 @@ public class PlayerActivity extends Activity {
             int width = MeasureSpec.getSize(wSpec);
             if (width <= 0) width = dp(300);
             ensureLayout(width);
-            // Ruang tetap: 2 baris utama + backing vocal.
+            // Ruang tetap: 2 baris utama + backing vocal /
+            // dua bait tumpang tindih.
             setMeasuredDimension(width, dp(124));
+        }
+
+        private int lerpColor(int a, int b, float f) {
+            f = Math.max(0f, Math.min(1f, f));
+            return Color.argb(
+                    Math.round(Color.alpha(a)
+                            + (Color.alpha(b)
+                                    - Color.alpha(a)) * f),
+                    Math.round(Color.red(a)
+                            + (Color.red(b)
+                                    - Color.red(a)) * f),
+                    Math.round(Color.green(a)
+                            + (Color.green(b)
+                                    - Color.green(a)) * f),
+                    Math.round(Color.blue(a)
+                            + (Color.blue(b)
+                                    - Color.blue(a)) * f));
+        }
+
+        private float damp(float cur, float target, float dtMs,
+                           float tauMs, float eps) {
+            if (Math.abs(target - cur) <= eps) return target;
+            float out = cur + (target - cur)
+                    * (1f - (float) Math.exp(-dtMs / tauMs));
+            return Math.abs(target - out) <= eps ? target : out;
         }
 
         @Override
@@ -7771,167 +8187,308 @@ public class PlayerActivity extends Activity {
                 }
                 return;
             }
-            if (layout == null) ensureLayout(getWidth());
-            if (layout == null || text.isEmpty()) return;
-            // v1.8.1 (Denny): preview diturunin, tidak
-            // kepotong tepi cover. Blok lirik+romanisasi+
-            // backing dipusatkan vertikal di ruang 124dp
-            // (dulu top-aligned, baris pertama menempel/
-            // kepotong di batas bawah cover). Tinggi backing
-            // dihitung selalu bila ada, supaya blok tidak
-            // lompat saat backing muncul/hilang.
-            int totalH = layout.getHeight();
-            if (romLayout != null) totalH += dp(2) + romLayout.getHeight();
-            if (line != null && line.hasBacking()
-                    && backingLayout != null) {
-                totalH += (romLayout != null ? dp(3) : dp(12))
-                        + backingLayout.getHeight();
-                if (backingRomLayout != null)
-                    totalH += dp(2) + backingRomLayout.getHeight();
+            ensureLayout(getWidth());
+            Slot upper = desiredUpper == null ? null
+                    : slotFor(desiredUpper, desiredUpper.text);
+            Slot lower = slotFor(desiredLower, desiredLowerText);
+            boolean dual = upper != null && lower != null
+                    && !dualSuppressed;
+            List<Slot> present = new ArrayList<>();
+            if (dual) {
+                present.add(upper);
+                present.add(lower);
+            } else if (lower != null) {
+                present.add(lower);
             }
-            int y0 = Math.max(dp(4), (getHeight() - totalH) / 2);
-            int save = canvas.save();
-            canvas.translate(dp(8), y0);
+            if (present.isEmpty() && slots.isEmpty()) return;
+            // v1.8.1 (Denny): blok dipusatkan vertikal di
+            // ruang 124dp, tidak kepotong tepi cover. Dua
+            // bait: blok gabungan dipusatkan, bait awal di
+            // atas, bait terbaru di bawahnya (mock panel 1).
+            int height = getHeight() > 0 ? getHeight() : dp(124);
+            float upperY = 0f, lowerY = 0f;
+            if (dual) {
+                int total = upper.blockH + dp(6) + lower.blockH;
+                upperY = Math.max(dp(4), (height - total) / 2f);
+                lowerY = upperY + upper.blockH + dp(6);
+            } else if (lower != null) {
+                lowerY = Math.max(dp(4),
+                        (height - lower.blockH) / 2f);
+            }
+            long nowMs = SystemClock.elapsedRealtime();
+            float dt = lastSlotFrameAt == 0 ? 16f
+                    : Math.min(100f, Math.max(0f,
+                            nowMs - lastSlotFrameAt));
+            lastSlotFrameAt = nowMs;
+            boolean needFrame = false;
+            List<Slot> remove = new ArrayList<>();
+            for (Slot s : slots) {
+                boolean isPresent = present.contains(s);
+                float alphaTarget = isPresent ? 1f : 0f;
+                // Bait bawah keluarga warna col2, bait atas/
+                // tunggal keluarga col1; bait bawah yang
+                // bertahan sendirian warnanya beralih mulus
+                // kembali ke col1.
+                float swapTarget = dual && s == lower ? 1f
+                        : isPresent ? 0f : s.swapF;
+                float yTarget;
+                if (dual && s == upper) {
+                    yTarget = upperY;
+                } else if (isPresent) {
+                    yTarget = lowerY;
+                } else {
+                    if (!s.exiting) {
+                        s.exiting = true;
+                        s.exitY = s.ySet
+                                ? s.yCur - dp(6) : 0f;
+                    }
+                    yTarget = s.exitY;
+                }
+                if (isPresent) s.exiting = false;
+                if (!s.ySet) {
+                    s.yCur = yTarget + s.enterDy;
+                    s.enterDy = 0f;
+                    s.ySet = true;
+                }
+                if (reduceSlotAnim || snapNextDraw) {
+                    s.alphaF = alphaTarget;
+                    s.swapF = swapTarget;
+                    s.yCur = yTarget;
+                    s.drawScaleF = 1f;
+                } else {
+                    s.alphaF = damp(s.alphaF, alphaTarget,
+                            dt, 100f, 0.01f);
+                    s.swapF = damp(s.swapF, swapTarget,
+                            dt, 150f, 0.01f);
+                    s.yCur = damp(s.yCur, yTarget,
+                            dt, 130f, 0.5f);
+                    s.drawScaleF = damp(s.drawScaleF, 1f,
+                            dt, 130f, 0.002f);
+                }
+                if (s.alphaF != alphaTarget
+                        || s.swapF != swapTarget
+                        || s.yCur != yTarget
+                        || s.drawScaleF != 1f) needFrame = true;
+                if (!isPresent && s.alphaF <= 0.01f)
+                    remove.add(s);
+            }
+            slots.removeAll(remove);
             int w = Math.max(1, getWidth() - dp(16));
+            // Slot keluar digambar dulu, slot tampil di
+            // atasnya (crossfade bait bawah sustained).
+            for (int pass = 0; pass < 2; pass++) {
+                for (Slot s : slots) {
+                    if (present.contains(s) != (pass == 1))
+                        continue;
+                    if (drawSlot(canvas, s, w))
+                        needFrame = true;
+                }
+            }
+            snapNextDraw = false;
+            if (needFrame) postInvalidateDelayed(16);
+        }
+
+        /** Gambar satu bait; true bila backing masih
+         *  beranimasi dan butuh frame berikut. */
+        private boolean drawSlot(Canvas canvas, Slot s, int w) {
+            if (s.alphaF <= 0.01f || s.layout == null
+                    || s.text.isEmpty()) return false;
+            boolean needFrame = false;
+            int save = canvas.save();
+            canvas.translate(dp(8), s.yCur);
+            if (s.drawScaleF != 1f) {
+                canvas.translate(w / 2f, s.blockH / 2f);
+                canvas.scale(s.drawScaleF, s.drawScaleF);
+                canvas.translate(-w / 2f, -s.blockH / 2f);
+            }
             // Satu lapis tegas per bagian: bagian belum
             // dinyanyikan redup, bagian sudah terang, potong
             // miring ikut skew huruf. Tanpa gambar ganda di
             // bawah teks terang (akar kabut "night"), tanpa
             // shadow/saveLayer/DST_OUT.
-            paint.clearShadowLayer();
+            s.paint.clearShadowLayer();
             boolean active = false;
-            if (line != null) {
-                int spanEnd = line.effectiveEndMs();
-                if (spanEnd <= line.startMs) spanEnd = line.startMs + 4000;
-                active = posMs >= line.startMs && posMs < spanEnd;
+            if (s.line != null) {
+                int spanEnd = s.line.effectiveEndMs();
+                if (spanEnd <= s.line.startMs)
+                    spanEnd = s.line.startMs + 4000;
+                active = posMs >= s.line.startMs
+                        && posMs < spanEnd;
             }
-            final int ww = w;
-            // Warna solid tegas, bukan gradien alpha rendah:
-            // gradien terang di atas latar ungu terbaca
-            // sebagai cahaya bocor/berkabut di luar huruf.
-            Runnable setDim = () -> {
-                paint.setShader(null);
-                paint.setColor(withAlpha(lighten(col2, 0.15f), 0.68f));
-            };
-            Runnable setBright = () -> {
-                paint.setShader(null);
-                paint.setColor(lighten(col1, 0.45f));
-            };
-            if (line != null && mainWords != null && !mainWords.isEmpty()
-                    && offs != null) {
-                drawSweep(canvas, layout, mainWords, offs, 0,
-                        setDim, setBright);
+            // Warna solid tegas, bukan gradien alpha rendah.
+            // swapF menukar keluarga warna dinamis bait
+            // bawah supaya dua bait berbeda warna (mock).
+            final int bright = withAlpha(lerpColor(
+                    lighten(col1, 0.45f), lighten(col2, 0.45f),
+                    s.swapF), s.alphaF);
+            final int dim = withAlpha(lerpColor(
+                    lighten(col2, 0.15f), lighten(col1, 0.15f),
+                    s.swapF), 0.68f * s.alphaF);
+            if (s.line != null && s.mainWords != null
+                    && !s.mainWords.isEmpty() && s.offs != null) {
+                drawSweep(canvas, s.layout, s.mainWords,
+                        s.offs, 0,
+                        () -> {
+                            s.paint.setShader(null);
+                            s.paint.setColor(dim);
+                        },
+                        () -> {
+                            s.paint.setShader(null);
+                            s.paint.setColor(bright);
+                        });
             } else {
-                if (active) setBright.run(); else setDim.run();
-                layout.draw(canvas);
+                // Bait per bait: sebaris utuh terang selama
+                // aktif, redup di luar span-nya.
+                s.paint.setShader(null);
+                s.paint.setColor(active ? bright : dim);
+                s.layout.draw(canvas);
             }
-            paint.setShader(null);
+            s.paint.setShader(null);
 
-            int y = layout.getHeight();
-            // v1.6.9: romanisasi di bawah preview, kata per kata.
-            if (romLayout != null) {
+            int y = s.layout.getHeight();
+            // v1.6.9: romanisasi di bawah preview, kata
+            // per kata, keluarga warna mengikuti baitnya.
+            if (s.romLayout != null) {
                 y += dp(2);
+                final int romDim = withAlpha(lerpColor(
+                        lighten(col2, 0.35f),
+                        lighten(col1, 0.35f), s.swapF),
+                        0.78f * s.alphaF);
+                final int romBright = withAlpha(lerpColor(
+                        lighten(col2, 0.55f),
+                        lighten(col1, 0.55f), s.swapF),
+                        0.98f * s.alphaF);
                 int cs = canvas.save();
                 canvas.translate(0, y);
-                if (line != null && romWords != null && !romWords.isEmpty()
-                        && romOffs != null) {
-                    drawSweep(canvas, romLayout, romWords, romOffs, 0,
-                            () -> romPaint.setColor(withAlpha(
-                                    lighten(col2, 0.35f), 0.78f)),
-                            () -> romPaint.setColor(withAlpha(
-                                    lighten(col2, 0.55f), 0.98f)));
+                if (s.line != null && s.romWords != null
+                        && !s.romWords.isEmpty()
+                        && s.romOffs != null) {
+                    drawSweep(canvas, s.romLayout, s.romWords,
+                            s.romOffs, 0,
+                            () -> s.romPaint.setColor(romDim),
+                            () -> s.romPaint.setColor(romBright));
                 } else {
-                    romPaint.setColor(withAlpha(lighten(col2,
-                            active ? 0.55f : 0.35f),
-                            active ? 0.98f : 0.55f));
-                    romLayout.draw(canvas);
+                    s.romPaint.setColor(withAlpha(lerpColor(
+                            lighten(col2, active ? 0.55f : 0.35f),
+                            lighten(col1, active ? 0.55f : 0.35f),
+                            s.swapF),
+                            (active ? 0.98f : 0.55f)
+                                    * s.alphaF));
+                    s.romLayout.draw(canvas);
                 }
                 canvas.restoreToCount(cs);
-                romPaint.clearShadowLayer();
-                y += romLayout.getHeight();
+                s.romPaint.clearShadowLayer();
+                y += s.romLayout.getHeight();
             }
 
             // Backing vocal kecil di bawah, kata per kata
-            // (v1.6.9), kelihatan saat baris/backing berjalan.
-            if (line != null && line.hasBacking()
-                    && backingLayout != null) {
-                boolean bActive = posMs >= line.backingStartMs - 250
-                        && posMs < backingEndEff(line) + 200;
-                // v1.8.2 (Denny video): backing muncul/hilang
-                // halus seperti halaman lirik (ease+naik+fade),
-                // bukan pop-in boolean. Ruang totalH sudah
-                // dicadangkan jadi blok tidak lompat.
+            // (v1.6.9), hanya mode satu bait; kelihatan saat
+            // baris/backing berjalan.
+            if (s.line != null && s.line.hasBacking()
+                    && s.backingLayout != null) {
+                boolean bActive = backingActiveAt(s, posMs);
+                // v1.8.2 (Denny video): backing muncul/
+                // hilang halus seperti halaman lirik
+                // (ease+naik+fade), bukan pop-in boolean.
+                // Ruang blockH sudah dicadangkan jadi blok
+                // tidak lompat.
                 long nowMs = SystemClock.elapsedRealtime();
-                float dt = backingFrameAt == 0 ? 16f
-                        : Math.min(100f, nowMs - backingFrameAt);
-                backingFrameAt = nowMs;
+                float dt = s.backingFrameAt == 0 ? 16f
+                        : Math.min(100f,
+                                nowMs - s.backingFrameAt);
+                s.backingFrameAt = nowMs;
                 float bTarget = bActive ? 1f : 0f;
-                backingF += (bTarget - backingF)
-                        * (1f - (float) Math.exp(-dt / 140f));
-                if (Math.abs(bTarget - backingF) < 0.01f)
-                    backingF = bTarget;
-                if (backingF != bTarget) postInvalidateDelayed(16);
-                if (backingF > 0.01f) {
-                    // Jarak jelas dari baris di atasnya (v1.6.8),
-                    // dipadatkan bila romanisasi ikut tampil
-                    // supaya tetap di ruang tetap 96dp.
-                    y += romLayout != null ? dp(3) : dp(12);
-                    boolean bSweep = backingWordsEff != null
-                            && !backingWordsEff.isEmpty()
-                            && backingOffs != null;
-                    // Dasar redup bila sweep jalan, supaya kata
-                    // yang belum dinyanyikan kelihatan beda.
-                    backingPaint.clearShadowLayer();
+                if (reduceSlotAnim || snapNextDraw) {
+                    s.backingF = bTarget;
+                } else {
+                    s.backingF += (bTarget - s.backingF)
+                            * (1f - (float) Math.exp(-dt / 140f));
+                    if (Math.abs(bTarget - s.backingF) < 0.01f)
+                        s.backingF = bTarget;
+                }
+                if (s.backingF != bTarget) needFrame = true;
+                if (s.backingF > 0.01f) {
+                    y += s.romLayout != null ? dp(3) : dp(12);
+                    boolean bSweep = s.backingWordsEff != null
+                            && !s.backingWordsEff.isEmpty()
+                            && s.backingOffs != null;
+                    s.backingPaint.clearShadowLayer();
                     int cs = canvas.save();
-                    canvas.translate(0, y + (1f - backingF) * dp(7));
+                    canvas.translate(0,
+                            y + (1f - s.backingF) * dp(7));
                     if (bSweep) {
-                        drawSweep(canvas, backingLayout,
-                                backingWordsEff, backingOffs, 1,
-                                () -> backingPaint.setColor(withAlpha(
-                                        lighten(col2, 0.45f),
-                                        0.58f * backingF)),
-                                () -> backingPaint.setColor(withAlpha(
-                                        lighten(col2, 0.60f),
-                                        0.85f * backingF)));
+                        drawSweep(canvas, s.backingLayout,
+                                s.backingWordsEff,
+                                s.backingOffs, 1,
+                                () -> s.backingPaint.setColor(
+                                        withAlpha(
+                                                lighten(col2,
+                                                        0.45f),
+                                                0.58f * s.backingF
+                                                        * s.alphaF)),
+                                () -> s.backingPaint.setColor(
+                                        withAlpha(
+                                                lighten(col2,
+                                                        0.60f),
+                                                0.85f * s.backingF
+                                                        * s.alphaF)));
                     } else {
-                        backingPaint.setColor(withAlpha(
+                        s.backingPaint.setColor(withAlpha(
                                 lighten(col2, 0.45f),
-                                0.85f * backingF));
-                        backingLayout.draw(canvas);
+                                0.85f * s.backingF * s.alphaF));
+                        s.backingLayout.draw(canvas);
                     }
                     canvas.restoreToCount(cs);
-                    backingPaint.clearShadowLayer();
-                    y += backingLayout.getHeight();
+                    s.backingPaint.clearShadowLayer();
+                    y += s.backingLayout.getHeight();
                     // Romanisasi backing vocal di bawahnya,
-                    // kata per kata, bila muat di ruang tetap.
-                    if (backingRomLayout != null) { // v1.8.0 tidak hilang diam-diam
+                    // kata per kata, bila muat di ruang
+                    // tetap.
+                    if (s.backingRomLayout != null) {
                         y += dp(2);
-                        boolean brSweep = backingRomWords != null
-                                && !backingRomWords.isEmpty()
-                                && backingRomOffs != null;
-                        backingRomPaint.clearShadowLayer();
+                        boolean brSweep =
+                                s.backingRomWords != null
+                                        && !s.backingRomWords
+                                                .isEmpty()
+                                        && s.backingRomOffs
+                                                != null;
+                        s.backingRomPaint.clearShadowLayer();
                         int cs2 = canvas.save();
-                        canvas.translate(0, y + (1f - backingF) * dp(7));
+                        canvas.translate(0, y
+                                + (1f - s.backingF) * dp(7));
                         if (brSweep) {
-                            drawSweep(canvas, backingRomLayout,
-                                    backingRomWords, backingRomOffs, 0,
-                                    () -> backingRomPaint.setColor(
-                                            withAlpha(lighten(col2, 0.35f),
-                                                    0.55f * backingF)),
-                                    () -> backingRomPaint.setColor(
-                                            withAlpha(lighten(col2, 0.60f),
-                                                    0.85f * backingF)));
+                            drawSweep(canvas,
+                                    s.backingRomLayout,
+                                    s.backingRomWords,
+                                    s.backingRomOffs, 0,
+                                    () -> s.backingRomPaint
+                                            .setColor(withAlpha(
+                                                    lighten(col2,
+                                                            0.35f),
+                                                    0.55f
+                                                            * s.backingF
+                                                            * s.alphaF)),
+                                    () -> s.backingRomPaint
+                                            .setColor(withAlpha(
+                                                    lighten(col2,
+                                                            0.60f),
+                                                    0.85f
+                                                            * s.backingF
+                                                            * s.alphaF)));
                         } else {
-                            backingRomPaint.setColor(withAlpha(
-                                    lighten(col2, 0.35f),
-                                    0.75f * backingF));
-                            backingRomLayout.draw(canvas);
+                            s.backingRomPaint.setColor(
+                                    withAlpha(
+                                            lighten(col2, 0.35f),
+                                            0.75f * s.backingF
+                                                    * s.alphaF));
+                            s.backingRomLayout.draw(canvas);
                         }
                         canvas.restoreToCount(cs2);
                     }
                 }
             }
             canvas.restoreToCount(save);
+            return needFrame;
         }
 
         /**

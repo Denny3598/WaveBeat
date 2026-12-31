@@ -2963,8 +2963,7 @@ fadeBody.addView(wrap);
             input.setSingleLine(true);
             input.setBackground(null);
             input.setPadding(dp(host, 9), dp(host, 7), dp(host, 4), dp(host, 7));
-            input.setImeOptions(EditorInfo.IME_ACTION_SEARCH
-                    | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+            input.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
             input.setInputType(android.text.InputType.TYPE_CLASS_TEXT);
             LinearLayout.LayoutParams inputLp = weightLp();
             pill.addView(input, inputLp);

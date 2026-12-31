@@ -1538,7 +1538,10 @@ public final class Ui {
                 FONT_AA = 56, LANGUAGE = 57, CHAT = 58,
                 HEADPHONE = 59, BUG = 60, SLOW_MOTION = 61,
                 SPEEDOMETER = 62, DATABASE = 63, SHIELD = 64,
-                ARCHIVE = 65, LAYERS = 66, LOGIN = 67;
+                ARCHIVE = 65, LAYERS = 66, LOGIN = 67,
+                // v1.27.6: diagnostik cover bergerak +
+                // barcode, ikon barcode flat standar.
+                BARCODE = 68;
 
         private int type;
         private int color = Color.BLACK;
@@ -1670,29 +1673,37 @@ public final class Ui {
                     break;
                 }
                 case MUSIC_NOTE: {
-                    // v1.27.4 lokal (Denny): siluet digambar
-                    // ulang ramping — kepala oval lebih kecil
-                    // (4,6x3,4, dulu 6x4,5), tangkai tipis 1,15
-                    // (dulu 1,8) berakhir di DALAM kepala
-                    // (dasar 17,6 di atas pusat 17,9, tepi kanan
-                    // tangkai 8,5/19,7 tidak melewati ujung
-                    // kepala 8,59/19,79) jadi tidak ada tonjolan/
-                    // takik, balok tipis 2,1 (dulu 3,2).
-                    // Siluet 4,2-19,8 x 4,2-19,7: lebar optik
-                    // sejajar ikon kartu Radio lain.
+                    // v1.27.6 lokal poin 4 (Denny): versi
+                    // ramping v1.27.4 terlalu tipis dibanding
+                    // ikon Radio lain (garis tetangga 2,4 unit
+                    // = 3dp di kotak 30dp, tangkai nada cuma
+                    // 1,15 = 1,44dp). Ditebalkan seimbang tanpa
+                    // balik gemuk v1.27.3 (kepala 6x4,5, balok
+                    // 3,2): tangkai 1,8 (=2,25dp, tetap di
+                    // bawah garis tetangga karena tangkai
+                    // ganda+balok+kepala), balok 2,65, kepala
+                    // oval 5,3x3,85. Pusat kepala digeser ke
+                    // dalam/atas (6,8/17,2, 17,575) supaya bbox
+                    // siluet persis sama (x 3,69-20,31,
+                    // y 4,2-20,23) dan posisi ikon tidak
+                    // berubah. Tangkai berakhir di DALAM kepala
+                    // (dasar 17,28 di atas pusat 17,575, tepi
+                    // kanan 9,23/19,63 tidak melewati ujung
+                    // kepala 9,32/19,72): tidak ada tonjolan/
+                    // takik.
                     c.save();
-                    c.rotate(-18, 6.4f, 17.9f);
-                    c.drawOval(new RectF(4.1f, 16.2f, 8.7f, 19.6f),
+                    c.rotate(-18, 6.8f, 17.575f);
+                    c.drawOval(new RectF(4.15f, 15.65f, 9.45f, 19.5f),
                             fill);
                     c.restore();
                     c.save();
-                    c.rotate(-18, 17.6f, 17.9f);
-                    c.drawOval(new RectF(15.3f, 16.2f, 19.9f, 19.6f),
+                    c.rotate(-18, 17.2f, 17.575f);
+                    c.drawOval(new RectF(14.55f, 15.65f, 19.85f, 19.5f),
                             fill);
                     c.restore();
-                    c.drawRect(7.35f, 4.2f, 8.5f, 17.6f, fill);
-                    c.drawRect(18.55f, 4.2f, 19.7f, 17.6f, fill);
-                    c.drawRect(7.35f, 4.2f, 19.7f, 6.3f, fill);
+                    c.drawRect(7.43f, 4.2f, 9.23f, 17.28f, fill);
+                    c.drawRect(17.83f, 4.2f, 19.63f, 17.28f, fill);
+                    c.drawRect(7.43f, 4.2f, 19.63f, 6.85f, fill);
                     break;
                 }
                 case CHILL_WAVES: {
@@ -2252,6 +2263,21 @@ public final class Ui {
                             {19.5f, 13.5f}}, false, stroke);
                     path(c, new float[][]{{4.5f, 17}, {12, 21},
                             {19.5f, 17}}, false, stroke);
+                    break;
+                }
+                case BARCODE: {
+                    // Diagnostik cover bergerak + barcode:
+                    // garis barcode standar, lebar beda-beda,
+                    // sejajar dalam kotak ikon yang sama.
+                    float[][] bars = {
+                            {4.5f, 1.6f}, {7.2f, 0.9f},
+                            {9.2f, 2.2f}, {12.5f, 0.9f},
+                            {14.5f, 1.5f}, {17.1f, 0.9f},
+                            {19.1f, 1.8f}};
+                    for (float[] b : bars) {
+                        c.drawRect(new RectF(b[0], 5,
+                                b[0] + b[1], 19), fill);
+                    }
                     break;
                 }
                 case LOGIN: {

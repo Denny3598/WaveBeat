@@ -153,15 +153,58 @@ public final class AppleArt {
     // terverifikasi, editorial/UPC ada/kosong, unduhan, sisa
     // kunci negatif, gate. Hanya judul/artis rilisan yang
     // memang tampil di halaman.
+    // v1.27.6 (Denny): diagnostik ini jadi baris sendiri di
+    // Pengaturan -> DIAGNOSTIK dan disimpan persisten, supaya
+    // sesudah membuka rilisan (mis. single Animal) lalu
+    // aplikasi tertutup, bukti kandidat terverifikasi dan
+    // sumbernya (cache persis/migrasi/indeks/unduhan baru)
+    // masih bisa dibaca/disalin. Tidak ada token/URL
+    // editorial/nilai rahasia yang dicatat.
     private static volatile String lastMotionDiag = "";
     private static volatile String lastInfoDiag = "";
+    private static final String DIAG_MOTION_KEY = "diagMotion1";
+    private static final String DIAG_INFO_KEY = "diagInfo1";
+    // Sumber hit cache dicatat fungsi cache yang berjalan
+    // sinkron di thread yang sama; ThreadLocal membuat
+    // lookup cover dan barcode yang bersamaan tidak saling
+    // menimpa keterangan sumbernya.
+    private static final ThreadLocal<String> MOTION_CACHE_SOURCE =
+            new ThreadLocal<>();
+    private static final ThreadLocal<String> INFO_CACHE_SOURCE =
+            new ThreadLocal<>();
 
-    public static String lastMotionDiag() {
+    public static String lastMotionDiag(Context ctx) {
+        if (!lastMotionDiag.isEmpty()) return lastMotionDiag;
+        try {
+            lastMotionDiag = prefs(ctx).getString(
+                    DIAG_MOTION_KEY, "");
+        } catch (Throwable ignored) {}
         return lastMotionDiag;
     }
 
-    public static String lastInfoDiag() {
+    public static String lastInfoDiag(Context ctx) {
+        if (!lastInfoDiag.isEmpty()) return lastInfoDiag;
+        try {
+            lastInfoDiag = prefs(ctx).getString(
+                    DIAG_INFO_KEY, "");
+        } catch (Throwable ignored) {}
         return lastInfoDiag;
+    }
+
+    private static String diagTime(long at) {
+        if (at <= 0) return "tidak diketahui";
+        return new java.text.SimpleDateFormat(
+                "yyyy-MM-dd HH:mm:ss z", Locale.ROOT)
+                .format(new java.util.Date(at));
+    }
+
+    private static String typeName(int type) {
+        switch (type) {
+            case TYPE_ALBUM: return "Album";
+            case TYPE_SINGLE: return "Single";
+            case TYPE_EP: return "EP";
+            default: return "tidak tertulis";
+        }
     }
 
     /** Jejak satu lookup; diisi collectCandidates/fetch*. */
@@ -176,6 +219,9 @@ public final class AppleArt {
         String editorial = "belum dicek";
         String upc = "belum dicek";
         String download = "belum diunduh";
+        String source = "belum ada sumber";
+        String candidates = "";
+        String rejected = "";
         String extra = "";
 
         void catalogAdd(String entry) {
@@ -205,8 +251,18 @@ public final class AppleArt {
                     .append(verified)
                     .append(" | editorial=").append(editorial)
                     .append(" | UPC=").append(upc)
+                    .append(" | sumber=").append(source)
                     .append(" | unduhan=").append(download);
-            if (!extra.isEmpty()) sb.append(" | ").append(extra);
+            if (!candidates.isEmpty()) {
+                sb.append("\nKandidat lolos identitas: ")
+                        .append(candidates);
+            }
+            if (!rejected.isEmpty()) {
+                sb.append("\nKandidat dekat ditolak: ")
+                        .append(rejected);
+            }
+            if (!extra.isEmpty()) sb.append("\nCatatan: ")
+                    .append(extra);
             return sb.toString();
         }
     }
@@ -241,8 +297,12 @@ public final class AppleArt {
             lastMotionDiag = "Cover bergerak: album="
                     + id.album + " | artis=" + id.artist
                     + " | lagu=" + id.title
-                    + " | tipe=" + id.type + " tahun=" + id.year
+                    + " | tipe=" + typeName(id.type)
+                    + " (" + id.type + ") tahun=" + id.year
                     + " jumlahLagu=" + id.trackCount
+                    + " edisi=" + id.edition
+                    + "\nWaktu: "
+                    + diagTime(System.currentTimeMillis())
                     + "\nHasil: " + outcome
                     + "\nTahap: "
                     + (diag == null ? "-" : diag.stageText())
@@ -252,6 +312,8 @@ public final class AppleArt {
                     + SettingsActivity.coverMotionEnabled(ctx)
                     + " hemat-data-menahan-lookup: "
                     + motionBlockedByDataSaver(ctx);
+            prefs(ctx).edit().putString(DIAG_MOTION_KEY,
+                    lastMotionDiag).apply();
         } catch (Throwable ignored) {}
     }
 
@@ -262,8 +324,12 @@ public final class AppleArt {
             lastInfoDiag = "Barcode UPC: album="
                     + id.album + " | artis=" + id.artist
                     + " | lagu=" + id.title
-                    + " | tipe=" + id.type + " tahun=" + id.year
+                    + " | tipe=" + typeName(id.type)
+                    + " (" + id.type + ") tahun=" + id.year
                     + " jumlahLagu=" + id.trackCount
+                    + " edisi=" + id.edition
+                    + "\nWaktu: "
+                    + diagTime(System.currentTimeMillis())
                     + "\nHasil: " + outcome
                     + "\nTahap: "
                     + (diag == null ? "-" : diag.stageText())
@@ -271,6 +337,8 @@ public final class AppleArt {
                     + negRemainMin(ctx, key) + " menit"
                     + " | gate: cover-bergerak/hemat-data tidak"
                     + " menahan barcode (JSON katalog kecil)";
+            prefs(ctx).edit().putString(DIAG_INFO_KEY,
+                    lastInfoDiag).apply();
         } catch (Throwable ignored) {}
     }
 
@@ -487,6 +555,90 @@ public final class AppleArt {
         return -1;
     }
 
+    // v1.27.6: frasa soundtrack adalah deskriptor asal
+    // rilisan, bukan identitas edisi. Distributor menulis
+    // rilisan persis yang sama sebagai "Tangled (Original
+    // Motion Picture Soundtrack)", "Tangled (Soundtrack
+    // from the Motion Picture)" atau "Tangled" saja;
+    // menolaknya sebelum editorialVideo/UPC dicek membuat
+    // cover bergerak + barcode hilang. Normalisasi ini
+    // hanya untuk identitas rilisan (releaseTitleScore,
+    // editionMarkers, identityKey), bukan canonTitle umum:
+    // judul lagu, logo artis, dan rilisan yang sudah tampil
+    // tidak berubah. Frasa persis saja yang dibuang, kata
+    // "soundtrack" hanya sebagai akhiran, dan judul yang
+    // isinya hanya deskriptor itu sendiri tidak dikosongkan.
+    // Diskriminator nyata (Red Version, Taylor's Version,
+    // versi bahasa, Live/Remix/dll) bukan frasa ini dan
+    // tetap dijaga editionMarkers.
+    private static final String[] SOUNDTRACK_DESCRIPTORS = {
+            "original motion picture soundtrack",
+            "soundtrack from the motion picture",
+            "motion picture soundtrack",
+            "original soundtrack",
+            "soundtrack version",
+    };
+
+    private static boolean containsSoundtrackDescriptor(
+            String canon) {
+        String padded = " " + canon + " ";
+        for (String phrase : SOUNDTRACK_DESCRIPTORS) {
+            if (padded.contains(" " + phrase + " ")) return true;
+        }
+        return false;
+    }
+
+    private static String stripSoundtrackPhrases(String canon) {
+        String t = canon == null ? "" : canon;
+        for (int i = 0; i < 4; i++) {
+            String padded = " " + t + " ";
+            String next = padded;
+            for (String phrase : SOUNDTRACK_DESCRIPTORS) {
+                next = next.replace(" " + phrase + " ", " ");
+            }
+            next = next.trim().replaceAll("\\s+", " ");
+            if (next.equals(t)) break;
+            t = next;
+        }
+        return t;
+    }
+
+    private static String stripSoundtrackDescriptors(
+            String canon) {
+        if (canon == null || canon.isEmpty()) return "";
+        String t = stripSoundtrackPhrases(canon);
+        while (t.endsWith(" soundtrack")
+                && t.length() > " soundtrack".length()) {
+            t = t.substring(0,
+                    t.length() - " soundtrack".length()).trim();
+        }
+        // Judul yang hanya deskriptor ("Soundtrack",
+        // "Original Soundtrack") adalah judul itu sendiri,
+        // bukan deskriptor judul lain.
+        return t.isEmpty() || t.equals("the") ? canon : t;
+    }
+
+    /**
+     * Skor judul khusus identitas rilisan: 100 bentuk mentah
+     * persis, 90 canon sama sesudah deskriptor soundtrack
+     * dibuang dari kedua sisi, selain itu skor titleScore
+     * biasa (60 containment tetap ditolak releaseScore).
+     * Bentuk persis tetap menang atas varian deskriptor,
+     * jadi kandidat yang sudah tampil tidak tergeser.
+     */
+    private static int releaseTitleScore(String apple,
+                                         String ours) {
+        if (apple == null || ours == null) return -1;
+        if (!normRaw(apple).isEmpty()
+                && normRaw(apple).equals(normRaw(ours))) {
+            return 100;
+        }
+        String a = stripSoundtrackDescriptors(canonTitle(apple));
+        String b = stripSoundtrackDescriptors(canonTitle(ours));
+        if (!a.isEmpty() && a.equals(b)) return 90;
+        return titleScore(apple, ours);
+    }
+
     /**
      * Artist compatibility, strict: -1 rejects the candidate outright
      * (a motion cover for the wrong artist is worse than a still one).
@@ -607,24 +759,87 @@ public final class AppleArt {
                 "platinum", "complete", "standard", "international",
                 "bonus", "limited", "collector", "collectors",
                 "ultimate", "definitive", "legacy", "edition",
-                "version", "remaster", "remastered"));
+                "version", "remaster", "remastered",
+                // "soundtrack" generik hanya di samping kata
+                // edisi generik lain ("Soundtrack Deluxe
+                // Edition"); "Soundtrack Edition" saja tetap
+                // bernama lewat pengecualian di bawah.
+                "soundtrack"));
+        // v1.27.6: segmen slash adalah beberapa deskriptor
+        // dalam satu kurung, sama seperti kurung terpisah:
+        // "(Original Motion Picture Soundtrack/Deluxe
+        // Edition)" = deskriptor soundtrack + Deluxe saja
+        // (Moana 2 Deluxe; edisi standar tetap beda karena
+        // marker deluxe-nya), dan "(From \"...\"/Soundtrack
+        // Version)" = asal soundtrack saja, bukan edisi
+        // bernama (single Descendants; "(Red Version)" di
+        // kurung sebelahnya tetap diskriminator). Slash di
+        // judul utama tidak ikut: hanya segmen kurung/
+        // dash/colon di atas yang dipecah.
+        List<String> expanded = new ArrayList<>();
         for (String seg : segments) {
-            String n = " " + normRaw(seg) + " ";
+            for (String sub : seg.split("/", -1)) {
+                if (!sub.trim().isEmpty()) expanded.add(sub);
+            }
+        }
+        for (String seg : expanded) {
+            String norm0 = normRaw(seg);
+            if (norm0.isEmpty()) continue;
+            // Asal soundtrack tanpa slash pemisah, mis.
+            // "From X Soundtrack Version": keterangan asal,
+            // bukan edisi; nama film di dalamnya (yang bisa
+            // mengandung kata live/dll) bukan diskriminator.
+            if (norm0.startsWith("from ")
+                    && containsSoundtrackDescriptor(norm0)) {
+                continue;
+            }
+            String norm = stripSoundtrackPhrases(norm0);
+            // Segmen yang isinya hanya deskriptor soundtrack
+            // ("Original Motion Picture Soundtrack",
+            // "Soundtrack Version", "Soundtrack from the
+            // Motion Picture") bukan identitas edisi.
+            if (norm.isEmpty()) continue;
+            if ((norm.equals("edition") && !norm0.equals(norm))
+                    || norm0.equals("soundtrack edition")) {
+                // "Original Soundtrack Edition" /
+                // "Soundtrack Edition" adalah nama edisi,
+                // bukan deskriptor + edisi generik: tetap
+                // beda dari rilisan standar.
+                out.add("named:" + norm0);
+                continue;
+            }
+            // Sisa sesudah deskriptor dibuang yang seluruhnya
+            // kata edisi generik (".../Deluxe Edition" tanpa
+            // slash, "Soundtrack Deluxe Edition") dinilai
+            // dari sisanya saja. Bila masih ada kata bernama
+            // (Red, Taylor's, Japanese, Live), segmen dinilai
+            // utuh seperti sebelumnya supaya diskriminator
+            // itu tidak ikut terbuang bersama deskriptornya.
+            boolean genericOnly = true;
+            for (String w : norm.split(" ")) {
+                if (!genericEdition.contains(w)
+                        && !w.equals("soundtrack")
+                        && !w.matches("\\d{4}")) {
+                    genericOnly = false;
+                    break;
+                }
+            }
+            String judged = genericOnly ? norm : norm0;
+            String n = " " + judged + " ";
             for (String[] g : groups) {
                 if (n.contains(" " + g[0] + " ")) out.add(g[1]);
             }
-            String norm = normRaw(seg);
-            if (norm.endsWith(" edition")
-                    || norm.endsWith(" version")) {
-                String[] words = norm.split(" ");
+            if (judged.endsWith(" edition")
+                    || judged.endsWith(" version")) {
+                String[] words = judged.split(" ");
                 boolean named = false;
                 for (String w : words) {
                     if (!genericEdition.contains(w)
                             && !w.matches("\\d{4}")) named = true;
                 }
-                if (named) out.add("named:" + norm);
-                else if (norm.matches("version \\d+")) {
-                    out.add("named:" + norm);
+                if (named) out.add("named:" + judged);
+                else if (judged.matches("version \\d+")) {
+                    out.add("named:" + judged);
                 }
                 // "Deluxe Version" == "Deluxe Edition":
                 // frasa edisi generik tidak menambah marker
@@ -686,6 +901,44 @@ public final class AppleArt {
     }
 
     /**
+     * v1.27.6 poin 5 (WILD KATSEYE): layanan bisa beda
+     * label untuk rilisan persis yang sama — YouTube Music
+     * "Single • 2026 • 6 lagu", Apple "WILD - EP" 6 lagu
+     * (SIS juga; pola SQUARE UP/KILL THIS LOVE). Label
+     * Single dan EP hanya boleh saling diterima bila
+     * semuanya membuktikan rilisan yang sama: kandidat
+     * berpenanda eksplisit tipe lawannya (bukan album tak
+     * bertanda), jumlah lagu kita >1 dan persis sama,
+     * tahun persis sama, artis cocok (bukan provisional),
+     * judul+edisi sudah lolos di releaseScore, dan judul
+     * lagu diketahui supaya catalogMatches tetap wajib
+     * membuktikan lagu itu ada di rilisan kandidat —
+     * retry tanpa bukti lagu tidak memakai jalur ini.
+     * Single 1 lagu asli vs EP setitle tetap ditolak
+     * (jumlah beda), varian WILD 8-11 lagu tetap ditolak,
+     * Album vs EP/Single tidak diubah.
+     */
+    private static boolean crossSingleEp(String appleName,
+                                         int appleTrackCount,
+                                         boolean appleSingle,
+                                         int appleYear,
+                                         int artistScore,
+                                         ReleaseIdentity id) {
+        if (id.title.isEmpty() || artistScore < 70) return false;
+        if (id.trackCount <= 1
+                || appleTrackCount != id.trackCount) {
+            return false;
+        }
+        if (id.year <= 0 || appleYear != id.year) return false;
+        int marked = markerType(appleName);
+        if (id.type == TYPE_SINGLE) return marked == TYPE_EP;
+        if (id.type == TYPE_EP) {
+            return marked == TYPE_SINGLE || appleSingle;
+        }
+        return false;
+    }
+
+    /**
      * Strict release identity score, or -1 to reject. Title must be
      * exact or canon-equal (no prefix/suffix containment), type and
      * edition words must agree, and a known year must agree within
@@ -715,30 +968,26 @@ public final class AppleArt {
      * Album by default; that unmarked small collection is accepted
      * for a stated EP, while an explicitly marked EP/Single is
      * never accepted for a stated Album/Single of another type.
+     * The one stated-type exception is crossSingleEp above:
+     * a marked EP for a stated multi-track Single (or the
+     * reverse) only with identical track count and year,
+     * a matching artist, and a known track title for
+     * catalog proof (WILD/SIS KATSEYE).
      */
     private static int releaseScore(String appleName, String appleArtist,
                                     int appleTrackCount, boolean appleSingle,
                                     int appleYear, ReleaseIdentity id) {
         String ours = !id.album.isEmpty() ? id.album : id.title;
-        int ts = titleScore(appleName, ours);
-        if (ts < 90) {
-            // v1.27.3 soundtrack: album pendek "Aladdin"
-            // vs katalog "Aladdin (Original Motion Picture
-            // Soundtrack)" — containment hanya untuk akhiran
-            // soundtrack persis itu dan hanya bila judul
-            // lagu dikenal, jadi catalogMatches tetap wajib
-            // membuktikan lagu (+artis di pemutar) ada di
-            // rilisan itu. Bukan pelonggaran judul umum.
-            String a = canonTitle(appleName);
-            String b = canonTitle(ours);
-            boolean soundtrackSuffix = !b.isEmpty()
-                    && (a.equals(b + " original motion picture soundtrack")
-                    || a.equals(b + " original soundtrack")
-                    || a.equals(b + " motion picture soundtrack")
-                    || a.equals(b + " soundtrack"));
-            if (!(ts == 60 && soundtrackSuffix
-                    && !id.title.isEmpty())) return -1;
-        }
+        // v1.27.6: deskriptor soundtrack dinormalisasi di
+        // kedua sisi (releaseTitleScore), jadi "Aladdin",
+        // "Aladdin (Original Motion Picture Soundtrack)"
+        // dan "Tangled (Soundtrack from the Motion
+        // Picture)" adalah judul rilisan yang sama; tipe,
+        // edisi, tahun, dan bukti lagu katalog di bawah
+        // tetap wajib dan tidak dilonggarkan. Containment
+        // judul umum (60) tetap ditolak.
+        int ts = releaseTitleScore(appleName, ours);
+        if (ts < 90) return -1;
         int as = artistScore(appleArtist, id.artist);
         boolean artistProvisional = as < 70;
         if (artistProvisional && id.title.isEmpty()) {
@@ -766,12 +1015,18 @@ public final class AppleArt {
         }
         if (!editionMarkers(appleName).equals(id.edition)) return -1;
         int ct = candidateType(appleName, appleTrackCount, appleSingle);
+        boolean crossType = false;
         if (id.type != TYPE_UNKNOWN) {
             boolean unmarkedEp = id.type == TYPE_EP
                     && ct == TYPE_ALBUM
                     && markerType(appleName) == TYPE_UNKNOWN
                     && appleTrackCount > 1 && appleTrackCount <= 7;
-            if (ct != id.type && !unmarkedEp) return -1;
+            crossType = ct != id.type && crossSingleEp(
+                    appleName, appleTrackCount, appleSingle,
+                    appleYear, as, id);
+            if (ct != id.type && !unmarkedEp && !crossType) {
+                return -1;
+            }
         } else if (!id.album.isEmpty() && id.title.isEmpty()) {
             // Tanpa judul lagu tidak ada bukti katalog untuk
             // membedakan EP/Single dari Album setitle sama.
@@ -783,6 +1038,9 @@ public final class AppleArt {
         }
         int score = ts * 10 + Math.max(as, 0);
         if (artistProvisional) score -= 30;
+        // Kandidat label silang tidak pernah menggeser
+        // kandidat bertipe persis yang sudah tampil.
+        if (crossType) score -= 3;
         if (id.type != TYPE_UNKNOWN) score += 5;
         if (id.year > 0 && appleYear == id.year) score += 6;
         else if (id.year > 0 && appleYear > 0) score -= 6;
@@ -879,7 +1137,8 @@ public final class AppleArt {
      * concatenated to cache and play the file looped instead.
      * Callback receives the file path, or "" for still cover.
      *
-     * Cache identity (motion9; motion8/7/6 positive files migrated): raw release title (Single/EP/edition
+     * Cache identity (motion10; motion9/8/7/6 positive
+     * files migrated): raw release title (Single/EP/edition
      * words kept) + full artist + stated type/year/track-count.
      * Album, Single, EP and other editions with the same base title
      * therefore never share a file. The key moved from motion5 so
@@ -921,15 +1180,25 @@ public final class AppleArt {
                 canonArtist(artist == null ? "" : artist);
         if (albumPart.isEmpty() || artistPart.isEmpty()) {
             // Without a verifiable artist identity, never guess a cover.
+            Diag diag = new Diag();
+            diag.source = "tidak dicari (identitas album/artis kosong)";
+            diag.download = "tidak diunduh";
+            recordMotionDiag(ctx, "", identity,
+                    "identitas tidak lengkap, cover tidak ditebak",
+                    diag);
             deliver(cb, "");
             return;
         }
-        // v1.27.4: kunci naik motion8 -> motion9. Negatif
-        // motion8 bisa lahir dari token kosong (halaman
-        // browse Apple membengkak melewati batas baca lama)
-        // dan tidak boleh menahan rilisan persis lagi; hanya
-        // file positif suffix persis sama yang dimigrasi.
-        final String key = "motion9:" + albumPart + "|" + artistPart
+        // v1.27.6: kunci naik motion9 -> motion10. Negatif
+        // motion9 bisa lahir dari aturan identitas lama
+        // yang menolak deskriptor soundtrack/slash edisi
+        // (Tangled, Moana 2 Deluxe, single Descendants)
+        // dan label Single vs EP (WILD/SIS, poin 5)
+        // sebelum editorial dicek, dan tidak boleh menahan
+        // identitas baru; hanya file positif suffix persis
+        // sama yang dimigrasi, yang sudah tampil tetap
+        // tampil dari file yang sama.
+        final String key = "motion10:" + albumPart + "|" + artistPart
                 + "|" + identity.type + "|" + identity.year
                 + "|" + identity.trackCount;
         // Cover bergerak Mati di Pengaturan: cover diam
@@ -937,6 +1206,7 @@ public final class AppleArt {
         // persis tidak berubah saat Aktif).
         if (!SettingsActivity.coverMotionEnabled(ctx)) {
             Diag diag = new Diag();
+            diag.source = "gate Cover bergerak mati";
             diag.download = "tidak diunduh (gate mati)";
             recordMotionDiag(ctx, key, identity,
                     "gate cover bergerak mati", diag);
@@ -947,6 +1217,7 @@ public final class AppleArt {
         // data/offline; gate hanya untuk lookup/unduhan baru.
         try {
             File dir = new File(ctx.getCacheDir(), "apple_motion");
+            MOTION_CACHE_SOURCE.remove();
             String cached = cachedOrMigratedMotion(ctx, dir, key);
             if (cached.isEmpty()) {
                 // Meta awal belum lengkap (tipe/tahun/jumlah
@@ -963,7 +1234,11 @@ public final class AppleArt {
             }
             if (!cached.isEmpty()) {
                 Diag diag = new Diag();
-                diag.download = "file cache lokal (tidak unduh)";
+                String src = MOTION_CACHE_SOURCE.get();
+                diag.source = src == null || src.isEmpty()
+                        ? "file cache lokal" : src;
+                diag.download = "file cache lokal (tidak unduh, "
+                        + new File(cached).length() + " byte)";
                 recordMotionDiag(ctx, key, identity,
                         "file cache lokal", diag);
                 deliver(cb, cached);
@@ -1046,21 +1321,31 @@ public final class AppleArt {
         final String artistPart =
                 canonArtist(artist == null ? "" : artist);
         if (albumPart.isEmpty() || artistPart.isEmpty()) {
+            Diag diag = new Diag();
+            diag.source = "tidak dicari (identitas album/artis kosong)";
+            diag.download = "tidak diunduh";
+            recordInfoDiag(ctx, "", identity,
+                    "identitas tidak lengkap, barcode tidak ditebak",
+                    diag);
             deliverInfo(cb, null);
             return;
         }
-        // v1.27.4: kunci naik releaseinfo3 -> releaseinfo4
-        // dengan alasan yang sama seperti motion9; negatif
-        // lama (termasuk dari token kosong) tidak dibawa,
-        // UPC positif suffix persis sama dimigrasi.
-        final String key = "releaseinfo4:" + albumPart + "|"
+        // v1.27.6: kunci naik releaseinfo4 -> releaseinfo5
+        // dengan alasan yang sama seperti motion10;
+        // negatif aturan identitas lama tidak dibawa, UPC
+        // positif suffix persis sama dimigrasi.
+        final String key = "releaseinfo5:" + albumPart + "|"
                 + artistPart + "|" + identity.type + "|"
                 + identity.year + "|" + identity.trackCount;
         final Context app = ctx.getApplicationContext();
+        INFO_CACHE_SOURCE.remove();
         ReleaseInfo cached = readInfoCache(app, key);
         if (cached != null) {
             Diag diag = new Diag();
-            diag.upc = "ada (cache)";
+            diag.upc = "ada (cache, " + cached.upc + ")";
+            String src = INFO_CACHE_SOURCE.get();
+            diag.source = src == null || src.isEmpty()
+                    ? "cache barcode lokal" : src;
             diag.download = "tidak diunduh (cache)";
             recordInfoDiag(app, key, identity,
                     "cache lokal", diag);
@@ -1106,22 +1391,36 @@ public final class AppleArt {
         try {
             SharedPreferences p = prefs(app);
             ReleaseInfo current = readInfoCacheKey(p, key);
-            if (current != null) return current;
-            if (key.startsWith("releaseinfo4:")) {
-                // Cache negatif releaseinfo3/2 sengaja tidak
-                // dibawa (bisa lahir dari token kosong),
-                // tetapi UPC positif yang sudah terbukti
-                // dimigrasi hanya dengan suffix identitas
-                // persis sama (releaseinfo3 dulu, lalu 2).
+            if (current != null) {
+                INFO_CACHE_SOURCE.set(
+                        "cache barcode kunci persis releaseinfo5"
+                        + " (disimpan "
+                        + diagTime(p.getLong(key + ":at", 0))
+                        + ")");
+                return current;
+            }
+            if (key.startsWith("releaseinfo5:")) {
+                // Cache negatif releaseinfo4/3/2 sengaja
+                // tidak dibawa (aturan identitas lama/token
+                // kosong), tetapi UPC positif yang sudah
+                // terbukti dimigrasi hanya dengan suffix
+                // identitas persis sama (releaseinfo4 dulu,
+                // lalu 3, 2).
                 String suffix =
-                        key.substring("releaseinfo4:".length());
+                        key.substring("releaseinfo5:".length());
                 for (String prefix : new String[]{
-                        "releaseinfo3:", "releaseinfo2:"}) {
+                        "releaseinfo4:", "releaseinfo3:",
+                        "releaseinfo2:"}) {
                     String legacyKey = prefix + suffix;
                     ReleaseInfo legacy =
                             readInfoCacheKey(p, legacyKey);
                     if (legacy != null) {
                         long at = p.getLong(legacyKey + ":at", 0);
+                        INFO_CACHE_SOURCE.set(
+                                "cache barcode migrasi " + prefix
+                                + " suffix identitas persis sama"
+                                + " (disimpan " + diagTime(at)
+                                + ")");
                         p.edit().putLong(key + ":at", at)
                                 .putString(key + ":upc", legacy.upc)
                                 .putString(key + ":copyright",
@@ -1156,10 +1455,14 @@ public final class AppleArt {
 
     private static ReleaseInfo releaseInfoSync(Context app, String key,
                                                ReleaseIdentity identity) {
+        INFO_CACHE_SOURCE.remove();
         ReleaseInfo cached = readInfoCache(app, key);
         if (cached != null) {
             Diag diag = new Diag();
-            diag.upc = "ada (cache)";
+            diag.upc = "ada (cache, " + cached.upc + ")";
+            String src = INFO_CACHE_SOURCE.get();
+            diag.source = src == null || src.isEmpty()
+                    ? "cache barcode lokal" : src;
             diag.download = "tidak diunduh (cache)";
             recordInfoDiag(app, key, identity,
                     "cache lokal", diag);
@@ -1169,8 +1472,12 @@ public final class AppleArt {
         long negAt = p.getLong(key + ":negAt", 0);
         long negMs = p.getLong(key + ":negMs", 0);
         if (negAt > 0 && System.currentTimeMillis() - negAt < negMs) {
+            Diag diag = new Diag();
+            diag.source = "kunci negatif barcode (lookup tidak"
+                    + " diulang)";
+            diag.download = "tidak diunduh";
             recordInfoDiag(app, key, identity,
-                    "kunci negatif masih aktif", new Diag());
+                    "kunci negatif masih aktif", diag);
             return null;
         }
         InfoResult r = fetchReleaseInfo(identity);
@@ -1204,6 +1511,10 @@ public final class AppleArt {
                 // Token gagal pada retry: jangan kunci
                 // negatif dari hasil pertama; throttle
                 // token saja, buka berikutnya mencoba lagi.
+                if (retry.diag != null) {
+                    retry.diag.extra = "retry-tanpa-bukti-lagu"
+                            + " dipakai";
+                }
                 r = retry;
             } else if (r.diag != null && retry.diag != null) {
                 r.diag.extra = "retry-tanpa-bukti-lagu: "
@@ -1220,6 +1531,10 @@ public final class AppleArt {
                     .putString(key + ":releaseDate", r.info.releaseDate)
                     .remove(key + ":negAt").remove(key + ":negMs")
                     .apply();
+            if (r.diag != null) {
+                r.diag.source = "lookup katalog baru, UPC dari"
+                        + " kandidat terverifikasi";
+            }
             recordInfoDiag(app, key, identity,
                     "ketemu", r.diag);
             return r.info;
@@ -1369,10 +1684,11 @@ public final class AppleArt {
     // catalogMatches tetap satu-satunya jalan unduhan baru).
 
     private static String[] motionKeyParts(String key) {
-        // v1.27.4: entri indeks lama motion6/7/8 tetap
+        // v1.27.6: entri indeks lama motion6/7/8/9 tetap
         // terbaca; file positifnya dimigrasi, negatifnya
-        // tidak pernah dibawa ke kunci motion9.
-        if (key == null || !(key.startsWith("motion9:")
+        // tidak pernah dibawa ke kunci motion10.
+        if (key == null || !(key.startsWith("motion10:")
+                || key.startsWith("motion9:")
                 || key.startsWith("motion8:")
                 || key.startsWith("motion7:")
                 || key.startsWith("motion6:"))) {
@@ -1515,7 +1831,33 @@ public final class AppleArt {
                                 ? compatible.iterator().next()
                                 : "";
                 if (chosen.isEmpty()) return "";
-                new File(chosen).setLastModified(
+                File chosenFile = new File(chosen);
+                String chosenEntry = "";
+                for (String entry : keep) {
+                    File f = new File(dir,
+                            sha256Hex(entry) + ".mp4");
+                    if (f.getAbsolutePath().equals(chosen)) {
+                        chosenEntry = entry;
+                        break;
+                    }
+                }
+                String[] cp = motionKeyParts(chosenEntry);
+                MOTION_CACHE_SOURCE.set(
+                        "indeks file terbukti"
+                        + (cp == null ? ""
+                                : " (kunci "
+                                        + chosenEntry.substring(0,
+                                                chosenEntry
+                                                        .indexOf(':'))
+                                        + ", tipe="
+                                        + typeName(motionKeyInt(
+                                                cp[2]))
+                                        + " tahun=" + cp[3]
+                                        + " jumlahLagu=" + cp[4]
+                                        + ")")
+                        + "; file tersimpan "
+                        + diagTime(chosenFile.lastModified()));
+                chosenFile.setLastModified(
                         System.currentTimeMillis());
                 // File positif menang atas negatif kunci
                 // bermeta belum lengkap ini.
@@ -1595,10 +1937,14 @@ public final class AppleArt {
                         String suffix = albumPart + "|"
                                 + artistPart + "|" + type
                                 + "|" + year + "|" + count;
-                        String candidate = "motion9:" + suffix;
+                        String candidate = "motion10:" + suffix;
                         if (candidate.equals(exactKey)) continue;
                         if (!fileNames.contains(
                                         sha256Hex(candidate)
+                                                + ".mp4")
+                                && !fileNames.contains(
+                                        sha256Hex("motion9:"
+                                                        + suffix)
                                                 + ".mp4")
                                 && !fileNames.contains(
                                         sha256Hex("motion8:"
@@ -1626,8 +1972,14 @@ public final class AppleArt {
                     }
                 }
             }
-            return found.isEmpty() ? ""
-                    : found.keySet().iterator().next();
+            if (found.isEmpty()) return "";
+            String inner = MOTION_CACHE_SOURCE.get();
+            MOTION_CACHE_SOURCE.set(
+                    "penemuan terbatas file lama suffix"
+                    + " kompatibel"
+                    + (inner == null || inner.isEmpty()
+                            ? "" : "; " + inner));
+            return found.keySet().iterator().next();
         } catch (Throwable ignored) {
             return "";
         }
@@ -1650,32 +2002,50 @@ public final class AppleArt {
                 File current = new File(dir,
                         sha256Hex(key) + ".mp4");
                 if (validMp4(current)) {
+                    MOTION_CACHE_SOURCE.set(
+                            "file cache kunci persis motion10"
+                            + " (tersimpan "
+                            + diagTime(current.lastModified())
+                            + ", " + current.length()
+                            + " byte)");
                     current.setLastModified(
                             System.currentTimeMillis());
                     rememberMotionFile(ctx, key);
                     return current.getAbsolutePath();
                 }
-                if (!key.startsWith("motion9:")) return "";
-                // v1.27.4: kunci naik motion8 -> motion9
-                // supaya kunci negatif lama (termasuk yang
-                // lahir dari token kosong saat halaman browse
-                // Apple melewati batas baca 2 MiB) tidak lagi
-                // menahan DRIP/WE GO UP/soundtrack; hanya file
-                // positif suffix persis sama yang dimigrasi
-                // (motion8 dulu, lalu motion7, motion6).
-                String suffix = key.substring("motion9:".length());
+                if (!key.startsWith("motion10:")) return "";
+                // v1.27.6: kunci naik motion9 -> motion10
+                // supaya kunci negatif aturan identitas lama
+                // tidak lagi menahan Tangled/Moana 2 Deluxe/
+                // single Descendants/WILD; hanya file positif
+                // suffix persis sama yang dimigrasi (motion9
+                // dulu, lalu motion8, motion7, motion6).
+                String suffix = key.substring("motion10:".length());
                 File legacy = null;
+                String legacyPrefix = "";
                 for (String prefix : new String[]{
-                        "motion8:", "motion7:", "motion6:"}) {
+                        "motion9:", "motion8:", "motion7:",
+                        "motion6:"}) {
                     File f = new File(dir,
                             sha256Hex(prefix + suffix) + ".mp4");
-                    if (validMp4(f)) { legacy = f; break; }
+                    if (validMp4(f)) {
+                        legacy = f;
+                        legacyPrefix = prefix;
+                        break;
+                    }
                 }
                 if (legacy == null) return "";
+                long legacyAt = legacy.lastModified();
+                long legacyBytes = legacy.length();
                 if (current.exists()) current.delete();
                 boolean moved = legacy.renameTo(current);
                 File chosen = moved && validMp4(current)
                         ? current : legacy;
+                MOTION_CACHE_SOURCE.set(
+                        "file cache migrasi " + legacyPrefix
+                        + " suffix identitas persis sama"
+                        + " (tersimpan " + diagTime(legacyAt)
+                        + ", " + legacyBytes + " byte)");
                 chosen.setLastModified(
                         System.currentTimeMillis());
                 // Versi lama bisa sudah menulis negatif kunci lama
@@ -1699,6 +2069,7 @@ public final class AppleArt {
         File dir = new File(app.getCacheDir(), "apple_motion");
         if (!dir.exists()) dir.mkdirs();
         File out = new File(dir, sha256Hex(key) + ".mp4");
+        MOTION_CACHE_SOURCE.remove();
         String cached = cachedOrMigratedMotion(app, dir, key);
         if (cached.isEmpty()) {
             cached = indexedMotionFile(app, dir, albumPart,
@@ -1712,13 +2083,19 @@ public final class AppleArt {
         }
         if (!cached.isEmpty()) {
             Diag diag = new Diag();
-            diag.download = "file cache lokal (tidak unduh)";
+            String src = MOTION_CACHE_SOURCE.get();
+            diag.source = src == null || src.isEmpty()
+                    ? "file cache lokal" : src;
+            diag.download = "file cache lokal (tidak unduh, "
+                    + new File(cached).length() + " byte)";
             recordMotionDiag(app, key, identity,
                     "file cache lokal", diag);
             return cached;
         }
         if (!allowNetwork) {
             Diag diag = new Diag();
+            diag.source = "belum ada file lokal; lookup baru"
+                    + " ditahan hemat data";
             diag.download = "ditahan hemat data";
             recordMotionDiag(app, key, identity,
                     "ditahan hemat data, belum ada file lokal",
@@ -1730,8 +2107,12 @@ public final class AppleArt {
         long negAt = p.getLong(key + ":negAt", 0);
         long negMs = p.getLong(key + ":negMs", 0);
         if (negAt > 0 && System.currentTimeMillis() - negAt < negMs) {
+            Diag diag = new Diag();
+            diag.source = "kunci negatif cover (lookup tidak"
+                    + " diulang)";
+            diag.download = "tidak diunduh";
             recordMotionDiag(app, key, identity,
-                    "kunci negatif masih aktif", new Diag());
+                    "kunci negatif masih aktif", diag);
             return "";
         }
         MotionResult r = fetchMotion(identity);
@@ -1764,6 +2145,10 @@ public final class AppleArt {
                     || retry.status == ST_TOKEN_FAIL) {
                 // Token gagal pada retry: jangan kunci
                 // negatif dari hasil pertama.
+                if (retry.diag != null) {
+                    retry.diag.extra = "retry-tanpa-bukti-lagu"
+                            + " dipakai";
+                }
                 r = retry;
             } else if (r.diag != null && retry.diag != null) {
                 r.diag.extra = "retry-tanpa-bukti-lagu: "
@@ -1801,6 +2186,10 @@ public final class AppleArt {
                     .apply();
             rememberMotionFile(app, key);
             pruneMotion(dir);
+            if (r.diag != null) {
+                r.diag.source = "unduhan baru editorial dari"
+                        + " kandidat terverifikasi";
+            }
             recordMotionDiag(app, key, identity,
                     "ketemu", r.diag);
             return out.getAbsolutePath();
@@ -2257,6 +2646,14 @@ public final class AppleArt {
         int failCount = 0;
         /** "ID:429, US:0" ringkas untuk diagnostik tahap. */
         final List<String> queryFails = new ArrayList<>();
+        // v1.27.6 diagnostik cover+barcode: kandidat dekat
+        // yang ditolak gerbang identitas sebelum katalog,
+        // supaya alasan (judul/artis/edisi/tipe/tahun) bisa
+        // dibaca Denny tanpa menebak. Hanya yang dekat
+        // (judul/artis mirip) dan dibatasi 12 teratas.
+        final List<String> rejected = new ArrayList<>();
+        final List<Integer> rejectedRank = new ArrayList<>();
+        final Set<String> rejectedSeen = new HashSet<>();
 
         void add(Candidate cand) {
             if (cand == null || cand.id <= 0 || cand.score < 0) return;
@@ -2265,6 +2662,87 @@ public final class AppleArt {
                 cands.put(cand.id, cand);
             }
         }
+
+        void addRejected(long id, int rank, String text) {
+            String seenKey = id + "|" + text;
+            if (id <= 0 || !rejectedSeen.add(seenKey)) return;
+            int at = 0;
+            while (at < rejectedRank.size()
+                    && rejectedRank.get(at) >= rank) at++;
+            rejected.add(at, text);
+            rejectedRank.add(at, rank);
+            while (rejected.size() > 12) {
+                rejected.remove(rejected.size() - 1);
+                rejectedRank.remove(rejectedRank.size() - 1);
+            }
+        }
+    }
+
+    private static String candidateText(Candidate cand) {
+        return cand.name + " | " + cand.artist
+                + " | tipe=" + typeName(cand.type)
+                + " tahun=" + cand.year
+                + " jumlahLagu=" + cand.trackCount
+                + " id=" + cand.id
+                + " skor=" + cand.score
+                + " skorJudul=" + cand.titleScore;
+    }
+
+    /** Alasan gerbang identitas menolak kandidat, dinilai
+     *  dengan urutan pemeriksaan yang sama seperti
+     *  releaseScore. Hanya untuk diagnostik; keputusan
+     *  terima/tolak tetap releaseScore sendiri. */
+    private static String rejectReason(String appleName,
+                                       String appleArtist,
+                                       int appleTrackCount,
+                                       boolean appleSingle,
+                                       int appleYear,
+                                       ReleaseIdentity id) {
+        String ours = !id.album.isEmpty() ? id.album : id.title;
+        int ts = releaseTitleScore(appleName, ours);
+        if (ts < 90) return "judul tidak cocok (skorJudul="
+                + ts + ")";
+        int as = artistScore(appleArtist, id.artist);
+        if (as < 70 && id.title.isEmpty()) {
+            return "artis tidak cocok tanpa bukti lagu"
+                    + " (skorArtis=" + as + ")";
+        }
+        Set<String> candEdition = editionMarkers(appleName);
+        if (!candEdition.equals(id.edition)) {
+            return "edisi beda (kandidat=" + candEdition
+                    + ", kita=" + id.edition + ")";
+        }
+        int ct = candidateType(appleName, appleTrackCount,
+                appleSingle);
+        if (id.type != TYPE_UNKNOWN && ct != id.type) {
+            boolean unmarkedEp = id.type == TYPE_EP
+                    && ct == TYPE_ALBUM
+                    && markerType(appleName) == TYPE_UNKNOWN
+                    && appleTrackCount > 1
+                    && appleTrackCount <= 7;
+            boolean crossType = crossSingleEp(appleName,
+                    appleTrackCount, appleSingle, appleYear,
+                    as, id);
+            if (!unmarkedEp && !crossType) {
+                return "tipe beda (kandidat="
+                        + typeName(ct) + ", kita="
+                        + typeName(id.type)
+                        + ", jumlahLagu kandidat="
+                        + appleTrackCount + " kita="
+                        + id.trackCount + ")";
+            }
+        } else if (id.type == TYPE_UNKNOWN
+                && !id.album.isEmpty() && id.title.isEmpty()
+                && ct != TYPE_ALBUM) {
+            return "tipe " + typeName(ct)
+                    + " tanpa judul lagu untuk bukti katalog";
+        }
+        if (id.year > 0 && appleYear > 0
+                && Math.abs(appleYear - id.year) > 1) {
+            return "tahun beda (kandidat=" + appleYear
+                    + ", kita=" + id.year + ")";
+        }
+        return "identitas ditolak gerbang rilisan";
     }
 
     /** Small preference only inside one identity tier. */
@@ -2275,7 +2753,8 @@ public final class AppleArt {
 
     private static Candidate candidateFrom(JSONObject r,
                                            ReleaseIdentity id,
-                                           int extraScore) {
+                                           int extraScore,
+                                           SearchState st) {
         Candidate cand = new Candidate();
         cand.id = r.optLong("collectionId");
         cand.name = r.optString("collectionName");
@@ -2287,8 +2766,36 @@ public final class AppleArt {
         int score = releaseScore(cand.name, cand.artist,
                 cand.trackCount, r.optBoolean("isSingle"),
                 cand.year, id);
-        if (score < 0) return null;
-        cand.titleScore = titleScore(cand.name,
+        if (score < 0) {
+            if (st != null && cand.id > 0) {
+                String ours = !id.album.isEmpty()
+                        ? id.album : id.title;
+                int ts = releaseTitleScore(cand.name, ours);
+                int as = artistScore(cand.artist, id.artist);
+                // Hanya kandidat dekat: hasil pencarian
+                // jauh yang memang bukan rilisan ini tidak
+                // perlu memenuhi laporan.
+                if (ts >= 60 || as >= 70) {
+                    cand.titleScore = ts;
+                    st.addRejected(cand.id,
+                            ts * 10 + Math.max(as, 0),
+                            candidateText(cand)
+                                    + " alasan="
+                                    + rejectReason(cand.name,
+                                            cand.artist,
+                                            cand.trackCount,
+                                            r.optBoolean(
+                                                    "isSingle"),
+                                            cand.year, id));
+                }
+            }
+            return null;
+        }
+        // Tier judul kandidat memakai skor identitas rilisan
+        // yang sama, supaya penjaga tipe ambigu melihat
+        // varian deskriptor soundtrack sebagai tier yang
+        // sama dengan bentuk persisnya.
+        cand.titleScore = releaseTitleScore(cand.name,
                 !id.album.isEmpty() ? id.album : id.title);
         cand.score = score + extraScore + explicitBonus(
                 r.optString("collectionExplicitness"));
@@ -2333,7 +2840,7 @@ public final class AppleArt {
         for (int i = 0; i < rs.length(); i++) {
             JSONObject r = rs.optJSONObject(i);
             if (r == null) continue;
-            st.add(candidateFrom(r, id, 0));
+            st.add(candidateFrom(r, id, 0, st));
         }
     }
 
@@ -2351,8 +2858,37 @@ public final class AppleArt {
             // track title, so a containing album/compilation cover
             // can no longer substitute for the Single/EP.
             int track = titleScore(r.optString("trackName"), id.title);
-            if (track < 90) continue;
-            st.add(candidateFrom(r, id, track == 100 ? 2 : 0));
+            if (track < 90) {
+                int as = artistScore(r.optString("artistName"),
+                        id.artist);
+                if (as >= 70) {
+                    Candidate near = new Candidate();
+                    near.id = r.optLong("collectionId");
+                    near.name = r.optString("collectionName");
+                    near.artist = r.optString("artistName");
+                    near.trackCount = r.optInt("trackCount");
+                    near.year = releaseYear(
+                            r.optString("releaseDate"));
+                    near.type = candidateType(near.name,
+                            near.trackCount,
+                            r.optBoolean("isSingle"));
+                    near.titleScore = releaseTitleScore(near.name,
+                            !id.album.isEmpty()
+                                    ? id.album : id.title);
+                    st.addRejected(near.id,
+                            near.titleScore * 10
+                                    + Math.max(as, 0),
+                            candidateText(near)
+                                    + " alasan=judul lagu hasil"
+                                    + " pencarian tidak cocok"
+                                    + " (lagu=\""
+                                    + r.optString("trackName")
+                                    + "\", skorLagu=" + track
+                                    + ")");
+                }
+                continue;
+            }
+            st.add(candidateFrom(r, id, track == 100 ? 2 : 0, st));
         }
     }
 
@@ -2375,8 +2911,20 @@ public final class AppleArt {
         List<String> edition = new ArrayList<>(
                 editionMarkers(cand.name));
         Collections.sort(edition);
-        return canonTitle(cand.name) + "|" + cand.type + "|"
-                + edition + "|" + cand.year;
+        // Varian deskriptor soundtrack dari rilisan persis
+        // yang sama satu grup identitas; tipe/edisi/tahun
+        // tetap memisahkan versi tetangga. Kembaran label
+        // Single/EP multi-lagu (poin 5) juga satu grup,
+        // supaya kembaran terverifikasi tanpa editorial/UPC
+        // tidak menutup kembaran label lain rilisan yang
+        // sama; Single 1 lagu dan Album tetap grup sendiri.
+        String typeGroup = (cand.type == TYPE_SINGLE
+                || cand.type == TYPE_EP)
+                && cand.trackCount > 1
+                ? "single-ep" : String.valueOf(cand.type);
+        return stripSoundtrackDescriptors(canonTitle(cand.name))
+                + "|" + typeGroup + "|" + edition + "|"
+                + cand.year;
     }
 
     /**
@@ -2405,6 +2953,26 @@ public final class AppleArt {
             sb.append(f);
         }
         diag.queryFails = sb.toString();
+        List<Candidate> ordered =
+                new ArrayList<>(st.cands.values());
+        Collections.sort(ordered,
+                (x, y) -> Integer.compare(y.score, x.score));
+        StringBuilder cb = new StringBuilder();
+        for (int i = 0; i < ordered.size() && i < 8; i++) {
+            if (cb.length() > 0) cb.append(" ;; ");
+            cb.append(candidateText(ordered.get(i)));
+        }
+        if (ordered.size() > 8) {
+            cb.append(" ;; (+").append(ordered.size() - 8)
+                    .append(" kandidat lain)");
+        }
+        diag.candidates = cb.toString();
+        StringBuilder rb = new StringBuilder();
+        for (String r : st.rejected) {
+            if (rb.length() > 0) rb.append(" ;; ");
+            rb.append(r);
+        }
+        diag.rejected = rb.toString();
     }
 
     private static SearchState collectCandidates(ReleaseIdentity id,
@@ -2593,13 +3161,18 @@ public final class AppleArt {
                                        JSONObject attrs) {
         return attrs.optString("name") + " | "
                 + attrs.optString("artistName")
-                + " | tahun="
+                + " | tipe=" + typeName(cand.type)
+                + " tahun="
                 + releaseYear(attrs.optString("releaseDate"))
-                + " tipe=" + cand.type + " id=" + cand.id;
+                + " jumlahLagu=" + attrs.optInt("trackCount")
+                + " id=" + cand.id
+                + " skor=" + cand.score
+                + " skorJudul=" + cand.titleScore;
     }
 
     private static MotionResult fetchMotion(ReleaseIdentity id) {
         Diag diag = new Diag();
+        diag.source = "lookup katalog baru (belum ada file lokal)";
         MotionResult r = fetchMotionInner(id, diag);
         r.diag = diag;
         return r;
@@ -2769,21 +3342,26 @@ public final class AppleArt {
                             // Search metadata and catalog identity
                             // disagree: never take this cover.
                             diag.catalogAdd(stores[s]
-                                    + ":identitas-ditolak");
+                                    + ":identitas-ditolak(id="
+                                    + cand.id + " "
+                                    + cand.name + ")");
                             notFound = true;
                             continue;
                         }
                         successData = true;
-                        diag.verified = verifiedText(cand, attrs);
+                        diag.verified = verifiedText(cand, attrs)
+                                + " storefront=" + stores[s];
                         List<String> videos = editorialUrls(attrs);
                         diag.editorial = videos.isEmpty()
                                 ? "kosong (" + stores[s] + ")"
                                 : "ada (" + stores[s] + ", "
                                         + videos.size() + " URL)";
-                        diag.upc = normalizeUpc(
-                                attrs.optString("upc")).isEmpty()
+                        String upc = normalizeUpc(
+                                attrs.optString("upc"));
+                        diag.upc = upc.isEmpty()
                                 ? "kosong (" + stores[s] + ")"
-                                : "ada (" + stores[s] + ")";
+                                : "ada (" + stores[s] + ", "
+                                        + upc + ")";
                         if (!videos.isEmpty()) {
                             return new MotionResult(ST_FOUND, videos);
                         }
@@ -2854,6 +3432,7 @@ public final class AppleArt {
      */
     private static InfoResult fetchReleaseInfo(ReleaseIdentity id) {
         Diag diag = new Diag();
+        diag.source = "lookup katalog baru (belum ada cache UPC)";
         InfoResult r = fetchReleaseInfoInner(id, diag);
         r.diag = diag;
         return r;
@@ -2990,12 +3569,15 @@ public final class AppleArt {
                                 : albumObj.optJSONObject("attributes");
                         if (!catalogMatches(albumObj, attrs, id)) {
                             diag.catalogAdd(stores[s]
-                                    + ":identitas-ditolak");
+                                    + ":identitas-ditolak(id="
+                                    + cand.id + " "
+                                    + cand.name + ")");
                             notFound = true;
                             continue;
                         }
                         successData = true;
-                        diag.verified = verifiedText(cand, attrs);
+                        diag.verified = verifiedText(cand, attrs)
+                                + " storefront=" + stores[s];
                         diag.editorial = editorialUrls(attrs)
                                 .isEmpty()
                                 ? "kosong (" + stores[s] + ")"
@@ -3004,7 +3586,8 @@ public final class AppleArt {
                                 attrs.optString("upc"));
                         diag.upc = upc.isEmpty()
                                 ? "kosong (" + stores[s] + ")"
-                                : "ada (" + stores[s] + ")";
+                                : "ada (" + stores[s] + ", "
+                                        + upc + ")";
                         if (!upc.isEmpty()) {
                             return new InfoResult(ST_FOUND,
                                     new ReleaseInfo(upc,
@@ -3111,7 +3694,7 @@ public final class AppleArt {
             String ours = !id.album.isEmpty()
                     ? id.album : id.title;
             if (trackArtist == 50
-                    && titleScore(attrs.optString("name"),
+                    && releaseTitleScore(attrs.optString("name"),
                             ours) >= 90
                     && titleScore(
                             trackProofTitle(ta.optString("name")),
