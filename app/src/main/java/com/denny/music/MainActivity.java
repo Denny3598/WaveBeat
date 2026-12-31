@@ -94,6 +94,14 @@ public class MainActivity extends Activity implements Host {
     // slow scroll moves it too (was: per-event dy threshold of 10dp,
     // which slow scrolling never reached, so nothing moved).
     private float compactProgress = 0f;
+    // v1.29.2 (Denny, mock GIF disetujui): di tab Cari
+    // keadaan menyusut tidak punya lingkaran Cari dobel
+    // di kiri; minibar melebar panjang di kiri dan Cari
+    // tinggal satu lingkaran di kanan. Faktor ini
+    // dianimasikan sendiri supaya ganti tab saat sudah
+    // menyusut juga mulus, bukan melompat.
+    private float searchCompactF = 0f;
+    private ValueAnimator searchCompactAnim;
     private ValueAnimator compactAnim;
     private Runnable compactSnap;
     private boolean hasSong = false;
@@ -689,6 +697,7 @@ public class MainActivity extends Activity implements Host {
         main.removeCallbacks(poll);
         if (compactSnap != null) main.removeCallbacks(compactSnap);
         if (compactAnim != null) compactAnim.cancel();
+        if (searchCompactAnim != null) searchCompactAnim.cancel();
         if (pillAnim != null) pillAnim.cancel();
         destroyExportWeb();
         super.onDestroy();
@@ -1784,6 +1793,8 @@ public class MainActivity extends Activity implements Host {
             while (tabHistory.size() > 30) tabHistory.removeLast();
         }
         activeTab = tab;
+        animateSearchCompact(tab == TAB_SEARCH ? 1f : 0f,
+                animate);
         if (tab != TAB_SEARCH && root != null) {
             try {
                 android.view.inputmethod.InputMethodManager imm =
@@ -2098,6 +2109,32 @@ public class MainActivity extends Activity implements Host {
         });
     }
 
+    /** Geometri menyusut khusus tab Cari (v1.29.2). */
+    private void animateSearchCompact(float target,
+                                      boolean animate) {
+        if (searchCompactAnim != null) {
+            searchCompactAnim.cancel();
+            searchCompactAnim = null;
+        }
+        if (!animate || searchCompactF == target) {
+            searchCompactF = target;
+            if (dockWrap != null) {
+                applyCompactProgress(compactProgress);
+            }
+            return;
+        }
+        searchCompactAnim = ValueAnimator.ofFloat(
+                searchCompactF, target);
+        searchCompactAnim.setDuration(Ui.animMs(this, 300));
+        searchCompactAnim.setInterpolator(
+                new DecelerateInterpolator(1.5f));
+        searchCompactAnim.addUpdateListener(a -> {
+            searchCompactF = (Float) a.getAnimatedValue();
+            applyCompactProgress(compactProgress);
+        });
+        searchCompactAnim.start();
+    }
+
     /** Scroll-down compact morph; only while a song is playing. */
     private void setCompact(boolean want) {
         if (want && !hasSong) want = false;
@@ -2185,10 +2222,17 @@ public class MainActivity extends Activity implements Host {
         for (FrameLayout c : new FrameLayout[]{
                 compactActiveCircle, compactSearchCircle}) {
             if (c == null) continue;
-            c.setVisibility(compactProgress <= 0f
+            // Lingkaran kiri (tab aktif) di tab Cari adalah
+            // Cari dobel: memudar + mengecil hilang seiring
+            // minibar melebar; lingkaran Cari kanan tetap.
+            float circleF = c == compactActiveCircle
+                    ? compactProgress * (1f - searchCompactF)
+                    : compactProgress;
+            c.setVisibility(circleF <= 0f
                     ? View.GONE : View.VISIBLE);
-            c.setAlpha(compactProgress);
-            float scale = 0.7f + 0.3f * compactProgress;
+            c.setAlpha(circleF);
+            c.setClickable(circleF >= 0.5f);
+            float scale = 0.7f + 0.3f * circleF;
             c.setScaleX(scale);
             c.setScaleY(scale);
             FrameLayout.LayoutParams clp =
@@ -2211,10 +2255,21 @@ public class MainActivity extends Activity implements Host {
             int fullW = screenW - Ui.dp(this, 32);
             int pillW = Math.max(Ui.dp(this, 120),
                     screenW - Ui.dp(this, 168)); // v1.2.9 longer
+            // Tab Cari (mock disetujui): minibar panjang
+            // dari margin 16dp sampai 12dp sebelum
+            // lingkaran Cari 56dp di kanan (layar 360dp
+            // = 260dp), tanpa lingkaran kiri.
+            int searchPillW = Math.max(Ui.dp(this, 120),
+                    screenW - Ui.dp(this, 100));
+            int compactW = Math.round(pillW
+                    + (searchPillW - pillW) * searchCompactF);
+            int compactStart = Math.round(Ui.dp(this, 84)
+                    + (Ui.dp(this, 16) - Ui.dp(this, 84))
+                    * searchCompactF);
             int newW = Math.round(
-                    fullW + (pillW - fullW) * compactProgress);
+                    fullW + (compactW - fullW) * compactProgress);
             int newStart = Math.round(Ui.dp(this, 16)
-                    + (Ui.dp(this, 84) - Ui.dp(this, 16))
+                    + (compactStart - Ui.dp(this, 16))
                     * compactProgress);
             int newBottom = insetBottom + Math.round(Ui.dp(this, 82)
                     + (Ui.dp(this, 14) - Ui.dp(this, 82))

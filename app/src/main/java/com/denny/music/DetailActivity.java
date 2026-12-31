@@ -1736,16 +1736,27 @@ public class DetailActivity extends Activity implements Host {
     }
 
     /**
-     * v1.29.1: melt batas bawah video cover artis.
-     * Menggambar bitmap foto diam yang sudah memudar
-     * (heroFadedBitmap, CENTER_CROP sama seperti ImageView
-     * hero) di atas TextureView video persegi, dimask
-     * gradasi smootherstep 0 di 58% tinggi video -> penuh
-     * tepat di tepi bawah video -> penuh sampai bawah
-     * hero. Di tepi video gambarnya persis foto diam di
-     * bawahnya, jadi tidak ada potongan lurus. Bitmap
-     * belum siap: backdrop blur + shade tema yang sama
-     * seperti latar, supaya tetap meleleh ke latar.
+     * v1.29.2 (Denny): video cover artis menempati
+     * tempat foto cover persis -- panjangnya sama
+     * dengan hero foto (1,1x lebar, video persegi
+     * diskala setinggi hero lalu tengahnya yang tampil,
+     * CENTER_CROP seperti foto) dan melebur sama
+     * seperti foto. Bukan video persegi ditempel di
+     * atas foto, dan bukan foto diam dilapis lagi di
+     * atas video (v1.29.1: itu yang berbayang dobel).
+     *
+     * TextureView opaque tidak bisa dimask alpha
+     * gradasi, jadi leburannya ekuivalen persis cara
+     * album (backdropMelt): overlay ini menggambar
+     * LATAR itu sendiri (blur backdrop + shade tema,
+     * pemetaan sama seperti bgBlur) dengan alpha
+     * 1 - alpha fade foto (stop heroFadeAlpha yang
+     * sama dengan Img.fadeBottom foto diam). Hasil
+     * gabungannya video x alphaFoto + latar x
+     * (1-alphaFoto): persis foto cover yang berubah
+     * jadi video, melebur ke latar dengan kurva yang
+     * sama, tanpa foto kedua. Backdrop belum siap:
+     * warna latar tema + shade yang sama.
      */
     private class ArtistMotionFadeView extends View {
         private final Paint bitmapPaint =
@@ -1761,52 +1772,50 @@ public class DetailActivity extends Activity implements Host {
             super.onDraw(canvas);
             int w = getWidth(), h = getHeight();
             if (w <= 0 || h <= 0) return;
-            Bitmap bmp = heroFadedBitmap;
-            boolean still = bmp != null && !bmp.isRecycled();
-            if (!still) {
-                bmp = heroBackdrop;
-                if (bmp == null || bmp.isRecycled()) return;
-            }
+            int screenW = Math.max(1, getResources()
+                    .getDisplayMetrics().widthPixels);
+            int screenH = Math.max(1, getResources()
+                    .getDisplayMetrics().heightPixels);
             int save = canvas.saveLayer(
                     new RectF(0, 0, w, h), null);
-            float scale = Math.max(w / (float) bmp.getWidth(),
-                    h / (float) bmp.getHeight());
-            float dw = bmp.getWidth() * scale;
-            float dh = bmp.getHeight() * scale;
-            canvas.drawBitmap(bmp, null, new RectF(
-                    (w - dw) / 2f, (h - dh) / 2f,
-                    (w + dw) / 2f, (h + dh) / 2f),
-                    bitmapPaint);
-            if (!still) {
-                Paint shade = new Paint();
-                int screenH = Math.max(1, getResources()
-                        .getDisplayMetrics().heightPixels);
-                shade.setShader(new LinearGradient(
-                        0, 0, 0, screenH,
-                        coverOverlayColors(), null,
-                        Shader.TileMode.CLAMP));
-                canvas.drawRect(0, 0, w, screenH, shade);
+            Bitmap bmp = heroBackdrop;
+            if (bmp != null && !bmp.isRecycled()) {
+                // Pemetaan sama seperti bgBlur di
+                // buildShell / Ui.backdropMelt: persegi
+                // CENTER_CROP ke layar + overscale 1,18
+                // dari tengah layar, hero di atas layar.
+                float size = Math.max(screenW, screenH)
+                        * 1.18f;
+                canvas.drawBitmap(bmp, null, new RectF(
+                        (screenW - size) / 2f,
+                        (screenH - size) / 2f,
+                        (screenW + size) / 2f,
+                        (screenH + size) / 2f),
+                        bitmapPaint);
+            } else {
+                Paint base = new Paint();
+                base.setColor(Ui.palette(darkTheme).bg);
+                canvas.drawRect(0, 0, w, h, base);
             }
-            // Video persegi selebar hero di atas; tepi
-            // bawahnya di y = w, hero setinggi 1,1w.
-            float edge = Math.min(h, w);
-            float start = edge * 0.58f;
-            int n = 33;
-            int[] mask = new int[n];
-            float[] stops = new float[n];
-            for (int i = 0; i < n; i++) {
-                float y = i / (float) (n - 1);
-                stops[i] = y;
-                float t = Math.max(0f, Math.min(1f,
-                        (y * h - start)
-                                / Math.max(1f, edge - start)));
-                float a = t * t * t
-                        * (t * (t * 6f - 15f) + 10f);
+            Paint shade = new Paint();
+            shade.setShader(new LinearGradient(
+                    0, 0, 0, screenH,
+                    coverOverlayColors(), null,
+                    Shader.TileMode.CLAMP));
+            canvas.drawRect(0, 0, w, screenH, shade);
+            // Mask: alpha overlay = 1 - alpha fade foto
+            // pada fraksi tinggi hero yang sama, stop
+            // persis Img.fadeBottom (heroFadeAlpha).
+            float[] ys = {0f, 0.30f, 0.48f, 0.62f, 0.74f,
+                    0.86f, 0.92f, 0.97f, 1f};
+            int[] mask = new int[ys.length];
+            for (int i = 0; i < ys.length; i++) {
+                float a = 1f - heroFadeAlpha(ys[i]);
                 mask[i] = Color.argb(
                         Math.round(a * 255f), 0, 0, 0);
             }
             maskPaint.setShader(new LinearGradient(
-                    0, 0, 0, h, mask, stops,
+                    0, 0, 0, h, mask, ys,
                     Shader.TileMode.CLAMP));
             maskPaint.setXfermode(new PorterDuffXfermode(
                     PorterDuff.Mode.DST_IN));
@@ -1907,9 +1916,10 @@ public class DetailActivity extends Activity implements Host {
             hero.addView(heroFade, fadeLp);
         }
         if (isArtist) {
-            // v1.29 video cover artis: TextureView persegi
-            // di atas foto diam, di bawah nama/signature.
-            // Melt hero, signature, dan warna Putar tidak
+            // v1.29 video cover artis, v1.29.2 geometri:
+            // video menempati tempat foto cover persis
+            // (panjang + lebur sama), di bawah nama/
+            // signature. Signature dan warna Putar tidak
             // berubah; tidak ada editorial = foto diam.
             if (heroMotion == null) {
                 heroMotion = new TextureView(this);
@@ -1922,25 +1932,22 @@ public class DetailActivity extends Activity implements Host {
             attachHeroSurfaceListener();
             heroMotion.setAlpha(
                     heroMotionPlayer != null ? 1f : 0f);
+            // v1.29.2 (Denny): panjang video sama seperti
+            // foto cover. Video persegi diskala setinggi
+            // hero foto (1,1x lebar) dan ditengahkan,
+            // sisi kiri/kanannya terpotong tepi hero --
+            // CENTER_CROP persis seperti ImageView foto,
+            // tanpa melar. Video menggantikan foto di
+            // tempat yang sama, bukan persegi ditempel
+            // di atasnya. Lebur bawahnya lewat overlay
+            // latar di bawah ini (ArtistMotionFadeView),
+            // kurva fade yang sama dengan foto.
             FrameLayout.LayoutParams motionLp =
-                    new FrameLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            width);
-            motionLp.gravity = Gravity.TOP;
+                    new FrameLayout.LayoutParams(height, height);
+            motionLp.gravity = Gravity.TOP
+                    | Gravity.CENTER_HORIZONTAL;
             hero.addView(heroMotion, motionLp);
             reattachRetainedHeroSurfaceTexture();
-            // v1.29.1 (Denny, foto KATSEYE): video persegi
-            // berhenti lurus di bawah logo, sedangkan foto
-            // diam di bawahnya sudah memudar ke latar.
-            // Overlay ini menggambar foto diam yang SUDAH
-            // memudar (bitmap hero yang sama, crop yang
-            // sama) dengan mask gradasi: 0 sampai 58%
-            // tinggi video, naik smootherstep ke penuh
-            // tepat di tepi bawah video, penuh sampai
-            // bawah hero. Jadi video meleleh masuk ke
-            // foto diam/latar persis seperti batas foto
-            // diam, tanpa garis lurus. Di bawah nama/
-            // signature, geometri hero/video tidak berubah.
             artistMotionFade = new ArtistMotionFadeView();
             artistMotionFade.setTag("artistMotionFade");
             artistMotionFade.setClickable(false);
