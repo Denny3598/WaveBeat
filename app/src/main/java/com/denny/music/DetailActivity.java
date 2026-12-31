@@ -1802,18 +1802,50 @@ public class DetailActivity extends Activity implements Host {
                     0, 0, 0, screenH,
                     coverOverlayColors(), null,
                     Shader.TileMode.CLAMP));
-            canvas.drawRect(0, 0, w, screenH, shade);
+            canvas.drawRect(0, 0, w, h, shade);
             // Mask: alpha overlay = 1 - alpha fade foto
-            // pada fraksi tinggi hero yang sama, stop
-            // persis Img.fadeBottom (heroFadeAlpha).
-            float[] ys = {0f, 0.30f, 0.48f, 0.62f, 0.74f,
-                    0.86f, 0.92f, 0.97f, 1f};
-            int[] mask = new int[ys.length];
-            for (int i = 0; i < ys.length; i++) {
-                float a = 1f - heroFadeAlpha(ys[i]);
+            // pada fraksi tinggi hero yang sama, nilai
+            // alpha di tiap stop persis Img.fadeBottom
+            // foto diam. v1.29.3 (Denny: garis mendatar
+            // tipis di bawah logo, lebur harus sama
+            // seperti foto cover, hanya garisnya hilang):
+            // interpolasi lurus antar-stop lama membuat
+            // kemiringan alpha patah di tiap stop (0,30 /
+            // 0,86 / 0,92 / 0,97) dan patahan itu terbaca
+            // sebagai garis di atas video yang kontras.
+            // Sekarang kurvanya kubik monoton mulus
+            // (heroFadeAlphaSmooth) lewat nilai stop yang
+            // sama persis, jadi leburnya tetap lebur foto
+            // cover, tanpa patahan kemiringan. Di bawah
+            // tepi hero overlay diteruskan ekor 56dp yang
+            // alphanya turun smootherstep 1 -> 0, supaya
+            // replika latar menyatu ke latar asli halaman
+            // dan tidak berhenti mendadak di tepi hero
+            // (sambungan itu juga terbaca garis).
+            int heroH = Math.min(h, Math.round(w * 1.1f));
+            int tail = Math.max(0, h - heroH);
+            int n = 97;
+            float[] ys = new float[n];
+            int[] mask = new int[n];
+            for (int i = 0; i < n; i++) {
+                float y = i / (float) (n - 1);
+                ys[i] = y;
+                float py = y * h;
+                float a;
+                if (py <= heroH) {
+                    a = 1f - heroFadeAlphaSmooth(
+                            heroH > 0 ? py / heroH : 1f);
+                } else {
+                    float t = tail > 0
+                            ? (py - heroH) / (float) tail : 1f;
+                    t = Math.max(0f, Math.min(1f, t));
+                    a = 1f - t * t * t
+                            * (t * (t * 6f - 15f) + 10f);
+                }
                 mask[i] = Color.argb(
                         Math.round(a * 255f), 0, 0, 0);
             }
+            maskPaint.setDither(true);
             maskPaint.setShader(new LinearGradient(
                     0, 0, 0, h, mask, ys,
                     Shader.TileMode.CLAMP));
@@ -1956,10 +1988,20 @@ public class DetailActivity extends Activity implements Host {
                     View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             artistMotionFade.setAlpha(
                     heroMotionPlayer != null ? 1f : 0f);
-            hero.addView(artistMotionFade,
+            // v1.29.3: overlay lebur diteruskan ekor 56dp
+            // melewati tepi bawah hero (alpha turun ke 0)
+            // supaya tidak ada garis sambungan di tepi
+            // hero; isi di bawah hero tetap digambar di
+            // atas ekor ini. Panjang video dan lebur di
+            // dalam hero tidak berubah.
+            hero.setClipChildren(false);
+            hero.setClipToPadding(false);
+            FrameLayout.LayoutParams fadeLp =
                     new FrameLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT));
+                            height + Ui.dp(this, 56));
+            fadeLp.gravity = Gravity.TOP;
+            hero.addView(artistMotionFade, fadeLp);
             // Tanpa signature nama besarnya hitam (Denny);
             // mock 5 v1.21: putih + bayangan lembut hanya
             // bila cover di belakang nama gelap, diputuskan
@@ -2553,6 +2595,69 @@ public class DetailActivity extends Activity implements Host {
                 float t = (yFrac - ys[i - 1])
                         / (ys[i] - ys[i - 1]);
                 return as[i - 1] + (as[i] - as[i - 1]) * t;
+            }
+        }
+        return 0f;
+    }
+
+    /**
+     * v1.29.3: alpha fade hero artis yang sama persis
+     * nilainya di tiap stop heroFadeAlpha (lebur foto
+     * cover diam), tapi interpolasi antar-stop kubik
+     * monoton Fritsch-Carlson, bukan lurus. Kemiringan
+     * kurva kontinu di tiap stop, jadi tidak ada
+     * patahan kemiringan yang terbaca sebagai garis
+     * mendatar di atas video; alpha tidak pernah naik
+     * lagi (monoton turun) dan menyimpang dari kurva
+     * lurus lama paling jauh ~0,02 alpha.
+     */
+    private static float heroFadeAlphaSmooth(float yFrac) {
+        float[] ys = {0f, 0.30f, 0.48f, 0.62f, 0.74f, 0.86f,
+                0.92f, 0.97f, 1f};
+        float[] as = {1f, 1f, 0xE6 / 255f, 0xB3 / 255f,
+                0x80 / 255f, 0x4D / 255f, 0x26 / 255f,
+                0x0D / 255f, 0f};
+        int last = ys.length - 1;
+        if (yFrac <= ys[0]) return as[0];
+        if (yFrac >= ys[last]) return as[last];
+        float[] d = new float[last];
+        for (int i = 0; i < last; i++) {
+            d[i] = (as[i + 1] - as[i]) / (ys[i + 1] - ys[i]);
+        }
+        float[] m = new float[ys.length];
+        m[0] = d[0];
+        m[last] = d[last - 1];
+        for (int i = 1; i < last; i++) {
+            m[i] = (d[i - 1] + d[i]) / 2f;
+        }
+        for (int i = 0; i < last; i++) {
+            if (d[i] == 0f) {
+                m[i] = 0f;
+                m[i + 1] = 0f;
+            } else {
+                float alpha = m[i] / d[i];
+                float beta = m[i + 1] / d[i];
+                float s = alpha * alpha + beta * beta;
+                if (s > 9f) {
+                    float tau = 3f / (float) Math.sqrt(s);
+                    m[i] = tau * alpha * d[i];
+                    m[i + 1] = tau * beta * d[i];
+                }
+            }
+        }
+        for (int i = 0; i < last; i++) {
+            if (yFrac <= ys[i + 1]) {
+                float hseg = ys[i + 1] - ys[i];
+                float t = (yFrac - ys[i]) / hseg;
+                float t2 = t * t, t3 = t2 * t;
+                float h00 = 2f * t3 - 3f * t2 + 1f;
+                float h10 = t3 - 2f * t2 + t;
+                float h01 = -2f * t3 + 3f * t2;
+                float h11 = t3 - t2;
+                float a = h00 * as[i] + h10 * hseg * m[i]
+                        + h01 * as[i + 1]
+                        + h11 * hseg * m[i + 1];
+                return Math.max(0f, Math.min(1f, a));
             }
         }
         return 0f;
