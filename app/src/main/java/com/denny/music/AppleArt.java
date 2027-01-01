@@ -129,15 +129,23 @@ public final class AppleArt {
         } catch (Throwable ignored) {}
     }
 
-    // Beta v1.29.19: kunci lama dari hasil kosong /
-    // tidak-cocok (termasuk retry kandidat=0, mis. MAYHEM)
-    // bukan bukti rilisan persis kosong. Abaikan dan hapus
-    // supaya lookup alternatif langsung jalan lagi.
+    // Beta v1.29.19/20: kunci lama dari hasil kosong,
+    // tidak-cocok, sementara-gagal (query 429/jaringan,
+    // mis. MAYHEM kandidat=1 query-gagal=2), kandidat
+    // belum habis, token, parsial, atau unduhan editorial
+    // gagal bukan bukti rilisan persis kosong. Abaikan
+    // dan hapus supaya lookup langsung jalan lagi.
+    // Hanya terverifikasi-kosong yang tetap dikunci.
     private static boolean clearStaleNoMatchLock(
             SharedPreferences p, String key) {
         String why = p.getString(key + ":negWhy", "");
         if (why == null) why = "";
         if (why.startsWith("tidak-cocok")
+                || why.startsWith("sementara-gagal")
+                || why.startsWith("kandidat-belum-habis")
+                || why.startsWith("token-gagal")
+                || why.startsWith("terverifikasi-parsial")
+                || why.startsWith("editorial ketemu")
                 || why.contains("kandidat=0")) {
             p.edit().remove(key + ":negAt")
                     .remove(key + ":negMs")
@@ -2257,10 +2265,17 @@ public final class AppleArt {
                     r.diag);
             return null;
         }
-        // Definitif UPC kosong tetap pendek 30 menit.
-        long duration = r.status == ST_TRANSIENT
-                        || r.status == ST_DEFINITIVE
-                ? NEG_TRANSIENT_MS : NEG_NO_MATCH_MS;
+        // Beta v1.29.20: sementara-gagal/kandidat-belum-
+        // habis (429/jaringan/query gagal) tidak dikunci;
+        // buka berikutnya mencari lagi. Hanya definitif
+        // UPC kosong yang tetap pendek 30 menit.
+        if (r.status == ST_TRANSIENT || r.status == ST_SHORT) {
+            recordInfoDiag(app, key, identity,
+                    motionStatusName(r.status)
+                            + ", negatif tidak ditulis", r.diag);
+            return null;
+        }
+        long duration = NEG_TRANSIENT_MS;
         p.edit().putLong(key + ":negAt", System.currentTimeMillis())
                 .putLong(key + ":negMs", duration)
                 .putString(key + ":negWhy",
@@ -3227,17 +3242,20 @@ public final class AppleArt {
                     r.diag);
             return "";
         }
-        long duration;
-        if (r.status == ST_FOUND) {
-            duration = NEG_TRANSIENT_MS; // download failed, retry soon
-        } else if (r.status == ST_DEFINITIVE) {
-            duration = NEG_DEFINITIVE_MS;
-        } else if (r.status == ST_TRANSIENT
+        // Beta v1.29.20: sementara-gagal, kandidat-belum-
+        // habis, dan unduhan editorial gagal tidak dikunci
+        // negatif; buka berikutnya mencoba lagi. Hanya
+        // terverifikasi-kosong definitif yang dikunci.
+        if (r.status == ST_FOUND || r.status == ST_TRANSIENT
                 || r.status == ST_SHORT) {
-            duration = NEG_TRANSIENT_MS;
-        } else {
-            duration = NEG_NO_MATCH_MS;
+            recordMotionDiag(app, key, identity,
+                    (r.status == ST_FOUND
+                            ? "editorial ketemu, unduhan gagal"
+                            : motionStatusName(r.status))
+                            + ", negatif tidak ditulis", r.diag);
+            return "";
         }
+        long duration = NEG_DEFINITIVE_MS;
         p.edit().putLong(key + ":negAt", System.currentTimeMillis())
                 .putLong(key + ":negMs", duration)
                 .putString(key + ":negWhy",
@@ -3767,7 +3785,11 @@ public final class AppleArt {
                     && (id.type == TYPE_UNKNOWN
                             || c.type == id.type)
                     && (id.year == 0 || c.year == 0
-                            || Math.abs(c.year - id.year) <= 1)) {
+                            || Math.abs(c.year - id.year) <= 1
+                            || yearDiffSameListing(c.name,
+                                    c.artist, c.trackCount,
+                                    c.type == TYPE_SINGLE,
+                                    c.year, c.titleScore, id))) {
                 return true;
             }
         }
@@ -4313,7 +4335,28 @@ public final class AppleArt {
                                                     && c.type
                                                             == TYPE_SINGLE))))
                     && (id.year == 0 || c.year == 0
-                            || Math.abs(c.year - id.year) <= 1)) {
+                            || Math.abs(c.year - id.year) <= 1
+                            // Beta v1.29.20: kandidat
+                            // provisional yang sudah lolos
+                            // gerbang (Deluxe polos,
+                            // International, tahun beda
+                            // catat) adalah kandidat lengkap:
+                            // berhenti mencari semua
+                            // storefront dan verifikasi
+                            // katalognya, jangan bakar kuota
+                            // sampai 429 lalu terkunci.
+                            || deluxeSameListing(c.name,
+                                    c.trackCount,
+                                    c.type == TYPE_SINGLE,
+                                    c.year, c.titleScore, id)
+                            || internationalSameListing(c.name,
+                                    c.trackCount,
+                                    c.type == TYPE_SINGLE,
+                                    c.year, c.titleScore, id)
+                            || yearDiffSameListing(c.name,
+                                    c.artist, c.trackCount,
+                                    c.type == TYPE_SINGLE,
+                                    c.year, c.titleScore, id))) {
                 return true;
             }
         }
@@ -4616,7 +4659,7 @@ public final class AppleArt {
             }
         }
 
-        if (!hasCompleteCandidate(st, id) && st.failCount < 3) {
+        if (!hasCompleteCandidate(st, id) && st.failCount < 18) {
             String gl = "";
             try { gl = ContentLocale.gl(); } catch (Throwable ignored) {}
             LinkedHashSet<String> extra = new LinkedHashSet<>(
@@ -4642,7 +4685,7 @@ public final class AppleArt {
         // hitam, dan rilisan lama BTS/BLACKPINK yang tidak
         // muncul di indeks pencarian. Penerimaan tidak
         // dilonggarkan: semua lewat gerbang yang sama.
-        if (!hasCompleteCandidate(st, id) && st.failCount < 3) {
+        if (!hasCompleteCandidate(st, id) && st.failCount < 18) {
             LinkedHashSet<String> countries =
                     new LinkedHashSet<>(Arrays.asList("ID", "US"));
             countries.addAll(scriptCountries(album + " " + title
@@ -4668,7 +4711,7 @@ public final class AppleArt {
                         || st.failCount >= 3) break;
             }
         }
-        if (!hasCompleteCandidate(st, id) && st.failCount < 3) {
+        if (!hasCompleteCandidate(st, id) && st.failCount < 18) {
             artistLookupAlbums(id, st);
         }
         // Beta v1.29.19 jalur alternatif umum: rilisan
@@ -4678,12 +4721,12 @@ public final class AppleArt {
         // lain, dan rilisan bahasa (OST Korea 86 lagu,
         // Snow White Mandarin) hanya ada di storefront
         // bahasanya. Denny: semua storefront. Dicari
-        // paralel 6 sekaligus (barcode tidak menunggu
+        // paralel 3 sekaligus (6 memicu 429) (barcode tidak menunggu
         // ratusan query berurutan), skrip/bahasa judul
         // paling depan, berhenti begitu kandidat lengkap
         // ketemu; gerbang identitas persis yang sama,
         // edisi tetangga tetap tidak bisa masuk.
-        if (!hasCompleteCandidate(st, id) && st.failCount < 3) {
+        if (!hasCompleteCandidate(st, id) && st.failCount < 18) {
             LinkedHashSet<String> countries =
                     new LinkedHashSet<>(scriptCountries(
                             album + " " + title + " "
@@ -4707,14 +4750,14 @@ public final class AppleArt {
             List<String> orderedCountries =
                     new ArrayList<>(countries);
             ExecutorService pool =
-                    Executors.newFixedThreadPool(6, r -> {
+                    Executors.newFixedThreadPool(3, r -> {
                         Thread t = new Thread(r,
                                 "apple-storefront");
                         t.setDaemon(true);
                         return t;
                     });
             try {
-                int batchSize = 6;
+                int batchSize = 3;
                 for (int from = 0;
                         from < orderedCountries.size()
                                 && !hasCompleteCandidate(st, id);
