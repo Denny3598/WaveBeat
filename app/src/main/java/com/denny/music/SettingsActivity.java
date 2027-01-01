@@ -1093,6 +1093,7 @@ public class SettingsActivity extends Activity {
         scroll.addView(col, new ScrollView.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         Ui.WaveBeatLogoView logo = new Ui.WaveBeatLogoView(this);
+        logo.setBrandGradient(true);
         LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(Ui.dp(this,132),Ui.dp(this,84));
         llp.gravity = Gravity.CENTER_HORIZONTAL;
         col.addView(logo, llp);
@@ -1107,6 +1108,7 @@ public class SettingsActivity extends Activity {
         LinearLayout pillRow = new LinearLayout(this); pillRow.setGravity(Gravity.CENTER); pillRow.addView(pill);
         col.addView(pillRow, topLp(10));
         String[][] points = {
+            {"\uD83C\uDF08", t("Logo dan kartu Tentang baru","New logo and About card"), t("Logo gelombang oranye-ungu di Tentang dan What's new, kartu Tentang kini putih.","Orange-purple wave logo in About and What's new; the About card is now white.")},
             {"\uD83C\uDF10", t("Bahasa dan Wilayah terpisah","Language and Region split"), t("Kartu Bahasa dan Wilayah kini sendiri-sendiri di halaman Bahasa.","Language and Region now have their own cards on the Language page.")},
             {"\uD83C\uDFA4", t("Sumber lirik bertambah","More lyrics sources"), t("Musixmatch dan Genius ditambahkan di belakang sumber yang sudah ada.","Musixmatch and Genius added behind the existing sources.")},
             {"\uD83C\uDF9B\uFE0F", t("Pengaturan baru","New Settings"), t("Kategori rapi dengan halaman visual, Equalizer punya halaman sendiri.","Tidy categories with visual pages; Equalizer has its own page.")},
@@ -1280,16 +1282,17 @@ public class SettingsActivity extends Activity {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(Ui.dp(this,20),Ui.dp(this,20),Ui.dp(this,20),Ui.dp(this,22));
-        GradientDrawable bg = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-            new int[]{0xFFFFF1F2,0xFFF5F3FF,0xFFEFF6FF});
-        bg.setCornerRadius(Ui.dp(this,24));
-        card.setBackground(bg);
-        card.addView(Ui.text(this,"\uD83C\uDFB5 \u2728 \uD83C\uDFB6 \uD83D\uDCAB",15,false,0xFF52525B));
+        // Kartu putih seperti kartu lain (Denny, 2027-01-01);
+        // emoji kiri atas dihilangkan.
+        card.setBackground(cardBg());
+        card.setElevation(Ui.dp(this,2));
+        card.setClipToOutline(true);
         Ui.WaveBeatLogoView logo = new Ui.WaveBeatLogoView(this);
+        logo.setBrandGradient(true);
         LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(Ui.dp(this,132),Ui.dp(this,84));
-        llp.gravity = Gravity.CENTER_HORIZONTAL; llp.topMargin = Ui.dp(this,10);
+        llp.gravity = Gravity.CENTER_HORIZONTAL;
         card.addView(logo, llp);
-        TextView name = Ui.text(this,"WaveBeat",30,true,0xFF111111);
+        TextView name = Ui.text(this,"WaveBeat",30,true,p.text);
         name.setGravity(Gravity.CENTER);
         card.addView(name, topLp(10));
         TextView tag = Ui.text(this,t("MUSIK UNTUK SEMUA SUASANA","MUSIC FOR EVERY MOOD"),12,true,0xFFBE185D);
@@ -1308,11 +1311,11 @@ public class SettingsActivity extends Activity {
         card.addView(pill, pillLp);
         // Tentang/Halo/deskripsi/Kenapa/Ikuti Kami di tengah;
         // daftar Kenapa dan Ikuti Kami tetap sama persis.
-        TextView aboutHead = Ui.text(this,t("Tentang WaveBeat","About WaveBeat"),20,true,0xFF111111);
+        TextView aboutHead = Ui.text(this,t("Tentang WaveBeat","About WaveBeat"),20,true,p.text);
         aboutHead.setGravity(Gravity.CENTER); aboutHead.setIncludeFontPadding(true);
         card.addView(aboutHead, topLp(20));
         // Headphone di kiri Halo, tangan melambai di kanan.
-        TextView halo = Ui.text(this,"\uD83C\uDFA7 "+t("Halo, Sobat Musik!","Hello, Music Friend!")+" \uD83D\uDC4B",15.5f,true,0xFF111111);
+        TextView halo = Ui.text(this,"\uD83C\uDFA7 "+t("Halo, Sobat Musik!","Hello, Music Friend!")+" \uD83D\uDC4B",15.5f,true,p.text);
         halo.setGravity(Gravity.CENTER);
         halo.setSingleLine(true);
         halo.setMaxLines(1);
@@ -1323,10 +1326,10 @@ public class SettingsActivity extends Activity {
         TextView desc = Ui.text(this,t(
             "WaveBeat adalah teman setiamu untuk mendengarkan musik, membuat playlist, dan menikmati beat favoritmu kapan saja, di mana saja. \uD83C\uDFB6\u2728",
             "WaveBeat is your loyal friend for listening to music, making playlists, and enjoying your favourite beats anytime, anywhere. \uD83C\uDFB6\u2728"),
-            14.5f,false,0xFF3F3F46);
+            14.5f,false,p.muted);
         desc.setGravity(Gravity.CENTER); desc.setIncludeFontPadding(true);
         card.addView(desc, topLp(10));
-        TextView whyHead = Ui.text(this,t("Kenapa WaveBeat?","Why WaveBeat?"),17,true,0xFF111111);
+        TextView whyHead = Ui.text(this,t("Kenapa WaveBeat?","Why WaveBeat?"),17,true,p.text);
         whyHead.setGravity(Gravity.CENTER); whyHead.setIncludeFontPadding(true);
         card.addView(whyHead, topLp(20));
         String[][] feats = {
