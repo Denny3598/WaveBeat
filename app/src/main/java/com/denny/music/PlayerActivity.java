@@ -5792,6 +5792,8 @@ public class PlayerActivity extends Activity {
                 {"LRCLIB", "Database lirik terbuka \u2022 cocok untuk Indonesia"},
                 {"LyricsPlus", "Lirik lengkap + info lagu"},
                 {"UNISON", "Lirik sinkron komunitas"},
+                {"Musixmatch", "Lirik sinkron Musixmatch"},
+                {"Genius", "Lirik lengkap Genius"},
                 {"YouTube Music", "Lirik dari YouTube Music"}};
         // state: 0 memeriksa, 1 tersedia, 2 tidak tersedia
         // (kosong beneran), 3 gagal dimuat (jaringan/server/

@@ -42,7 +42,9 @@ import java.util.regex.Pattern;
 /**
  * Native port of the WebView lyrics stack (index.html, "lyrics"
  * section). Provider priority is Denny's order, unchanged:
- *   lrc.red -> Better Lyrics -> LRCLIB -> LyricsPlus -> UNISON -> YouTube Music
+ *   lrc.red -> Better Lyrics -> LRCLIB -> LyricsPlus -> UNISON
+ *   -> Musixmatch -> Genius -> YouTube Music (dua terakhir
+ *   sebelum YTM ditambah Beta v1.29.16; urutan lama utuh)
  * (note: LRCLIB before LyricsPlus, exactly like fetchLyrics() in JS).
  *
  * Parses TTML (word timings + ttm:agent singer left/right), LRC
@@ -1446,7 +1448,8 @@ public final class LyricsEngine {
 
 
     public static final String[] SOURCES = {"lrc.red", "Better Lyrics",
-            "LRCLIB", "LyricsPlus", "UNISON", "YouTube Music"};
+            "LRCLIB", "LyricsPlus", "UNISON", "Musixmatch",
+            "Genius", "YouTube Music"};
     private static final Map<String, Result> SOURCE_CACHE =
             new ConcurrentHashMap<>();
     // Sidik metadata + waktu tiap entri SOURCE_CACHE:
@@ -2429,6 +2432,8 @@ public final class LyricsEngine {
                 case "LRCLIB": r = providerLrclib(ask); break;
                 case "LyricsPlus": r = providerLyricsPlus(ask); break;
                 case "UNISON": r = providerUnison(song); break;
+                case "Musixmatch": r = providerMusixmatch(ask); break;
+                case "Genius": r = providerGenius(ask); break;
                 default: r = providerYtm(ctx, song); break;
             }
         } catch (Exception ignored) { failed = true; }
@@ -6405,6 +6410,457 @@ public final class LyricsEngine {
             return 0;
         }
         return 1;
+    }
+
+    // ---- Musixmatch + Genius (Beta v1.29.16, Denny) ----
+    // Dua sumber baru DI BELAKANG urutan lama dan DI ATAS
+    // YouTube Music: lrc.red -> Better Lyrics -> LRCLIB ->
+    // LyricsPlus -> UNISON -> Musixmatch -> Genius ->
+    // YouTube Music. Urutan lama tidak digeser; keduanya
+    // hanya menjawab bila sumber di atasnya kosong, dan
+    // kegagalan keduanya tidak mengganggu sumber lama.
+    // Gerbang judul/artis/durasi/versi sama ketatnya
+    // (metadataMatches) supaya lagu lain tidak lolos.
+
+    private static volatile String mxmToken = "";
+    private static volatile long mxmTokenAt = 0;
+
+    /** Token desktop Musixmatch gratis (tanpa kunci akun):
+     *  token.get memberi user_token untuk app web-desktop;
+     *  di-cache 10 menit, dibuang bila server menolak
+     *  (401/captcha/renew) supaya probe berikut minta baru. */
+    private static String musixmatchToken(boolean force)
+            throws Exception {
+        long now = System.currentTimeMillis();
+        if (!force && !mxmToken.isEmpty()
+                && now - mxmTokenAt < 10 * 60 * 1000L) {
+            return mxmToken;
+        }
+        String rand = Long.toString(now, 36)
+                + Integer.toString(
+                        (int) (Math.random() * 1_000_000), 36);
+        HttpResult r = http("GET",
+                "https://apic-desktop.musixmatch.com/ws/1.1/"
+                        + "token.get?app_id=web-desktop-app-v1.0&t="
+                        + rand,
+                headers("User-Agent", UA,
+                        "Accept", "application/json"), null);
+        if (r.status != 200) {
+            if (rateLimited(r.status) || forbidden(r.status)
+                    || transportFailed(r.status)) {
+                markHttpError();
+            }
+            return "";
+        }
+        try {
+            JSONObject root = new JSONObject(r.body);
+            JSONObject msg = root.optJSONObject("message");
+            JSONObject head = msg == null ? null
+                    : msg.optJSONObject("header");
+            int code = head == null ? 0
+                    : head.optInt("status_code", 0);
+            JSONObject body = msg == null ? null
+                    : msg.optJSONObject("body");
+            String tok = body == null ? ""
+                    : jsonStr(body, "user_token");
+            if (code == 200 && !tok.isEmpty()) {
+                mxmToken = tok;
+                mxmTokenAt = now;
+                return tok;
+            }
+            if (code == 401 || code == 429 || code >= 500) {
+                markHttpError();
+            }
+        } catch (Exception e) {
+            markHttpError();
+        }
+        return "";
+    }
+
+    private static JSONObject mxmMacroCall(JSONObject macro,
+                                           String name) {
+        if (macro == null) return null;
+        JSONObject msg = macro.optJSONObject("message");
+        JSONObject body = msg == null ? null
+                : msg.optJSONObject("body");
+        JSONObject calls = body == null ? null
+                : body.optJSONObject("macro_calls");
+        JSONObject call = calls == null ? null
+                : calls.optJSONObject(name);
+        JSONObject cmsg = call == null ? null
+                : call.optJSONObject("message");
+        return cmsg == null ? null : cmsg.optJSONObject("body");
+    }
+
+    private static int mxmMacroStatus(JSONObject macro,
+                                      String name) {
+        if (macro == null) return 0;
+        JSONObject msg = macro.optJSONObject("message");
+        JSONObject body = msg == null ? null
+                : msg.optJSONObject("body");
+        JSONObject calls = body == null ? null
+                : body.optJSONObject("macro_calls");
+        JSONObject call = calls == null ? null
+                : calls.optJSONObject(name);
+        JSONObject cmsg = call == null ? null
+                : call.optJSONObject("message");
+        JSONObject head = cmsg == null ? null
+                : cmsg.optJSONObject("header");
+        return head == null ? 0 : head.optInt("status_code", 0);
+    }
+
+    /** Musixmatch: macro.subtitles.get (subtitle LRC sinkron
+     *  baris) + matcher.track.get untuk validasi metadata.
+     *  Plain lyrics_body hanya cadangan dan ditolak bila
+     *  terpotong penanda lisensi Musixmatch (30%): lirik
+     *  separuh lebih buruk daripada plain Genius/YTM. */
+    private static Result providerMusixmatch(InnerTube.Song song)
+            throws Exception {
+        List<String> titles = titleForms(song);
+        List<String> artists = artistForms(song);
+        String album = cleanTitle(cleanAlbum(song));
+        Result plainFallback = null;
+        // Varian murah: artis pertama, lalu bentuk penuh.
+        List<String[]> variants = new ArrayList<>();
+        variants.add(new String[]{titles.get(0), artists.get(0)});
+        if (artists.size() > 1) {
+            variants.add(new String[]{titles.get(0),
+                    artists.get(artists.size() - 1)});
+        }
+        if (titles.size() > 1) {
+            variants.add(new String[]{titles.get(1), artists.get(0)});
+        }
+        String clean = remasterCleanTitle(song);
+        if (!clean.isEmpty()) {
+            variants.add(new String[]{clean, artists.get(0)});
+        }
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (String[] v : variants) {
+            if (!seen.add(v[0] + "|" + v[1])) continue;
+            String token = musixmatchToken(false);
+            if (token.isEmpty()) return plainFallback;
+            StringBuilder url = new StringBuilder(
+                    "https://apic-desktop.musixmatch.com/ws/1.1/"
+                    + "macro.subtitles.get?format=json"
+                    + "&namespace=lyrics_richsynched"
+                    + "&subtitle_format=lrc"
+                    + "&app_id=web-desktop-app-v1.0"
+                    + "&usertoken=").append(enc(token))
+                    .append("&q_track=").append(enc(v[0]))
+                    .append("&q_artist=").append(enc(v[1]));
+            if (!album.isEmpty()) {
+                url.append("&q_album=").append(enc(album));
+            }
+            if (song.durationSec > 0) {
+                url.append("&q_duration=").append(song.durationSec)
+                        .append("&f_subtitle_length=")
+                        .append(song.durationSec)
+                        .append("&f_subtitle_length_max_deviation=40");
+            }
+            HttpResult r = http("GET", url.toString(),
+                    headers("User-Agent", UA,
+                            "Accept", "application/json",
+                            "Cookie", "x-mxm-token-guid=" + token),
+                    null);
+            if (rateLimited(r.status) || forbidden(r.status)
+                    || transportFailed(r.status)) {
+                markHttpError();
+                return plainFallback;
+            }
+            if (r.status == 404) continue;
+            if (r.status != 200) {
+                markHttpError();
+                return plainFallback;
+            }
+            JSONObject macro;
+            try {
+                macro = new JSONObject(r.body);
+            } catch (Exception e) {
+                markHttpError();
+                continue;
+            }
+            JSONObject msg = macro.optJSONObject("message");
+            JSONObject head = msg == null ? null
+                    : msg.optJSONObject("header");
+            int code = head == null ? 0
+                    : head.optInt("status_code", 0);
+            String hint = head == null ? ""
+                    : jsonStr(head, "hint");
+            if (code == 401 || "captcha".equals(hint)
+                    || "renew".equals(hint)) {
+                // Token kedaluwarsa/ditolak: buang, tandai
+                // gagal dimuat (bukan kosong), berhenti.
+                mxmToken = "";
+                mxmTokenAt = 0;
+                markHttpError();
+                return plainFallback;
+            }
+            if (code == 404) continue;
+            if (code != 200) {
+                if (code == 429 || code >= 500) markHttpError();
+                continue;
+            }
+            // Validasi metadata dari matcher.track.get.
+            JSONObject trackBody = mxmMacroCall(macro,
+                    "matcher.track.get");
+            JSONObject track = trackBody == null ? null
+                    : trackBody.optJSONObject("track");
+            if (track == null) continue;
+            JSONObject meta = new JSONObject();
+            meta.put("title", jsonStr(track, "track_name"));
+            meta.put("artist", jsonStr(track, "artist_name"));
+            meta.put("album", jsonStr(track, "album_name"));
+            double len = track.optDouble("track_length", 0);
+            if (len > 0) meta.put("duration", len);
+            if (!metadataMatches(meta, song)) continue;
+            String shareUrl = jsonStr(track, "track_share_url");
+            // Subtitle LRC sinkron lebih dulu.
+            JSONObject subBody = mxmMacroCall(macro,
+                    "track.subtitles.get");
+            JSONArray subList = subBody == null ? null
+                    : subBody.optJSONArray("subtitle_list");
+            if (subList != null) {
+                for (int i = 0; i < subList.length(); i++) {
+                    JSONObject item = subList.optJSONObject(i);
+                    JSONObject sub = item == null ? null
+                            : item.optJSONObject("subtitle");
+                    if (sub == null) continue;
+                    String bodyText = jsonStr(sub, "subtitle_body");
+                    if (bodyText.trim().isEmpty()) continue;
+                    List<Line> lines = filterCreditLines(
+                            parseLrc(bodyText), song);
+                    if (lines == null || lines.isEmpty()
+                            || !timingSane(lines, song)) {
+                        continue;
+                    }
+                    Result res = new Result();
+                    res.lines = lines;
+                    res.plain = plainFromLines(lines);
+                    res.source = "Musixmatch";
+                    res.sourceUrl = shareUrl;
+                    res.footer = "Lyrics from Musixmatch";
+                    return res;
+                }
+            }
+            // Plain cadangan (utuh saja).
+            if (plainFallback == null) {
+                JSONObject lyrBody = mxmMacroCall(macro,
+                        "track.lyrics.get");
+                JSONObject lyr = lyrBody == null ? null
+                        : lyrBody.optJSONObject("lyrics");
+                String plain = lyr == null ? ""
+                        : jsonStr(lyr, "lyrics_body");
+                String low = plain.toLowerCase(
+                        java.util.Locale.US);
+                boolean truncated = low.contains(
+                        "this lyrics is not for commercial use")
+                        || low.contains("*******")
+                        || (lyr != null
+                            && lyr.optInt("restricted", 0) == 1);
+                plain = decodeEntities(plain).trim();
+                if (!truncated && plain.length() >= 40) {
+                    Result res = new Result();
+                    res.plain = plain;
+                    res.source = "Musixmatch";
+                    res.sourceUrl = shareUrl;
+                    res.footer = "Lyrics from Musixmatch";
+                    plainFallback = res;
+                }
+            }
+        }
+        return plainFallback;
+    }
+
+    /** Genius: search multi tanpa kunci, kandidat wajib
+     *  judul+artis cocok ketat (Genius tanpa durasi), lalu
+     *  plain dari data-lyrics-container halaman lagu.
+     *  403/captcha = gagal dimuat, bukan kosong. */
+    private static Result providerGenius(InnerTube.Song song)
+            throws Exception {
+        List<String> titles = titleForms(song);
+        List<String> artists = artistForms(song);
+        if (titles.get(0).trim().isEmpty()
+                || artists.get(0).trim().isEmpty()) {
+            return null;
+        }
+        Map<String, String> h = headers(
+                "User-Agent", "Mozilla/5.0 (Linux; Android 14) "
+                        + "AppleWebKit/537.36 (KHTML, like Gecko) "
+                        + "Chrome/141.0.0.0 Mobile Safari/537.36",
+                "Accept", "application/json, text/html;q=0.9",
+                "Accept-Language", "en-US,en;q=0.9");
+        List<String> queries = new ArrayList<>();
+        queries.add(titles.get(0) + " " + artists.get(0));
+        if (titles.size() > 1) {
+            queries.add(titles.get(1) + " " + artists.get(0));
+        }
+        java.util.Set<String> triedUrls = new java.util.HashSet<>();
+        for (String q : queries) {
+            HttpResult r = http("GET",
+                    "https://genius.com/api/search/multi"
+                            + "?per_page=5&q=" + enc(q), h, null);
+            if (rateLimited(r.status) || forbidden(r.status)
+                    || transportFailed(r.status)) {
+                markHttpError();
+                return null;
+            }
+            if (r.status == 404) continue;
+            if (r.status != 200) {
+                markHttpError();
+                return null;
+            }
+            JSONObject root;
+            try {
+                root = new JSONObject(r.body);
+            } catch (Exception e) {
+                // HTML captcha menyamar 200: gagal dimuat.
+                markHttpError();
+                return null;
+            }
+            JSONObject resp = root.optJSONObject("response");
+            JSONArray sections = resp == null ? null
+                    : resp.optJSONArray("sections");
+            if (sections == null) continue;
+            for (int si = 0; si < sections.length(); si++) {
+                JSONObject sec = sections.optJSONObject(si);
+                if (sec == null) continue;
+                if (!"song".equals(jsonStr(sec, "type"))) continue;
+                JSONArray hits = sec.optJSONArray("hits");
+                if (hits == null) continue;
+                for (int hi = 0; hi < hits.length(); hi++) {
+                    JSONObject hit = hits.optJSONObject(hi);
+                    JSONObject result = hit == null ? null
+                            : hit.optJSONObject("result");
+                    if (result == null) continue;
+                    String hitTitle = firstNonEmpty(result,
+                            "title", "title_with_featured");
+                    JSONObject pa = result.optJSONObject(
+                            "primary_artist");
+                    String hitArtist = pa == null ? ""
+                            : jsonStr(pa, "name");
+                    if (hitArtist.isEmpty()) {
+                        hitArtist = jsonStr(result,
+                                "artist_names");
+                    }
+                    String url = jsonStr(result, "url");
+                    if (url.isEmpty()
+                            || !url.startsWith("https://genius.com/")
+                            || !triedUrls.add(url)) {
+                        continue;
+                    }
+                    // Gerbang ketat tanpa durasi: judul dan
+                    // artis dua-duanya wajib cocok, versi
+                    // lain ditolak.
+                    if (!titleMatches(hitTitle, song)
+                            || versionMismatch(hitTitle, song)) {
+                        diagEvent("kandidat Genius ditolak: judul=\""
+                                + sanitizeDisplay(hitTitle)
+                                + "\" artis=\""
+                                + sanitizeDisplay(hitArtist) + "\"");
+                        continue;
+                    }
+                    String hitA = normText(cleanArtist(hitArtist));
+                    String wantA = normText(
+                            cleanArtist(song.artist));
+                    String firstA = normText(
+                            firstArtist(cleanArtist(song.artist)));
+                    if (!artistMatches(hitA, wantA)
+                            && !artistMatches(hitA, firstA)) {
+                        diagEvent("kandidat Genius ditolak artis: \""
+                                + sanitizeDisplay(hitArtist) + "\"");
+                        continue;
+                    }
+                    Result res = geniusPage(url, h, song);
+                    if (res != null) return res;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static Result geniusPage(String url,
+                                     Map<String, String> h,
+                                     InnerTube.Song song) {
+        HttpResult r = http("GET", url, h, null);
+        if (rateLimited(r.status) || forbidden(r.status)
+                || transportFailed(r.status)) {
+            markHttpError();
+            return null;
+        }
+        if (r.status != 200 || r.body == null) {
+            if (r.status != 404) markHttpError();
+            return null;
+        }
+        String plain = extractGeniusLyrics(r.body);
+        if (plain == null || plain.trim().length() < 40) {
+            return null;
+        }
+        Result res = new Result();
+        res.plain = plain.trim();
+        res.source = "Genius";
+        res.sourceUrl = url;
+        res.footer = "Lyrics from Genius";
+        return res;
+    }
+
+    /** Ambil teks semua data-lyrics-container: <br> jadi
+     *  baris baru, tag lain dibuang, entitas didekode.
+     *  Header "[Verse 1]" dsb dipertahankan seperti plain
+     *  sumber lain. Kontainer bersarang ditangani dengan
+     *  memindai sampai penutup seimbang sederhana: ambil
+     *  potongan antar awal kontainer berikutnya. */
+    private static String extractGeniusLyrics(String html) {
+        if (html == null) return null;
+        String marker = "data-lyrics-container=\"true\"";
+        int idx = html.indexOf(marker);
+        if (idx < 0) return null;
+        StringBuilder out = new StringBuilder();
+        while (idx >= 0) {
+            int start = html.indexOf('>', idx);
+            if (start < 0) break;
+            start++;
+            int next = html.indexOf(marker, start);
+            // Akhir kontainer: sebelum kontainer berikut,
+            // atau penanda akhir lirik halaman Genius.
+            int end = next >= 0 ? html.lastIndexOf("<div", next)
+                    : html.length();
+            if (next < 0) {
+                int foot = html.indexOf("Lyrics__Footer", start);
+                if (foot > start) {
+                    end = html.lastIndexOf("<div", foot);
+                    if (end < start) end = foot;
+                }
+            }
+            if (end < start) end = next >= 0 ? next : html.length();
+            String chunk = html.substring(start, end);
+            chunk = chunk.replaceAll("(?i)<br\\s*/?>", "\n");
+            chunk = chunk.replaceAll("(?i)</(p|div)>", "\n");
+            chunk = chunk.replaceAll("<[^>]+>", "");
+            chunk = decodeEntities(chunk);
+            // Rapikan spasi per baris, buang baris kosong
+            // beruntun lebih dari satu.
+            StringBuilder clean = new StringBuilder();
+            int blank = 0;
+            for (String ln : chunk.split("\n")) {
+                String t = ln.replaceAll("[ \\t\\u00A0]+", " ")
+                        .trim();
+                if (t.isEmpty()) {
+                    if (++blank > 1) continue;
+                } else {
+                    blank = 0;
+                }
+                if (clean.length() > 0) clean.append("\n");
+                clean.append(t);
+            }
+            String text = clean.toString().trim();
+            if (!text.isEmpty()) {
+                if (out.length() > 0) out.append("\n");
+                out.append(text);
+            }
+            idx = next;
+        }
+        String plain = out.toString().trim();
+        return plain.isEmpty() ? null : plain;
     }
 
     /**

@@ -63,6 +63,8 @@ public class SettingsActivity extends Activity {
     private static final int PAGE_DIAGNOSTIK = 11;
     private int page = PAGE_MAIN;
     private int displayedPage = -1;
+    private View currentRoot;
+    private int navAnimDir = 0; // 1 maju, -1 kembali, 0 tanpa animasi
     private ScrollView currentScroll;
     // Denny, 2026-12-29: Pengaturan yang dibuka dari awal
     // selalu scroll 0; membuka pilihan/halaman turunan lalu
@@ -93,6 +95,7 @@ public class SettingsActivity extends Activity {
     @Override
     public void onBackPressed() {
         if (page != PAGE_MAIN) {
+            navAnimDir = -1;
             build();
         } else {
             super.onBackPressed();
@@ -330,7 +333,53 @@ public class SettingsActivity extends Activity {
                     bottom + Ui.dp(this, 44));
             return insets;
         });
-        setContentView(root);
+        // Denny (2027-01-01): buka halaman Pengaturan
+        // beranimasi seperti mock GIF -- halaman baru
+        // meluncur dari kanan, halaman lama bergeser
+        // sedikit ke kiri dan meredup; kembali terbalik.
+        // Rebuild biasa (tema/bahasa/resume) tanpa animasi.
+        View oldRoot = currentRoot;
+        int dir = navAnimDir; navAnimDir = 0;
+        currentRoot = root;
+        if (dir != 0 && oldRoot != null && oldRoot != root
+                && !Ui.reduceAnimations(this)) {
+            if (oldRoot.getParent() instanceof ViewGroup)
+                ((ViewGroup) oldRoot.getParent()).removeView(oldRoot);
+            FrameLayout stage = new FrameLayout(this);
+            stage.setBackgroundColor(dark ? p.bg : 0xFFF5F5F7);
+            stage.addView(oldRoot, Ui.matchParent());
+            stage.addView(root, Ui.matchParent());
+            setContentView(stage);
+            int w = getResources().getDisplayMetrics().widthPixels;
+            root.setTranslationX(dir * w);
+            root.setAlpha(1f);
+            oldRoot.setTranslationX(0);
+            oldRoot.setAlpha(1f);
+            long dur = Ui.animMs(this, 320);
+            root.animate().translationX(0).setDuration(dur)
+                .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f))
+                .withEndAction(() -> {
+                    if (currentRoot == root) {
+                        if (root.getParent() instanceof ViewGroup)
+                            ((ViewGroup) root.getParent()).removeView(root);
+                        setContentView(root);
+                    }
+                }).start();
+            oldRoot.animate().translationX(-dir * w * 0.25f)
+                .alpha(0.55f).setDuration(dur)
+                .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f))
+                .start();
+        } else {
+            setContentView(root);
+        }
+        // Membuka (lagi) subhalaman dari daftar kategori
+        // selalu mulai dari atas; refresh/recreate di
+        // halaman yang sama tetap memulihkan posisinya.
+        if (dir > 0 && forPage != PAGE_MAIN
+                && forPage >= 0 && forPage < pageScrollY.length) {
+            pageScrollY[forPage] = 0;
+            scroll.scrollTo(0, 0);
+        }
         restorePageScroll(scroll, forPage);
         return col;
     }
@@ -369,7 +418,7 @@ public class SettingsActivity extends Activity {
             final int target = (Integer) r[5];
             cats.addView(valueRow((Integer) r[0], (Integer) r[1], (Integer) r[2],
                     (String) r[3], (String) r[4], "",
-                    () -> { if (target == PAGE_EQUALIZER) showEqualizerPage(); else showCategory(target); }));
+                    () -> { navAnimDir = 1; if (target == PAGE_EQUALIZER) showEqualizerPage(); else showCategory(target); }));
             if (i < rows.length - 1) cats.addView(divider());
         }
         col.addView(cats);
@@ -414,7 +463,7 @@ public class SettingsActivity extends Activity {
     }
     private void categoryHeader(LinearLayout col) {
         FrameLayout back = circleBtn(Ui.IconView.CHEVRON_LEFT);
-        back.setOnClickListener(v -> build());
+        back.setOnClickListener(v -> { navAnimDir = -1; build(); });
         LinearLayout head = new LinearLayout(this);
         head.setOrientation(LinearLayout.HORIZONTAL);
         head.addView(back, new LinearLayout.LayoutParams(Ui.dp(this,42), Ui.dp(this,42)));
@@ -926,14 +975,11 @@ public class SettingsActivity extends Activity {
         View prof = profileCard();
         prof.setBackground(null);
         wrap.addView(prof);
-        View div = new View(this);
-        div.setBackgroundColor(p.line);
-        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1,Ui.dp(this,1)));
-        dlp.leftMargin = Ui.dp(this,18); dlp.rightMargin = Ui.dp(this,18);
-        wrap.addView(div, dlp);
+        // Garis di atas tombol dihilangkan (Denny
+        // 2027-01-01); tombol otomatis naik.
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setPadding(Ui.dp(this,16),Ui.dp(this,14),Ui.dp(this,16),Ui.dp(this,16));
+        row.setPadding(Ui.dp(this,16),Ui.dp(this,4),Ui.dp(this,16),Ui.dp(this,16));
         // Perbarui hijau muda + What's new krem seperti mock:
         // dua tombol besar berdampingan, ikon di kiri tulisan.
         // Spinner titik hanya sesudah diklik, di samping
@@ -947,21 +993,33 @@ public class SettingsActivity extends Activity {
         updBtnBg.setCornerRadius(Ui.dp(this,18));
         upd.setBackground(updBtnBg);
         upd.setElevation(0);
+        // Ikon+tulisan satu grup wrap_content di tengah
+        // tombol (Denny 2027-01-01); teks tidak lagi
+        // weight=1 yang mendorong grup ke kiri. Lebar
+        // maksimum teks dibatasi sisa tombol sesudah
+        // layout supaya autosize bekerja dan "Sudah
+        // terbaru" tidak kepotong.
+        LinearLayout updInner = new LinearLayout(this);
+        updInner.setOrientation(LinearLayout.HORIZONTAL);
+        updInner.setGravity(Gravity.CENTER_VERTICAL);
         Ui.IconView updGlyph = new Ui.IconView(this, Ui.IconView.DOWNLOAD);
         updGlyph.setIconColor(dark ? 0xFF86EFAC : 0xFF16A34A);
         updGlyph.setStrokeUnits(2.4f);
-        upd.addView(updGlyph, new LinearLayout.LayoutParams(Ui.dp(this,23),Ui.dp(this,23)));
-        final android.widget.ProgressBar spin = new android.widget.ProgressBar(this);
-        spin.setVisibility(View.GONE);
-        LinearLayout.LayoutParams spinLp = new LinearLayout.LayoutParams(Ui.dp(this,18),Ui.dp(this,18));
-        spinLp.leftMargin = Ui.dp(this,7);
-        upd.addView(spin, spinLp);
-        final TextView updText = Ui.text(this, t("Perbarui","Update"), 16, true, dark ? 0xFFBBF7D0 : 0xFF15803D);
+        updInner.addView(updGlyph, new LinearLayout.LayoutParams(Ui.dp(this,23),Ui.dp(this,23)));
+        final TextView updText = Ui.text(this, t("Perbarui","Update"), 14.5f, true, dark ? 0xFFBBF7D0 : 0xFF15803D);
         updText.setSingleLine(true);
-        updText.setAutoSizeTextTypeUniformWithConfiguration(10,16,1,android.util.TypedValue.COMPLEX_UNIT_SP);
-        LinearLayout.LayoutParams utlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,ViewGroup.LayoutParams.WRAP_CONTENT);
+        updText.setEllipsize(null);
+        updText.setAutoSizeTextTypeUniformWithConfiguration(9,15,1,android.util.TypedValue.COMPLEX_UNIT_SP);
+        LinearLayout.LayoutParams utlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,ViewGroup.LayoutParams.WRAP_CONTENT);
         utlp.leftMargin = Ui.dp(this,6);
-        upd.addView(updText, utlp);
+        updInner.addView(updText, utlp);
+        upd.addView(updInner, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,ViewGroup.LayoutParams.WRAP_CONTENT));
+        upd.addOnLayoutChangeListener((v,l,t2,r,b,ol,ot,orr,ob) -> {
+            int max = (r-l) - Ui.dp(this,16) - Ui.dp(this,23) - Ui.dp(this,6);
+            if (max > 0 && updText.getMaxWidth() != max) updText.setMaxWidth(max);
+        });
         upd.setContentDescription(t("Perbarui","Update"));
         upd.setFocusable(true);
         Ui.ripple(upd, 18, dark);
@@ -969,14 +1027,13 @@ public class SettingsActivity extends Activity {
         upd.setOnClickListener(v -> {
             if (checking[0]) return;
             checking[0] = true;
-            spin.setVisibility(View.VISIBLE);
             Updater.checkManual(this, new Updater.ManualCallback() {
                 public void onUpToDate() {
-                    checking[0]=false; spin.setVisibility(View.GONE);
+                    checking[0]=false;
                     updText.setText(t("Sudah terbaru","Up to date"));
                 }
                 public void onFinished() {
-                    checking[0]=false; spin.setVisibility(View.GONE);
+                    checking[0]=false;
                     updText.setText(t("Perbarui","Update"));
                 }
             });
@@ -991,17 +1048,26 @@ public class SettingsActivity extends Activity {
         whatsBtnBg.setCornerRadius(Ui.dp(this,18));
         whats.setBackground(whatsBtnBg);
         whats.setElevation(0);
+        LinearLayout whatsInner = new LinearLayout(this);
+        whatsInner.setOrientation(LinearLayout.HORIZONTAL);
+        whatsInner.setGravity(Gravity.CENTER_VERTICAL);
         Ui.IconView whatsGlyph = new Ui.IconView(this, Ui.IconView.SPARKLE);
         whatsGlyph.setIconColor(dark ? 0xFFFCD34D : 0xFFB45309);
         whatsGlyph.setStrokeUnits(2.4f);
-        whats.addView(whatsGlyph, new LinearLayout.LayoutParams(Ui.dp(this,23),Ui.dp(this,23)));
+        whatsInner.addView(whatsGlyph, new LinearLayout.LayoutParams(Ui.dp(this,23),Ui.dp(this,23)));
         TextView whatsText = Ui.text(this, "What's new", 16, true, dark ? 0xFFFDE68A : 0xFFB45309);
         whatsText.setSingleLine(true);
-        whatsText.setAutoSizeTextTypeUniformWithConfiguration(10,16,1,android.util.TypedValue.COMPLEX_UNIT_SP);
+        whatsText.setAutoSizeTextTypeUniformWithConfiguration(9,16,1,android.util.TypedValue.COMPLEX_UNIT_SP);
         LinearLayout.LayoutParams wtlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,ViewGroup.LayoutParams.WRAP_CONTENT);
         wtlp.leftMargin = Ui.dp(this,8);
-        whats.addView(whatsText, wtlp);
+        whatsInner.addView(whatsText, wtlp);
+        whats.addView(whatsInner, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,ViewGroup.LayoutParams.WRAP_CONTENT));
+        whats.addOnLayoutChangeListener((v,l,t2,r,b,ol,ot,orr,ob) -> {
+            int max = (r-l) - Ui.dp(this,16) - Ui.dp(this,23) - Ui.dp(this,8);
+            if (max > 0 && whatsText.getMaxWidth() != max) whatsText.setMaxWidth(max);
+        });
         whats.setFocusable(true);
         whats.setContentDescription("What's new");
         Ui.ripple(whats, 18, dark);
@@ -1019,7 +1085,13 @@ public class SettingsActivity extends Activity {
         GradientDrawable bg = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
             new int[]{dark?0xFF1F2937:0xFFFFF1F2, dark?0xFF111827:0xFFEFF6FF});
         bg.setCornerRadius(Ui.dp(this,28));
-        col.setBackground(bg);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackground(bg);
+        scroll.setClipToOutline(true);
+        scroll.setFillViewport(false);
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.addView(col, new ScrollView.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         Ui.WaveBeatLogoView logo = new Ui.WaveBeatLogoView(this);
         LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(Ui.dp(this,132),Ui.dp(this,84));
         llp.gravity = Gravity.CENTER_HORIZONTAL;
@@ -1027,39 +1099,51 @@ public class SettingsActivity extends Activity {
         TextView title = Ui.text(this,"What's new",26,true,p.text);
         title.setGravity(Gravity.CENTER);
         col.addView(title, topLp(10));
-        TextView pill = Ui.text(this,"  v"+versionName()+" "+versionChannel()+"  ",13,true,0xFFFFFFFF);
+        TextView pill = Ui.text(this,"v"+versionName()+" "+versionChannelPill(),13,true,0xFFFFFFFF);
+        pill.setSingleLine(true); pill.setIncludeFontPadding(false); pill.setGravity(Gravity.CENTER);
         GradientDrawable pb = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,new int[]{0xFF8B5CF6,0xFFEC4899});
         pb.setCornerRadius(Ui.dp(this,999)); pill.setBackground(pb);
         pill.setPadding(Ui.dp(this,10),Ui.dp(this,4),Ui.dp(this,10),Ui.dp(this,4));
         LinearLayout pillRow = new LinearLayout(this); pillRow.setGravity(Gravity.CENTER); pillRow.addView(pill);
         col.addView(pillRow, topLp(10));
         String[][] points = {
-            {t("Tombol Equalizer lebih pas","Better-sized Equalizer buttons"), t("Tombol tambah, panah, dan segarkan dikecilkan, tidak terlalu kecil.","Plus, arrow, and refresh buttons are smaller, but not too small.")},
-            {t("Nama bahasa lebih ringkas","Shorter language names"), t("Basa Sunda menjadi Sunda dan Basa Jawa menjadi Jawa.","Basa Sunda is now Sunda and Basa Jawa is now Jawa.")},
-            {t("Tombol profil lebih bersih","Cleaner profile buttons"), t("Bayangan di sudut Perbarui dan What's new dihilangkan.","Corner shadows on Update and What's new are removed.")},
-            {t("Ikuti Kami bertambah","More ways to follow"), t("Facebook dan X ditambahkan, tanpa YouTube.","Facebook and X added, without YouTube.")},
+            {"\uD83C\uDF10", t("Bahasa dan Wilayah terpisah","Language and Region split"), t("Kartu Bahasa dan Wilayah kini sendiri-sendiri di halaman Bahasa.","Language and Region now have their own cards on the Language page.")},
+            {"\uD83C\uDFA4", t("Sumber lirik bertambah","More lyrics sources"), t("Musixmatch dan Genius ditambahkan di belakang sumber yang sudah ada.","Musixmatch and Genius added behind the existing sources.")},
+            {"\uD83C\uDF9B\uFE0F", t("Pengaturan baru","New Settings"), t("Kategori rapi dengan halaman visual, Equalizer punya halaman sendiri.","Tidy categories with visual pages; Equalizer has its own page.")},
+            {"\uD83C\uDF10", t("Tema dan aksen langsung","Theme and accent inline"), t("Sistem, Terang, Gelap dan warna aksen tanpa popup.","System, Light, Dark and accent colours without popups.")},
+            {"\u2728", t("Perbarui dan What's new","Update and What's new"), t("Tombol besar di kartu profil, tanpa bayangan dan tanpa garis.","Big buttons on the profile card, no shadow, no divider.")},
+            {"\uD83C\uDF9A\uFE0F", t("Equalizer lebih pas","Better Equalizer"), t("Pill jadi tombol aktif, tombol kecil lebih pas, slider tidak kepotong.","The pill is the power button; smaller buttons; sliders unclipped.")},
+            {"\uD83D\uDC99", t("Ikuti Kami bertambah","More ways to follow"), t("Facebook, X, dan Telegram ditambahkan, kini kartu sendiri.","Facebook, X, and Telegram added, now its own card.")},
+            {"\uD83C\uDFAC", t("Animasi halaman","Page animation"), t("Membuka halaman Pengaturan meluncur halus.","Opening Settings pages slides smoothly.")},
+            {"\uD83D\uDCF8", t("Foto artis terbaru","Latest artist photo"), t("Foto terbaru tetap tampil dan halaman artis tidak berkedip putih.","The latest photo stays and artist pages no longer flicker white.")},
         };
         for (String[] pt : points) {
-            TextView h = Ui.text(this,"\u25CF  "+pt[0],16,true,p.text);
+            TextView h = Ui.text(this,pt[0]+"  "+pt[1],16,true,p.text);
             col.addView(h, topLp(16));
-            col.addView(Ui.text(this,pt[1],14,false,p.muted), topLp(4));
+            col.addView(Ui.text(this,pt[2],14,false,p.muted), topLp(4));
         }
-        final AlertDialog[] dlg = new AlertDialog[1];
-        TextView close = Ui.text(this,t("Tutup","Close"),16,true,0xFFFFFFFF);
-        close.setGravity(Gravity.CENTER);
-        GradientDrawable cb = new GradientDrawable(); cb.setColor(0xFFFA2D55); cb.setCornerRadius(Ui.dp(this,999));
-        close.setBackground(cb);
-        close.setPadding(Ui.dp(this,18),Ui.dp(this,13),Ui.dp(this,18),Ui.dp(this,13));
-        close.setOnClickListener(v -> { if (dlg[0]!=null) dlg[0].dismiss(); });
-        col.addView(close, topLp(22));
-        dlg[0] = new AlertDialog.Builder(this).setView(col).create();
-        activeDialog = dlg[0];
-        if (dlg[0].getWindow()!=null) {
-            dlg[0].getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
-            dlg[0].getWindow().setDimAmount(0.34f);
-            dlg[0].getWindow().addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+        AlertDialog dlg = new AlertDialog.Builder(this).setView(scroll).create();
+        dlg.setCanceledOnTouchOutside(true);
+        dlg.setCancelable(true);
+        activeDialog = dlg;
+        if (dlg.getWindow()!=null) {
+            dlg.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
+            dlg.getWindow().setDimAmount(0.34f);
+            dlg.getWindow().addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
         }
-        dlg[0].show();
+        dlg.show();
+        if (dlg.getWindow()!=null) {
+            android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+            // Pas di tengah dengan margin kiri-kanan seperti popup
+            // sebelumnya, bukan melebar penuh ke tepi layar.
+            int width = Math.min(dm.widthPixels - Ui.dp(this,48), Ui.dp(this,420));
+            int maxH = (int)(dm.heightPixels * 0.82f);
+            scroll.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+            int height = Math.min(scroll.getMeasuredHeight(), maxH);
+            dlg.getWindow().setGravity(Gravity.CENTER);
+            dlg.getWindow().setLayout(width, height);
+        }
     }
     private View themeCard() {
         LinearLayout card = group();
@@ -1212,8 +1296,8 @@ public class SettingsActivity extends Activity {
         tag.setGravity(Gravity.CENTER); tag.setLetterSpacing(0.18f);
         card.addView(tag, topLp(4));
         // Pill versi di tengah di bawah logo/tagline.
-        TextView pill = Ui.text(this,"v"+versionName()+" "+versionChannel(),13,true,0xFFFFFFFF);
-        pill.setSingleLine(true); pill.setIncludeFontPadding(true);
+        TextView pill = Ui.text(this,"v"+versionName()+" "+versionChannelPill(),13,true,0xFFFFFFFF);
+        pill.setSingleLine(true); pill.setIncludeFontPadding(false);
         pill.setGravity(Gravity.CENTER);
         GradientDrawable pb = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,new int[]{0xFF8B5CF6,0xFFEC4899});
         pb.setCornerRadius(Ui.dp(this,999)); pill.setBackground(pb);
@@ -1253,14 +1337,24 @@ public class SettingsActivity extends Activity {
             {"\uD83D\uDC96","0xFFFFEDD5",t("Gratis & Selalu Update","Free & Always Updated"),t("Pembaruan langsung dari dalam aplikasi","Updates right inside the app")},
         };
         for (String[] f : feats) card.addView(aboutFeatureRow(f[0],(int)Long.parseLong(f[1].substring(2),16),f[2],f[3]), topLp(9));
-        TextView followHead = Ui.text(this,t("Ikuti Kami","Follow Us"),17,true,0xFF111111);
+        return card;
+    }
+
+    // Ikuti Kami kartu putih terpisah di bawah kartu Tentang
+    // (mock disetujui Denny 2027-01-01); urutan selang-seling
+    // hitam-warna tetap, daftar sama persis.
+    private View followCard() {
+        LinearLayout card = group();
+        card.setPadding(Ui.dp(this,16),Ui.dp(this,18),Ui.dp(this,16),Ui.dp(this,18));
+        TextView followHead = Ui.text(this,t("Ikuti Kami","Follow Us"),17,true,p.text);
         followHead.setGravity(Gravity.CENTER); followHead.setIncludeFontPadding(true);
-        card.addView(followHead, topLp(22));
-        card.addView(aboutSocialRow(Ui.IconView.TIKTOK,0xFF111111,"TikTok","@dennydamara98","https://www.tiktok.com/@dennydamara98"), topLp(9));
+        card.addView(followHead);
+        card.addView(aboutSocialRow(Ui.IconView.TIKTOK,0xFF111111,"TikTok","@dennydamara98","https://www.tiktok.com/@dennydamara98"), topLp(12));
         card.addView(aboutSocialRow(Ui.IconView.INSTAGRAM,0xFFEC4899,"Instagram","@its.denny1998","https://www.instagram.com/its.denny1998"), topLp(9));
-        card.addView(aboutSocialRow(Ui.IconView.FACEBOOK,0xFF1877F2,"Facebook","Denny Damara","https://www.facebook.com/share/1QVGii9gqK/"), topLp(9));
         card.addView(aboutSocialRow(Ui.IconView.THREADS,0xFF111111,"Threads","@its.denny1998","https://www.threads.net/@its.denny1998"), topLp(9));
+        card.addView(aboutSocialRow(Ui.IconView.FACEBOOK,0xFF1877F2,"Facebook","Denny Damara","https://www.facebook.com/share/1QVGii9gqK/"), topLp(9));
         card.addView(aboutSocialRow(Ui.IconView.X_SOCIAL,0xFF111111,"X","@Dennydamara3598","https://x.com/Dennydamara3598"), topLp(9));
+        card.addView(aboutSocialRow(Ui.IconView.TELEGRAM,0xFF229ED9,"Telegram","@wavebeatmusic","https://t.me/wavebeatmusic"), topLp(9));
         card.addView(aboutSocialRow(Ui.IconView.GITHUB,0xFF111111,"GitHub","Denny3598","https://github.com/Denny3598"), topLp(9));
         return card;
     }
@@ -1322,9 +1416,8 @@ public class SettingsActivity extends Activity {
             col.addView(gLang, topLp(18));
 
             LinearLayout gContent = group();
-            cardHeader(gContent, t("Konten","Content"),
-                    t("Isi yang ditampilkan YouTube Music","What YouTube Music shows"));
-            gContent.addView(cardSubLabel(t("Bahasa konten","Content language")));
+            cardHeader(gContent, t("Bahasa","Language"),
+                    t("Bahasa isi YouTube Music","YouTube Music content language"));
             TextView clNote = Ui.text(this, contentLanguageLabel(), 13, false, p.muted);
             clNote.setPadding(Ui.dp(this,18), Ui.dp(this,3), Ui.dp(this,18), 0);
             gContent.addView(clNote);
@@ -1343,11 +1436,14 @@ public class SettingsActivity extends Activity {
                 prefs.edit().putString("contentLanguage", value).apply();
                 contentLocaleChanged(ContentLocale.AUTO.equals(value));
             }));
-            gContent.addView(divider(true));
-            gContent.addView(cardSubLabel(t("Wilayah konten","Content region")));
+            col.addView(gContent, topLp(18));
+
+            LinearLayout gRegion = group();
+            cardHeader(gRegion, t("Wilayah","Region"),
+                    t("Negara isi YouTube Music","YouTube Music content country"));
             TextView crNote = Ui.text(this, contentRegionLabel(), 13, false, p.muted);
             crNote.setPadding(Ui.dp(this,18), Ui.dp(this,3), Ui.dp(this,18), 0);
-            gContent.addView(crNote);
+            gRegion.addView(crNote);
             final String[] countries = ContentLocale.countriesSorted(this);
             String[] crLabels = new String[countries.length + 1];
             for (int i = 0; i < countries.length; i++) crLabels[i] = ContentLocale.countryName(this, countries[i]);
@@ -1355,12 +1451,12 @@ public class SettingsActivity extends Activity {
             String crChoice = ContentLocale.regionChoice(this);
             int crSel = crLabels.length - 1;
             for (int i = 0; i < countries.length; i++) if (countries[i].equals(crChoice)) { crSel = i; break; }
-            gContent.addView(choiceGrid(crLabels, null, crSel, 3, which -> {
+            gRegion.addView(choiceGrid(crLabels, null, crSel, 3, which -> {
                 String value = which == crLabels.length - 1 ? ContentLocale.AUTO : countries[which];
                 prefs.edit().putString("contentRegion", value).apply();
                 contentLocaleChanged(ContentLocale.AUTO.equals(value));
             }));
-            col.addView(gContent, topLp(18));
+            col.addView(gRegion, topLp(18));
 
             LinearLayout gRom = group();
             cardHeader(gRom, t("Romanisasi lirik","Lyrics romanisation"),
@@ -1461,8 +1557,8 @@ public class SettingsActivity extends Activity {
             cardHeader(gSrc, t("Sumber lirik utama","Main lyrics source"),
                     t("Urutan layanan yang diutamakan","Preferred service order"));
             String[] srcLabels = {t("Otomatis","Automatic"), "lrc.red", "Better Lyrics",
-                    "LRCLIB", "LyricsPlus", "UNISON", "YouTube Music"};
-            String[] srcSubs = {t("Semua","All"), null, null, null, null, null, null};
+                    "LRCLIB", "LyricsPlus", "UNISON", "Musixmatch", "Genius", "YouTube Music"};
+            String[] srcSubs = {t("Semua","All"), null, null, null, null, null, null, null, null};
             String curSrc = lyricSourceCanonical();
             int srcSel = 0;
             for (int i = 0; i < LYRIC_SOURCES.length; i++) if (LYRIC_SOURCES[i].equals(curSrc)) srcSel = i;
@@ -1659,6 +1755,7 @@ public class SettingsActivity extends Activity {
 
         if (page == PAGE_TENTANG) {
             col.addView(aboutContentCard(), topLp(20));
+            col.addView(followCard(), topLp(18));
             LinearLayout gPriv = group();
             cardHeader(gPriv, t("Privasi & lisensi","Privacy & licences"),
                     t("Dokumen resmi WaveBeat","Official WaveBeat documents"));
@@ -2703,7 +2800,8 @@ public class SettingsActivity extends Activity {
 
     private static final String[] LYRIC_SOURCES = {
             "Otomatis", "lrc.red", "Better Lyrics", "LRCLIB",
-            "LyricsPlus", "UNISON", "YouTube Music"};
+            "LyricsPlus", "UNISON", "Musixmatch", "Genius",
+            "YouTube Music"};
 
     /** Nilai tersimpan kanonis (tidak bergantung bahasa
      *  UI); label lama bahasa lain tetap dikenali. */
@@ -2725,7 +2823,7 @@ public class SettingsActivity extends Activity {
     private void pickLyricSource() {
         String[] labels = {t("Otomatis", "Automatic"), "lrc.red",
                 "Better Lyrics", "LRCLIB", "LyricsPlus", "UNISON",
-                "YouTube Music"};
+                "Musixmatch", "Genius", "YouTube Music"};
         String cur = lyricSourceCanonical();
         int checked = 0;
         for (int i = 0; i < LYRIC_SOURCES.length; i++) {
@@ -3058,7 +3156,7 @@ public class SettingsActivity extends Activity {
         head.setOrientation(LinearLayout.HORIZONTAL);
         head.setGravity(Gravity.CENTER_VERTICAL);
         FrameLayout back = circleBtn(Ui.IconView.CHEVRON_LEFT);
-        back.setOnClickListener(v -> build());
+        back.setOnClickListener(v -> { navAnimDir = -1; build(); });
         head.addView(back, new LinearLayout.LayoutParams(
                 Ui.dp(this, 42), Ui.dp(this, 42)));
         LinearLayout headMeta = new LinearLayout(this);
@@ -3266,7 +3364,7 @@ public class SettingsActivity extends Activity {
         head.setOrientation(LinearLayout.HORIZONTAL);
         head.setGravity(Gravity.CENTER_VERTICAL);
         FrameLayout back = circleBtn(Ui.IconView.CHEVRON_LEFT);
-        back.setOnClickListener(v -> build());
+        back.setOnClickListener(v -> { navAnimDir = -1; build(); });
         head.addView(back, new LinearLayout.LayoutParams(
                 Ui.dp(this, 42), Ui.dp(this, 42)));
         TextView titleTv = Ui.text(this, title, 25, true, p.text);
@@ -3297,7 +3395,7 @@ public class SettingsActivity extends Activity {
         fxRowRefreshers.clear();
         LinearLayout col = pageRoot();
         FrameLayout back = circleBtn(Ui.IconView.CHEVRON_LEFT);
-        back.setOnClickListener(v -> build());
+        back.setOnClickListener(v -> { navAnimDir = -1; build(); });
         // Wadah header setinggi tombol kembali persis,
         // supaya tombolnya menetap saat scroll tanpa
         // mengubah posisi/ukuran dan latar lingkarannya
@@ -3658,19 +3756,19 @@ public class SettingsActivity extends Activity {
                         + "bass apply while stereo Width is "
                         + "above 0.")));
         soundBody.addView(fxSubLabel(t("SPASIAL", "SPATIAL")));
-        soundBody.addView(fxSliderRow(0xFF0D9488, "\u25CE",
+        soundBody.addView(fxSliderRow(0xFF0D9488, "\u21C4",
                 t("Crossfeed", "Crossfeed"),
                 t("Menyempitkan lebar stereo.",
                         "Narrows the stereo width."),
                 "fxCrossfeed", 100, 0, 100, pct -> pct + "%"));
-        soundBody.addView(fxSliderRow(0xFF0D9488, "\u25CE",
+        soundBody.addView(fxSliderRow(0xFF0D9488, "\u25D0",
                 t("Head shadow", "Head shadow"),
                 t("Pendekatan level: menyempitkan sisi.",
                         "Level approximation: narrows the side."),
                 "fxHeadShadow", 700, 100, 2000, v -> v + " Hz"));
         soundBody.addView(fxSubLabel(
                 t("KEKERASAN SUARA", "LOUDNESS")));
-        soundBody.addView(fxSliderRow(0xFFF97316, "\u266A",
+        soundBody.addView(fxSliderRow(0xFFF97316, "\u266B",
                 t("Volume boost", "Volume boost"),
                 t("Keluaran lebih keras; level tinggi bisa "
                                 + "distorsi.",
@@ -3683,7 +3781,7 @@ public class SettingsActivity extends Activity {
                         "Gain approximation, not real compression."),
                 "fxCompression", 0, 0, 100,
                 v -> v == 0 ? t("Mati", "Off") : v + "%"));
-        soundBody.addView(fxSwitchRow(0xFF3B82F6, "\u2758",
+        soundBody.addView(fxSwitchRow(0xFF3B82F6, "\u2261",
                 t("Normalisasi audio", "Normalize audio"),
                 t("Pendekatan gain tetap, bukan normalisasi asli.",
                         "Fixed-gain approximation, not real normalisation."),
@@ -3798,7 +3896,7 @@ public class SettingsActivity extends Activity {
                     prefs.edit().putInt("fxTempoPreset", 0).apply();
                     refreshTempoChips.run();
                 }));
-        tempoBody.addView(fxSliderRowRaw(0xFF8B5CF6, "\u2248",
+        tempoBody.addView(fxSliderRowRaw(0xFF8B5CF6, "\u266F",
                 t("Nada", "Pitch"),
                 t("Lebih tinggi/rendah, kecepatan tetap sama.",
                         "Higher or lower, the speed stays the same."),
@@ -3858,13 +3956,13 @@ public class SettingsActivity extends Activity {
                                 + "further apart."),
                 "fxStereoWidth", 50, -100, 100,
                 v -> (v > 0 ? "+" : "") + v + "%"));
-        stereoBody.addView(fxSliderRow(0xFF0D9488, "\u21C4",
+        stereoBody.addView(fxSliderRow(0xFF0D9488, "\u27F7",
                 t("Offset", "Offset"),
                 t("Pendekatan level sisi tunda.",
                         "Delayed-side level approximation."),
                 "fxStereoOffset", 30, 0, 100,
                 v -> (v / 10) + "," + (v % 10) + " ms"));
-        stereoBody.addView(fxSwitchRow(0xFFF59E0B, "\u21C4",
+        stereoBody.addView(fxSwitchRow(0xFFF59E0B, "\u25C1",
                 t("Lemahkan sisi kiri", "Weaken the left side"),
                 t("Mati berarti sisi kanan yang dilemahkan. "
                                 + "Pendekatan level, bukan tunda "
@@ -3873,7 +3971,7 @@ public class SettingsActivity extends Activity {
                                 + "Level approximation, not a "
                                 + "true delay."),
                 "fxDelayLeft", false));
-        stereoBody.addView(fxSwitchRow(0xFFF43F5E, "\u2248",
+        stereoBody.addView(fxSwitchRow(0xFFF43F5E, "\u25CF",
                 t("Bass tetap di tengah",
                         "Keep the bass centred"),
                 t("Pendekatan: lebar efektif dipotong.",
@@ -3905,24 +4003,24 @@ public class SettingsActivity extends Activity {
                         + "berpengaruh saat Jumlah di atas 0.",
                 "Room size, damping, and stereo width apply "
                         + "while Amount is above 0.")));
-        reverbBody.addView(fxSliderRow(0xFF3B82F6, "\u25CE",
+        reverbBody.addView(fxSliderRow(0xFF3B82F6, "\u2726",
                 t("Jumlah", "Amount"),
                 t("Seberapa banyak reverb yang terdengar.",
                         "How much reverb you hear."),
                 "fxReverbAmount", 0, 0, 100,
                 v -> v == 0 ? t("Mati", "Off") : v + "%"));
-        reverbBody.addView(fxSliderRow(0xFF0D9488, "\u2194",
+        reverbBody.addView(fxSliderRow(0xFF0D9488, "\u2302",
                 t("Ukuran ruangan", "Room size"),
                 t("Kecil dan rapat, atau besar dan panjang.",
                         "Small and tight, or big and long."),
                 "fxReverbRoom", 50, 0, 100, pct -> pct + "%"));
-        reverbBody.addView(fxSliderRow(0xFF22C55E, "\u2248",
+        reverbBody.addView(fxSliderRow(0xFF22C55E, "\u25D1",
                 t("Damping", "Damping"),
                 t("Makin tinggi = makin gelap; makin rendah = "
                                 + "makin cerah.",
                         "Higher = darker; lower = brighter."),
                 "fxReverbDamping", 50, 0, 100, pct -> pct + "%"));
-        reverbBody.addView(fxSliderRow(0xFFF59E0B, "\u21C4",
+        reverbBody.addView(fxSliderRow(0xFFF59E0B, "\u2922",
                 t("Lebar stereo", "Stereo width"),
                 t("Dari tengah sampai menyebar lebar.",
                         "From centered to spread wide."),
@@ -4027,7 +4125,7 @@ public class SettingsActivity extends Activity {
             if (i < modes.length - 1) d8Body.addView(fxDivider());
         }
         style8dRadios(radioDots, prefs.getInt("fx8dMode", 2));
-        d8Body.addView(fxSliderRowCb(0xFF8B5CF6, "\u25D4",
+        d8Body.addView(fxSliderRowCb(0xFF8B5CF6, "\u00BB",
                 t("Kecepatan", "Speed"),
                 t("Seberapa cepat mengelilingi.",
                         "How fast it goes around."),
@@ -4039,7 +4137,7 @@ public class SettingsActivity extends Activity {
                         mini.setSpeedSec(v);
                     }
                 }));
-        d8Body.addView(fxSliderRowCb(0xFF0D9488, "\u2194",
+        d8Body.addView(fxSliderRowCb(0xFF0D9488, "\u21E3",
                 t("Kedalaman", "Depth"),
                 t("Seberapa jauh ke sisi. Terbaik dengan "
                                 + "crossfeed dan peningkat stereo "
@@ -4202,8 +4300,8 @@ public class SettingsActivity extends Activity {
         bg.setShape(GradientDrawable.OVAL);
         bg.setColor(dark ? p.surface2 : 0xFFF5F5F7);
         b.setBackground(bg);
-        int btnDp = bigGlyph ? 32 : 36;
-        b.addView(new FxGlyphView(glyph, p.text, bigGlyph ? 17 : 19),
+        int btnDp = bigGlyph ? 27 : 31;
+        b.addView(new FxGlyphView(glyph, p.text, bigGlyph ? 13 : 15, bigGlyph ? 13 : 15),
                 Ui.centered(Ui.dp(this, btnDp), Ui.dp(this, btnDp)));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 Ui.dp(this, btnDp), Ui.dp(this, btnDp));
@@ -4470,6 +4568,7 @@ public class SettingsActivity extends Activity {
      *  terhadap lingkaran, apa pun metrik font-nya. */
     private class FxGlyphView extends View {
         private final String glyph;
+        private final float inkDp;
         private final android.graphics.Paint paint =
                 new android.graphics.Paint(
                         android.graphics.Paint.ANTI_ALIAS_FLAG);
@@ -4483,8 +4582,13 @@ public class SettingsActivity extends Activity {
         }
 
         FxGlyphView(String glyph, int color, float sp) {
+            this(glyph, color, sp, 23);
+        }
+
+        FxGlyphView(String glyph, int color, float sp, float inkDp) {
             super(SettingsActivity.this);
             this.glyph = glyph;
+            this.inkDp = inkDp;
             paint.setColor(color);
             paint.setTypeface(Ui.font(
                     SettingsActivity.this, 700));
@@ -4506,7 +4610,7 @@ public class SettingsActivity extends Activity {
             // tinta ke 23dp yang sama, pusatkan persis.
             float inkW = Math.max(1f, bounds.width());
             float inkH = Math.max(1f, bounds.height());
-            float scale = Ui.dp(getContext(), 23)
+            float scale = Ui.dp(getContext(), (int) inkDp)
                     / Math.max(inkW, inkH);
             canvas.save();
             canvas.scale(scale, scale, getWidth() / 2f,
@@ -5673,6 +5777,11 @@ public class SettingsActivity extends Activity {
         }
         return dots >= 2 ? "Beta" : "Stable";
     }
+    // Pill di Tentang/What's new huruf besar semua
+    // (Denny 2027-01-01); footer tetap Beta/Stable.
+    private String versionChannelPill() {
+        return versionChannel().toUpperCase(java.util.Locale.ROOT);
+    }
 
     /**
      * About rame seperti contoh yang disetujui Denny
@@ -5789,9 +5898,10 @@ public class SettingsActivity extends Activity {
         pillRow.setOrientation(LinearLayout.HORIZONTAL);
         pillRow.setGravity(Gravity.CENTER_VERTICAL);
         TextView pill = Ui.text(this, "v" + versionName()
-                        + " " + versionChannel(),
+                        + " " + versionChannelPill(),
                 13, true, 0xFFFFFFFF);
-        pill.setSingleLine(true); pill.setIncludeFontPadding(true);
+        pill.setSingleLine(true); pill.setIncludeFontPadding(false);
+        pill.setGravity(Gravity.CENTER);
         GradientDrawable pillBg = new GradientDrawable(
                 GradientDrawable.Orientation.LEFT_RIGHT,
                 new int[]{0xFF8B5CF6, 0xFFEC4899});
@@ -5877,15 +5987,18 @@ public class SettingsActivity extends Activity {
         col.addView(aboutSocialRow(Ui.IconView.INSTAGRAM, 0xFFEC4899,
                 "Instagram", "@its.denny1998",
                 "https://www.instagram.com/its.denny1998"), topLp(9));
-        col.addView(aboutSocialRow(Ui.IconView.FACEBOOK, 0xFF1877F2,
-                "Facebook", "Denny Damara",
-                "https://www.facebook.com/share/1QVGii9gqK/"), topLp(9));
         col.addView(aboutSocialRow(Ui.IconView.THREADS, 0xFF111111,
                 "Threads", "@its.denny1998",
                 "https://www.threads.net/@its.denny1998"), topLp(9));
+        col.addView(aboutSocialRow(Ui.IconView.FACEBOOK, 0xFF1877F2,
+                "Facebook", "Denny Damara",
+                "https://www.facebook.com/share/1QVGii9gqK/"), topLp(9));
         col.addView(aboutSocialRow(Ui.IconView.X_SOCIAL, 0xFF111111,
                 "X", "@Dennydamara3598",
                 "https://x.com/Dennydamara3598"), topLp(9));
+        col.addView(aboutSocialRow(Ui.IconView.TELEGRAM, 0xFF229ED9,
+                "Telegram", "@wavebeatmusic",
+                "https://t.me/wavebeatmusic"), topLp(9));
         col.addView(aboutSocialRow(Ui.IconView.GITHUB, 0xFF111111,
                 "GitHub", "Denny3598",
                 "https://github.com/Denny3598"), topLp(9));
@@ -6414,8 +6527,8 @@ public class SettingsActivity extends Activity {
                         "Your search words are sent to YouTube Music. Song title, artist, album, duration, and ID are sent to the services needed to play the song, fetch covers, and find lyrics.")
                 + "\n\n" + t("Lirik dan cover",
                         "Lyrics and covers")
-                + "\n" + t("Lirik diambil dari layanan pihak ketiga: lrc.red, Better Lyrics, LRCLIB, LyricsPlus, UNISON, dan YouTube Music. Layanan itu menerima metadata lagu (judul/artis/album/durasi/ID, dan ISRC bila tersedia) untuk mencocokkan lirik. Cover dan cover bergerak bisa dicari dari Apple Music/Apple dengan judul, artis, dan album lagu.",
-                        "Lyrics come from third-party services: lrc.red, Better Lyrics, LRCLIB, LyricsPlus, UNISON, and YouTube Music. Those services receive song metadata (title/artist/album/duration/ID, and ISRC when available) to match lyrics. Covers and animated covers may be looked up from Apple Music/Apple using the song title, artist, and album.")
+                + "\n" + t("Lirik diambil dari layanan pihak ketiga: lrc.red, Better Lyrics, LRCLIB, LyricsPlus, UNISON, Musixmatch, Genius, dan YouTube Music. Layanan itu menerima metadata lagu (judul/artis/album/durasi/ID, dan ISRC bila tersedia) untuk mencocokkan lirik. Cover dan cover bergerak bisa dicari dari Apple Music/Apple dengan judul, artis, dan album lagu.",
+                        "Lyrics come from third-party services: lrc.red, Better Lyrics, LRCLIB, LyricsPlus, UNISON, Musixmatch, Genius, and YouTube Music. Those services receive song metadata (title/artist/album/duration/ID, and ISRC when available) to match lyrics. Covers and animated covers may be looked up from Apple Music/Apple using the song title, artist, and album.")
                 + "\n\n" + t("Pembaruan aplikasi",
                         "App updates")
                 + "\n" + t("Cek pembaruan dan unduhan APK baru memakai GitHub (repositori WaveBeat).",
@@ -6447,7 +6560,7 @@ public class SettingsActivity extends Activity {
                 + "\nPlus Jakarta Sans, Poppins, Inter, Montserrat, Nunito, Quicksand, Oswald, Lora, Playfair Display, Caveat, Pacifico, JetBrains Mono."
                 + "\n\n" + t("Layanan konten, lirik, cover, dan pembaruan yang dipakai:",
                         "Content, lyric, cover, and update services used:")
-                + "\nYouTube Music / Google, Apple Music / Apple, lrc.red, Better Lyrics, LRCLIB, LyricsPlus, UNISON, GitHub.";
+                + "\nYouTube Music / Google, Apple Music / Apple, lrc.red, Better Lyrics, LRCLIB, LyricsPlus, UNISON, Musixmatch, Genius, GitHub.";
         showTextPanel(t("Lisensi sumber terbuka",
                 "Open-source licences"), body);
     }
@@ -6617,7 +6730,7 @@ public class SettingsActivity extends Activity {
                 return stringOneOf(type, value, new String[]{
                         "lrc.red", "Better Lyrics",
                         "LRCLIB", "LyricsPlus", "UNISON",
-                        "YouTube Music"});
+                        "Musixmatch", "Genius", "YouTube Music"});
             case "lyricSize":
                 return stringOneOf(type, value,
                         new String[]{"small", "medium", "large"});

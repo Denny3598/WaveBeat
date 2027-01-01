@@ -40,7 +40,9 @@ when the source provides real word timing. 🎊
 | 🔍 | **Search** | Songs, albums and artists — with recent-search history |
 | 🎤 | **Synced Lyrics** | Synced lyrics (word-by-word only with real word timing), singer 1 left ↔ singer 2 right, backing vocals and a cute three-dot interlude ••• |
 | 🎧 | **Background Playback** | Keep listening with the screen off, media notification included |
-| 🌙 | **Dark & Light Mode** | Pretty in the day ☀️, cozy at night 🌙 |
+| 🌙 | **System, Light & Dark** | Follow your phone or pick a theme, with accent colours inline — no popups |
+| 🎛️ | **Equalizer** | Its own Settings page: colourful draggable 9-band sliders, presets, effects, tempo & pitch, stereo, reverb and Audio 8D |
+| ⚙️ | **New Settings** | Tidy colourful categories with visual pages, big Update / What's new buttons, and smooth slide-in page animation |
 | 🎨 | **Dynamic Colors** | Player and album pages glow with the cover art's own colors |
 | 💫 | **Smooth Animations** | Morphing dock, flying covers — everything moves! |
 | 🔄 | **In-App Updates** | WaveBeat checks GitHub Releases and offers the update in-app 🎉 |
@@ -64,7 +66,7 @@ when the source provides real word timing. 🎊
 
 - ☕ **Native Android** (Java Views) — fast, light, no bloat
 - 🎬 **InnerTube** — YouTube Music's own API, audio-only everywhere
-- 🎤 **Lyrics from** lrc.red → Better Lyrics → LRCLIB → LyricsPlus → UNISON → YouTube Music
+- 🎤 **Lyrics from** lrc.red → Better Lyrics → LRCLIB → LyricsPlus → UNISON → Musixmatch → Genius → YouTube Music
 - 🤖 **GitHub Actions** — every release is built in the cloud ☁️
 
 ---
@@ -89,6 +91,9 @@ should be as colorful and joyful as the songs inside it! 🌈
 - 🎵 TikTok: [@dennydamara98](https://www.tiktok.com/@dennydamara98)
 - 📸 Instagram: [@its.denny1998](https://www.instagram.com/its.denny1998)
 - 🧵 Threads: [@its.denny1998](https://www.threads.net/@its.denny1998)
+- 📘 Facebook: [Denny Damara](https://www.facebook.com/share/1QVGii9gqK/)
+- ✖️ X: [@Dennydamara3598](https://x.com/Dennydamara3598)
+- ✈️ Telegram: [@wavebeatmusic](https://t.me/wavebeatmusic) — WaveBeat Beta updates channel
 - 🐙 GitHub: [@Denny3598](https://github.com/Denny3598)
 
 ---
