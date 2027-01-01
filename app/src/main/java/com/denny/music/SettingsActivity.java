@@ -372,6 +372,14 @@ public class SettingsActivity extends Activity {
         } else {
             setContentView(root);
         }
+        // Membuka (lagi) subhalaman dari daftar kategori
+        // selalu mulai dari atas; refresh/recreate di
+        // halaman yang sama tetap memulihkan posisinya.
+        if (dir > 0 && forPage != PAGE_MAIN
+                && forPage >= 0 && forPage < pageScrollY.length) {
+            pageScrollY[forPage] = 0;
+            scroll.scrollTo(0, 0);
+        }
         restorePageScroll(scroll, forPage);
         return col;
     }
@@ -1123,8 +1131,16 @@ public class SettingsActivity extends Activity {
         }
         dlg.show();
         if (dlg.getWindow()!=null) {
-            int maxH = (int)(getResources().getDisplayMetrics().heightPixels * 0.88f);
-            dlg.getWindow().setLayout(ViewGroup.LayoutParams.MATCH_PARENT, maxH);
+            android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+            // Pas di tengah dengan margin kiri-kanan seperti popup
+            // sebelumnya, bukan melebar penuh ke tepi layar.
+            int width = Math.min(dm.widthPixels - Ui.dp(this,48), Ui.dp(this,420));
+            int maxH = (int)(dm.heightPixels * 0.82f);
+            scroll.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+            int height = Math.min(scroll.getMeasuredHeight(), maxH);
+            dlg.getWindow().setGravity(Gravity.CENTER);
+            dlg.getWindow().setLayout(width, height);
         }
     }
     private View themeCard() {
@@ -4279,8 +4295,8 @@ public class SettingsActivity extends Activity {
         bg.setShape(GradientDrawable.OVAL);
         bg.setColor(dark ? p.surface2 : 0xFFF5F5F7);
         b.setBackground(bg);
-        int btnDp = bigGlyph ? 24 : 28;
-        b.addView(new FxGlyphView(glyph, p.text, bigGlyph ? 13 : 15),
+        int btnDp = bigGlyph ? 27 : 31;
+        b.addView(new FxGlyphView(glyph, p.text, bigGlyph ? 13 : 15, bigGlyph ? 13 : 15),
                 Ui.centered(Ui.dp(this, btnDp), Ui.dp(this, btnDp)));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 Ui.dp(this, btnDp), Ui.dp(this, btnDp));
@@ -4547,6 +4563,7 @@ public class SettingsActivity extends Activity {
      *  terhadap lingkaran, apa pun metrik font-nya. */
     private class FxGlyphView extends View {
         private final String glyph;
+        private final float inkDp;
         private final android.graphics.Paint paint =
                 new android.graphics.Paint(
                         android.graphics.Paint.ANTI_ALIAS_FLAG);
@@ -4560,8 +4577,13 @@ public class SettingsActivity extends Activity {
         }
 
         FxGlyphView(String glyph, int color, float sp) {
+            this(glyph, color, sp, 23);
+        }
+
+        FxGlyphView(String glyph, int color, float sp, float inkDp) {
             super(SettingsActivity.this);
             this.glyph = glyph;
+            this.inkDp = inkDp;
             paint.setColor(color);
             paint.setTypeface(Ui.font(
                     SettingsActivity.this, 700));
@@ -4583,7 +4605,7 @@ public class SettingsActivity extends Activity {
             // tinta ke 23dp yang sama, pusatkan persis.
             float inkW = Math.max(1f, bounds.width());
             float inkH = Math.max(1f, bounds.height());
-            float scale = Ui.dp(getContext(), 23)
+            float scale = Ui.dp(getContext(), (int) inkDp)
                     / Math.max(inkW, inkH);
             canvas.save();
             canvas.scale(scale, scale, getWidth() / 2f,
