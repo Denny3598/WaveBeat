@@ -1549,7 +1549,8 @@ public final class Ui {
                 // v1.29.6: diagnostik video cover artis,
                 // bingkai video + orang + centang kecil;
                 // beda dari ARTIST_MOTION/PERSON/BARCODE.
-                ARTIST_DIAG = 70, FACEBOOK = 71, X_SOCIAL = 72;
+                ARTIST_DIAG = 70, FACEBOOK = 71, X_SOCIAL = 72,
+                TELEGRAM = 73;
 
         private int type;
         private int color = Color.BLACK;
@@ -2093,6 +2094,16 @@ public final class Ui {
                     p.lineTo(19.8f, 20.5f); p.lineTo(16.1f, 20.5f);
                     p.lineTo(12.2f, 14.7f); p.lineTo(8.1f, 20.5f);
                     p.lineTo(4.2f, 20.5f); p.lineTo(10.2f, 12.9f);
+                    p.close(); c.drawPath(p, fill);
+                    break;
+                }
+                case TELEGRAM: {
+                    // Pesawat kertas Telegram flat.
+                    Path p = new Path();
+                    p.moveTo(21.5f, 3.5f); p.lineTo(2.8f, 10.6f);
+                    p.lineTo(7.6f, 12.4f); p.lineTo(9.4f, 19.2f);
+                    p.lineTo(12.4f, 15.4f); p.lineTo(17.2f, 19f);
+                    p.lineTo(19.6f, 7.2f); p.lineTo(8.6f, 13.6f);
                     p.close(); c.drawPath(p, fill);
                     break;
                 }
