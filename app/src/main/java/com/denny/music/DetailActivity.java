@@ -1813,6 +1813,19 @@ public class DetailActivity extends Activity implements Host {
                     .getDisplayMetrics().heightPixels);
             int save = canvas.saveLayer(
                     new RectF(0, 0, w, h), null);
+            // v1.29.5 (Denny: garis mendatar pas digeser
+            // ke atas saat video cover jalan): bgBlur latar
+            // asli tetap di layar (root), sedangkan overlay
+            // ini ikut bergeser bersama isi scroll. Replika
+            // backdrop + shade di sini dulu digambar seolah
+            // hero selalu di atas layar, jadi makin digeser
+            // makin tidak sejajar dengan latar asli dan
+            // sambungannya terbaca garis. Sekarang replika
+            // digeser +scrollY dalam koordinat lokal supaya
+            // tetap sejajar layar persis seperti bgBlur;
+            // mask lebur tetap lokal (melekat video).
+            float scrollOff = scroll == null ? 0f
+                    : scroll.getScrollY();
             Bitmap bmp = heroBackdrop;
             Bitmap prev = heroBackdropPrev;
             float blend = heroBackdropBlendAt > 0
@@ -1823,9 +1836,10 @@ public class DetailActivity extends Activity implements Host {
                 float size0 = Math.max(screenW, screenH) * 1.18f;
                 canvas.drawBitmap(prev, null, new RectF(
                         (screenW - size0) / 2f,
-                        (screenH - size0) / 2f,
+                        (screenH - size0) / 2f + scrollOff,
                         (screenW + size0) / 2f,
-                        (screenH + size0) / 2f), bitmapPaint);
+                        (screenH + size0) / 2f + scrollOff),
+                        bitmapPaint);
                 bitmapPaint.setAlpha(Math.round(blend * 255f));
                 postInvalidateOnAnimation();
             }
@@ -1838,9 +1852,9 @@ public class DetailActivity extends Activity implements Host {
                         * 1.18f;
                 canvas.drawBitmap(bmp, null, new RectF(
                         (screenW - size) / 2f,
-                        (screenH - size) / 2f,
+                        (screenH - size) / 2f + scrollOff,
                         (screenW + size) / 2f,
-                        (screenH + size) / 2f),
+                        (screenH + size) / 2f + scrollOff),
                         bitmapPaint);
                 bitmapPaint.setAlpha(255);
             } else {
@@ -1850,7 +1864,7 @@ public class DetailActivity extends Activity implements Host {
             }
             Paint shade = new Paint();
             shade.setShader(new LinearGradient(
-                    0, 0, 0, screenH,
+                    0, scrollOff, 0, scrollOff + screenH,
                     coverOverlayColors(), null,
                     Shader.TileMode.CLAMP));
             canvas.drawRect(0, 0, w, h, shade);
@@ -4982,6 +4996,13 @@ public class DetailActivity extends Activity implements Host {
         Ui.installFrosted(compactSearchCircle, darkTheme, bgBlur, scroll);
         if (scroll != null) {
             scroll.setOnScrollChangeListener((v, x, y, ox, oy) -> {
+                // Replika latar overlay video artis harus
+                // digambar ulang sejajar layar tiap geser
+                // (v1.29.5, garis saat scroll).
+                if (artistMotionFade != null
+                        && artistMotionFade.getAlpha() > 0f) {
+                    artistMotionFade.invalidate();
+                }
                 int dy = y - oy;
                 if (PlayerService.currentSong() == null) {
                     if (compactProgress != 0f) setCompact(false);

@@ -34,6 +34,7 @@ public class MusicApp extends Application {
         InnerTube.appContext = getApplicationContext();
         Img.init(this);
         InnerTube.prefetchVisitorData();
+        AppleArt.prefetchToken(this);
         final Thread.UncaughtExceptionHandler previous =
                 Thread.getDefaultUncaughtExceptionHandler();
         Thread.setDefaultUncaughtExceptionHandler((thread, error) -> {

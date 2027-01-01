@@ -72,7 +72,7 @@ public final class AppleArt {
 
     public interface Callback { void onUrl(String url); }
 
-    private static final ExecutorService IO = Executors.newFixedThreadPool(2, r -> {
+    private static final ExecutorService IO = Executors.newFixedThreadPool(4, r -> {
         Thread t = new Thread(r, "apple-art");
         t.setDaemon(true);
         return t;
@@ -1191,6 +1191,9 @@ public final class AppleArt {
             c.setReadTimeout(15000);
             c.setRequestProperty("User-Agent",
                     "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36");
+            // v1.29.5 percepat muat: katalog JSON terkompresi
+            // jauh lebih kecil di jaringan.
+            c.setRequestProperty("Accept-Encoding", "gzip");
             if (bearer != null && !bearer.isEmpty()) {
                 c.setRequestProperty("Authorization", "Bearer " + bearer);
                 c.setRequestProperty("Origin", "https://music.apple.com");
@@ -1198,6 +1201,9 @@ public final class AppleArt {
             int code = c.getResponseCode();
             if (code != 200) return new Http(code, "");
             InputStream in = c.getInputStream();
+            if ("gzip".equalsIgnoreCase(c.getContentEncoding())) {
+                in = new GZIPInputStream(in);
+            }
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             byte[] buf = new byte[16384];
             int n;
@@ -1216,10 +1222,12 @@ public final class AppleArt {
             in.close();
             return new Http(code, out.toString("UTF-8"));
         } catch (Throwable t) {
-            return new Http(0, "");
-        } finally {
             if (c != null) c.disconnect();
+            return new Http(0, "");
         }
+        // Sukses: stream ditutup penuh tanpa disconnect
+        // supaya koneksi dipakai ulang permintaan berikut
+        // (v1.29.5 percepat muat).
     }
 
     /** One retry for network/5xx blips; never for 4xx (incl. 429). */
@@ -2962,21 +2970,94 @@ public final class AppleArt {
             }
             if (parts.isEmpty() || parts.size() > 2000) return false;
             File tmp = new File(out.getAbsolutePath() + ".tmp");
+            // v1.29.5 percepat muat video cover: segmen
+            // byte-range diunduh paralel 4 jalur lalu
+            // ditulis berurutan persis seperti semula.
+            // Hanya bila semua panjang range diketahui dan
+            // totalnya di bawah batas (memori terbatas);
+            // selain itu jalur berurutan lama. Isi file,
+            // urutan, retry, dan validasi tidak berubah.
+            long knownTotal = 0;
+            boolean allKnown = parts.size() > 1;
+            for (String[] part : parts) {
+                int at = part[1] == null ? -1
+                        : part[1].indexOf('@');
+                if (at <= 0) { allKnown = false; break; }
+                try {
+                    knownTotal += Long.parseLong(
+                            part[1].substring(0, at).trim());
+                } catch (Throwable t) {
+                    allKnown = false; break;
+                }
+                if (knownTotal > MAX_MOTION_BYTES) {
+                    allKnown = false; break;
+                }
+            }
             long total = 0;
-            try (FileOutputStream fos = new FileOutputStream(tmp)) {
-                for (String[] part : parts) {
-                    byte[] data = getRange(part[0], part[1]);
-                    if (data.length == 0) {
-                        try { Thread.sleep(300); }
-                        catch (Throwable ignored) {}
-                        data = getRange(part[0], part[1]);
+            if (allKnown) {
+                ExecutorService segIo =
+                        Executors.newFixedThreadPool(4, r -> {
+                            Thread t = new Thread(r,
+                                    "apple-seg");
+                            t.setDaemon(true);
+                            return t;
+                        });
+                try {
+                    List<java.util.concurrent.Future<byte[]>>
+                            futs = new ArrayList<>();
+                    for (String[] part : parts) {
+                        final String[] p = part;
+                        futs.add(segIo.submit(() -> {
+                            byte[] data = getRange(p[0], p[1]);
+                            if (data.length == 0) {
+                                try { Thread.sleep(300); }
+                                catch (Throwable ignored) {}
+                                data = getRange(p[0], p[1]);
+                            }
+                            return data;
+                        }));
                     }
-                    if (data.length == 0) { tmp.delete(); return false; }
-                    fos.write(data);
-                    total += data.length;
-                    if (total > MAX_MOTION_BYTES) {
-                        tmp.delete();
-                        return false;
+                    try (FileOutputStream fos =
+                            new FileOutputStream(tmp)) {
+                        for (java.util.concurrent.Future<byte[]>
+                                f : futs) {
+                            byte[] data = f.get(90,
+                                    TimeUnit.SECONDS);
+                            if (data == null
+                                    || data.length == 0) {
+                                tmp.delete();
+                                return false;
+                            }
+                            fos.write(data);
+                            total += data.length;
+                            if (total > MAX_MOTION_BYTES) {
+                                tmp.delete();
+                                return false;
+                            }
+                        }
+                    }
+                } finally {
+                    segIo.shutdownNow();
+                }
+            } else {
+                try (FileOutputStream fos =
+                        new FileOutputStream(tmp)) {
+                    for (String[] part : parts) {
+                        byte[] data = getRange(part[0], part[1]);
+                        if (data.length == 0) {
+                            try { Thread.sleep(300); }
+                            catch (Throwable ignored) {}
+                            data = getRange(part[0], part[1]);
+                        }
+                        if (data.length == 0) {
+                            tmp.delete(); return false;
+                        }
+                        fos.write(data);
+                        total += data.length;
+                        if (total > MAX_MOTION_BYTES) {
+                            tmp.delete();
+                            return false;
+                        }
                     }
                 }
             }
@@ -4790,6 +4871,7 @@ public final class AppleArt {
             c.setReadTimeout(15000);
             c.setRequestProperty("User-Agent",
                     "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36");
+            c.setRequestProperty("Accept-Encoding", "gzip");
             scan.code = c.getResponseCode();
             if (scan.code != 200) return scan;
             InputStream in = c.getInputStream();
@@ -4839,6 +4921,28 @@ public final class AppleArt {
         } finally {
             if (c != null) c.disconnect();
         }
+    }
+
+    /** v1.29.5 percepat muat: panaskan token katalog
+     *  sejak app dibuka (jalur streaming yang sama,
+     *  terkunci), supaya halaman artis/album pertama
+     *  tidak menunggu token dulu. Hemat data seluler
+     *  dan cover bergerak+video artis mati = tidak
+     *  memanaskan. Kegagalan hanya throttle token
+     *  seperti biasa, tidak mengunci rilisan. */
+    public static void prefetchToken(Context ctx) {
+        try {
+            final Context app = ctx.getApplicationContext();
+            if (motionBlockedByDataSaver(app)) return;
+            if (!SettingsActivity.coverMotionEnabled(app)
+                    && !SettingsActivity.artistMotionEnabled(app)) {
+                return;
+            }
+            IO.execute(() -> {
+                try { appleToken(false, null); }
+                catch (Throwable ignored) {}
+            });
+        } catch (Throwable ignored) {}
     }
 
     private static synchronized String appleToken(
