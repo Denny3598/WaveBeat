@@ -4673,6 +4673,18 @@ public class SettingsActivity extends Activity {
         }
     }
 
+    // Denny (2027-01-01): About shows the channel from the
+    // version form alone — trailing number (x.y.z) is Beta,
+    // normal version (x.y) is Stable. Nothing else changes.
+    private String versionChannel() {
+        String v = versionName();
+        int dots = 0;
+        for (int i = 0; i < v.length(); i++) {
+            if (v.charAt(i) == '.') dots++;
+        }
+        return dots >= 2 ? "Beta" : "Stable";
+    }
+
     /**
      * About rame seperti contoh yang disetujui Denny
      * (2026-12-18): latar pastel gradasi + confetti, ikon
@@ -4786,7 +4798,8 @@ public class SettingsActivity extends Activity {
 
         LinearLayout pillRow = new LinearLayout(this);
         pillRow.setGravity(Gravity.CENTER_VERTICAL);
-        TextView pill = Ui.text(this, "  v" + versionName() + "  ",
+        TextView pill = Ui.text(this, "  v" + versionName()
+                        + " " + versionChannel() + "  ",
                 13, true, 0xFFFFFFFF);
         GradientDrawable pillBg = new GradientDrawable(
                 GradientDrawable.Orientation.LEFT_RIGHT,
@@ -4912,6 +4925,7 @@ public class SettingsActivity extends Activity {
                                 .get(java.util.Calendar.YEAR)
                         + " WaveBeat \u2022 "
                         + t("Versi", "Version") + " " + versionName()
+                        + " " + versionChannel()
                         + " \uD83C\uDF0A",
                 12.5f, false, 0xFF52525B);
         foot.setGravity(Gravity.CENTER);
