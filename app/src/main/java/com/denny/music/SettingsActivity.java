@@ -777,7 +777,7 @@ public class SettingsActivity extends Activity {
     }
 
     /** Grid pilihan inline seperti mock: terpilih pink muda
-     *  berbingkai aksen + centang di pojok. */
+     *  berbingkai aksen, tanpa centang. */
     private View choiceGrid(String[] labels, String[] subs, int selected,
                             int cols, java.util.function.IntConsumer onPick) {
         return choiceGrid(labels, subs, selected, cols, onPick, null);
@@ -846,20 +846,6 @@ public class SettingsActivity extends Activity {
                 }
                 cellWrap.addView(cell, new FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-                if (sel) {
-                    FrameLayout badge = new FrameLayout(this);
-                    GradientDrawable bbg = new GradientDrawable();
-                    bbg.setShape(GradientDrawable.OVAL); bbg.setColor(0xFFFA2D55);
-                    badge.setBackground(bbg);
-                    Ui.IconView ck = new Ui.IconView(this, Ui.IconView.CHECK);
-                    ck.setIconColor(0xFFFFFFFF); ck.setStrokeUnits(3f);
-                    badge.addView(ck, Ui.centered(Ui.dp(this,13), Ui.dp(this,13)));
-                    FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(
-                            Ui.dp(this,21), Ui.dp(this,21));
-                    blp.gravity = Gravity.TOP | Gravity.END;
-                    blp.topMargin = Ui.dp(this,6); blp.rightMargin = Ui.dp(this,6);
-                    cellWrap.addView(badge, blp);
-                }
                 cellWrap.setContentDescription(labels[idx]);
                 cellWrap.setSelected(sel);
                 cellWrap.setFocusable(true);
@@ -947,25 +933,32 @@ public class SettingsActivity extends Activity {
         wrap.addView(div, dlp);
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        // Perbarui / Sudah terbaru + spinner titik hanya sesudah diklik
+        row.setPadding(Ui.dp(this,16),Ui.dp(this,14),Ui.dp(this,16),Ui.dp(this,16));
+        // Perbarui hijau muda + What's new krem seperti mock:
+        // dua tombol besar berdampingan, ikon di kiri tulisan.
+        // Spinner titik hanya sesudah diklik, di samping
+        // tulisan, tidak menimpanya; tanpa toast.
         LinearLayout upd = new LinearLayout(this);
         upd.setOrientation(LinearLayout.HORIZONTAL);
         upd.setGravity(Gravity.CENTER);
-        upd.setPadding(Ui.dp(this,8),Ui.dp(this,14),Ui.dp(this,8),Ui.dp(this,14));
-        FrameLayout updIcon = new FrameLayout(this);
-        GradientDrawable updBg = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                new int[]{0xFFF97316,0xFFEF4444});
-        updBg.setCornerRadius(Ui.dp(this,10)); updIcon.setBackground(updBg);
-        Ui.IconView updGlyph = new Ui.IconView(this, Ui.IconView.REFRESH);
-        updGlyph.setIconColor(0xFFFFFFFF); updGlyph.setStrokeUnits(2.4f);
-        updIcon.addView(updGlyph, Ui.centered(Ui.dp(this,20),Ui.dp(this,20)));
-        upd.addView(updIcon, new LinearLayout.LayoutParams(Ui.dp(this,34),Ui.dp(this,34)));
+        upd.setPadding(Ui.dp(this,8),Ui.dp(this,15),Ui.dp(this,8),Ui.dp(this,15));
+        GradientDrawable updBtnBg = new GradientDrawable();
+        updBtnBg.setColor(dark ? 0xFF14532D : 0xFFDCFCE7);
+        updBtnBg.setCornerRadius(Ui.dp(this,18));
+        upd.setBackground(updBtnBg);
+        upd.setElevation(Ui.dp(this,2));
+        Ui.IconView updGlyph = new Ui.IconView(this, Ui.IconView.DOWNLOAD);
+        updGlyph.setIconColor(dark ? 0xFF86EFAC : 0xFF16A34A);
+        updGlyph.setStrokeUnits(2.4f);
+        upd.addView(updGlyph, new LinearLayout.LayoutParams(Ui.dp(this,23),Ui.dp(this,23)));
         final android.widget.ProgressBar spin = new android.widget.ProgressBar(this);
         spin.setVisibility(View.GONE);
-        upd.addView(spin, new LinearLayout.LayoutParams(Ui.dp(this,18),Ui.dp(this,18)));
-        final TextView updText = Ui.text(this, t("Perbarui","Update"), 15, true, p.text);
+        LinearLayout.LayoutParams spinLp = new LinearLayout.LayoutParams(Ui.dp(this,18),Ui.dp(this,18));
+        spinLp.leftMargin = Ui.dp(this,7);
+        upd.addView(spin, spinLp);
+        final TextView updText = Ui.text(this, t("Perbarui","Update"), 16, true, dark ? 0xFFBBF7D0 : 0xFF15803D);
         updText.setSingleLine(true);
-        updText.setAutoSizeTextTypeUniformWithConfiguration(10,15,1,android.util.TypedValue.COMPLEX_UNIT_SP);
+        updText.setAutoSizeTextTypeUniformWithConfiguration(10,16,1,android.util.TypedValue.COMPLEX_UNIT_SP);
         LinearLayout.LayoutParams utlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,ViewGroup.LayoutParams.WRAP_CONTENT);
         utlp.leftMargin = Ui.dp(this,6);
         upd.addView(updText, utlp);
@@ -989,23 +982,22 @@ public class SettingsActivity extends Activity {
             });
         });
         row.addView(upd, new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1f));
-        View vdiv = new View(this); vdiv.setBackgroundColor(p.line);
-        row.addView(vdiv, new LinearLayout.LayoutParams(Math.max(1,Ui.dp(this,1)),ViewGroup.LayoutParams.MATCH_PARENT));
         LinearLayout whats = new LinearLayout(this);
         whats.setOrientation(LinearLayout.HORIZONTAL);
         whats.setGravity(Gravity.CENTER);
-        whats.setPadding(Ui.dp(this,8),Ui.dp(this,14),Ui.dp(this,8),Ui.dp(this,14));
-        FrameLayout whatsIcon = new FrameLayout(this);
-        GradientDrawable whatsBg = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                new int[]{0xFF06B6D4,0xFF2563EB});
-        whatsBg.setCornerRadius(Ui.dp(this,10)); whatsIcon.setBackground(whatsBg);
+        whats.setPadding(Ui.dp(this,8),Ui.dp(this,15),Ui.dp(this,8),Ui.dp(this,15));
+        GradientDrawable whatsBtnBg = new GradientDrawable();
+        whatsBtnBg.setColor(dark ? 0xFF451A03 : 0xFFFEF3C7);
+        whatsBtnBg.setCornerRadius(Ui.dp(this,18));
+        whats.setBackground(whatsBtnBg);
+        whats.setElevation(Ui.dp(this,2));
         Ui.IconView whatsGlyph = new Ui.IconView(this, Ui.IconView.SPARKLE);
-        whatsGlyph.setIconColor(0xFFFFFFFF); whatsGlyph.setStrokeUnits(2.4f);
-        whatsIcon.addView(whatsGlyph, Ui.centered(Ui.dp(this,20),Ui.dp(this,20)));
-        whats.addView(whatsIcon, new LinearLayout.LayoutParams(Ui.dp(this,34),Ui.dp(this,34)));
-        TextView whatsText = Ui.text(this, "What's new", 15, true, p.text);
+        whatsGlyph.setIconColor(dark ? 0xFFFCD34D : 0xFFB45309);
+        whatsGlyph.setStrokeUnits(2.4f);
+        whats.addView(whatsGlyph, new LinearLayout.LayoutParams(Ui.dp(this,23),Ui.dp(this,23)));
+        TextView whatsText = Ui.text(this, "What's new", 16, true, dark ? 0xFFFDE68A : 0xFFB45309);
         whatsText.setSingleLine(true);
-        whatsText.setAutoSizeTextTypeUniformWithConfiguration(10,15,1,android.util.TypedValue.COMPLEX_UNIT_SP);
+        whatsText.setAutoSizeTextTypeUniformWithConfiguration(10,16,1,android.util.TypedValue.COMPLEX_UNIT_SP);
         LinearLayout.LayoutParams wtlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,ViewGroup.LayoutParams.WRAP_CONTENT);
         wtlp.leftMargin = Ui.dp(this,8);
@@ -1014,7 +1006,9 @@ public class SettingsActivity extends Activity {
         whats.setContentDescription("What's new");
         Ui.ripple(whats, 18, dark);
         whats.setOnClickListener(v -> showWhatsNew());
-        row.addView(whats, new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1f));
+        LinearLayout.LayoutParams whatsLp = new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1f);
+        whatsLp.leftMargin = Ui.dp(this,12);
+        row.addView(whats, whatsLp);
         wrap.addView(row);
         return wrap;
     }
@@ -1040,9 +1034,10 @@ public class SettingsActivity extends Activity {
         LinearLayout pillRow = new LinearLayout(this); pillRow.setGravity(Gravity.CENTER); pillRow.addView(pill);
         col.addView(pillRow, topLp(10));
         String[][] points = {
-            {t("Pengaturan sesuai mock","Settings match the mock"), t("Hero di tengah, jarak lega, pilihan bahasa/kualitas/lirik langsung di halaman.","Centred heroes, roomy spacing, language/quality/lyrics choices inline.")},
-            {t("Equalizer lebih jelas","Clearer Equalizer"), t("Tombol reset dan ikon warna-warni lebih besar dan tepat di tengah.","Reset buttons and colourful icons are larger and centred.")},
-            {t("Tentang rapi","Tidy About"), t("Pill versi dan sapaan Halo sebaris, emoji tidak turun.","Version pill and greeting on one line, emoji stays put.")},
+            {t("Equalizer lebih ringkas","Tidier Equalizer"), t("Tombol utama lama dihilangkan, tombol tambah dan panah dikecilkan.","Old master toggle removed, plus and arrow buttons smaller.")},
+            {t("Pilihan tanpa centang","Choices without checkmarks"), t("Kartu terpilih cukup berbingkai dan berlatar, di semua tempat.","Selected cards use border and background only, everywhere.")},
+            {t("Tampilan lebih lega","Roomier Appearance"), t("Warna aksen dua baris dan pratinjau tema lebih tinggi seperti ponsel.","Accent colours in two rows, taller phone-like theme previews.")},
+            {t("Perbarui dan What's new","Update and What's new"), t("Dua tombol besar hijau muda dan krem di kartu profil.","Two large pale-green and cream buttons on the profile card.")},
         };
         for (String[] pt : points) {
             TextView h = Ui.text(this,"\u25CF  "+pt[0],16,true,p.text);
@@ -1098,7 +1093,7 @@ public class SettingsActivity extends Activity {
             plp.topMargin = inset; plp.bottomMargin = inset;
             phoneWrap.addView(phone, plp);
             cell.addView(phoneWrap, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this,138)));
+                    ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this,178)));
             TextView label = Ui.text(this, modes[i][1], 15, sel, sel ? p.text : p.muted);
             label.setGravity(Gravity.CENTER);
             label.setIncludeFontPadding(true);
@@ -1139,60 +1134,61 @@ public class SettingsActivity extends Activity {
         LinearLayout card = group();
         cardHeader(card, t("Warna aksen","Accent colour"),
                 t("Warna tombol dan sorotan","Button and highlight colour"));
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setPadding(Ui.dp(this,14), Ui.dp(this,12), Ui.dp(this,14), Ui.dp(this,16));
+        // Dua baris 3+3 supaya nama warna lega.
         String[] labels = accentLabels();
         int sel = accentSelected();
-        for (int i=0;i<ACCENT_COLORS.length && i<labels.length;i++) {
-            final int which = i;
-            LinearLayout cell = new LinearLayout(this);
-            cell.setOrientation(LinearLayout.VERTICAL);
-            cell.setGravity(Gravity.CENTER_HORIZONTAL);
-            FrameLayout ring = new FrameLayout(this);
-            GradientDrawable rbg = new GradientDrawable();
-            rbg.setShape(GradientDrawable.OVAL);
-            rbg.setColor(Color.TRANSPARENT);
-            if (i==sel) rbg.setStroke(Ui.dp(this,3), p.text);
-            ring.setBackground(rbg);
-            View circle = new View(this);
-            GradientDrawable cb = new GradientDrawable();
-            cb.setShape(GradientDrawable.OVAL);
-            cb.setColor(ACCENT_COLORS[i]);
-            circle.setBackground(cb);
-            ring.addView(circle, Ui.centered(Ui.dp(this,44),Ui.dp(this,44)));
-            if (i==sel) {
-                Ui.IconView check = new Ui.IconView(this, Ui.IconView.CHECK);
-                check.setIconColor(0xFFFFFFFF); check.setStrokeUnits(3f);
-                ring.addView(check, Ui.centered(Ui.dp(this,24),Ui.dp(this,24)));
+        for (int r = 0; r < 2; r++) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setPadding(Ui.dp(this,18), Ui.dp(this, r == 0 ? 12 : 4),
+                    Ui.dp(this,18), Ui.dp(this, r == 0 ? 2 : 16));
+            for (int c = 0; c < 3; c++) {
+                int i = r * 3 + c;
+                if (i >= ACCENT_COLORS.length || i >= labels.length) {
+                    row.addView(new View(this), new LinearLayout.LayoutParams(
+                            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                    continue;
+                }
+                final int which = i;
+                LinearLayout cell = new LinearLayout(this);
+                cell.setOrientation(LinearLayout.VERTICAL);
+                cell.setGravity(Gravity.CENTER_HORIZONTAL);
+                FrameLayout ring = new FrameLayout(this);
+                GradientDrawable rbg = new GradientDrawable();
+                rbg.setShape(GradientDrawable.OVAL);
+                rbg.setColor(Color.TRANSPARENT);
+                if (i==sel) rbg.setStroke(Ui.dp(this,3), p.text);
+                ring.setBackground(rbg);
+                View circle = new View(this);
+                GradientDrawable cb = new GradientDrawable();
+                cb.setShape(GradientDrawable.OVAL);
+                cb.setColor(ACCENT_COLORS[i]);
+                circle.setBackground(cb);
+                ring.addView(circle, Ui.centered(Ui.dp(this,52),Ui.dp(this,52)));
+                cell.addView(ring, new LinearLayout.LayoutParams(Ui.dp(this,62),Ui.dp(this,62)));
+                TextView label = Ui.text(this,labels[i],12.5f,i==sel,i==sel?p.text:p.muted);
+                label.setGravity(Gravity.CENTER);
+                label.setMaxLines(2);
+                label.setEllipsize(null);
+                label.setIncludeFontPadding(true);
+                LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                llp.topMargin = Ui.dp(this,6);
+                cell.addView(label, llp);
+                cell.setContentDescription(labels[i]);
+                cell.setSelected(i==sel);
+                cell.setFocusable(true);
+                Ui.ripple(cell, 16, dark);
+                cell.setOnClickListener(v -> {
+                    if (which == accentSelected()) return;
+                    prefs.edit().putInt("accent", which).apply();
+                    Ui.refreshAccent(this);
+                    recreate();
+                });
+                row.addView(cell, new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1f));
             }
-            cell.addView(ring, new LinearLayout.LayoutParams(Ui.dp(this,54),Ui.dp(this,54)));
-            // Label boleh dua baris penuh ("Merah muda",
-            // "Pink terang") dengan tinggi tetap sama untuk
-            // semua sel: tidak terpotong, tidak mengecil.
-            TextView label = Ui.text(this,labels[i],11.5f,i==sel,i==sel?p.text:p.muted);
-            label.setGravity(Gravity.CENTER);
-            label.setMaxLines(2);
-            label.setEllipsize(null);
-            label.setIncludeFontPadding(true);
-            label.setMinLines(2);
-            LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            llp.topMargin = Ui.dp(this,6);
-            cell.addView(label, llp);
-            cell.setContentDescription(labels[i]);
-            cell.setSelected(i==sel);
-            cell.setFocusable(true);
-            Ui.ripple(cell, 16, dark);
-            cell.setOnClickListener(v -> {
-                if (which == accentSelected()) return;
-                prefs.edit().putInt("accent", which).apply();
-                Ui.refreshAccent(this);
-                recreate();
-            });
-            row.addView(cell, new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1f));
+            card.addView(row);
         }
-        card.addView(row);
         return card;
     }
     private View aboutContentCard() {
@@ -2416,11 +2412,10 @@ public class SettingsActivity extends Activity {
             row.addView(tv, new LinearLayout.LayoutParams(0,
                     ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             if (i == checked) {
-                Ui.IconView ck = new Ui.IconView(this, Ui.IconView.CHECK);
-                ck.setIconColor(0xFF30D158);
-                ck.setStrokeUnits(2.6f);
-                row.addView(ck, new LinearLayout.LayoutParams(
-                        Ui.dp(this, 20), Ui.dp(this, 20)));
+                GradientDrawable selBg = new GradientDrawable();
+                selBg.setColor(dark ? 0x33FA2D55 : 0xFFFFF1F2);
+                selBg.setCornerRadius(Ui.dp(this, 14));
+                row.setBackground(selBg);
             }
             row.setContentDescription(labels[i]);
             row.setSelected(i == checked);
@@ -2458,7 +2453,7 @@ public class SettingsActivity extends Activity {
 
     /**
      * Popup Warna aksen persis mock: lingkaran warna 3x2 +
-     * label, terpilih ber-ring warna itu + centang putih +
+     * label, terpilih ber-ring warna itu +
      * label tebal, pratinjau kecil (tombol putar + bar) di
      * bawah. Latar frosted sama popup Kualitas audio
      * (SongMenu.newPanel + frostedPanel). Warna/urutan/pref
@@ -2492,8 +2487,7 @@ public class SettingsActivity extends Activity {
                                     "Not selected"));
                 }
 
-                // Ring luar (hanya terpilih) + lingkaran warna
-                // + centang putih di tengahnya.
+                // Ring luar (hanya terpilih) + lingkaran warna.
                 FrameLayout ring = new FrameLayout(this);
                 GradientDrawable ringBg = new GradientDrawable();
                 ringBg.setShape(GradientDrawable.OVAL);
@@ -2510,14 +2504,6 @@ public class SettingsActivity extends Activity {
                 circle.setBackground(circleBg);
                 ring.addView(circle, Ui.centered(
                         Ui.dp(this, 68), Ui.dp(this, 68)));
-                if (sel) {
-                    Ui.IconView ck = new Ui.IconView(this,
-                            Ui.IconView.CHECK);
-                    ck.setIconColor(0xFFFFFFFF);
-                    ck.setStrokeUnits(3f);
-                    ring.addView(ck, Ui.centered(
-                            Ui.dp(this, 32), Ui.dp(this, 32)));
-                }
                 cell.addView(ring, new LinearLayout.LayoutParams(
                         Ui.dp(this, 78), Ui.dp(this, 78)));
 
@@ -3021,12 +3007,10 @@ public class SettingsActivity extends Activity {
             row.addView(meta, new LinearLayout.LayoutParams(0,
                     ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             if (sel) {
-                Ui.IconView ck = new Ui.IconView(this,
-                        Ui.IconView.CHECK);
-                ck.setIconColor(0xFF30D158);
-                ck.setStrokeUnits(2.8f);
-                row.addView(ck, new LinearLayout.LayoutParams(
-                        Ui.dp(this, 22), Ui.dp(this, 22)));
+                GradientDrawable selBg = new GradientDrawable();
+                selBg.setColor(dark ? 0x33FA2D55 : 0xFFFFF1F2);
+                selBg.setCornerRadius(Ui.dp(this, 14));
+                row.setBackground(selBg);
             }
             row.setContentDescription(name);
             row.setSelected(sel);
@@ -3405,20 +3389,8 @@ public class SettingsActivity extends Activity {
                 new java.util.ArrayList<>();
         final Runnable[] applyDim = new Runnable[1];
 
-        // ---- master Mati/Aktif ----
-        LinearLayout masterCard = group();
-        LinearLayout masterRow = new LinearLayout(this);
-        masterRow.setOrientation(LinearLayout.HORIZONTAL);
-        masterRow.setGravity(Gravity.CENTER_VERTICAL);
-        masterRow.setPadding(Ui.dp(this, 20), Ui.dp(this, 14),
-                Ui.dp(this, 16), Ui.dp(this, 14));
-        final TextView masterLabel = Ui.text(this,
-                enabled[0] ? t("Aktif", "On") : t("Mati", "Off"),
-                17, true, p.muted);
-        masterRow.addView(masterLabel, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        masterCard.addView(masterRow);
-
+        // Master hanya pill di hero; kartu toggle lama
+        // dihilangkan (Denny).
         // ---- kartu EQ 9-band ----
         LinearLayout eqCard = group();
         LinearLayout eqInner = new LinearLayout(this);
@@ -3428,7 +3400,6 @@ public class SettingsActivity extends Activity {
         eqCard.addView(eqInner);
         col.addView(eqCard, topLp(18));
         dimCards.add(eqCard);
-        col.addView(masterCard, topLp(18));
 
         LinearLayout eqHead = new LinearLayout(this);
         eqHead.setOrientation(LinearLayout.HORIZONTAL);
@@ -4128,11 +4099,6 @@ public class SettingsActivity extends Activity {
             eqPillBg.setCornerRadius(Ui.dp(this, 999));
             eqPill.setBackground(eqPillBg);
             eqPill.setSelected(enabled[0]);
-            masterLabel.setText(enabled[0]
-                    ? t("Aktif", "On")
-                    : t("Mati (Tempo & nada tetap aktif)",
-                            "Off (Tempo & pitch stay on)"));
-            masterLabel.setTextColor(enabled[0] ? p.text : p.muted);
             for (View card : dimCards) {
                 card.setAlpha(enabled[0] ? 1f : 0.45f);
                 setEnabledRecursive(card, enabled[0]);
@@ -4153,13 +4119,9 @@ public class SettingsActivity extends Activity {
         masterSwitch.setContentDescription(
                 t("Equalizer dan efek suara",
                         "Equalizer and sound effects"));
-        masterRow.addView(masterSwitch);
+        // Saklar tidak ditampilkan; pill hero yang menekannya.
         eqPill.setOnClickListener(v ->
                 masterSwitch.setChecked(!masterSwitch.isChecked()));
-        Ui.ripple(masterRow, 0, dark);
-        masterRow.setOnClickListener(v ->
-                masterSwitch.setChecked(
-                        !masterSwitch.isChecked()));
         presetLabel.setText(t(AudioFx.eq9PresetLabel(this), AudioFx.eq9PresetLabel(this)));
         for (int i = 0; i < chips.length; i++) {
             styleEqChip(chips[i],
@@ -4238,11 +4200,12 @@ public class SettingsActivity extends Activity {
         bg.setShape(GradientDrawable.OVAL);
         bg.setColor(dark ? p.surface2 : 0xFFF5F5F7);
         b.setBackground(bg);
-        b.addView(new FxGlyphView(glyph, p.text, 24),
-                Ui.centered(Ui.dp(this, 46), Ui.dp(this, 46)));
+        int btnDp = bigGlyph ? 36 : 46;
+        b.addView(new FxGlyphView(glyph, p.text, bigGlyph ? 19 : 24),
+                Ui.centered(Ui.dp(this, btnDp), Ui.dp(this, btnDp)));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                Ui.dp(this, 46), Ui.dp(this, 46));
-        lp.leftMargin = Ui.dp(this, 8);
+                Ui.dp(this, btnDp), Ui.dp(this, btnDp));
+        lp.leftMargin = Ui.dp(this, bigGlyph ? 6 : 8);
         b.setLayoutParams(lp);
         b.setContentDescription(label);
         b.setFocusable(true);
