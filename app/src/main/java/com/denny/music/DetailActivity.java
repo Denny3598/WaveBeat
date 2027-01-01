@@ -203,6 +203,14 @@ public class DetailActivity extends Activity implements Host {
     // tampil) tidak boleh mengunci dedupe; dicoba lagi
     // begitu judul bukti tiba.
     private boolean artistPhotoHadProof = false;
+    // v1.29.8: status foto diam yang jelas. 0=belum,
+    // 1=sedang diminta, 2=selesai (termasuk hasil
+    // kosong). Token permintaan sendiri, bukan
+    // loadGen halaman: refresh snapshot menaikkan
+    // loadGen dan dulu membuang callback foto yang
+    // sebenarnya masih untuk artis yang sama.
+    private int artistPhotoState = 0;
+    private int artistPhotoSeq = 0;
     private String artistBgDiagSource = "";
     private String artistPhotoUrl = "";
     private int photoDominantColor = 0;
@@ -2831,31 +2839,56 @@ public class DetailActivity extends Activity implements Host {
                 }
             }
         }
-        if (title.equals(artistPhotoRequestedFor)
-                && (artistPhotoHadProof || titles.isEmpty())) {
-            if (!artistPhotoUrl.isEmpty()
-                    && !artistPhotoUrl.equals(ytmCover)) {
-                loadHeroBitmaps(artistPhotoUrl, false);
+        if (title.equals(artistPhotoRequestedFor)) {
+            // Selesai: pakai hasil yang sudah ada, jangan
+            // cari lagi (termasuk artis tanpa foto Apple).
+            // Sedang diminta dengan bukti: tunggu callback
+            // yang sama, render berulang tidak menembak
+            // pencarian baru. Sedang diminta tanpa bukti
+            // lalu bukti tiba: naikkan ke pencarian
+            // berbukti di bawah (v1.29.7).
+            if (artistPhotoState == 2
+                    || (artistPhotoState == 1
+                            && (artistPhotoHadProof
+                                    || titles.isEmpty()))) {
+                if (!artistPhotoUrl.isEmpty()
+                        && !artistPhotoUrl.equals(ytmCover)) {
+                    loadHeroBitmaps(artistPhotoUrl, false);
+                }
+                return;
             }
-            return;
         }
         // v1.29.7: render awal tanpa lagu tidak lagi
         // mengunci dedupe (Lady Gaga/Beyonce/DJ Emps:
         // foto Apple tidak pernah dicari). Begitu judul
         // bukti tiba, pencarian foto dicoba lagi; bagian
         // video tidak diubah sama sekali.
+        // v1.29.8: callback tidak lagi diikat loadGen.
+        // Buka lagi dari snapshot: render snapshot
+        // memulai pencarian berbukti, lalu load()
+        // menaikkan loadGen untuk data segar dan
+        // callback foto dibuang sebagai hasil lama;
+        // dedupe lalu mengunci foto lama. Sekarang
+        // callback hanya dibuang bila artis berganti
+        // atau permintaan yang lebih baru menggantikannya.
         if (!title.equals(artistPhotoRequestedFor)) {
             artistPhotoUrl = "";
         }
         artistPhotoRequestedFor = title;
         artistPhotoHadProof = !titles.isEmpty();
-        final int gen = loadGen;
+        artistPhotoState = 1;
+        final int seq = ++artistPhotoSeq;
         AppleArt.artistPhotoUrl(this, title, titles, url -> {
-            if (destroyed || url == null || url.isEmpty()
-                    || gen != loadGen || !pageIsArtist
+            if (destroyed || seq != artistPhotoSeq
+                    || !pageIsArtist
                     || !title.equals(artistPhotoRequestedFor)) {
                 return;
             }
+            // Selesai hanya bila permintaan ini berbukti;
+            // hasil tanpa bukti bukan keputusan akhir,
+            // pencarian dicoba lagi begitu bukti tiba.
+            artistPhotoState = artistPhotoHadProof ? 2 : 0;
+            if (url == null || url.isEmpty()) return;
             artistPhotoUrl = url;
             if (!url.equals(ytmCover)) {
                 loadHeroBitmaps(url, false);
