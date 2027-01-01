@@ -2,8 +2,8 @@
 <!-- WaveBeat v1.21 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.denny.music"
-    android:versionCode="172"
-    android:versionName="1.29.20">
+    android:versionCode="173"
+    android:versionName="1.29.21">
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
 

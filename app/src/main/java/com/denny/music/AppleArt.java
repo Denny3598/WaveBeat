@@ -5004,13 +5004,16 @@ public final class AppleArt {
                         JSONObject albumObj = data.optJSONObject(0);
                         JSONObject attrs = albumObj == null ? null
                                 : albumObj.optJSONObject("attributes");
-                        if (!catalogMatches(albumObj, attrs, id)) {
+                        String catalogReject = catalogRejectReason(
+                                albumObj, attrs, id);
+                        if (!catalogReject.isEmpty()) {
                             // Search metadata and catalog identity
                             // disagree: never take this cover.
                             diag.catalogAdd(stores[s]
                                     + ":identitas-ditolak(id="
                                     + cand.id + " "
-                                    + cand.name + ")");
+                                    + cand.name + ",alasan="
+                                    + catalogReject + ")");
                             notFound = true;
                             continue;
                         }
@@ -5270,11 +5273,14 @@ public final class AppleArt {
                         JSONObject albumObj = data.optJSONObject(0);
                         JSONObject attrs = albumObj == null ? null
                                 : albumObj.optJSONObject("attributes");
-                        if (!catalogMatches(albumObj, attrs, id)) {
+                        String catalogReject = catalogRejectReason(
+                                albumObj, attrs, id);
+                        if (!catalogReject.isEmpty()) {
                             diag.catalogAdd(stores[s]
                                     + ":identitas-ditolak(id="
                                     + cand.id + " "
-                                    + cand.name + ")");
+                                    + cand.name + ",alasan="
+                                    + catalogReject + ")");
                             notFound = true;
                             continue;
                         }
@@ -5377,10 +5383,111 @@ public final class AppleArt {
         return t.replaceAll("\\s+", " ").trim();
     }
 
-    private static boolean catalogMatches(JSONObject albumObj,
+
+    /** Beta v1.29.21: see expanded note in
+     *  catalogRejectReason. Catalog-stage only. */
+    private static boolean expandedCatalog(JSONObject attrs,
+                                           ReleaseIdentity id) {
+        if (id.title.isEmpty() || id.trackCount <= 1) {
+            return false;
+        }
+        int catalogTracks = attrs.optInt("trackCount");
+        if (catalogTracks <= id.trackCount) return false;
+        String name = attrs.optString("name");
+        String ours = !id.album.isEmpty() ? id.album : id.title;
+        if (releaseTitleScore(name, ours) < 90) return false;
+        if (repeatedSoundtrackTitle(name, ours)) return false;
+        if (!editionMarkers(name).equals(id.edition)) {
+            return false;
+        }
+        if (id.type == TYPE_UNKNOWN
+                || candidateType(name, catalogTracks,
+                        attrs.optBoolean("isSingle")) != id.type) {
+            return false;
+        }
+        int catalogYear = releaseYear(
+                attrs.optString("releaseDate"));
+        if (id.year <= 0 || catalogYear <= 0
+                || Math.abs(catalogYear - id.year) > 1) {
+            return false;
+        }
+        int explicit = explicitStateOf(
+                attrs.optString("contentRating"));
+        if (id.explicitState >= 0 && explicit >= 0
+                && explicit != id.explicitState) {
+            return false;
+        }
+        String ourCanon = canonArtist(id.artist);
+        boolean oursVarious = "various artists".equals(ourCanon)
+                || "various".equals(ourCanon);
+        return oursVarious
+                || artistScore(attrs.optString("artistName"),
+                        id.artist) >= 70;
+    }
+
+    /** Beta v1.29.21: diagnostik menyebut bidang katalog
+     *  yang menolak, bukan hanya identitas-ditolak. */
+    private static String catalogScoreRejectReason(
+            JSONObject attrs, ReleaseIdentity id) {
+        String name = attrs.optString("name");
+        String ours = !id.album.isEmpty() ? id.album : id.title;
+        StringBuilder out = new StringBuilder();
+        int ts = releaseTitleScore(name, ours);
+        if (ts < 90) out.append("judul-skor=").append(ts);
+        int explicit = explicitStateOf(
+                attrs.optString("contentRating"));
+        if (id.explicitState >= 0 && explicit >= 0
+                && explicit != id.explicitState) {
+            if (out.length() > 0) out.append(";");
+            out.append("rating-beda");
+        }
+        if (!editionMarkers(name).equals(id.edition)) {
+            if (out.length() > 0) out.append(";");
+            out.append("edisi-beda(katalog=")
+                    .append(editionMarkers(name))
+                    .append(",kita=").append(id.edition)
+                    .append(")");
+        }
+        int catalogTracks = attrs.optInt("trackCount");
+        int ct = candidateType(name, catalogTracks,
+                attrs.optBoolean("isSingle"));
+        if (id.type != TYPE_UNKNOWN && ct != id.type) {
+            if (out.length() > 0) out.append(";");
+            out.append("tipe-beda(katalog=").append(ct)
+                    .append(",kita=").append(id.type).append(")");
+        }
+        if (id.trackCount > 0 && catalogTracks > 0
+                && Math.abs(catalogTracks - id.trackCount) > 1) {
+            if (out.length() > 0) out.append(";");
+            out.append("jumlah-lagu-beda(katalog=")
+                    .append(catalogTracks)
+                    .append(",kita=").append(id.trackCount)
+                    .append(")");
+        }
+        int catalogYear = releaseYear(
+                attrs.optString("releaseDate"));
+        if (id.year > 0 && catalogYear > 0
+                && Math.abs(catalogYear - id.year) > 1) {
+            if (out.length() > 0) out.append(";");
+            out.append("tahun-beda(katalog=")
+                    .append(catalogYear)
+                    .append(",kita=").append(id.year).append(")");
+        }
+        if (artistScore(attrs.optString("artistName"),
+                id.artist) < 70 && id.title.isEmpty()) {
+            if (out.length() > 0) out.append(";");
+            out.append("artis-tidak-cocok-tanpa-bukti-lagu");
+        }
+        return out.length() > 0 ? out.toString()
+                : "identitas-katalog-tidak-cocok";
+    }
+
+    private static String catalogRejectReason(JSONObject albumObj,
                                           JSONObject attrs,
                                           ReleaseIdentity id) {
-        if (albumObj == null || attrs == null) return false;
+        if (albumObj == null || attrs == null) {
+            return "katalog-kosong";
+        }
         int score = releaseScore(attrs.optString("name"),
                 attrs.optString("artistName"),
                 attrs.optInt("trackCount"),
@@ -5388,7 +5495,25 @@ public final class AppleArt {
                 releaseYear(attrs.optString("releaseDate")),
                 explicitStateOf(attrs.optString("contentRating")),
                 id);
-        if (score < 0) return false;
+        // Beta v1.29.21 (MAYHEM): kandidat sudah lolos
+        // pencarian sebagai rilisan ini (13 vs 14 lagu),
+        // lalu katalog ID yang sama ternyata sudah
+        // diperluas di tempat (17 lagu), jadi selisih
+        // jumlah lagu katalog >1 menolak sebelum bukti
+        // lagu sempat dicek, berulang di semua storefront.
+        // Album diperluas hanya diterima di tahap katalog
+        // ini (ID sama dengan kandidat yang lolos
+        // pencarian, bukan kandidat edisi lain di
+        // pencarian): jumlah lagu katalog bertambah,
+        // judul >=90, artis cocok/Various, tahun selisih
+        // <=1, tipe dan edisi sama, rating tidak beda,
+        // dan lagu wajib benar-benar ditemukan di katalog
+        // di bawah (halaman tidak lengkap bukan bukti).
+        boolean expanded = score < 0
+                && expandedCatalog(attrs, id);
+        if (score < 0 && !expanded) {
+            return catalogScoreRejectReason(attrs, id);
+        }
         // v1.27.8 (Animal): artis album yang tidak cocok
         // hanya provisional dan WAJIB dibuktikan artis
         // lagu di katalog, juga di halaman album (meta
@@ -5407,13 +5532,18 @@ public final class AppleArt {
         boolean oursVarious = "various artists".equals(ourCanon)
                 || "various".equals(ourCanon);
         boolean albumArtistOk = albumArtist >= 70 || oursVarious;
-        if (id.title.isEmpty()) return albumArtistOk;
+        if (id.title.isEmpty()) {
+            return albumArtistOk ? ""
+                    : "artis-album-tidak-cocok";
+        }
         JSONObject rel = albumObj.optJSONObject("relationships");
         JSONObject tracks = rel == null ? null
                 : rel.optJSONObject("tracks");
         JSONArray data = tracks == null ? null
                 : tracks.optJSONArray("data");
-        if (data == null || data.length() == 0) return false;
+        if (data == null || data.length() == 0) {
+            return "lagu-katalog-kosong";
+        }
         boolean titleFound = false;
         for (int i = 0; i < data.length(); i++) {
             JSONObject track = data.optJSONObject(i);
@@ -5430,10 +5560,10 @@ public final class AppleArt {
             if (trackTitle < 90 && !(trackTitle >= 60
                     && albumArtistOk)) continue;
             titleFound = true;
-            if (albumArtistOk) return true;
+            if (albumArtistOk) return "";
             int trackArtist = artistScore(
                     ta.optString("artistName"), id.artist);
-            if (trackArtist >= 70) return true;
+            if (trackArtist >= 70) return "";
             // v1.27.3: mononim vs nama penuh (Halle vs
             // Halle Bailey) — judul album persis + judul
             // lagu persis + artis awalan kata adalah bukti
@@ -5446,16 +5576,18 @@ public final class AppleArt {
                     && titleScore(
                             trackProofTitle(ta.optString("name")),
                             trackProofTitle(id.title)) >= 90) {
-                return true;
+                return "";
             }
         }
-        if (titleFound) return false;
+        if (titleFound) {
+            return "lagu-ketemu-artis-tidak-cocok";
+        }
         // Jalur Deluxe berjudul polos (Coco) wajib bukti
         // lagu yang benar-benar ditemukan; halaman lagu
         // tidak lengkap bukan bukti untuk jalur itu.
         if (!editionMarkers(attrs.optString("name"))
                 .equals(id.edition)) {
-            return false;
+            return "edisi-katalog-beda";
         }
         // Jalur tahun-beda (Studio Cast) juga wajib bukti
         // lagu yang benar-benar ditemukan.
@@ -5463,14 +5595,27 @@ public final class AppleArt {
                 attrs.optString("releaseDate"));
         if (id.year > 0 && catalogYear > 0
                 && Math.abs(catalogYear - id.year) > 1) {
-            return false;
+            return "tahun-katalog-beda(katalog=" + catalogYear
+                    + ",kita=" + id.year + ")";
+        }
+        // Album diperluas wajib bukti lagu ditemukan;
+        // halaman tidak lengkap bukan bukti untuk jalur ini.
+        if (expanded) {
+            return "lagu-tidak-ditemukan-di-katalog-diperluas"
+                    + "(halaman=" + data.length() + "/"
+                    + attrs.optInt("trackCount") + ")";
         }
         // Halaman lagu tidak lengkap hanya meyakinkan
         // bila artis album sudah cocok; untuk artis
         // provisional itu bukan bukti apa pun.
         int catalogTracks = attrs.optInt("trackCount");
-        return albumArtistOk && catalogTracks > 0
-                && data.length() < catalogTracks;
+        if (albumArtistOk && catalogTracks > 0
+                && data.length() < catalogTracks) {
+            return "";
+        }
+        return "lagu-tidak-ditemukan-di-katalog(halaman="
+                + data.length() + "/" + catalogTracks
+                + ",artisAlbumCocok=" + albumArtistOk + ")";
     }
 
     /**
