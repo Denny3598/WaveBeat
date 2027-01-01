@@ -31,7 +31,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Future;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -80,10 +82,12 @@ public final class AppleArt {
     // Barcode UPC jalur sendiri: lookup katalog kecilnya
     // tidak lagi berebut dua thread IO dengan lookup/unduhan
     // cover bergerak (yang bisa lama), dan sebaliknya cover
-    // tidak menunggu barcode. Satu thread cukup: barcode
-    // per halaman didedup INFO_INFLIGHT.
+    // tidak menunggu barcode. Beta v1.29.19: tiga thread
+    // supaya barcode halaman berikutnya tidak antre di
+    // belakang lookup semua-storefront halaman sebelumnya;
+    // per rilisan tetap didedup INFO_INFLIGHT.
     private static final ExecutorService INFO_IO =
-            Executors.newSingleThreadExecutor(r -> {
+            Executors.newFixedThreadPool(3, r -> {
                 Thread t = new Thread(r, "apple-release-info");
                 t.setDaemon(true);
                 return t;
@@ -123,6 +127,24 @@ public final class AppleArt {
                         e -> e.url.isEmpty());
             }
         } catch (Throwable ignored) {}
+    }
+
+    // Beta v1.29.19: kunci lama dari hasil kosong /
+    // tidak-cocok (termasuk retry kandidat=0, mis. MAYHEM)
+    // bukan bukti rilisan persis kosong. Abaikan dan hapus
+    // supaya lookup alternatif langsung jalan lagi.
+    private static boolean clearStaleNoMatchLock(
+            SharedPreferences p, String key) {
+        String why = p.getString(key + ":negWhy", "");
+        if (why == null) why = "";
+        if (why.startsWith("tidak-cocok")
+                || why.contains("kandidat=0")) {
+            p.edit().remove(key + ":negAt")
+                    .remove(key + ":negMs")
+                    .remove(key + ":negWhy").apply();
+            return true;
+        }
+        return false;
     }
 
     // fetchMotion outcomes, mapped to negative-cache durations above.
@@ -1186,6 +1208,126 @@ public final class AppleArt {
     }
 
     /**
+     * v1.29.19 (Coco): YouTube Music can carry the Deluxe
+     * track listing under the plain title (Coco 53 tracks,
+     * no "Deluxe" in our title; Apple names that exact
+     * 53-track release Deluxe Edition, the plain release
+     * has 38). A candidate whose ONLY extra edition
+     * marker is "deluxe" is provisional only when title
+     * score >=90, type is stated and identical, track
+     * count is identical (>1), year is known both sides
+     * within one year (Coco ours 2017, Deluxe 2018), and
+     * a known track title lets catalogMatches prove that
+     * song is on the candidate. Any other edition
+     * difference (special/regional/language/anniversary,
+     * or our title already naming an edition the
+     * candidate lacks) stays rejected, and a no-track
+     * retry never uses this path.
+     */
+    private static boolean deluxeSameListing(String appleName,
+                                             int appleTrackCount,
+                                             boolean appleSingle,
+                                             int appleYear,
+                                             int titleScore,
+                                             ReleaseIdentity id) {
+        if (id.title.isEmpty() || titleScore < 90) return false;
+        Set<String> cand = editionMarkers(appleName);
+        if (cand.equals(id.edition)) return false;
+        Set<String> extra = new HashSet<>(cand);
+        extra.removeAll(id.edition);
+        Set<String> missing = new HashSet<>(id.edition);
+        missing.removeAll(cand);
+        if (!missing.isEmpty() || extra.size() != 1
+                || !extra.contains("deluxe")) {
+            return false;
+        }
+        if (id.type == TYPE_UNKNOWN
+                || candidateType(appleName, appleTrackCount,
+                        appleSingle) != id.type) {
+            return false;
+        }
+        if (id.trackCount <= 1
+                || appleTrackCount != id.trackCount) {
+            return false;
+        }
+        return id.year > 0 && appleYear > 0
+                && Math.abs(appleYear - id.year) <= 1;
+    }
+
+
+    /**
+     * Beta v1.29.19 (Hunchback International): YouTube
+     * Music names the plain English soundtrack
+     * "International Version" while Apple lists the same
+     * 16-track 1996 release with no edition marker (or
+     * English Version). Only our sole "international"
+     * marker may be absent on the candidate, and only
+     * with title >=90, identical stated type, identical
+     * track count (>1), identical year, and a known song
+     * for catalogMatches proof. Language editions
+     * (French/Polish/etc.) keep their named markers and
+     * stay rejected.
+     */
+    private static boolean internationalSameListing(
+            String appleName, int appleTrackCount,
+            boolean appleSingle, int appleYear,
+            int titleScore, ReleaseIdentity id) {
+        if (id.title.isEmpty() || titleScore < 90) return false;
+        if (!id.edition.equals(
+                Collections.singleton("international"))) {
+            return false;
+        }
+        Set<String> cand = editionMarkers(appleName);
+        if (!cand.isEmpty()
+                && !cand.equals(Collections.singleton(
+                        "named:english version"))) {
+            return false;
+        }
+        if (id.type == TYPE_UNKNOWN
+                || candidateType(appleName, appleTrackCount,
+                        appleSingle) != id.type) {
+            return false;
+        }
+        return id.trackCount > 1
+                && appleTrackCount == id.trackCount
+                && id.year > 0 && appleYear == id.year;
+    }
+
+    /**
+     * Beta v1.29.19 (Hunchback Studio Cast): services
+     * disagree on the year of the identical release
+     * (ours 2015, Apple 1999) while title, artist, type,
+     * edition and track count are all exact. A year gap
+     * >1 is provisional only then: title score 100,
+     * artist >=70, identical stated type, identical
+     * edition, identical track count (>1), and a known
+     * song that catalogMatches must actually find (an
+     * incomplete track page is not proof for this path).
+     */
+    private static boolean yearDiffSameListing(
+            String appleName, String appleArtist,
+            int appleTrackCount, boolean appleSingle,
+            int appleYear, int titleScore,
+            ReleaseIdentity id) {
+        if (id.title.isEmpty() || titleScore < 100) return false;
+        if (artistScore(appleArtist, id.artist) < 70) {
+            return false;
+        }
+        if (!editionMarkers(appleName).equals(id.edition)) {
+            return false;
+        }
+        if (id.type == TYPE_UNKNOWN
+                || candidateType(appleName, appleTrackCount,
+                        appleSingle) != id.type) {
+            return false;
+        }
+        return id.trackCount > 1
+                && appleTrackCount == id.trackCount
+                && id.year > 0 && appleYear > 0
+                && Math.abs(appleYear - id.year) > 1;
+    }
+
+    /**
      * Strict release identity score, or -1 to reject. Title must be
      * exact or canon-equal (no prefix/suffix containment), type and
      * edition words must agree, and a known year must agree within
@@ -1317,7 +1459,13 @@ public final class AppleArt {
                     && appleTrackCount == id.trackCount;
             if (!strictVarious) return -1;
         }
-        if (!editionMarkers(appleName).equals(id.edition)) return -1;
+        boolean deluxeListing = deluxeSameListing(appleName,
+                appleTrackCount, appleSingle, appleYear, ts, id);
+        boolean intlListing = internationalSameListing(
+                appleName, appleTrackCount, appleSingle,
+                appleYear, ts, id);
+        if (!editionMarkers(appleName).equals(id.edition)
+                && !deluxeListing && !intlListing) return -1;
         int ct = candidateType(appleName, appleTrackCount, appleSingle);
         boolean crossType = false;
         if (id.type != TYPE_UNKNOWN) {
@@ -1346,8 +1494,12 @@ public final class AppleArt {
                 && Math.abs(appleTrackCount - id.trackCount) > 1) {
             return -1;
         }
+        boolean yearDiffListing = yearDiffSameListing(
+                appleName, appleArtist, appleTrackCount,
+                appleSingle, appleYear, ts, id);
         if (id.year > 0 && appleYear > 0
-                && Math.abs(appleYear - id.year) > 1) {
+                && Math.abs(appleYear - id.year) > 1
+                && !yearDiffListing) {
             return -1;
         }
         int score = ts * 10 + Math.max(as, 0);
@@ -1355,6 +1507,11 @@ public final class AppleArt {
         // Kandidat label silang tidak pernah menggeser
         // kandidat bertipe persis yang sudah tampil.
         if (crossType) score -= 3;
+        // Deluxe berjudul polos di sisi kita tidak pernah
+        // menggeser kandidat beredisi persis.
+        if (deluxeListing) score -= 4;
+        if (intlListing) score -= 4;
+        if (yearDiffListing) score -= 4;
         if (id.type != TYPE_UNKNOWN) score += 5;
         if (id.year > 0 && appleYear == id.year) score += 6;
         else if (id.year > 0 && appleYear > 0) score -= 6;
@@ -1982,6 +2139,7 @@ public final class AppleArt {
             return cached;
         }
         SharedPreferences p = prefs(app);
+        clearStaleNoMatchLock(p, key);
         long negAt = p.getLong(key + ":negAt", 0);
         long negMs = p.getLong(key + ":negMs", 0);
         if (negAt > 0 && System.currentTimeMillis() - negAt < negMs) {
@@ -2088,10 +2246,15 @@ public final class AppleArt {
         // tidak dikunci negatif; buka berikutnya mencari
         // lagi lewat fallback. Anti-burst cukup dedup
         // in-flight + cache kandidat bersih.
-        if (r.status == ST_NO_MATCH && r.diag != null
-                && r.diag.candCount == 0) {
+        if (r.status == ST_NO_MATCH) {
+            // Beta v1.29.19: tidak ada kandidat persis
+            // terverifikasi (kandidat 0 atau semua ditolak
+            // identitas/katalog) bukan bukti UPC kosong.
+            // Jangan kunci; buka berikutnya mencari lagi
+            // lewat jalur alternatif.
             recordInfoDiag(app, key, identity,
-                    "kandidat 0, negatif tidak ditulis", r.diag);
+                    "tidak-cocok/kosong, negatif tidak ditulis",
+                    r.diag);
             return null;
         }
         // Definitif UPC kosong tetap pendek 30 menit.
@@ -2927,6 +3090,7 @@ public final class AppleArt {
         }
         if (out.exists()) out.delete(); // partial/corrupt, refetch
         SharedPreferences p = prefs(app);
+        clearStaleNoMatchLock(p, key);
         long negAt = p.getLong(key + ":negAt", 0);
         long negMs = p.getLong(key + ":negMs", 0);
         if (negAt > 0 && System.currentTimeMillis() - negAt < negMs) {
@@ -3057,10 +3221,10 @@ public final class AppleArt {
         }
         // v1.29: kandidat 0 bukan bukti ketiadaan, tidak
         // dikunci negatif (lihat barcode).
-        if (r.status == ST_NO_MATCH && r.diag != null
-                && r.diag.candCount == 0) {
+        if (r.status == ST_NO_MATCH) {
             recordMotionDiag(app, key, identity,
-                    "kandidat 0, negatif tidak ditulis", r.diag);
+                    "tidak-cocok/kosong, negatif tidak ditulis",
+                    r.diag);
             return "";
         }
         long duration;
@@ -3560,6 +3724,28 @@ public final class AppleArt {
 
     private static final Map<String, CandFlight> CAND_INFLIGHT =
             new HashMap<>();
+    // Beta v1.29.19 percepat barcode: retry tanpa bukti
+    // lagu memakai kandidat pencarian berbukti lagu yang
+    // baru saja jalan untuk rilisan yang sama, bukan
+    // mengulang seluruh pencarian storefront dari nol.
+    private static final Map<String, SearchState>
+            CAND_BY_RELEASE = new LinkedHashMap<String,
+                    SearchState>(16, 0.75f, true) {
+                @Override protected boolean removeEldestEntry(
+                        Map.Entry<String, SearchState> e) {
+                    return size() > 24;
+                }
+            };
+    private static final Map<String, Long> CAND_BY_RELEASE_AT =
+            new HashMap<>();
+
+    private static String releaseCacheKey(ReleaseIdentity id) {
+        List<String> edition = new ArrayList<>(id.edition);
+        Collections.sort(edition);
+        return id.album + "|" + id.artist + "|" + id.type
+                + "|" + id.year + "|" + id.trackCount + "|"
+                + edition + "|" + id.explicitState;
+    }
 
     /** Kandidat judul+artis persis sudah ketemu: berhenti
      *  mencari, jangan bakar kuota iTunes untuk query
@@ -3659,7 +3845,12 @@ public final class AppleArt {
                     + " (skorArtis=" + as + ")";
         }
         Set<String> candEdition = editionMarkers(appleName);
-        if (!candEdition.equals(id.edition)) {
+        if (!candEdition.equals(id.edition)
+                && !deluxeSameListing(appleName, appleTrackCount,
+                        appleSingle, appleYear, ts, id)
+                && !internationalSameListing(appleName,
+                        appleTrackCount, appleSingle,
+                        appleYear, ts, id)) {
             return "edisi beda (kandidat=" + candEdition
                     + ", kita=" + id.edition + ")";
         }
@@ -3696,7 +3887,10 @@ public final class AppleArt {
                     + id.trackCount + ")";
         }
         if (id.year > 0 && appleYear > 0
-                && Math.abs(appleYear - id.year) > 1) {
+                && Math.abs(appleYear - id.year) > 1
+                && !yearDiffSameListing(appleName, appleArtist,
+                        appleTrackCount, appleSingle,
+                        appleYear, ts, id)) {
             return "tahun beda (kandidat=" + appleYear
                     + ", kita=" + id.year + ")";
         }
@@ -3997,6 +4191,22 @@ public final class AppleArt {
     private static SearchState collectCandidates(ReleaseIdentity id,
                                                  Diag diag) {
         String cacheKey = candidateCacheKey(id);
+        if (id.title.isEmpty() && !id.album.isEmpty()) {
+            synchronized (CAND_BY_RELEASE) {
+                String rk = releaseCacheKey(id);
+                SearchState hit = CAND_BY_RELEASE.get(rk);
+                Long at = CAND_BY_RELEASE_AT.get(rk);
+                if (hit != null && at != null
+                        && System.currentTimeMillis() - at
+                                < 10L * 60 * 1000
+                        && !hit.cands.isEmpty()) {
+                    fillCandDiag(diag, hit,
+                            "cache kandidat (retry tanpa"
+                                    + " bukti lagu)");
+                    return hit;
+                }
+            }
+        }
         while (true) {
             synchronized (CAND_CACHE) {
                 SearchState hit = CAND_CACHE.get(cacheKey);
@@ -4051,6 +4261,14 @@ public final class AppleArt {
             }
             try {
                 SearchState st = collectCandidatesFresh(id);
+                if (!id.title.isEmpty() && !st.cands.isEmpty()) {
+                    synchronized (CAND_BY_RELEASE) {
+                        String rk = releaseCacheKey(id);
+                        CAND_BY_RELEASE.put(rk, st);
+                        CAND_BY_RELEASE_AT.put(rk,
+                                System.currentTimeMillis());
+                    }
+                }
                 if (st.failCount == 0 && !st.cands.isEmpty()) {
                     synchronized (CAND_CACHE) {
                         CAND_CACHE.put(cacheKey, st);
@@ -4120,8 +4338,81 @@ public final class AppleArt {
                 }
             }
         }
+        if (text != null) {
+            String low = text.toLowerCase(Locale.ROOT);
+            // Nama bahasa di judul (Snow White Mandarin
+            // Chinese) menunjuk storefront bahasa itu,
+            // walau judulnya sendiri huruf Latin.
+            if (low.contains("mandarin")
+                    || low.contains("chinese")) {
+                out.add("TW"); out.add("HK");
+                out.add("CN"); out.add("SG");
+            }
+            if (low.contains("korean")) out.add("KR");
+            if (low.contains("japanese")) out.add("JP");
+            if (low.contains("thai")) out.add("TH");
+            if (low.contains("vietnamese")) out.add("VN");
+            if (low.contains("hindi")) out.add("IN");
+            if (low.contains("spanish")
+                    || low.contains("espanol")
+                    || low.contains("español")) {
+                out.add("MX"); out.add("ES");
+            }
+            if (low.contains("french")) out.add("FR");
+            if (low.contains("german")) out.add("DE");
+            if (low.contains("portuguese")) {
+                out.add("BR"); out.add("PT");
+            }
+            if (low.contains("indonesian")
+                    || low.contains("bahasa")) out.add("ID");
+            if (low.contains("malay")) out.add("MY");
+            if (low.contains("tagalog")
+                    || low.contains("filipino")) out.add("PH");
+            if (low.contains("arabic")) {
+                out.add("AE"); out.add("SA"); out.add("EG");
+            }
+            if (low.contains("turkish")) out.add("TR");
+            if (low.contains("russian")) out.add("RU");
+            if (low.contains("italian")) out.add("IT");
+            if (low.contains("dutch")) out.add("NL");
+            if (low.contains("polish")) out.add("PL");
+        }
         return new ArrayList<>(out);
     }
+
+    /** Semua storefront Apple Music (kode negara iTunes
+     *  Search). Urutan: skrip/bahasa judul dulu (di
+     *  pemanggil), lalu daftar ini; pencarian berhenti
+     *  begitu kandidat lengkap ketemu. */
+    private static final String[] ALL_STOREFRONTS = {
+            "US", "ID", "GB", "JP", "KR", "TW", "HK", "CN",
+            "SG", "MY", "TH", "PH", "VN", "IN", "AU", "CA",
+            "DE", "FR", "NL", "BR", "MX", "ES", "IT", "TR",
+            "AE", "SA", "EG", "ZA", "NG", "KE", "AR", "CL",
+            "CO", "PE", "PL", "SE", "NO", "DK", "FI", "IE",
+            "NZ", "CH", "AT", "BE", "PT", "GR", "CZ", "HU",
+            "RO", "UA", "RU", "IL", "QA", "KW", "OM", "BH",
+            "JO", "LB", "MA", "DZ", "TN", "GH", "TZ", "UG",
+            "ZM", "ZW", "BW", "MU", "SN", "CI", "CM", "AO",
+            "MZ", "MG", "ET", "LK", "BD", "PK", "NP", "MM",
+            "KH", "LA", "BN", "FJ", "PG", "SB", "VU", "TO",
+            "WS", "KI", "FM", "MH", "PW", "NR", "TV", "CK",
+            "NU", "TK", "AS", "GU", "MP", "PR", "VI", "BS",
+            "BB", "JM", "TT", "GY", "SR", "BZ", "GT", "HN",
+            "SV", "NI", "CR", "PA", "DO", "HT", "CU", "EC",
+            "BO", "PY", "UY", "VE", "GF", "MQ", "GP", "RE",
+            "YT", "NC", "PF", "WF", "PM", "GL", "FO", "IS",
+            "LU", "MC", "AD", "SM", "VA", "LI", "MT", "CY",
+            "EE", "LV", "LT", "SK", "SI", "HR", "BA", "RS",
+            "ME", "MK", "AL", "BG", "MD", "BY", "GE", "AM",
+            "AZ", "KZ", "UZ", "KG", "TJ", "TM", "MN", "BT",
+            "MV", "AF", "IQ", "YE", "PS", "LY", "SD", "SO",
+            "ER", "DJ", "MR", "ML", "BF", "NE", "TD", "CF",
+            "CG", "CD", "GA", "GQ", "ST", "CV", "GM", "GN",
+            "GW", "LR", "SL", "TG", "BJ", "RW", "BI", "MW",
+            "LS", "SZ", "NA", "KM", "SC", "SH", "FK", "GS",
+            "AQ", "BV", "HM", "IO", "CX", "CC", "NF", "UM",
+    };
 
     /** Pecahan judul untuk istilah pencarian saja:
      *  뛰어(JUMP) -> 뛰어, JUMP; judul tour panjang ->
@@ -4216,6 +4507,27 @@ public final class AppleArt {
                 if (hasCompleteCandidate(st, id)) return;
                 if (st.failCount >= 3) return;
             }
+        }
+    }
+
+    /** Gabung hasil pencarian paralel satu storefront ke
+     *  state utama (hanya di thread pemanggil). */
+    private static void mergeSearch(SearchState into,
+                                    SearchState part) {
+        if (part == null) return;
+        for (Candidate c : part.cands.values()) into.add(c);
+        into.failCount += part.failCount;
+        for (String f : part.queryFails) {
+            if (into.queryFails.size() < 12) {
+                into.queryFails.add(f);
+            }
+        }
+        for (int i = 0; i < part.rejected.size(); i++) {
+            into.addRejected(
+                    Math.abs((long) part.rejected.get(i)
+                            .hashCode()) + 1L,
+                    part.rejectedRank.get(i),
+                    part.rejected.get(i));
         }
     }
 
@@ -4359,6 +4671,103 @@ public final class AppleArt {
         if (!hasCompleteCandidate(st, id) && st.failCount < 3) {
             artistLookupAlbums(id, st);
         }
+        // Beta v1.29.19 jalur alternatif umum: rilisan
+        // persis bisa hilang/berubah jumlah lagu di
+        // storefront inti (MAYHEM 14 lagu vs edisi
+        // diperluas) tetapi masih persis di storefront
+        // lain, dan rilisan bahasa (OST Korea 86 lagu,
+        // Snow White Mandarin) hanya ada di storefront
+        // bahasanya. Denny: semua storefront. Dicari
+        // paralel 6 sekaligus (barcode tidak menunggu
+        // ratusan query berurutan), skrip/bahasa judul
+        // paling depan, berhenti begitu kandidat lengkap
+        // ketemu; gerbang identitas persis yang sama,
+        // edisi tetangga tetap tidak bisa masuk.
+        if (!hasCompleteCandidate(st, id) && st.failCount < 3) {
+            LinkedHashSet<String> countries =
+                    new LinkedHashSet<>(scriptCountries(
+                            album + " " + title + " "
+                                    + id.artist));
+            try {
+                String gl = ContentLocale.gl();
+                if (gl != null && gl.length() == 2) {
+                    countries.add(gl.toUpperCase(Locale.ROOT));
+                }
+            } catch (Throwable ignored) {}
+            countries.addAll(Arrays.asList(ALL_STOREFRONTS));
+            countries.remove("ID");
+            countries.remove("US");
+            countries.remove("GB");
+            final String albumTerm = albumKnown
+                    ? cleanTerm(album) + " " + artistFirst : "";
+            final String albumOnly = albumKnown
+                    ? cleanTerm(album) : "";
+            final String songTerm = titleKnown
+                    ? cleanTerm(title) + " " + artistFirst : "";
+            List<String> orderedCountries =
+                    new ArrayList<>(countries);
+            ExecutorService pool =
+                    Executors.newFixedThreadPool(6, r -> {
+                        Thread t = new Thread(r,
+                                "apple-storefront");
+                        t.setDaemon(true);
+                        return t;
+                    });
+            try {
+                int batchSize = 6;
+                for (int from = 0;
+                        from < orderedCountries.size()
+                                && !hasCompleteCandidate(st, id);
+                        from += batchSize) {
+                    List<Future<SearchState>> futures =
+                            new ArrayList<>();
+                    int to = Math.min(orderedCountries.size(),
+                            from + batchSize);
+                    for (int i = from; i < to; i++) {
+                        final String country =
+                                orderedCountries.get(i);
+                        futures.add(pool.submit(
+                                (Callable<SearchState>) () -> {
+                            SearchState part =
+                                    new SearchState();
+                            if (albumKnown) {
+                                searchAlbums(albumTerm,
+                                        country, id, part);
+                            }
+                            if (!hasCompleteCandidate(part, id)
+                                    && titleKnown) {
+                                searchSongs(songTerm,
+                                        country, id, part);
+                            }
+                            if (part.cands.isEmpty()
+                                    && albumKnown
+                                    && !albumOnly.equals(
+                                            albumTerm)) {
+                                searchAlbums(albumOnly,
+                                        country, id, part);
+                            }
+                            return part;
+                        }));
+                    }
+                    for (Future<SearchState> f : futures) {
+                        try {
+                            mergeSearch(st, f.get(
+                                    60, TimeUnit.SECONDS));
+                        } catch (Throwable ignored) {
+                            st.failCount++;
+                        }
+                    }
+                    // 429 beruntun di banyak storefront:
+                    // berhenti membakar kuota; hasil yang
+                    // sudah ada tetap dipakai dan buka
+                    // berikutnya mencari lagi (tidak
+                    // dikunci negatif).
+                    if (st.failCount >= 18) break;
+                }
+            } finally {
+                pool.shutdownNow();
+            }
+        }
         return st;
     }
 
@@ -4465,7 +4874,14 @@ public final class AppleArt {
             // US/ID dulu, lalu GB/JP/KR/asal: editorial
             // bisa hanya ada di storefront tambahan.
             LinkedHashSet<String> storeSet = new LinkedHashSet<>(
-                    Arrays.asList("us", "id", "gb", "jp", "kr"));
+                    Arrays.asList("us", "id"));
+            for (String sc : scriptCountries(id.album + " "
+                    + id.title + " " + id.artist)) {
+                storeSet.add(sc.toLowerCase(Locale.ROOT));
+            }
+            storeSet.addAll(Arrays.asList(
+                    "gb", "jp", "kr", "tw", "hk", "sg", "au",
+                    "ca", "de", "fr", "br", "mx"));
             try {
                 String gl = ContentLocale.gl();
                 if (gl != null && gl.length() == 2)
@@ -4732,7 +5148,14 @@ public final class AppleArt {
             boolean notFound = false;
             boolean unknownStore = false;
             LinkedHashSet<String> storeSet = new LinkedHashSet<>(
-                    Arrays.asList("us", "id", "gb", "jp", "kr"));
+                    Arrays.asList("us", "id"));
+            for (String sc : scriptCountries(id.album + " "
+                    + id.title + " " + id.artist)) {
+                storeSet.add(sc.toLowerCase(Locale.ROOT));
+            }
+            storeSet.addAll(Arrays.asList(
+                    "gb", "jp", "kr", "tw", "hk", "sg", "au",
+                    "ca", "de", "fr", "br", "mx"));
             try {
                 String gl = ContentLocale.gl();
                 if (gl != null && gl.length() == 2) {
@@ -4984,6 +5407,21 @@ public final class AppleArt {
             }
         }
         if (titleFound) return false;
+        // Jalur Deluxe berjudul polos (Coco) wajib bukti
+        // lagu yang benar-benar ditemukan; halaman lagu
+        // tidak lengkap bukan bukti untuk jalur itu.
+        if (!editionMarkers(attrs.optString("name"))
+                .equals(id.edition)) {
+            return false;
+        }
+        // Jalur tahun-beda (Studio Cast) juga wajib bukti
+        // lagu yang benar-benar ditemukan.
+        int catalogYear = releaseYear(
+                attrs.optString("releaseDate"));
+        if (id.year > 0 && catalogYear > 0
+                && Math.abs(catalogYear - id.year) > 1) {
+            return false;
+        }
         // Halaman lagu tidak lengkap hanya meyakinkan
         // bila artis album sudah cocok; untuk artis
         // provisional itu bukan bukti apa pun.
