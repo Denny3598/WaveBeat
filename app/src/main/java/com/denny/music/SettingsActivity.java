@@ -946,7 +946,7 @@ public class SettingsActivity extends Activity {
         updBtnBg.setColor(dark ? 0xFF14532D : 0xFFDCFCE7);
         updBtnBg.setCornerRadius(Ui.dp(this,18));
         upd.setBackground(updBtnBg);
-        upd.setElevation(Ui.dp(this,2));
+        upd.setElevation(0);
         Ui.IconView updGlyph = new Ui.IconView(this, Ui.IconView.DOWNLOAD);
         updGlyph.setIconColor(dark ? 0xFF86EFAC : 0xFF16A34A);
         updGlyph.setStrokeUnits(2.4f);
@@ -990,7 +990,7 @@ public class SettingsActivity extends Activity {
         whatsBtnBg.setColor(dark ? 0xFF451A03 : 0xFFFEF3C7);
         whatsBtnBg.setCornerRadius(Ui.dp(this,18));
         whats.setBackground(whatsBtnBg);
-        whats.setElevation(Ui.dp(this,2));
+        whats.setElevation(0);
         Ui.IconView whatsGlyph = new Ui.IconView(this, Ui.IconView.SPARKLE);
         whatsGlyph.setIconColor(dark ? 0xFFFCD34D : 0xFFB45309);
         whatsGlyph.setStrokeUnits(2.4f);
@@ -1034,10 +1034,10 @@ public class SettingsActivity extends Activity {
         LinearLayout pillRow = new LinearLayout(this); pillRow.setGravity(Gravity.CENTER); pillRow.addView(pill);
         col.addView(pillRow, topLp(10));
         String[][] points = {
-            {t("Equalizer lebih ringkas","Tidier Equalizer"), t("Tombol utama lama dihilangkan, tombol tambah dan panah dikecilkan.","Old master toggle removed, plus and arrow buttons smaller.")},
-            {t("Pilihan tanpa centang","Choices without checkmarks"), t("Kartu terpilih cukup berbingkai dan berlatar, di semua tempat.","Selected cards use border and background only, everywhere.")},
-            {t("Tampilan lebih lega","Roomier Appearance"), t("Warna aksen dua baris dan pratinjau tema lebih tinggi seperti ponsel.","Accent colours in two rows, taller phone-like theme previews.")},
-            {t("Perbarui dan What's new","Update and What's new"), t("Dua tombol besar hijau muda dan krem di kartu profil.","Two large pale-green and cream buttons on the profile card.")},
+            {t("Tombol Equalizer lebih pas","Better-sized Equalizer buttons"), t("Tombol tambah, panah, dan segarkan dikecilkan, tidak terlalu kecil.","Plus, arrow, and refresh buttons are smaller, but not too small.")},
+            {t("Nama bahasa lebih ringkas","Shorter language names"), t("Basa Sunda menjadi Sunda dan Basa Jawa menjadi Jawa.","Basa Sunda is now Sunda and Basa Jawa is now Jawa.")},
+            {t("Tombol profil lebih bersih","Cleaner profile buttons"), t("Bayangan di sudut Perbarui dan What's new dihilangkan.","Corner shadows on Update and What's new are removed.")},
+            {t("Ikuti Kami bertambah","More ways to follow"), t("Facebook dan X ditambahkan, tanpa YouTube.","Facebook and X added, without YouTube.")},
         };
         for (String[] pt : points) {
             TextView h = Ui.text(this,"\u25CF  "+pt[0],16,true,p.text);
@@ -1258,8 +1258,10 @@ public class SettingsActivity extends Activity {
         card.addView(followHead, topLp(22));
         card.addView(aboutSocialRow(Ui.IconView.TIKTOK,0xFF111111,"TikTok","@dennydamara98","https://www.tiktok.com/@dennydamara98"), topLp(9));
         card.addView(aboutSocialRow(Ui.IconView.INSTAGRAM,0xFFEC4899,"Instagram","@its.denny1998","https://www.instagram.com/its.denny1998"), topLp(9));
-        card.addView(aboutSocialRow(Ui.IconView.GITHUB,0xFF111111,"GitHub","Denny3598","https://github.com/Denny3598"), topLp(9));
+        card.addView(aboutSocialRow(Ui.IconView.FACEBOOK,0xFF1877F2,"Facebook","Denny Damara","https://www.facebook.com/share/1QVGii9gqK/"), topLp(9));
         card.addView(aboutSocialRow(Ui.IconView.THREADS,0xFF111111,"Threads","@its.denny1998","https://www.threads.net/@its.denny1998"), topLp(9));
+        card.addView(aboutSocialRow(Ui.IconView.X_SOCIAL,0xFF111111,"X","@Dennydamara3598","https://x.com/Dennydamara3598"), topLp(9));
+        card.addView(aboutSocialRow(Ui.IconView.GITHUB,0xFF111111,"GitHub","Denny3598","https://github.com/Denny3598"), topLp(9));
         return card;
     }
 
@@ -4200,8 +4202,8 @@ public class SettingsActivity extends Activity {
         bg.setShape(GradientDrawable.OVAL);
         bg.setColor(dark ? p.surface2 : 0xFFF5F5F7);
         b.setBackground(bg);
-        int btnDp = bigGlyph ? 36 : 46;
-        b.addView(new FxGlyphView(glyph, p.text, bigGlyph ? 19 : 24),
+        int btnDp = bigGlyph ? 32 : 36;
+        b.addView(new FxGlyphView(glyph, p.text, bigGlyph ? 17 : 19),
                 Ui.centered(Ui.dp(this, btnDp), Ui.dp(this, btnDp)));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 Ui.dp(this, btnDp), Ui.dp(this, btnDp));
@@ -5875,12 +5877,18 @@ public class SettingsActivity extends Activity {
         col.addView(aboutSocialRow(Ui.IconView.INSTAGRAM, 0xFFEC4899,
                 "Instagram", "@its.denny1998",
                 "https://www.instagram.com/its.denny1998"), topLp(9));
-        col.addView(aboutSocialRow(Ui.IconView.GITHUB, 0xFF111111,
-                "GitHub", "Denny3598",
-                "https://github.com/Denny3598"), topLp(9));
+        col.addView(aboutSocialRow(Ui.IconView.FACEBOOK, 0xFF1877F2,
+                "Facebook", "Denny Damara",
+                "https://www.facebook.com/share/1QVGii9gqK/"), topLp(9));
         col.addView(aboutSocialRow(Ui.IconView.THREADS, 0xFF111111,
                 "Threads", "@its.denny1998",
                 "https://www.threads.net/@its.denny1998"), topLp(9));
+        col.addView(aboutSocialRow(Ui.IconView.X_SOCIAL, 0xFF111111,
+                "X", "@Dennydamara3598",
+                "https://x.com/Dennydamara3598"), topLp(9));
+        col.addView(aboutSocialRow(Ui.IconView.GITHUB, 0xFF111111,
+                "GitHub", "Denny3598",
+                "https://github.com/Denny3598"), topLp(9));
 
         TextView cta = Ui.text(this, t(
                 "Mantap! Mulai Dengerin \uD83C\uDFB6",
