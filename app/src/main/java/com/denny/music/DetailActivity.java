@@ -199,6 +199,11 @@ public class DetailActivity extends Activity implements Host {
     private int detailExplicitState = -1;
     private String detailCoverUrl = "";
     private String barcodeRequestedKey = "";
+    // Beta v1.29.22: barcode hanya diminta saat
+    // halaman terlihat, supaya render progresif
+    // halaman lama di latar tidak menimpa
+    // diagnostik album yang sedang dibuka.
+    private String[] barcodePendingArgs;
     private LinearLayout barcodeFooter;
     private String barcodeFooterKey = "";
     private String logoRequestedKey = "";
@@ -356,6 +361,11 @@ public class DetailActivity extends Activity implements Host {
             load();
         }
         refreshDetailMini();
+        if (barcodePendingArgs != null) {
+            String[] a = barcodePendingArgs;
+            barcodePendingArgs = null;
+            requestBarcode(a[0], a[1], a[2], a[3], a[4]);
+        }
         // Cover bergerak hanya jalan saat halaman terlihat.
         if (heroMotionArgs != null && heroMotionPlayer == null
                 && !offlineBlocked) {
@@ -1476,39 +1486,14 @@ public class DetailActivity extends Activity implements Host {
                 // sinkron, tidak hilang lalu muncul lagi.
                 fillBarcodeFooter(footer, barcodeCacheInfo);
             } else if (!bcKey.equals(barcodeRequestedKey)) {
-                barcodeRequestedKey = bcKey;
-                AppleArt.releaseInfo(this, title, bcArtist,
-                        bcFirst, bcMeta, detailExplicitState,
-                        detailCoverUrl, info -> {
-                            if (info != null
-                                    && !info.upc.isEmpty()) {
-                                barcodeCacheKey = bcKey;
-                                barcodeCacheInfo = info;
-                            } else if (bcKey.equals(
-                                    barcodeRequestedKey)) {
-                                // Hasil kosong tidak mengunci
-                                // halaman ini: render berikut
-                                // boleh meminta lagi (cache
-                                // negatif AppleArt tetap
-                                // mengatur jeda jaringan).
-                                barcodeRequestedKey = "";
-                            }
-                            if (destroyed || info == null
-                                    || info.upc.isEmpty()) {
-                                return;
-                            }
-                            // Render progresif membuat footer
-                            // baru selagi lookup berjalan.
-                            // Hasil untuk key yang sama harus
-                            // mengisi footer terbaru, bukan
-                            // dibuang karena generasinya lama.
-                            if (barcodeFooter != null
-                                    && bcKey.equals(
-                                            barcodeFooterKey)) {
-                                fillBarcodeFooter(
-                                        barcodeFooter, info);
-                            }
-                        });
+                if (resumed && !destroyed) {
+                    requestBarcode(bcKey, title, bcArtist,
+                            bcFirst, bcMeta);
+                } else {
+                    barcodePendingArgs = new String[]{
+                            bcKey, title, bcArtist,
+                            bcFirst, bcMeta};
+                }
             }
         }
 
@@ -1528,6 +1513,35 @@ public class DetailActivity extends Activity implements Host {
             content.addView(isArtist ? artistSectionView(s)
                     : detailSectionView(s));
         }
+    }
+
+    private void requestBarcode(String bcKey, String title,
+                                String bcArtist, String bcFirst,
+                                String bcMeta) {
+        if (bcKey.equals(barcodeRequestedKey)) return;
+        barcodeRequestedKey = bcKey;
+        AppleArt.releaseInfo(this, title, bcArtist,
+                bcFirst, bcMeta, detailExplicitState,
+                detailCoverUrl, info -> {
+                    if (info != null
+                            && !info.upc.isEmpty()) {
+                        barcodeCacheKey = bcKey;
+                        barcodeCacheInfo = info;
+                    } else if (bcKey.equals(
+                            barcodeRequestedKey)) {
+                        barcodeRequestedKey = "";
+                    }
+                    if (destroyed || info == null
+                            || info.upc.isEmpty()) {
+                        return;
+                    }
+                    if (barcodeFooter != null
+                            && bcKey.equals(
+                                    barcodeFooterKey)) {
+                        fillBarcodeFooter(
+                                barcodeFooter, info);
+                    }
+                });
     }
 
     /**
