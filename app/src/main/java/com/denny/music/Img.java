@@ -145,6 +145,54 @@ public final class Img {
         }
     }
 
+    /** Cache memori/disk sinkron tanpa jaringan: hero
+     *  artis terbaru harus sudah tampil pada frame
+     *  pertama, bukan menunggu callback async lalu
+     *  latar putih/foto thumbnail lama buram dulu.
+     *  Hanya file disk yang sudah ada yang didekode. */
+    public static Bitmap peekDisk(String url, int targetPx) {
+        if (url == null || url.isEmpty()) return null;
+        Bitmap hit = peek(url);
+        if (hit == null) hit = peek(thumb(url, targetPx));
+        if (hit != null && !hit.isRecycled()
+                && Math.max(hit.getWidth(), hit.getHeight())
+                        >= Math.min(targetPx, 320)) {
+            return hit;
+        }
+        String[] candidates = {thumb(url, targetPx), url};
+        for (String candidate : candidates) {
+            if (candidate == null || candidate.isEmpty()) continue;
+            byte[] bytes = readDisk(diskFile(candidate, targetPx));
+            if (bytes == null) continue;
+            try {
+                BitmapFactory.Options bounds =
+                        new BitmapFactory.Options();
+                bounds.inJustDecodeBounds = true;
+                BitmapFactory.decodeByteArray(
+                        bytes, 0, bytes.length, bounds);
+                int maxDim = Math.max(
+                        bounds.outWidth, bounds.outHeight);
+                if (maxDim <= 0) continue;
+                int sample = 1;
+                while (maxDim / (sample * 2)
+                        >= Math.max(48, targetPx)) {
+                    sample *= 2;
+                }
+                BitmapFactory.Options opts =
+                        new BitmapFactory.Options();
+                opts.inSampleSize = sample;
+                Bitmap bmp = BitmapFactory.decodeByteArray(
+                        bytes, 0, bytes.length, opts);
+                bmp = applyExifOrientation(bytes, bmp);
+                if (bmp != null && !bmp.isRecycled()) {
+                    putCache(cacheKey(candidate, targetPx), bmp);
+                    return bmp;
+                }
+            } catch (Throwable ignored) {}
+        }
+        return hit != null && !hit.isRecycled() ? hit : null;
+    }
+
     /** Muat melewati negative cache: untuk hero yang
      *  gagal saat jaringan bermasalah lalu halaman
      *  akhirnya tampil; kegagalan lama tidak boleh

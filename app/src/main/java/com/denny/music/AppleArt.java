@@ -7239,6 +7239,31 @@ public final class AppleArt {
     private static final Map<String, List<Callback>>
             ARTIST_PHOTO_INFLIGHT = new HashMap<>();
 
+    /** URL foto Apple terbaru dari cache persisten,
+     *  sinkron dan tanpa menunggu judul bukti halaman
+     *  tiba. Entri ini hanya pernah disimpan sesudah
+     *  nama persis + bukti judul cocok, jadi aman
+     *  dipakai sebagai seed frame pertama; jalur
+     *  artistPhotoUrl tetap memvalidasi/menyegarkan
+     *  sesudah lagu halaman tampil. */
+    public static String cachedArtistPhotoUrl(
+            Context ctx, String name) {
+        try {
+            String nameKey = norm(name == null ? "" : name);
+            if (nameKey.isEmpty()) return "";
+            SharedPreferences p = prefs(ctx);
+            String key = "artistPhoto1:" + nameKey;
+            String url = p.getString(key + ":url", "");
+            String titles = p.getString(key + ":titles", "");
+            if (url != null && !url.isEmpty()
+                    && titles != null && !titles.trim().isEmpty()
+                    && isAppleHost(url)) {
+                return url;
+            }
+        } catch (Throwable ignored) {}
+        return "";
+    }
+
     public static void artistPhotoUrl(Context ctx, String name,
                                         List<String> knownTitles,
                                         Callback cb) {

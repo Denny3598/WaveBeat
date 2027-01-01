@@ -190,6 +190,25 @@ public class DetailActivity extends Activity implements Host {
                     new Bitmap[]{raw, faded, blurred});
         }
     }
+    // Beta v1.29.23: hero artis terbaru dikunci per
+    // identitas artis, bukan URL cover. Membuka dari
+    // Cari membawa thumbnail kecil/URL lama, sedangkan
+    // foto terpilih Apple URL-nya beda; cache per URL
+    // lama miss sehingga frame pertama foto lama buram
+    // dan latar putih menunggu proses async. Entri:
+    // {Bitmap[]{raw,faded,blurred}, sourceUrl, apple?}.
+    private static final java.util.LinkedHashMap<String,
+            Object[]> ARTIST_HERO_LATEST =
+            new java.util.LinkedHashMap<String, Object[]>(
+                    16, 0.75f, true) {
+                @Override protected boolean
+                        removeEldestEntry(java.util.Map.Entry<
+                                String, Object[]> e) {
+                    return size() > 8;
+                }
+            };
+    private String artistHeroSeedSource = "";
+    private boolean artistHeroSeedApple = false;
     private boolean heroIsArtist = false;
     private String heroTitle = "";
     private android.graphics.Bitmap heroRawBitmap;
@@ -1221,13 +1240,29 @@ public class DetailActivity extends Activity implements Host {
         if (!cover.isEmpty()) {
             heroAlbum = isAlbum;
             heroLongMelt = isAlbum || isPlaylist || isPodcast;
+            // Beta v1.29.23: seed terbaru per artis
+            // sebelum heroView/frame pertama; hero yang
+            // dipertahankan antar render tidak diseed ulang.
+            boolean artistSeeded = isArtist && !keepHero
+                    && seedLatestArtistHero(title, cover);
             if (keepHero) {
                 refreshPreservedHero();
             } else {
                 content.addView(
                         heroView(p, cover, isArtist, title));
             }
-            loadHeroBitmaps(cover, isAlbum);
+            if (isArtist && !artistHeroSeedSource.isEmpty()
+                    && !artistHeroSeedSource.equals(cover)
+                    && !(artistPhotoState == 2
+                            && artistPhotoUrl.isEmpty())) {
+                // Thumbnail/cover awal yang lama tidak
+                // boleh menimpa hero terbaru; validasi
+                // foto Apple/YTM final tetap jalan di
+                // loadArtistPhoto sesudah bukti tiba.
+                loadHeroBitmaps(artistHeroSeedSource, false);
+            } else {
+                loadHeroBitmaps(cover, isAlbum);
+            }
             if (isArtist) {
                 loadArtistLogo(title);
                 loadArtistPhoto(title, cover);
@@ -2342,7 +2377,8 @@ public class DetailActivity extends Activity implements Host {
             String url = AppleArt.cachedArtistLogoUrl(
                     this, title, titles);
             if (!url.isEmpty()) {
-                android.graphics.Bitmap bmp = Img.peek(url);
+                android.graphics.Bitmap bmp =
+                        Img.peekDisk(url, 1000);
                 if (bmp != null && !bmp.isRecycled()) {
                     signatureBitmap = bmp;
                     signatureBitmapFor = title;
@@ -2448,6 +2484,157 @@ public class DetailActivity extends Activity implements Host {
                     nm.setVisibility(View.GONE);
                     nm.setAlpha(1f);
                 }).start();
+    }
+
+    private java.util.List<String> artistHeroKeys(String title) {
+        java.util.List<String> keys = new ArrayList<>();
+        String id = firstNonEmpty(item.browseId, item.artistId);
+        if (!id.isEmpty()) keys.add("id:" + id);
+        String name = nz(title).trim().toLowerCase(Locale.ROOT);
+        if (!name.isEmpty()) keys.add("name:" + name);
+        return keys;
+    }
+
+    private void rememberLatestArtistHero(
+            String title, String source, boolean apple,
+            Bitmap raw, Bitmap faded, Bitmap blurred) {
+        if (source == null || source.isEmpty()
+                || raw == null || faded == null
+                || blurred == null || raw.isRecycled()
+                || faded.isRecycled() || blurred.isRecycled()
+                || Math.max(raw.getWidth(), raw.getHeight())
+                        < 400) {
+            return;
+        }
+        Object[] entry = new Object[]{
+                new Bitmap[]{raw, faded, blurred},
+                source, apple};
+        synchronized (ARTIST_HERO_LATEST) {
+            for (String key : artistHeroKeys(title)) {
+                ARTIST_HERO_LATEST.put(key, entry);
+            }
+        }
+    }
+
+    private void installArtistHeroSeed(
+            String title, String source, boolean apple,
+            Bitmap raw, Bitmap faded, Bitmap blurred) {
+        heroRawBitmap = raw;
+        heroFadedBitmap = faded;
+        heroBackdrop = blurred;
+        heroBackdropPhoto = blurred;
+        heroBitmapKey = source + "|false|false";
+        artistHeroSeedSource = source;
+        artistHeroSeedApple = apple;
+        if (apple) artistPhotoUrl = source;
+        if (bgBlur != null && blurred != null
+                && !blurred.isRecycled()) {
+            bgBlur.animate().cancel();
+            bgBlur.setImageBitmap(blurred);
+            bgBlur.setAlpha(1f);
+        }
+        if (bgBlurNext != null) {
+            bgBlurNext.animate().cancel();
+            bgBlurNext.setAlpha(0f);
+        }
+        rememberLatestArtistHero(
+                title, source, apple, raw, faded, blurred);
+    }
+
+    /** Seed hero+latar artis terbaru sebelum frame
+     *  pertama. Urutan: bitmap terproses kunjungan
+     *  terakhir artis ini; foto Apple persisten yang
+     *  sudah terbukti + bitmap disk; cover halaman
+     *  resolusi hero dari disk. Thumbnail kecil hanya
+     *  dipakai untuk latar blur, tidak mengunci hero. */
+    private boolean seedLatestArtistHero(
+            String title, String cover) {
+        artistHeroSeedSource = "";
+        artistHeroSeedApple = false;
+        if (!heroTitle.isEmpty() && !title.equals(heroTitle)) {
+            heroRawBitmap = null;
+            heroFadedBitmap = null;
+            heroBackdrop = null;
+            heroBackdropPhoto = null;
+            heroBitmapKey = "";
+        }
+        Object[] latest = null;
+        synchronized (ARTIST_HERO_LATEST) {
+            for (String key : artistHeroKeys(title)) {
+                latest = ARTIST_HERO_LATEST.get(key);
+                if (latest != null) break;
+            }
+        }
+        if (latest != null && latest.length >= 3
+                && latest[0] instanceof Bitmap[]) {
+            Bitmap[] seed = (Bitmap[]) latest[0];
+            boolean valid = seed.length >= 3;
+            if (valid) {
+                for (Bitmap b : seed) {
+                    if (b == null || b.isRecycled()) {
+                        valid = false;
+                        break;
+                    }
+                }
+            }
+            if (valid) {
+                installArtistHeroSeed(title,
+                        String.valueOf(latest[1]),
+                        Boolean.TRUE.equals(latest[2]),
+                        seed[0], seed[1], seed[2]);
+                return true;
+            }
+        }
+        String appleUrl = AppleArt.cachedArtistPhotoUrl(
+                this, title);
+        String[] sources = appleUrl.isEmpty()
+                ? new String[]{cover}
+                : new String[]{appleUrl, cover};
+        for (int i = 0; i < sources.length; i++) {
+            String source = sources[i];
+            if (source == null || source.isEmpty()) continue;
+            Bitmap raw = Img.peekDisk(
+                    Img.thumb(source, 800), 800);
+            if (raw == null || raw.isRecycled()
+                    || Math.max(raw.getWidth(),
+                            raw.getHeight()) < 400) {
+                continue;
+            }
+            Bitmap faded = Img.fadeBottom(raw, 1f, false);
+            float seamF = (float) getResources()
+                    .getDisplayMetrics().widthPixels
+                    / Math.max(1, getResources()
+                            .getDisplayMetrics().heightPixels);
+            Bitmap blurred = Img.blurBg(
+                    raw, seamF * 1.1f, 1.08f, 0.97f);
+            if (faded == null || blurred == null) continue;
+            heroProcessedPut(source + "|false|false",
+                    raw, faded, blurred);
+            installArtistHeroSeed(title, source,
+                    i == 0 && !appleUrl.isEmpty(),
+                    raw, faded, blurred);
+            return true;
+        }
+        // Belum ada hero tajam di disk: latar tetap
+        // langsung dari thumbnail yang sudah ada,
+        // tidak putih menunggu unduhan/proses async.
+        Bitmap small = Img.peekDisk(cover, 320);
+        if (small != null && !small.isRecycled()) {
+            float seamF = (float) getResources()
+                    .getDisplayMetrics().widthPixels
+                    / Math.max(1, getResources()
+                            .getDisplayMetrics().heightPixels);
+            Bitmap blurred = Img.blurBg(
+                    small, seamF * 1.1f, 1.08f, 0.97f);
+            if (blurred != null && bgBlur != null) {
+                heroBackdrop = blurred;
+                heroBackdropPhoto = blurred;
+                bgBlur.animate().cancel();
+                bgBlur.setImageBitmap(blurred);
+                bgBlur.setAlpha(1f);
+            }
+        }
+        return false;
     }
 
     /** Cover memudar di bawah + latar blur, diproses off-main. */
@@ -2579,6 +2766,27 @@ public class DetailActivity extends Activity implements Host {
                                        Bitmap faded,
                                        Bitmap blurred,
                                        boolean animateBlur) {
+        if (pageIsArtist && raw != null && faded != null
+                && blurred != null) {
+            String source = heroBitmapKey;
+            int cut = source.lastIndexOf('|');
+            if (cut > 0) {
+                cut = source.lastIndexOf('|', cut - 1);
+                if (cut > 0) source = source.substring(0, cut);
+            }
+            boolean apple = source.equals(artistPhotoUrl)
+                    || (source.equals(artistHeroSeedSource)
+                            && artistHeroSeedApple);
+            rememberLatestArtistHero(
+                    firstNonEmpty(heroTitle, item.title),
+                    source, apple, raw, faded, blurred);
+            if (!source.isEmpty()
+                    && Math.max(raw.getWidth(),
+                            raw.getHeight()) >= 400) {
+                artistHeroSeedSource = source;
+                artistHeroSeedApple = apple;
+            }
+        }
         ImageView hero = findHeroImage();
         if (hero != null && faded != null) {
             // v1.29.10: foto terbaru masuk crossfade di
@@ -3015,6 +3223,16 @@ public class DetailActivity extends Activity implements Host {
                 if (!artistPhotoUrl.isEmpty()
                         && !artistPhotoUrl.equals(ytmCover)) {
                     loadHeroBitmaps(artistPhotoUrl, false);
+                } else if (artistPhotoState == 2
+                        && artistPhotoUrl.isEmpty()
+                        && !ytmCover.isEmpty()
+                        && !ytmCover.equals(
+                                artistHeroSeedSource)) {
+                    // Apple terbukti kosong: seed lama
+                    // dilepas, cover YTM final yang dipakai.
+                    artistHeroSeedSource = "";
+                    artistHeroSeedApple = false;
+                    loadHeroBitmaps(ytmCover, false);
                 }
                 return;
             }
@@ -3049,7 +3267,18 @@ public class DetailActivity extends Activity implements Host {
             // hasil tanpa bukti bukan keputusan akhir,
             // pencarian dicoba lagi begitu bukti tiba.
             artistPhotoState = artistPhotoHadProof ? 2 : 0;
-            if (url == null || url.isEmpty()) return;
+            if (url == null || url.isEmpty()) {
+                if (artistPhotoHadProof
+                        && !ytmCover.isEmpty()
+                        && !ytmCover.equals(
+                                artistHeroSeedSource)) {
+                    artistPhotoUrl = "";
+                    artistHeroSeedSource = "";
+                    artistHeroSeedApple = false;
+                    loadHeroBitmaps(ytmCover, false);
+                }
+                return;
+            }
             artistPhotoUrl = url;
             if (!url.equals(ytmCover)) {
                 loadHeroBitmaps(url, false);
