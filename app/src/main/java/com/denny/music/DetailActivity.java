@@ -209,6 +209,26 @@ public class DetailActivity extends Activity implements Host {
             };
     private String artistHeroSeedSource = "";
     private boolean artistHeroSeedApple = false;
+    // Beta v1.29.24 (Denny): urutan hero artis semua
+    // halaman artis -- foto lama HD dulu (latar blur
+    // gaya yang sama, tidak diubah), lalu foto
+    // terbaru, lalu video cover langsung berubah dan
+    // latar mengikuti video. Foto terbaru/video yang
+    // tiba lebih dulu ditahan sebentar sampai tahap
+    // sebelumnya tampil; batas tunggu mencegah macet
+    // bila unduhan/lookup tahap sebelumnya gagal.
+    private String artistStageTitle = "";
+    private String artistOldCover = "";
+    private boolean artistOldShown = false;
+    private boolean artistNewestShown = false;
+    private boolean artistNewestFinal = false;
+    private String pendingArtistPhotoUrl = "";
+    private String pendingArtistMotionPath = "";
+    private String pendingArtistMotionKey = "";
+    private final Runnable pendingArtistPhotoTimeout =
+            () -> flushPendingArtistPhoto(true);
+    private final Runnable pendingArtistMotionTimeout =
+            () -> flushPendingArtistMotion(true);
     private boolean heroIsArtist = false;
     private String heroTitle = "";
     private android.graphics.Bitmap heroRawBitmap;
@@ -517,6 +537,10 @@ public class DetailActivity extends Activity implements Host {
     protected void onDestroy() {
         destroyed = true;
         mainHandler.removeCallbacks(miniPoll);
+        mainHandler.removeCallbacks(
+                pendingArtistPhotoTimeout);
+        mainHandler.removeCallbacks(
+                pendingArtistMotionTimeout);
         if (pendingPlaylistSearch != null) {
             mainHandler.removeCallbacks(pendingPlaylistSearch);
         }
@@ -1240,26 +1264,42 @@ public class DetailActivity extends Activity implements Host {
         if (!cover.isEmpty()) {
             heroAlbum = isAlbum;
             heroLongMelt = isAlbum || isPlaylist || isPodcast;
-            // Beta v1.29.23: seed terbaru per artis
-            // sebelum heroView/frame pertama; hero yang
-            // dipertahankan antar render tidak diseed ulang.
-            boolean artistSeeded = isArtist && !keepHero
-                    && seedLatestArtistHero(title, cover);
+            // Beta v1.29.24: seed foto LAMA versi HD
+            // sebelum heroView/frame pertama, bukan foto
+            // terbaru; hero yang dipertahankan antar
+            // render progresif tidak diseed ulang dan
+            // urutan tahapnya diteruskan.
+            if (isArtist && !keepHero) {
+                beginArtistHeroSequence(title, cover);
+            } else if (isArtist
+                    && !title.equals(artistStageTitle)) {
+                beginArtistHeroSequence(title, cover);
+            }
             if (keepHero) {
                 refreshPreservedHero();
             } else {
                 content.addView(
                         heroView(p, cover, isArtist, title));
             }
-            if (isArtist && !artistHeroSeedSource.isEmpty()
-                    && !artistHeroSeedSource.equals(cover)
-                    && !(artistPhotoState == 2
-                            && artistPhotoUrl.isEmpty())) {
-                // Thumbnail/cover awal yang lama tidak
-                // boleh menimpa hero terbaru; validasi
-                // foto Apple/YTM final tetap jalan di
-                // loadArtistPhoto sesudah bukti tiba.
-                loadHeroBitmaps(artistHeroSeedSource, false);
+            if (isArtist) {
+                boolean oldCoverChanged = false;
+                if (!cover.equals(artistOldCover)
+                        && !artistNewestShown
+                        && heroMotionPlayer == null) {
+                    // Cover header halaman yang menyusul
+                    // adalah foto lama yang sebenarnya:
+                    // ganti tahap lama sebelum foto
+                    // terbaru/video tampil.
+                    artistOldCover = cover;
+                    oldCoverChanged = true;
+                    if (!seedOldArtistHero(title, cover)) {
+                        artistOldShown = false;
+                    }
+                }
+                if (oldCoverChanged || !artistOldShown
+                        || !cover.equals(artistHeroSeedSource)) {
+                    loadHeroBitmaps(cover, false, 1080);
+                }
             } else {
                 loadHeroBitmaps(cover, isAlbum);
             }
@@ -2076,9 +2116,18 @@ public class DetailActivity extends Activity implements Host {
             if (seed != null) {
                 img.setImageBitmap(seed[1]);
             } else {
-                Bitmap raw = Img.peek(Img.thumb(cover, 800));
+                Bitmap raw = Img.peek(Img.thumb(cover, 1080));
+                if (raw == null) raw = Img.peek(Img.thumb(cover, 800));
                 if (raw == null) raw = Img.peek(cover);
-                if (raw != null && !raw.isRecycled()) {
+                // Artis: thumbnail kecil lama tidak
+                // direntangkan buram selagi versi HD-nya
+                // dimuat; latar blur berwarna tetap
+                // tampil di belakangnya (tidak putih).
+                boolean tooSmall = isArtist && raw != null
+                        && Math.max(raw.getWidth(),
+                                raw.getHeight()) < 400;
+                if (raw != null && !raw.isRecycled()
+                        && !tooSmall) {
                     img.setImageBitmap(raw);
                 }
             }
@@ -2541,65 +2590,65 @@ public class DetailActivity extends Activity implements Host {
                 title, source, apple, raw, faded, blurred);
     }
 
-    /** Seed hero+latar artis terbaru sebelum frame
-     *  pertama. Urutan: bitmap terproses kunjungan
-     *  terakhir artis ini; foto Apple persisten yang
-     *  sudah terbukti + bitmap disk; cover halaman
-     *  resolusi hero dari disk. Thumbnail kecil hanya
-     *  dipakai untuk latar blur, tidak mengunci hero. */
-    private boolean seedLatestArtistHero(
+    /** Mulai urutan hero artis baru: foto lama HD,
+     *  foto terbaru, lalu video. Cache hero terbaru
+     *  kunjungan sebelumnya tidak dipasang duluan. */
+    private void beginArtistHeroSequence(
             String title, String cover) {
+        mainHandler.removeCallbacks(
+                pendingArtistPhotoTimeout);
+        mainHandler.removeCallbacks(
+                pendingArtistMotionTimeout);
+        artistStageTitle = nz(title);
+        artistOldCover = nz(cover);
+        artistOldShown = false;
+        artistNewestShown = false;
+        artistNewestFinal = false;
+        pendingArtistPhotoUrl = "";
+        pendingArtistMotionPath = "";
+        pendingArtistMotionKey = "";
         artistHeroSeedSource = "";
         artistHeroSeedApple = false;
-        if (!heroTitle.isEmpty() && !title.equals(heroTitle)) {
-            heroRawBitmap = null;
-            heroFadedBitmap = null;
-            heroBackdrop = null;
-            heroBackdropPhoto = null;
-            heroBitmapKey = "";
+        heroRawBitmap = null;
+        heroFadedBitmap = null;
+        heroBitmapKey = "";
+        artistVideoBackdropActive = false;
+        artistBackdropAvg = 0;
+        seedOldArtistHero(title, cover);
+    }
+
+    /** Pasang foto lama versi HD + latar blur gaya
+     *  yang sama sebelum frame pertama bila bitmap
+     *  tajamnya sudah di memori/disk. Bila belum,
+     *  latar langsung dari thumbnail yang ada (tidak
+     *  putih) dan hero menunggu unduhan HD foto lama
+     *  yang sama -- thumbnail kecil tidak direntang
+     *  buram dan foto terbaru tidak mendahului. */
+    private boolean seedOldArtistHero(
+            String title, String cover) {
+        if (cover == null || cover.isEmpty()) return false;
+        Bitmap[] processed = heroProcessedGet(
+                cover + "|false|false");
+        if (processed != null
+                && Math.max(processed[0].getWidth(),
+                        processed[0].getHeight()) >= 400) {
+            installArtistHeroSeed(title, cover, false,
+                    processed[0], processed[1],
+                    processed[2]);
+            artistOldShown = true;
+            return true;
         }
-        Object[] latest = null;
-        synchronized (ARTIST_HERO_LATEST) {
-            for (String key : artistHeroKeys(title)) {
-                latest = ARTIST_HERO_LATEST.get(key);
-                if (latest != null) break;
-            }
+        Bitmap raw = Img.peekDisk(
+                Img.thumb(cover, 1080), 1080);
+        if (raw == null || raw.isRecycled()
+                || Math.max(raw.getWidth(),
+                        raw.getHeight()) < 400) {
+            raw = Img.peekDisk(
+                    Img.thumb(cover, 800), 800);
         }
-        if (latest != null && latest.length >= 3
-                && latest[0] instanceof Bitmap[]) {
-            Bitmap[] seed = (Bitmap[]) latest[0];
-            boolean valid = seed.length >= 3;
-            if (valid) {
-                for (Bitmap b : seed) {
-                    if (b == null || b.isRecycled()) {
-                        valid = false;
-                        break;
-                    }
-                }
-            }
-            if (valid) {
-                installArtistHeroSeed(title,
-                        String.valueOf(latest[1]),
-                        Boolean.TRUE.equals(latest[2]),
-                        seed[0], seed[1], seed[2]);
-                return true;
-            }
-        }
-        String appleUrl = AppleArt.cachedArtistPhotoUrl(
-                this, title);
-        String[] sources = appleUrl.isEmpty()
-                ? new String[]{cover}
-                : new String[]{appleUrl, cover};
-        for (int i = 0; i < sources.length; i++) {
-            String source = sources[i];
-            if (source == null || source.isEmpty()) continue;
-            Bitmap raw = Img.peekDisk(
-                    Img.thumb(source, 800), 800);
-            if (raw == null || raw.isRecycled()
-                    || Math.max(raw.getWidth(),
-                            raw.getHeight()) < 400) {
-                continue;
-            }
+        if (raw != null && !raw.isRecycled()
+                && Math.max(raw.getWidth(),
+                        raw.getHeight()) >= 400) {
             Bitmap faded = Img.fadeBottom(raw, 1f, false);
             float seamF = (float) getResources()
                     .getDisplayMetrics().widthPixels
@@ -2607,17 +2656,15 @@ public class DetailActivity extends Activity implements Host {
                             .getDisplayMetrics().heightPixels);
             Bitmap blurred = Img.blurBg(
                     raw, seamF * 1.1f, 1.08f, 0.97f);
-            if (faded == null || blurred == null) continue;
-            heroProcessedPut(source + "|false|false",
-                    raw, faded, blurred);
-            installArtistHeroSeed(title, source,
-                    i == 0 && !appleUrl.isEmpty(),
-                    raw, faded, blurred);
-            return true;
+            if (faded != null && blurred != null) {
+                heroProcessedPut(cover + "|false|false",
+                        raw, faded, blurred);
+                installArtistHeroSeed(title, cover, false,
+                        raw, faded, blurred);
+                artistOldShown = true;
+                return true;
+            }
         }
-        // Belum ada hero tajam di disk: latar tetap
-        // langsung dari thumbnail yang sudah ada,
-        // tidak putih menunggu unduhan/proses async.
         Bitmap small = Img.peekDisk(cover, 320);
         if (small != null && !small.isRecycled()) {
             float seamF = (float) getResources()
@@ -2632,9 +2679,71 @@ public class DetailActivity extends Activity implements Host {
                 bgBlur.animate().cancel();
                 bgBlur.setImageBitmap(blurred);
                 bgBlur.setAlpha(1f);
+                if (bgBlurNext != null) {
+                    bgBlurNext.animate().cancel();
+                    bgBlurNext.setAlpha(0f);
+                }
             }
         }
         return false;
+    }
+
+    /** Foto terbaru hanya tampil sesudah foto lama
+     *  HD tampil (atau batas tunggu lewat). */
+    private void requestArtistNewestPhoto(String url) {
+        if (url == null || url.isEmpty()) return;
+        if (url.equals(artistOldCover)) {
+            artistNewestShown = artistOldShown;
+            artistNewestFinal = true;
+            flushPendingArtistMotion(false);
+            return;
+        }
+        if (!artistOldShown
+                && heroMotionPlayer == null) {
+            pendingArtistPhotoUrl = url;
+            mainHandler.removeCallbacks(
+                    pendingArtistPhotoTimeout);
+            mainHandler.postDelayed(
+                    pendingArtistPhotoTimeout, 2500L);
+            return;
+        }
+        pendingArtistPhotoUrl = "";
+        loadHeroBitmaps(url, false, 1080);
+    }
+
+    private void flushPendingArtistPhoto(boolean force) {
+        if (pendingArtistPhotoUrl.isEmpty()) return;
+        if (!force && !artistOldShown) return;
+        String url = pendingArtistPhotoUrl;
+        pendingArtistPhotoUrl = "";
+        mainHandler.removeCallbacks(
+                pendingArtistPhotoTimeout);
+        if (!destroyed && pageIsArtist) {
+            loadHeroBitmaps(url, false, 1080);
+        }
+    }
+
+    /** Video hanya tampil sesudah foto terbaru
+     *  tampil, atau terbukti tidak ada foto terbaru;
+     *  batas tunggu mencegah video tertahan lookup
+     *  foto yang lambat/gagal. */
+    private void flushPendingArtistMotion(boolean force) {
+        if (pendingArtistMotionPath.isEmpty()) return;
+        if (!force && !(artistOldShown
+                && (artistNewestShown
+                        || artistNewestFinal))) {
+            return;
+        }
+        String path = pendingArtistMotionPath;
+        String key = pendingArtistMotionKey;
+        pendingArtistMotionPath = "";
+        pendingArtistMotionKey = "";
+        mainHandler.removeCallbacks(
+                pendingArtistMotionTimeout);
+        if (!destroyed && resumed && pageIsArtist
+                && key.equals(heroMotionFor)) {
+            startArtistMotion(path, key);
+        }
     }
 
     /** Cover memudar di bawah + latar blur, diproses off-main. */
@@ -2686,7 +2795,9 @@ public class DetailActivity extends Activity implements Host {
         Img.loadFresh(Img.thumb(cover, size), size, bmp -> {
             if (destroyed || gen != heroGen) return;
             if (bmp == null) {
-                if (size > 400) {
+                if (size > 800) {
+                    loadHeroBitmaps(cover, shortFade, 800);
+                } else if (size > 400) {
                     loadHeroBitmaps(cover, shortFade, 400);
                 } else if (!cover.equals(Img.thumb(cover, size))) {
                     Img.loadFresh(cover, 400, raw -> {
@@ -2786,6 +2897,16 @@ public class DetailActivity extends Activity implements Host {
                 artistHeroSeedSource = source;
                 artistHeroSeedApple = apple;
             }
+            // Tahap urutan v1.29.24 ditandai dari
+            // sumber yang benar-benar tampil.
+            if (source.equals(artistOldCover)) {
+                artistOldShown = true;
+            }
+            if (!artistPhotoUrl.isEmpty()
+                    && source.equals(artistPhotoUrl)) {
+                artistNewestShown = true;
+                artistNewestFinal = true;
+            }
         }
         ImageView hero = findHeroImage();
         if (hero != null && faded != null) {
@@ -2865,6 +2986,17 @@ public class DetailActivity extends Activity implements Host {
             refreshDetailFrosted();
         } else if (heroFadeColor != 0) {
             root.setBackgroundColor(heroFadeColor);
+        }
+        if (pageIsArtist) {
+            // Foto lama tampil -> foto terbaru yang
+            // menunggu langsung masuk; foto terbaru
+            // tampil -> video yang menunggu langsung
+            // berubah. Dipost supaya crossfade/latar
+            // tahap ini terpasang lebih dulu.
+            mainHandler.post(() -> {
+                flushPendingArtistPhoto(false);
+                flushPendingArtistMotion(false);
+            });
         }
     }
 
@@ -3220,19 +3352,15 @@ public class DetailActivity extends Activity implements Host {
                     || (artistPhotoState == 1
                             && (artistPhotoHadProof
                                     || titles.isEmpty()))) {
-                if (!artistPhotoUrl.isEmpty()
-                        && !artistPhotoUrl.equals(ytmCover)) {
-                    loadHeroBitmaps(artistPhotoUrl, false);
-                } else if (artistPhotoState == 2
-                        && artistPhotoUrl.isEmpty()
-                        && !ytmCover.isEmpty()
-                        && !ytmCover.equals(
-                                artistHeroSeedSource)) {
-                    // Apple terbukti kosong: seed lama
-                    // dilepas, cover YTM final yang dipakai.
-                    artistHeroSeedSource = "";
-                    artistHeroSeedApple = false;
-                    loadHeroBitmaps(ytmCover, false);
+                if (!artistPhotoUrl.isEmpty()) {
+                    requestArtistNewestPhoto(
+                            artistPhotoUrl);
+                } else if (artistPhotoState == 2) {
+                    // Apple terbukti kosong: foto lama
+                    // HD adalah foto final, video boleh
+                    // langsung sesudahnya.
+                    artistNewestFinal = true;
+                    flushPendingArtistMotion(false);
                 }
                 return;
             }
@@ -3268,21 +3396,15 @@ public class DetailActivity extends Activity implements Host {
             // pencarian dicoba lagi begitu bukti tiba.
             artistPhotoState = artistPhotoHadProof ? 2 : 0;
             if (url == null || url.isEmpty()) {
-                if (artistPhotoHadProof
-                        && !ytmCover.isEmpty()
-                        && !ytmCover.equals(
-                                artistHeroSeedSource)) {
+                if (artistPhotoHadProof) {
                     artistPhotoUrl = "";
-                    artistHeroSeedSource = "";
-                    artistHeroSeedApple = false;
-                    loadHeroBitmaps(ytmCover, false);
+                    artistNewestFinal = true;
+                    flushPendingArtistMotion(false);
                 }
                 return;
             }
             artistPhotoUrl = url;
-            if (!url.equals(ytmCover)) {
-                loadHeroBitmaps(url, false);
-            }
+            requestArtistNewestPhoto(url);
         });
     }
 
@@ -3460,6 +3582,7 @@ public class DetailActivity extends Activity implements Host {
                 && key.equals(heroMotionFor)
                 && resumed && !destroyed && !offlineBlocked) {
             attachHeroSurfaceListener();
+            flushPendingArtistMotion(false);
             return;
         }
         stopHeroMotion();
@@ -3479,28 +3602,53 @@ public class DetailActivity extends Activity implements Host {
             if (destroyed || !resumed || path.isEmpty()
                     || !key.equals(heroMotionFor)
                     || heroMotion == null) return;
-            if (heroMotionPlayer != null
-                    && path.equals(heroMotionPath)) {
-                attachHeroSurfaceListener();
-                reattachRetainedHeroSurfaceTexture();
-                if (heroMotionRecovery == null) {
-                    attachHeroSurface(heroMotionPlayer);
-                }
+            // Urutan v1.29.24: video menunggu foto
+            // lama HD lalu foto terbaru tampil, baru
+            // langsung berubah. Batas tunggu 2,5 detik
+            // supaya lookup foto lambat tidak menahan
+            // video terus-menerus.
+            if (!(artistOldShown
+                    && (artistNewestShown
+                            || artistNewestFinal))) {
+                pendingArtistMotionPath = path;
+                pendingArtistMotionKey = key;
+                mainHandler.removeCallbacks(
+                        pendingArtistMotionTimeout);
+                mainHandler.postDelayed(
+                        pendingArtistMotionTimeout, 2500L);
                 return;
             }
-            if (heroMotionPlayer != null) stopHeroMotion();
-            heroMotionFor = key;
-            heroMotionPath = path;
-            heroMotionErrorRetries = 0;
-            try {
-                heroMotionPlayer = new MediaPlayer();
-                attachHeroSurfaceListener();
-                prepareHeroMotionPlayer(
-                        heroMotionPlayer, path, key);
-            } catch (Throwable t) {
-                stopHeroMotion();
-            }
+            startArtistMotion(path, key);
         });
+    }
+
+    private void startArtistMotion(String path, String key) {
+        if (destroyed || !resumed || path == null
+                || path.isEmpty() || heroMotion == null) {
+            return;
+        }
+        if (heroMotionPlayer != null
+                && path.equals(heroMotionPath)) {
+            attachHeroSurfaceListener();
+            reattachRetainedHeroSurfaceTexture();
+            if (heroMotionRecovery == null) {
+                attachHeroSurface(heroMotionPlayer);
+            }
+            return;
+        }
+        if (heroMotionPlayer != null) stopHeroMotion();
+        heroMotionFor = key;
+        heroMotionRequestedKey = key;
+        heroMotionPath = path;
+        heroMotionErrorRetries = 0;
+        try {
+            heroMotionPlayer = new MediaPlayer();
+            attachHeroSurfaceListener();
+            prepareHeroMotionPlayer(
+                    heroMotionPlayer, path, key);
+        } catch (Throwable t) {
+            stopHeroMotion();
+        }
     }
 
     private void loadHeroMotion(String album, String artist,
@@ -3655,7 +3803,7 @@ public class DetailActivity extends Activity implements Host {
                         .setDuration(500).start();
             }
             if (pageIsArtist) {
-                scheduleArtistBackdropSample(350);
+                scheduleArtistBackdropSample(120);
             }
         });
         mp.setOnErrorListener((errored, what, extra) -> {
