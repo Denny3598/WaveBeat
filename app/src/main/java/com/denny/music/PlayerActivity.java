@@ -7560,7 +7560,20 @@ public class PlayerActivity extends Activity {
             // dua bait), posisi Y atas blok.
             float alphaF = 1f, swapF = 0f, drawScaleF = 1f;
             float yCur = 0f, enterDy = 0f, exitY = 0f;
+            // v1.29.7: kecepatan pegas geser naik bait/
+            // backing + skala. Redaman eksponensial lama
+            // mulai dengan kecepatan terbesar di frame
+            // pertama lalu melambat, terasa patah di awal;
+            // pegas teredam kritis mulai dari diam,
+            // mempercepat lalu melambat, dan kecepatan
+            // dipertahankan bila target berubah di tengah.
+            float yVel = 0f, scaleVel = 0f, backingVel = 0f;
             boolean ySet = false, exiting = false;
+            // Slot yang lahir dari transisi interlude
+            // memakai redaman lama persis sampai diam:
+            // interlude sudah mulus menurut Denny dan
+            // tidak diubah sama sekali.
+            boolean interludeRise = false;
             // v1.27.10: slot atas yang bait utamanya sudah
             // habis tetapi backing-nya belum: gambar backing
             // saja di atas bait berjalan.
@@ -7759,6 +7772,7 @@ public class PlayerActivity extends Activity {
             s.builtMode = -1;
             s.blockH = 0;
             s.backingF = 0f;
+            s.backingVel = 0f;
             s.backingFrameAt = 0;
             s.mainWords = l == null ? null
                     : effectiveWords(s.text, l.words,
@@ -7836,6 +7850,10 @@ public class PlayerActivity extends Activity {
             fillSlot(s, l, desiredLowerText);
             s.alphaF = 1f;
             s.swapF = 0f;
+            s.yVel = 0f;
+            s.scaleVel = 0f;
+            s.backingVel = 0f;
+            s.interludeRise = false;
             s.backingF = backingActiveAt(s, posMs) ? 1f : 0f;
             slots.add(s);
             dualSuppressed = false;
@@ -7867,6 +7885,9 @@ public class PlayerActivity extends Activity {
                     next = cand;
                 } else if (!cand.exiting) {
                     cand.exiting = true;
+                    cand.interludeRise = true;
+                    cand.yVel = 0f;
+                    cand.scaleVel = 0f;
                     cand.exitY = cand.ySet
                             ? cand.yCur - dp(6) : 0f;
                     cand.order = 90;
@@ -7885,6 +7906,10 @@ public class PlayerActivity extends Activity {
             }
             next.alphaF = 0f;
             next.swapF = 0f;
+            next.yVel = 0f;
+            next.scaleVel = 0f;
+            next.backingVel = 0f;
+            next.interludeRise = true;
             next.backingF = 0f;
             next.backingOnly = false;
             next.exiting = false;
@@ -7975,6 +8000,10 @@ public class PlayerActivity extends Activity {
                     s.drawScaleF = animate && !fromInterlude
                             ? 0.985f : 1f;
                     s.swapF = swapTarget;
+                    s.yVel = 0f;
+                    s.scaleVel = 0f;
+                    s.backingVel = 0f;
+                    s.interludeRise = fromInterlude;
                     s.backingF = !animate
                             && backingActiveAt(s, pos) ? 1f : 0f;
                     slots.add(s);
@@ -7987,6 +8016,10 @@ public class PlayerActivity extends Activity {
                         s.ySet = false;
                         s.enterDy = 0f;
                         s.drawScaleF = 1f;
+                        s.yVel = 0f;
+                        s.scaleVel = 0f;
+                        s.backingVel = 0f;
+                        s.interludeRise = false;
                         s.swapF = swapTarget;
                         s.backingF = backingActiveAt(s, pos)
                                 ? 1f : 0f;
@@ -7994,11 +8027,16 @@ public class PlayerActivity extends Activity {
                             && dLines.length == 1) {
                         // Bait hasil preload interlude: mulai
                         // dari alpha/geser lembut v1.27.
+                        s.interludeRise = true;
+                        s.yVel = 0f;
+                        s.scaleVel = 0f;
                         s.alphaF = 0.35f;
                         if (s.ySet) s.yCur += dp(6);
                         else s.enterDy = dp(6);
                     }
                 }
+                if (animate && !fromInterlude)
+                    s.interludeRise = false;
                 s.order = i;
                 s.exiting = false;
                 boolean newBackingOnly = dLines.length == 2
@@ -8028,8 +8066,10 @@ public class PlayerActivity extends Activity {
                 if (backingActiveAt(s, pos)
                         && (i == 0 || dLines.length == 1
                                 || pos > dLines[i].backingStartMs
-                                        + 300))
+                                        + 300)) {
                     s.backingF = 1f;
+                    s.backingVel = 0f;
+                }
                 matched.add(s);
             }
             // Slot yang tidak lagi diinginkan: keluar
@@ -8048,6 +8088,7 @@ public class PlayerActivity extends Activity {
                         s.exiting = true;
                         s.exitY = s.ySet ? s.yCur - dp(6) : 0f;
                     }
+                    if (!fromInterlude) s.interludeRise = false;
                     s.order = 90;
                 }
             }
@@ -8066,7 +8107,10 @@ public class PlayerActivity extends Activity {
                 slots.remove(weakest);
             }
             layoutsDirty = true;
-            lastSlotFrameAt = 0;
+            // v1.29.7: jangan reset jam frame di sini.
+            // Reset membuat frame pertama selalu dianggap
+            // 16ms walau baru saja digambar 2ms lalu,
+            // jadi langkah naik pertama kebesaran.
             snapNextDraw = !animate;
             updateContentDescription();
             invalidate();
@@ -8308,6 +8352,34 @@ public class PlayerActivity extends Activity {
             return Math.abs(target - out) <= eps ? target : out;
         }
 
+        // v1.29.7: pegas teredam kritis analitik untuk
+        // geser naik bait/backing (animasi yang sama,
+        // hanya dimuluskan): kecepatan awal nol, tidak
+        // overshoot, kecepatan dipertahankan saat target
+        // berubah, stabil di dt berapa pun. Mengembalikan
+        // {posisi, kecepatan per detik}.
+        private float[] spring(float cur, float vel,
+                               float target, float dtMs,
+                               float omega, float eps) {
+            float t = Math.max(0f, dtMs) / 1000f;
+            float d = cur - target;
+            // Kecepatan menuju target dibatasi supaya
+            // target yang berubah mendadak tidak membuat
+            // bait melewati target lalu balik (memantul).
+            float maxVel = omega * Math.abs(d);
+            if (vel * d < 0f && Math.abs(vel) > maxVel)
+                vel = Math.signum(vel) * maxVel;
+            float e = (float) Math.exp(-omega * t);
+            float a = vel + omega * d;
+            float next = target + (d + a * t) * e;
+            float nextVel = (vel - omega * a * t) * e;
+            if (Math.abs(target - next) <= eps
+                    && Math.abs(nextVel) <= eps * omega) {
+                return new float[]{target, 0f};
+            }
+            return new float[]{next, nextVel};
+        }
+
         @Override
         protected void onDraw(Canvas canvas) {
             super.onDraw(canvas);
@@ -8394,7 +8466,13 @@ public class PlayerActivity extends Activity {
                     s.swapF = swapTarget;
                     s.yCur = yTarget;
                     s.drawScaleF = 1f;
-                } else {
+                    s.yVel = 0f;
+                    s.scaleVel = 0f;
+                    s.interludeRise = false;
+                } else if (s.interludeRise || interlude) {
+                    // Transisi interlude persis seperti
+                    // sebelumnya (sudah mulus): redaman
+                    // lama untuk alpha/swap/y/skala.
                     s.alphaF = damp(s.alphaF, alphaTarget,
                             dt, 140f, 0.01f);
                     s.swapF = damp(s.swapF, swapTarget,
@@ -8403,11 +8481,36 @@ public class PlayerActivity extends Activity {
                             dt, 190f, 0.5f);
                     s.drawScaleF = damp(s.drawScaleF, 1f,
                             dt, 130f, 0.002f);
+                    s.yVel = 0f;
+                    s.scaleVel = 0f;
+                    if (s.yCur == yTarget
+                            && s.drawScaleF == 1f)
+                        s.interludeRise = false;
+                } else {
+                    s.alphaF = damp(s.alphaF, alphaTarget,
+                            dt, 140f, 0.01f);
+                    s.swapF = damp(s.swapF, swapTarget,
+                            dt, 150f, 0.01f);
+                    // dt dibatasi 34ms: frame yang telat
+                    // tidak membuat bait melompat mengejar;
+                    // geraknya melambat sebentar, bukan
+                    // patah. Pegas analitik tetap stabil.
+                    float sdt = Math.min(dt, 34f);
+                    float[] y = spring(s.yCur, s.yVel,
+                            yTarget, sdt, 11f, 0.2f);
+                    s.yCur = y[0];
+                    s.yVel = y[1];
+                    float[] sc = spring(s.drawScaleF,
+                            s.scaleVel, 1f, sdt, 12f, 0.001f);
+                    s.drawScaleF = sc[0];
+                    s.scaleVel = sc[1];
                 }
                 if (s.alphaF != alphaTarget
                         || s.swapF != swapTarget
                         || s.yCur != yTarget
-                        || s.drawScaleF != 1f) needFrame = true;
+                        || s.yVel != 0f
+                        || s.drawScaleF != 1f
+                        || s.scaleVel != 0f) needFrame = true;
                 if (!isPresent && s.alphaF <= 0.01f)
                     remove.add(s);
             }
@@ -8565,13 +8668,26 @@ public class PlayerActivity extends Activity {
                 float bTarget = bActive ? 1f : 0f;
                 if (reduceSlotAnim || snapNextDraw) {
                     s.backingF = bTarget;
-                } else {
+                    s.backingVel = 0f;
+                } else if (s.interludeRise || interlude) {
                     s.backingF += (bTarget - s.backingF)
                             * (1f - (float) Math.exp(-dt / 140f));
                     if (Math.abs(bTarget - s.backingF) < 0.01f)
                         s.backingF = bTarget;
+                    s.backingVel = 0f;
+                } else {
+                    // Backing naik 7dp mengikuti backingF:
+                    // pegas yang sama supaya awal naiknya
+                    // tidak menyentak.
+                    float[] bf = spring(s.backingF,
+                            s.backingVel, bTarget,
+                            Math.min(dt, 34f), 12f, 0.005f);
+                    s.backingF = Math.max(0f,
+                            Math.min(1f, bf[0]));
+                    s.backingVel = bf[1];
                 }
-                if (s.backingF != bTarget) needFrame = true;
+                if (s.backingF != bTarget
+                        || s.backingVel != 0f) needFrame = true;
                 if (s.backingF > 0.01f) {
                     if (!backingOnly) y += dp(s.backingGapDp);
                     boolean bSweep = s.backingWordsEff != null

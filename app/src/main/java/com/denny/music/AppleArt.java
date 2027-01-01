@@ -740,6 +740,74 @@ public final class AppleArt {
         return t.isEmpty() || t.equals("the") ? canon : t;
     }
 
+    private static boolean hasSoundtrackDescriptorCanon(
+            String canon) {
+        return canon != null
+                && (containsSoundtrackDescriptor(canon)
+                        || canon.endsWith(" soundtrack"));
+    }
+
+    /** Frasa dasar bila seluruh judul adalah pengulangan
+     *  persis frasa itu ("coklat stroberi coklat
+     *  stroberi" -> "coklat stroberi"), selain itu "". */
+    private static String repeatedPhraseBase(String stripped) {
+        if (stripped == null || stripped.isEmpty()) return "";
+        String[] words = stripped.split(" ");
+        if (words.length < 2) return "";
+        for (int baseLen = 1; baseLen <= words.length / 2;
+                baseLen++) {
+            if (words.length % baseLen != 0) continue;
+            boolean repeated = true;
+            for (int i = baseLen; i < words.length; i++) {
+                if (!words[i].equals(words[i % baseLen])) {
+                    repeated = false;
+                    break;
+                }
+            }
+            if (!repeated) continue;
+            StringBuilder base = new StringBuilder();
+            for (int i = 0; i < baseLen; i++) {
+                if (base.length() > 0) base.append(' ');
+                base.append(words[i]);
+            }
+            String out = base.toString();
+            return out.length() >= 3 || hasNonAscii(out)
+                    ? out : "";
+        }
+        return "";
+    }
+
+    /** Judul utama terulang di dalam kurung soundtrack:
+     *  "Coklat Stroberi (Coklat Stroberi Original
+     *  Soundtrack)" vs "Coklat Stroberi (Original
+     *  Soundtrack)". Sesudah deskriptor dibuang sisi
+     *  panjang adalah pengulangan persis judul sisi
+     *  pendek. Hanya varian soundtrack; judul berulang
+     *  biasa tanpa deskriptor bukan jalur ini. */
+    private static boolean repeatedSoundtrackTitle(
+            String apple, String ours) {
+        if (apple == null || ours == null) return false;
+        String aCanon = canonTitle(apple);
+        String bCanon = canonTitle(ours);
+        String a = stripSoundtrackDescriptors(aCanon);
+        String b = stripSoundtrackDescriptors(bCanon);
+        if (a.isEmpty() || b.isEmpty() || a.equals(b)) {
+            return false;
+        }
+        String aBase = repeatedPhraseBase(a);
+        String bBase = repeatedPhraseBase(b);
+        String aCore = aBase.isEmpty() ? a : aBase;
+        String bCore = bBase.isEmpty() ? b : bBase;
+        if (!aCore.equals(bCore)) return false;
+        // Sisi yang terulang wajib membawa deskriptor
+        // soundtrack, supaya album berjudul pengulangan
+        // sungguhan tidak disamakan dengan judul pendek.
+        return (!aBase.isEmpty()
+                        && hasSoundtrackDescriptorCanon(aCanon))
+                || (!bBase.isEmpty()
+                        && hasSoundtrackDescriptorCanon(bCanon));
+    }
+
     /**
      * Skor judul khusus identitas rilisan: 100 bentuk mentah
      * persis, 90 canon sama sesudah deskriptor soundtrack
@@ -747,6 +815,9 @@ public final class AppleArt {
      * biasa (60 containment tetap ditolak releaseScore).
      * Bentuk persis tetap menang atas varian deskriptor,
      * jadi kandidat yang sudah tampil tidak tergeser.
+     * Judul utama terulang di kurung soundtrack juga 90,
+     * tetapi releaseScore mewajibkan bukti persis penuh
+     * (tipe/tahun/jumlah lagu/edisi + lagu katalog).
      */
     private static int releaseTitleScore(String apple,
                                          String ours) {
@@ -758,6 +829,7 @@ public final class AppleArt {
         String a = stripSoundtrackDescriptors(canonTitle(apple));
         String b = stripSoundtrackDescriptors(canonTitle(ours));
         if (!a.isEmpty() && a.equals(b)) return 90;
+        if (repeatedSoundtrackTitle(apple, ours)) return 90;
         return titleScore(apple, ours);
     }
 
@@ -1186,6 +1258,28 @@ public final class AppleArt {
                 && appleExplicit != id.explicitState) {
             return -1;
         }
+        // v1.29.7 poin 3: judul soundtrack terulang
+        // (Coklat Stroberi) hanya provisional seperti
+        // containment: tipe, tahun, jumlah lagu, dan
+        // edisi wajib persis sama dan judul lagu wajib
+        // diketahui supaya catalogMatches membuktikan
+        // lagu itu ada di rilisan kandidat. Artis kita
+        // Various Artists vs kredit nama penyanyi di
+        // katalog tetap provisional (skor 10) dan hanya
+        // lolos lewat bukti lagu katalog itu; retry
+        // tanpa bukti lagu tetap ditolak, edisi/tahun/
+        // jumlah lagu tetangga tidak pernah dipinjam.
+        if (ts >= 90 && repeatedSoundtrackTitle(appleName, ours)) {
+            boolean repeatedProof = !id.title.isEmpty()
+                    && editionMarkers(appleName).equals(id.edition)
+                    && id.type != TYPE_UNKNOWN
+                    && candidateType(appleName, appleTrackCount,
+                            appleSingle) == id.type
+                    && id.year > 0 && appleYear == id.year
+                    && id.trackCount > 0
+                    && appleTrackCount == id.trackCount;
+            if (!repeatedProof) return -1;
+        }
         if (ts < 90) {
             int ct0 = candidateType(appleName, appleTrackCount,
                     appleSingle);
@@ -1447,7 +1541,12 @@ public final class AppleArt {
         // positif lama hanya dimigrasi bila rating yang
         // dibuka tidak diketahui (rating diketahui =
         // lookup segar memilih kembaran yang benar).
-        final String key = "motion14:" + albumPart + "|" + artistPart
+        // v1.29.7 poin 3: motion14 -> motion15 (aturan
+        // judul soundtrack terulang); negatif lama tidak
+        // dibawa, file positif motion14 suffix+rating
+        // persis sama dimigrasi supaya cover yang sudah
+        // tampil tidak berubah.
+        final String key = "motion15:" + albumPart + "|" + artistPart
                 + "|" + identity.type + "|" + identity.year
                 + "|" + identity.trackCount + "|"
                 + identity.explicitState;
@@ -1618,7 +1717,10 @@ public final class AppleArt {
         // tidak menetap.
         // v1.29: releaseinfo8 -> releaseinfo9 + rating,
         // sama seperti motion14.
-        final String key = "releaseinfo9:" + albumPart + "|"
+        // v1.29.7 poin 3: releaseinfo9 -> releaseinfo10,
+        // sama seperti motion15; UPC positif lama
+        // suffix+rating persis sama dimigrasi.
+        final String key = "releaseinfo10:" + albumPart + "|"
                 + artistPart + "|" + identity.type + "|"
                 + identity.year + "|" + identity.trackCount
                 + "|" + identity.explicitState;
@@ -1679,29 +1781,40 @@ public final class AppleArt {
             ReleaseInfo current = readInfoCacheKey(p, key);
             if (current != null) {
                 INFO_CACHE_SOURCE.set(
-                        "cache barcode kunci persis releaseinfo9"
+                        "cache barcode kunci persis releaseinfo10"
                         + " (disimpan "
                         + diagTime(p.getLong(key + ":at", 0))
                         + ")");
                 return current;
             }
-            if (key.startsWith("releaseinfo9:")
-                    && key.endsWith("|-1")) {
+            if (key.startsWith("releaseinfo10:")) {
                 // Cache negatif lama sengaja tidak dibawa,
                 // tetapi UPC positif dimigrasi hanya dengan
-                // suffix identitas persis sama
-                // (releaseinfo6 dulu, lalu 5/4/3/2). Prov
-                // v2 ikut bila ada; tanpa prov, UPC
+                // suffix identitas persis sama. v1.29.7:
+                // releaseinfo9 suffix+rating persis sama
+                // dulu (barcode yang sudah tampil tidak
+                // berubah); rating tak diketahui lanjut ke
+                // releaseinfo8..2 tanpa rating. Prov v2
+                // ikut bila ada; tanpa prov, UPC
                 // divalidasi ulang pemanggil.
-                String suffix = key.substring(
-                        "releaseinfo9:".length(),
-                        key.length() - 3);
-                for (String prefix : new String[]{
-                        "releaseinfo8:", "releaseinfo7:",
-                        "releaseinfo6:", "releaseinfo5:",
-                        "releaseinfo4:", "releaseinfo3:",
-                        "releaseinfo2:"}) {
-                    String legacyKey = prefix + suffix;
+                String fullSuffix = key.substring(
+                        "releaseinfo10:".length());
+                List<String> legacyKeys = new ArrayList<>();
+                legacyKeys.add("releaseinfo9:" + fullSuffix);
+                if (key.endsWith("|-1")) {
+                    String suffix = fullSuffix.substring(
+                            0, fullSuffix.length() - 3);
+                    for (String prefix : new String[]{
+                            "releaseinfo8:", "releaseinfo7:",
+                            "releaseinfo6:", "releaseinfo5:",
+                            "releaseinfo4:", "releaseinfo3:",
+                            "releaseinfo2:"}) {
+                        legacyKeys.add(prefix + suffix);
+                    }
+                }
+                for (String legacyKey : legacyKeys) {
+                    String prefix = legacyKey.substring(
+                            0, legacyKey.indexOf(':') + 1);
                     ReleaseInfo legacy =
                             readInfoCacheKey(p, legacyKey);
                     if (legacy != null) {
@@ -2121,7 +2234,8 @@ public final class AppleArt {
         // Entri indeks lama motion6..11 tetap terbaca;
         // file positifnya dimigrasi, negatifnya tidak
         // pernah dibawa ke kunci motion12.
-        if (key == null || !(key.startsWith("motion14:")
+        if (key == null || !(key.startsWith("motion15:")
+                || key.startsWith("motion14:")
                 || key.startsWith("motion13:")
                 || key.startsWith("motion12:")
                 || key.startsWith("motion11:")
@@ -2387,11 +2501,18 @@ public final class AppleArt {
                         String suffix = albumPart + "|"
                                 + artistPart + "|" + type
                                 + "|" + year + "|" + count;
-                        String candidate = "motion14:" + suffix
+                        String candidate = "motion15:" + suffix
                                 + "|" + identity.explicitState;
                         if (candidate.equals(exactKey)) continue;
                         if (!fileNames.contains(
                                         sha256Hex(candidate)
+                                                + ".mp4")
+                                && !fileNames.contains(
+                                        sha256Hex("motion14:"
+                                                        + suffix
+                                                        + "|"
+                                                        + identity
+                                                                .explicitState)
                                                 + ".mp4")
                                 && !fileNames.contains(
                                         sha256Hex("motion13:"
@@ -2474,7 +2595,7 @@ public final class AppleArt {
                 if (validMp4(current)) {
                     MOTION_CACHE_KEY.set(key);
                     MOTION_CACHE_SOURCE.set(
-                            "file cache kunci persis motion14"
+                            "file cache kunci persis motion15"
                             + " (tersimpan "
                             + diagTime(current.lastModified())
                             + ", " + current.length()
@@ -2484,28 +2605,42 @@ public final class AppleArt {
                     rememberMotionFile(ctx, key);
                     return current.getAbsolutePath();
                 }
-                if (!key.startsWith("motion14:")
-                        || !key.endsWith("|-1")) return "";
-                // v1.27.8: kunci naik motion11 -> motion12
-                // supaya negatif definitif 3 hari beta
-                // (WILD 4316 menit) tidak menahan lookup;
-                // hanya file positif suffix persis sama
-                // yang dimigrasi (motion11 dulu, lalu
-                // 10/9/8/7/6). Prov ikut dimigrasi; prov
-                // v1/tanpa prov divalidasi ulang pemanggil.
-                String suffix = key.substring(
-                        "motion14:".length(), key.length() - 3);
+                if (!key.startsWith("motion15:")) return "";
+                // v1.29.7: file positif motion14 dengan
+                // suffix+rating persis sama dimigrasi dulu
+                // (cover yang sudah tampil tidak berubah,
+                // negatif motion14 tidak dibawa). Rating
+                // tak diketahui lanjut ke motion13..6 tanpa
+                // rating seperti sebelumnya. Prov ikut
+                // dimigrasi; prov v1/tanpa prov divalidasi
+                // ulang pemanggil.
+                String fullSuffix = key.substring(
+                        "motion15:".length());
+                List<String> legacyKeys = new ArrayList<>();
+                legacyKeys.add("motion14:" + fullSuffix);
+                if (key.endsWith("|-1")) {
+                    String suffix = fullSuffix.substring(
+                            0, fullSuffix.length() - 3);
+                    for (String prefix : new String[]{
+                            "motion13:", "motion12:",
+                            "motion11:", "motion10:",
+                            "motion9:", "motion8:",
+                            "motion7:", "motion6:"}) {
+                        legacyKeys.add(prefix + suffix);
+                    }
+                }
                 File legacy = null;
                 String legacyPrefix = "";
-                for (String prefix : new String[]{
-                        "motion13:", "motion12:", "motion11:",
-                        "motion10:", "motion9:",
-                        "motion8:", "motion7:", "motion6:"}) {
+                String suffix = fullSuffix;
+                for (String legacyKey : legacyKeys) {
                     File f = new File(dir,
-                            sha256Hex(prefix + suffix) + ".mp4");
+                            sha256Hex(legacyKey) + ".mp4");
                     if (validMp4(f)) {
                         legacy = f;
-                        legacyPrefix = prefix;
+                        legacyPrefix = legacyKey.substring(
+                                0, legacyKey.indexOf(':') + 1);
+                        suffix = legacyKey.substring(
+                                legacyPrefix.length());
                         break;
                     }
                 }
@@ -3799,7 +3934,14 @@ public final class AppleArt {
         // (dan sebaliknya). Rating tak diketahui: grup lama.
         String ratingBucket = id.explicitState >= 0
                 ? "|rating:" + cand.explicitState : "";
-        return stripSoundtrackDescriptors(canonTitle(cand.name))
+        String candCanon = canonTitle(cand.name);
+        String candTitle = stripSoundtrackDescriptors(candCanon);
+        String repeatedBase = repeatedPhraseBase(candTitle);
+        if (!repeatedBase.isEmpty()
+                && hasSoundtrackDescriptorCanon(candCanon)) {
+            candTitle = repeatedBase;
+        }
+        return candTitle
                 + "|" + typeGroup + "|" + edition + "|"
                 + cand.year + "|" + artistBucket + ratingBucket;
     }

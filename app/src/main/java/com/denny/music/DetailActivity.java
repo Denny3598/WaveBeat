@@ -199,6 +199,10 @@ public class DetailActivity extends Activity implements Host {
     private int artistBackdropAvg = 0;
     private boolean artistBackdropSampling = false;
     private String artistPhotoRequestedFor = "";
+    // v1.29.7: permintaan foto awal (sebelum lagu halaman
+    // tampil) tidak boleh mengunci dedupe; dicoba lagi
+    // begitu judul bukti tiba.
+    private boolean artistPhotoHadProof = false;
     private String artistBgDiagSource = "";
     private String artistPhotoUrl = "";
     private int photoDominantColor = 0;
@@ -2793,20 +2797,58 @@ public class DetailActivity extends Activity implements Host {
      *  terpilih lewat loadHeroBitmaps yang sama. */
     private void loadArtistPhoto(String title, String ytmCover) {
         if (title == null || title.isEmpty()) return;
-        if (title.equals(artistPhotoRequestedFor)) {
+        // Judul bukti: lagu utama + rilisan/lagu rak milik
+        // artis ini (rak artis lain/playlist tidak ikut).
+        List<String> titles = new ArrayList<>();
+        for (Api.Item song : originalSongs) {
+            if (!nz(song.title).isEmpty()) titles.add(song.title);
+            if (!nz(song.album).isEmpty()) titles.add(song.album);
+        }
+        if (detail != null && detail.shelves != null) {
+            for (Api.Section shelf : detail.shelves) {
+                if (shelf == null || shelf.items == null) continue;
+                for (Api.Item it : shelf.items) {
+                    if (it == null) continue;
+                    String kind = nz(it.kind);
+                    boolean release = "album".equals(kind)
+                            || "single".equals(kind)
+                            || "ep".equals(kind);
+                    boolean ownSong = "song".equals(kind)
+                            && title.equalsIgnoreCase(
+                                    nz(it.artist).trim());
+                    if (!release && !ownSong) continue;
+                    if (release && !nz(it.artist).trim().isEmpty()
+                            && !title.equalsIgnoreCase(
+                                    nz(it.artist).trim())) {
+                        continue;
+                    }
+                    if (!nz(it.title).isEmpty()) {
+                        titles.add(it.title);
+                    }
+                    if (!nz(it.album).isEmpty()) {
+                        titles.add(it.album);
+                    }
+                }
+            }
+        }
+        if (title.equals(artistPhotoRequestedFor)
+                && (artistPhotoHadProof || titles.isEmpty())) {
             if (!artistPhotoUrl.isEmpty()
                     && !artistPhotoUrl.equals(ytmCover)) {
                 loadHeroBitmaps(artistPhotoUrl, false);
             }
             return;
         }
-        artistPhotoRequestedFor = title;
-        artistPhotoUrl = "";
-        List<String> titles = new ArrayList<>();
-        for (Api.Item song : originalSongs) {
-            if (!nz(song.title).isEmpty()) titles.add(song.title);
-            if (!nz(song.album).isEmpty()) titles.add(song.album);
+        // v1.29.7: render awal tanpa lagu tidak lagi
+        // mengunci dedupe (Lady Gaga/Beyonce/DJ Emps:
+        // foto Apple tidak pernah dicari). Begitu judul
+        // bukti tiba, pencarian foto dicoba lagi; bagian
+        // video tidak diubah sama sekali.
+        if (!title.equals(artistPhotoRequestedFor)) {
+            artistPhotoUrl = "";
         }
+        artistPhotoRequestedFor = title;
+        artistPhotoHadProof = !titles.isEmpty();
         final int gen = loadGen;
         AppleArt.artistPhotoUrl(this, title, titles, url -> {
             if (destroyed || url == null || url.isEmpty()
@@ -4287,7 +4329,14 @@ public class DetailActivity extends Activity implements Host {
         box.setTextColor(p.text);
         box.setHintTextColor(p.muted);
         box.setBackground(Ui.rounded(p.surface2, Ui.dp(this, 999)));
-        box.setPadding(Ui.dp(this, 16), 0, Ui.dp(this, 16), 0);
+        // v1.29.7: font padding bawaan Plus Jakarta Sans
+        // asimetris (winAscent jauh lebih besar), tulisan
+        // terlihat turun dari tengah kolom. Tanpa font
+        // padding + geser 1dp, placeholder/teks ketikan
+        // tepat di tengah vertikal di semua playlist.
+        box.setIncludeFontPadding(false);
+        box.setPadding(Ui.dp(this, 16), 0, Ui.dp(this, 16),
+                Ui.dp(this, 1));
         box.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
         box.setTag("keepColor"); // jangan di-recolor dinamis
         if (!playlistQuery.isEmpty()) {
