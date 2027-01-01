@@ -1215,35 +1215,40 @@ public class SettingsActivity extends Activity {
         TextView tag = Ui.text(this,t("MUSIK UNTUK SEMUA SUASANA","MUSIC FOR EVERY MOOD"),12,true,0xFFBE185D);
         tag.setGravity(Gravity.CENTER); tag.setLetterSpacing(0.18f);
         card.addView(tag, topLp(4));
-        card.addView(Ui.text(this,t("Tentang WaveBeat","About WaveBeat"),20,true,0xFF111111), topLp(20));
-        LinearLayout pillRow = new LinearLayout(this);
-        pillRow.setOrientation(LinearLayout.HORIZONTAL);
-        pillRow.setGravity(Gravity.CENTER_VERTICAL);
+        // Pill versi di tengah di bawah logo/tagline.
         TextView pill = Ui.text(this,"v"+versionName()+" "+versionChannel(),13,true,0xFFFFFFFF);
         pill.setSingleLine(true); pill.setIncludeFontPadding(true);
+        pill.setGravity(Gravity.CENTER);
         GradientDrawable pb = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,new int[]{0xFF8B5CF6,0xFFEC4899});
         pb.setCornerRadius(Ui.dp(this,999)); pill.setBackground(pb);
         pill.setPadding(Ui.dp(this,13),Ui.dp(this,6),Ui.dp(this,13),Ui.dp(this,6));
-        pillRow.addView(pill);
-        // Pill + Halo wajib sebaris: satu baris, font padding
-        // hidup supaya emoji tidak turun/terpotong, teks
-        // mengecil seperlunya alih-alih membungkus.
-        TextView halo = Ui.text(this,t("Halo, Sobat Musik!","Hello, Music Friend!")+" \uD83D\uDC4B\uD83C\uDFA7",15.5f,true,0xFF111111);
+        LinearLayout.LayoutParams pillLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        pillLp.gravity = Gravity.CENTER_HORIZONTAL; pillLp.topMargin = Ui.dp(this,12);
+        card.addView(pill, pillLp);
+        // Tentang/Halo/deskripsi/Kenapa/Ikuti Kami di tengah;
+        // daftar Kenapa dan Ikuti Kami tetap sama persis.
+        TextView aboutHead = Ui.text(this,t("Tentang WaveBeat","About WaveBeat"),20,true,0xFF111111);
+        aboutHead.setGravity(Gravity.CENTER); aboutHead.setIncludeFontPadding(true);
+        card.addView(aboutHead, topLp(20));
+        // Headphone di kiri Halo, tangan melambai di kanan.
+        TextView halo = Ui.text(this,"\uD83C\uDFA7 "+t("Halo, Sobat Musik!","Hello, Music Friend!")+" \uD83D\uDC4B",15.5f,true,0xFF111111);
+        halo.setGravity(Gravity.CENTER);
         halo.setSingleLine(true);
         halo.setMaxLines(1);
         halo.setEllipsize(null);
         halo.setIncludeFontPadding(true);
         halo.setAutoSizeTextTypeUniformWithConfiguration(11,16,1,android.util.TypedValue.COMPLEX_UNIT_SP);
-        LinearLayout.LayoutParams haloLp = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        haloLp.leftMargin = Ui.dp(this,12);
-        pillRow.addView(halo, haloLp);
-        card.addView(pillRow, topLp(12));
-        card.addView(Ui.text(this,t(
+        card.addView(halo, topLp(8));
+        TextView desc = Ui.text(this,t(
             "WaveBeat adalah teman setiamu untuk mendengarkan musik, membuat playlist, dan menikmati beat favoritmu kapan saja, di mana saja. \uD83C\uDFB6\u2728",
             "WaveBeat is your loyal friend for listening to music, making playlists, and enjoying your favourite beats anytime, anywhere. \uD83C\uDFB6\u2728"),
-            14.5f,false,0xFF3F3F46), topLp(10));
-        card.addView(Ui.text(this,t("Kenapa WaveBeat?","Why WaveBeat?"),17,true,0xFF111111), topLp(20));
+            14.5f,false,0xFF3F3F46);
+        desc.setGravity(Gravity.CENTER); desc.setIncludeFontPadding(true);
+        card.addView(desc, topLp(10));
+        TextView whyHead = Ui.text(this,t("Kenapa WaveBeat?","Why WaveBeat?"),17,true,0xFF111111);
+        whyHead.setGravity(Gravity.CENTER); whyHead.setIncludeFontPadding(true);
+        card.addView(whyHead, topLp(20));
         String[][] feats = {
             {"\uD83C\uDFA7","0xFFEDE9FE",t("Musik Tanpa Batas","Unlimited Music"),t("Katalog YouTube Music siap menemani harimu","The YouTube Music catalogue for your day")},
             {"\uD83D\uDD0A","0xFFFCE7F3",t("Audio Jernih & Berkualitas","Clear, Quality Audio"),t("Kualitas mengikuti sumber dan koneksimu","Quality follows the source and your connection")},
@@ -1252,7 +1257,9 @@ public class SettingsActivity extends Activity {
             {"\uD83D\uDC96","0xFFFFEDD5",t("Gratis & Selalu Update","Free & Always Updated"),t("Pembaruan langsung dari dalam aplikasi","Updates right inside the app")},
         };
         for (String[] f : feats) card.addView(aboutFeatureRow(f[0],(int)Long.parseLong(f[1].substring(2),16),f[2],f[3]), topLp(9));
-        card.addView(Ui.text(this,t("Ikuti Kami","Follow Us"),17,true,0xFF111111), topLp(22));
+        TextView followHead = Ui.text(this,t("Ikuti Kami","Follow Us"),17,true,0xFF111111);
+        followHead.setGravity(Gravity.CENTER); followHead.setIncludeFontPadding(true);
+        card.addView(followHead, topLp(22));
         card.addView(aboutSocialRow(Ui.IconView.TIKTOK,0xFF111111,"TikTok","@dennydamara98","https://www.tiktok.com/@dennydamara98"), topLp(9));
         card.addView(aboutSocialRow(Ui.IconView.INSTAGRAM,0xFFEC4899,"Instagram","@its.denny1998","https://www.instagram.com/its.denny1998"), topLp(9));
         card.addView(aboutSocialRow(Ui.IconView.GITHUB,0xFF111111,"GitHub","Denny3598","https://github.com/Denny3598"), topLp(9));
@@ -3358,9 +3365,16 @@ public class SettingsActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         eqPillLp.gravity = Gravity.CENTER_HORIZONTAL;
         eqPillLp.topMargin = Ui.dp(this,10);
-        eqHeroCol.addView(heroPill(t("Equalizer","Equalizer") + " \u2022 "
+        // Pill keadaan sekaligus tombol aktif/nonaktif
+        // master: aktif merah muda terang, mati abu gelap.
+        final TextView eqPill = heroPill(t("Equalizer","Equalizer") + " \u2022 "
                 + (enabled[0] ? t("Aktif","On") : t("Mati","Off")),
-                enabled[0] ? 0xFF16A34A : 0xFF52525B), eqPillLp);
+                enabled[0] ? 0xFFFA2D55 : 0xFF52525B);
+        eqPill.setClickable(true);
+        eqPill.setFocusable(true);
+        eqPill.setContentDescription(t("Equalizer dan efek suara",
+                "Equalizer and sound effects"));
+        eqHeroCol.addView(eqPill, eqPillLp);
         eqHero.addView(eqHeroCol, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         col.addView(eqHero, topLp(20));
@@ -4107,6 +4121,13 @@ public class SettingsActivity extends Activity {
         // Master switch + buram saat mati (Tempo & nada tetap
         // aktif berwarna penuh).
         applyDim[0] = () -> {
+            eqPill.setText(t("Equalizer","Equalizer") + " \u2022 "
+                    + (enabled[0] ? t("Aktif","On") : t("Mati","Off")));
+            GradientDrawable eqPillBg = new GradientDrawable();
+            eqPillBg.setColor(enabled[0] ? 0xFFFA2D55 : 0xFF52525B);
+            eqPillBg.setCornerRadius(Ui.dp(this, 999));
+            eqPill.setBackground(eqPillBg);
+            eqPill.setSelected(enabled[0]);
             masterLabel.setText(enabled[0]
                     ? t("Aktif", "On")
                     : t("Mati (Tempo & nada tetap aktif)",
@@ -4133,6 +4154,8 @@ public class SettingsActivity extends Activity {
                 t("Equalizer dan efek suara",
                         "Equalizer and sound effects"));
         masterRow.addView(masterSwitch);
+        eqPill.setOnClickListener(v ->
+                masterSwitch.setChecked(!masterSwitch.isChecked()));
         Ui.ripple(masterRow, 0, dark);
         masterRow.setOnClickListener(v ->
                 masterSwitch.setChecked(
@@ -4513,11 +4536,22 @@ public class SettingsActivity extends Activity {
             super.onDraw(canvas);
             paint.getTextBounds(glyph, 0, glyph.length(),
                     bounds);
+            // Samakan besar tinta semua glyph (◎ kecil,
+            // ↕ besar, I tinggi): skala sisi terpanjang
+            // tinta ke 23dp yang sama, pusatkan persis.
+            float inkW = Math.max(1f, bounds.width());
+            float inkH = Math.max(1f, bounds.height());
+            float scale = Ui.dp(getContext(), 23)
+                    / Math.max(inkW, inkH);
+            canvas.save();
+            canvas.scale(scale, scale, getWidth() / 2f,
+                    getHeight() / 2f);
             float x = getWidth() / 2f
                     - (bounds.left + bounds.right) / 2f;
             float y = getHeight() / 2f
                     - (bounds.top + bounds.bottom) / 2f;
             canvas.drawText(glyph, x, y, paint);
+            canvas.restore();
         }
     }
 
@@ -4803,25 +4837,27 @@ public class SettingsActivity extends Activity {
         protected void onDraw(android.graphics.Canvas canvas) {
             super.onDraw(canvas);
             float cy = getHeight() / 2f;
-            float left = Ui.dp(getContext(), 8);
-            float right = getWidth() - Ui.dp(getContext(), 8);
+            // Bulatan lebih kecil (8dp), ruang ujung 10dp
+            // > radius: utuh kedua ujung. Bar rounded penuh.
+            float left = Ui.dp(getContext(), 10);
+            float right = getWidth() - Ui.dp(getContext(), 10);
             float x = left + fraction * (right - left);
+            float trackR = Ui.dp(getContext(), 2.5f);
             paint.setStyle(android.graphics.Paint.Style.FILL);
             paint.setColor(dark ? 0xFF636366 : 0xFFC7C7CC);
             canvas.drawRoundRect(new android.graphics.RectF(
-                    left, cy - Ui.dp(getContext(), 2.5f), right,
-                    cy + Ui.dp(getContext(), 2.5f)),
-                    Ui.dp(getContext(), 3), Ui.dp(getContext(), 3),
-                    paint);
+                    left, cy - trackR, right, cy + trackR),
+                    trackR, trackR, paint);
             paint.setColor(Ui.ACCENT);
-            canvas.drawRoundRect(new android.graphics.RectF(
-                    left, cy - Ui.dp(getContext(), 2.5f), x,
-                    cy + Ui.dp(getContext(), 2.5f)),
-                    Ui.dp(getContext(), 3), Ui.dp(getContext(), 3),
-                    paint);
-            canvas.drawCircle(x, cy, Ui.dp(getContext(), 11), paint);
-            paint.setColor(0xFFFFFFFF);
+            if (x > left) {
+                canvas.drawRoundRect(new android.graphics.RectF(
+                        left, cy - trackR,
+                        Math.max(x, left + trackR * 2), cy + trackR),
+                        trackR, trackR, paint);
+            }
             canvas.drawCircle(x, cy, Ui.dp(getContext(), 8), paint);
+            paint.setColor(dark ? 0xFF1C1C1E : 0xFFFFFFFF);
+            canvas.drawCircle(x, cy, Ui.dp(getContext(), 5.5f), paint);
         }
 
         @Override
@@ -4834,8 +4870,8 @@ public class SettingsActivity extends Activity {
                         getParent().requestDisallowInterceptTouchEvent(
                                 true);
                     }
-                    float left = Ui.dp(getContext(), 8);
-                    float right = getWidth() - Ui.dp(getContext(), 8);
+                    float left = Ui.dp(getContext(), 10);
+                    float right = getWidth() - Ui.dp(getContext(), 10);
                     float f = right <= left ? 0f
                             : (event.getX() - left) / (right - left);
                     f = Math.max(0f, Math.min(1f, f));
@@ -5124,7 +5160,7 @@ public class SettingsActivity extends Activity {
                         paint);
             }
             paint.setColor(thumbColor);
-            canvas.drawCircle(cx, thumbY, Ui.dp(getContext(), 10),
+            canvas.drawCircle(cx, thumbY, Ui.dp(getContext(), 8),
                     paint);
         }
 
