@@ -473,7 +473,7 @@ public class SettingsActivity extends Activity {
         // baru dibuka / scroll dipulihkan.
         col.addView(head, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this,42)));
         Ui.stickyHeaderButtons(head);
-        TextView title = Ui.text(this, categoryTitle(), 32, true, p.text);
+        TextView title = Ui.text(this, titleCaseWords(categoryTitle()), 32, true, p.text);
         title.setIncludeFontPadding(true);
         title.setPadding(0, Ui.dp(this,4), 0, Ui.dp(this,2));
         col.addView(title, topLp(16));
@@ -650,7 +650,7 @@ public class SettingsActivity extends Activity {
             col.addView(center, clp);
         }
         if (big != null && !big.isEmpty()) {
-            TextView b = Ui.text(this, big, 23, true, p.text);
+            TextView b = Ui.text(this, titleCaseWords(big), 23, true, p.text);
             b.setGravity(Gravity.CENTER);
             b.setIncludeFontPadding(true);
             LinearLayout.LayoutParams blp = topLp(16);
@@ -802,12 +802,31 @@ public class SettingsActivity extends Activity {
         }
     }
 
+    /** Judul Pengaturan: tiap kata diawali huruf besar
+     *  (Denny), nama khas seperti YouTube/WaveBeat/8D utuh. */
+    static String titleCaseWords(String title) {
+        if (title == null || title.isEmpty()) return title;
+        StringBuilder out = new StringBuilder(title.length());
+        boolean wordStart = true;
+        for (int i = 0; i < title.length(); i++) {
+            char ch = title.charAt(i);
+            if (Character.isLetter(ch)) {
+                out.append(wordStart ? Character.toUpperCase(ch) : ch);
+                wordStart = false;
+            } else {
+                out.append(ch);
+                if (ch == ' ' || ch == '-' || ch == '/' || ch == '(') wordStart = true;
+            }
+        }
+        return out.toString();
+    }
+
     /** Kepala kartu section: judul + keterangan, sejajar isi. */
     private void cardHeader(LinearLayout card, String title, String sub) {
         LinearLayout head = new LinearLayout(this);
         head.setOrientation(LinearLayout.VERTICAL);
         head.setPadding(Ui.dp(this,18), Ui.dp(this,17), Ui.dp(this,18), Ui.dp(this,4));
-        TextView t = Ui.text(this, title, 19, true, p.text);
+        TextView t = Ui.text(this, titleCaseWords(title), 19, true, p.text);
         t.setIncludeFontPadding(true);
         head.addView(t);
         if (sub != null && !sub.isEmpty()) {
@@ -819,7 +838,7 @@ public class SettingsActivity extends Activity {
     }
 
     private TextView cardSubLabel(String text) {
-        TextView t = Ui.text(this, text, 16, true, p.text);
+        TextView t = Ui.text(this, titleCaseWords(text), 16, true, p.text);
         t.setIncludeFontPadding(true);
         t.setPadding(Ui.dp(this,18), Ui.dp(this,16), Ui.dp(this,18), 0);
         return t;
@@ -862,7 +881,7 @@ public class SettingsActivity extends Activity {
                         : (dark ? p.surface2 : 0xFFF5F5F7));
                 if (sel) bg.setStroke(Ui.dp(this,2), 0xFFFA2D55);
                 cell.setBackground(bg);
-                TextView label = Ui.text(this, labels[idx], 14.5f, true, p.text);
+                TextView label = Ui.text(this, titleCaseWords(labels[idx]), 14.5f, true, p.text);
                 label.setGravity(Gravity.CENTER);
                 label.setMaxLines(2);
                 label.setEllipsize(null);
@@ -935,7 +954,7 @@ public class SettingsActivity extends Activity {
         LinearLayout head = new LinearLayout(this);
         head.setOrientation(LinearLayout.HORIZONTAL);
         head.setGravity(Gravity.CENTER_VERTICAL);
-        TextView t = Ui.text(this, title, 16.5f, true, p.text);
+        TextView t = Ui.text(this, titleCaseWords(title), 16.5f, true, p.text);
         t.setIncludeFontPadding(true);
         head.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         TextView v = Ui.text(this, value, 14.5f, true, 0xFFFA2D55);
@@ -1108,6 +1127,8 @@ public class SettingsActivity extends Activity {
         LinearLayout pillRow = new LinearLayout(this); pillRow.setGravity(Gravity.CENTER); pillRow.addView(pill);
         col.addView(pillRow, topLp(10));
         String[][] points = {
+            {"\uD83C\uDF10", t("Judul Bahasa lengkap","Full Language titles"), t("Bahasa Aplikasi, Bahasa Konten, Wilayah Konten, dan Romanisasi Lirik; semua judul Pengaturan tiap kata huruf besar.","App Language, Content Language, Content Region, and Lyrics Romanisation; every Settings title capitalises each word.")},
+            {"\uD83C\uDFA7", t("Jalur Drift Audio 8D baru","New 8D audio Drift path"), t("Jalur Drift terbuka melengkung mengelilingi kepala, di diagram besar dan mini.","The Drift path is an open curve around the head, in the big and mini diagrams.")},
             {"\uD83C\uDF08", t("Logo dan kartu Tentang baru","New logo and About card"), t("Logo gelombang oranye-ungu di Tentang dan What's new, kartu Tentang kini putih.","Orange-purple wave logo in About and What's new; the About card is now white.")},
             {"\uD83C\uDF10", t("Bahasa dan Wilayah terpisah","Language and Region split"), t("Kartu Bahasa dan Wilayah kini sendiri-sendiri di halaman Bahasa.","Language and Region now have their own cards on the Language page.")},
             {"\uD83C\uDFA4", t("Sumber lirik bertambah","More lyrics sources"), t("Musixmatch dan Genius ditambahkan di belakang sumber yang sudah ada.","Musixmatch and Genius added behind the existing sources.")},
@@ -1120,7 +1141,7 @@ public class SettingsActivity extends Activity {
             {"\uD83D\uDCF8", t("Foto artis terbaru","Latest artist photo"), t("Foto terbaru tetap tampil dan halaman artis tidak berkedip putih.","The latest photo stays and artist pages no longer flicker white.")},
         };
         for (String[] pt : points) {
-            TextView h = Ui.text(this,pt[0]+"  "+pt[1],16,true,p.text);
+            TextView h = Ui.text(this,pt[0]+"  "+titleCaseWords(pt[1]),16,true,p.text);
             col.addView(h, topLp(16));
             col.addView(Ui.text(this,pt[2],14,false,p.muted), topLp(4));
         }
@@ -1419,7 +1440,7 @@ public class SettingsActivity extends Activity {
             col.addView(gLang, topLp(18));
 
             LinearLayout gContent = group();
-            cardHeader(gContent, t("Bahasa","Language"),
+            cardHeader(gContent, t("Bahasa konten","Content language"),
                     t("Bahasa isi YouTube Music","YouTube Music content language"));
             TextView clNote = Ui.text(this, contentLanguageLabel(), 13, false, p.muted);
             clNote.setPadding(Ui.dp(this,18), Ui.dp(this,3), Ui.dp(this,18), 0);
@@ -1442,7 +1463,7 @@ public class SettingsActivity extends Activity {
             col.addView(gContent, topLp(18));
 
             LinearLayout gRegion = group();
-            cardHeader(gRegion, t("Wilayah","Region"),
+            cardHeader(gRegion, t("Wilayah konten","Content region"),
                     t("Negara isi YouTube Music","YouTube Music content country"));
             TextView crNote = Ui.text(this, contentRegionLabel(), 13, false, p.muted);
             crNote.setPadding(Ui.dp(this,18), Ui.dp(this,3), Ui.dp(this,18), 0);
@@ -2234,7 +2255,7 @@ public class SettingsActivity extends Activity {
         // Judul + subjudul membungkus (tidak terpotong
         // "…") di semua bahasa; nilai kanan dibatasi
         // lebarnya di valueRowTail supaya tidak menekan.
-        TextView labelTv = Ui.text(this, label,
+        TextView labelTv = Ui.text(this, titleCaseWords(label),
                 16.5f, false, p.text);
         labelTv.setMaxLines(2);
         labelTv.setEllipsize(null);
@@ -2490,7 +2511,7 @@ public class SettingsActivity extends Activity {
     }
 
     private TextView popupTitle(String title) {
-        TextView tv = Ui.text(this, title, 18, true, p.text);
+        TextView tv = Ui.text(this, titleCaseWords(title), 18, true, p.text);
         tv.setGravity(Gravity.CENTER);
         tv.setPadding(Ui.dp(this, 16), Ui.dp(this, 16),
                 Ui.dp(this, 16), Ui.dp(this, 8));
@@ -3169,7 +3190,7 @@ public class SettingsActivity extends Activity {
                         ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         headMetaLp.leftMargin = Ui.dp(this, 14);
         headMeta.addView(Ui.oneLine(Ui.text(this,
-                t("Ikon aplikasi", "App icon"), 24, true, p.text)));
+                titleCaseWords(t("Ikon aplikasi", "App icon")), 24, true, p.text)));
         headMeta.addView(Ui.oneLine(Ui.text(this,
                 t("Pengaturan", "Settings"), 14, false, p.muted)));
         headMeta.setTag(Ui.STICKY_SCROLL_AWAY_TAG);
@@ -3370,7 +3391,7 @@ public class SettingsActivity extends Activity {
         back.setOnClickListener(v -> { navAnimDir = -1; build(); });
         head.addView(back, new LinearLayout.LayoutParams(
                 Ui.dp(this, 42), Ui.dp(this, 42)));
-        TextView titleTv = Ui.text(this, title, 25, true, p.text);
+        TextView titleTv = Ui.text(this, titleCaseWords(title), 25, true, p.text);
         titleTv.setGravity(Gravity.CENTER);
         titleTv.setTag(Ui.STICKY_SCROLL_AWAY_TAG);
         head.addView(titleTv, new LinearLayout.LayoutParams(0,
@@ -4437,7 +4458,7 @@ public class SettingsActivity extends Activity {
         head.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout meta = new LinearLayout(this);
         meta.setOrientation(LinearLayout.VERTICAL);
-        meta.addView(Ui.oneLine(Ui.text(this, title, 19, true,
+        meta.addView(Ui.oneLine(Ui.text(this, titleCaseWords(title), 19, true,
                 p.text)));
         if (sub != null && !sub.isEmpty()) {
             meta.addView(Ui.text(this, sub, 13.5f, false, p.muted));
@@ -4651,7 +4672,7 @@ public class SettingsActivity extends Activity {
         LinearLayout.LayoutParams metaLp = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         metaLp.leftMargin = Ui.dp(this, 14);
-        meta.addView(Ui.oneLine(Ui.text(this, title, 16.5f, true,
+        meta.addView(Ui.oneLine(Ui.text(this, titleCaseWords(title), 16.5f, true,
                 p.text)));
         if (sub != null && !sub.isEmpty()) {
             meta.addView(Ui.text(this, sub, 13, false, p.muted));
@@ -5033,17 +5054,27 @@ public class SettingsActivity extends Activity {
                     x = Math.sin(t);
                     y = 0;
                     break;
-                case 3: // Drift
-                    // Frekuensi bulat (periodik 2pi): rumus
-                    // lama 0,7/1,9/1,1/2,3 tidak periodik,
-                    // jadi setelah satu putaran titik keluar
-                    // dari garis yang digambar (terbukti di
-                    // video Denny). |x|<=1, |y|<=0,8.
-                    x = 0.65 * Math.sin(t)
-                            + 0.35 * Math.sin(2 * t + 1.3);
-                    y = 0.55 * Math.sin(2 * t + 0.6)
-                            + 0.25 * Math.cos(3 * t);
+                case 3: { // Drift: kurva terbuka persis foto/
+                    // mock Denny — celah di kiri atas, meruncing
+                    // di kiri, menyapu ke ujung bawah, naik
+                    // cekung di kanan ke titik ungu kanan atas.
+                    // Titik berjalan di kurva yang sama lalu
+                    // kembali ke awal; audio tidak berubah.
+                    double u = ((t / (Math.PI * 2)) % 1 + 1) % 1;
+                    double[][] seg = {
+                        {-0.38,-0.60, -0.72,-0.48, -0.98,-0.25, -1.00,0.02},
+                        {-1.00,0.02, -0.82,0.38, -0.35,0.72, 0.10,1.00},
+                        {0.10,1.00, -0.02,0.62, 0.28,0.34, 0.62,-0.05},
+                        {0.62,-0.05, 0.88,-0.34, 0.82,-0.68, 0.45,-0.84}};
+                    int si = Math.min(3, (int) (u * 4));
+                    double v = u * 4 - si, w = 1 - v;
+                    double[] g = seg[si];
+                    x = w*w*w*g[0] + 3*w*w*v*g[2]
+                            + 3*w*v*v*g[4] + v*v*v*g[6];
+                    y = w*w*w*g[1] + 3*w*w*v*g[3]
+                            + 3*w*v*v*g[5] + v*v*v*g[7];
                     break;
+                }
                 default: // Figure-8 (lemniskat)
                     // Faktor x lama 1,35 membuat garis
                     // dimentokkan ke pinggir dan titik
@@ -5085,7 +5116,7 @@ public class SettingsActivity extends Activity {
                 if (i == 0) path.moveTo(pt[0], pt[1]);
                 else path.lineTo(pt[0], pt[1]);
             }
-            if (mode != 1) path.close();
+            if (mode != 1 && mode != 3) path.close();
             paint.setStyle(android.graphics.Paint.Style.STROKE);
             paint.setStrokeWidth(Math.max(1f,
                     Ui.dp(getContext(), 1.2f)));
