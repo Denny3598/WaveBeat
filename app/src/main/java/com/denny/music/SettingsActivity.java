@@ -1077,7 +1077,13 @@ public class SettingsActivity extends Activity {
         GradientDrawable bg = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
             new int[]{dark?0xFF1F2937:0xFFFFF1F2, dark?0xFF111827:0xFFEFF6FF});
         bg.setCornerRadius(Ui.dp(this,28));
-        col.setBackground(bg);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackground(bg);
+        scroll.setClipToOutline(true);
+        scroll.setFillViewport(false);
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.addView(col, new ScrollView.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         Ui.WaveBeatLogoView logo = new Ui.WaveBeatLogoView(this);
         LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(Ui.dp(this,132),Ui.dp(this,84));
         llp.gravity = Gravity.CENTER_HORIZONTAL;
@@ -1106,22 +1112,20 @@ public class SettingsActivity extends Activity {
             col.addView(h, topLp(16));
             col.addView(Ui.text(this,pt[2],14,false,p.muted), topLp(4));
         }
-        final AlertDialog[] dlg = new AlertDialog[1];
-        TextView close = Ui.text(this,t("Tutup","Close"),16,true,0xFFFFFFFF);
-        close.setGravity(Gravity.CENTER);
-        GradientDrawable cb = new GradientDrawable(); cb.setColor(0xFFFA2D55); cb.setCornerRadius(Ui.dp(this,999));
-        close.setBackground(cb);
-        close.setPadding(Ui.dp(this,18),Ui.dp(this,13),Ui.dp(this,18),Ui.dp(this,13));
-        close.setOnClickListener(v -> { if (dlg[0]!=null) dlg[0].dismiss(); });
-        col.addView(close, topLp(22));
-        dlg[0] = new AlertDialog.Builder(this).setView(col).create();
-        activeDialog = dlg[0];
-        if (dlg[0].getWindow()!=null) {
-            dlg[0].getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
-            dlg[0].getWindow().setDimAmount(0.34f);
-            dlg[0].getWindow().addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+        AlertDialog dlg = new AlertDialog.Builder(this).setView(scroll).create();
+        dlg.setCanceledOnTouchOutside(true);
+        dlg.setCancelable(true);
+        activeDialog = dlg;
+        if (dlg.getWindow()!=null) {
+            dlg.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
+            dlg.getWindow().setDimAmount(0.34f);
+            dlg.getWindow().addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
         }
-        dlg[0].show();
+        dlg.show();
+        if (dlg.getWindow()!=null) {
+            int maxH = (int)(getResources().getDisplayMetrics().heightPixels * 0.88f);
+            dlg.getWindow().setLayout(ViewGroup.LayoutParams.MATCH_PARENT, maxH);
+        }
     }
     private View themeCard() {
         LinearLayout card = group();
@@ -3731,19 +3735,19 @@ public class SettingsActivity extends Activity {
                         + "bass apply while stereo Width is "
                         + "above 0.")));
         soundBody.addView(fxSubLabel(t("SPASIAL", "SPATIAL")));
-        soundBody.addView(fxSliderRow(0xFF0D9488, "\u25CE",
+        soundBody.addView(fxSliderRow(0xFF0D9488, "\u21C4",
                 t("Crossfeed", "Crossfeed"),
                 t("Menyempitkan lebar stereo.",
                         "Narrows the stereo width."),
                 "fxCrossfeed", 100, 0, 100, pct -> pct + "%"));
-        soundBody.addView(fxSliderRow(0xFF0D9488, "\u25CE",
+        soundBody.addView(fxSliderRow(0xFF0D9488, "\u25D0",
                 t("Head shadow", "Head shadow"),
                 t("Pendekatan level: menyempitkan sisi.",
                         "Level approximation: narrows the side."),
                 "fxHeadShadow", 700, 100, 2000, v -> v + " Hz"));
         soundBody.addView(fxSubLabel(
                 t("KEKERASAN SUARA", "LOUDNESS")));
-        soundBody.addView(fxSliderRow(0xFFF97316, "\u266A",
+        soundBody.addView(fxSliderRow(0xFFF97316, "\u266B",
                 t("Volume boost", "Volume boost"),
                 t("Keluaran lebih keras; level tinggi bisa "
                                 + "distorsi.",
@@ -3756,7 +3760,7 @@ public class SettingsActivity extends Activity {
                         "Gain approximation, not real compression."),
                 "fxCompression", 0, 0, 100,
                 v -> v == 0 ? t("Mati", "Off") : v + "%"));
-        soundBody.addView(fxSwitchRow(0xFF3B82F6, "\u2758",
+        soundBody.addView(fxSwitchRow(0xFF3B82F6, "\u2261",
                 t("Normalisasi audio", "Normalize audio"),
                 t("Pendekatan gain tetap, bukan normalisasi asli.",
                         "Fixed-gain approximation, not real normalisation."),
@@ -3871,7 +3875,7 @@ public class SettingsActivity extends Activity {
                     prefs.edit().putInt("fxTempoPreset", 0).apply();
                     refreshTempoChips.run();
                 }));
-        tempoBody.addView(fxSliderRowRaw(0xFF8B5CF6, "\u2248",
+        tempoBody.addView(fxSliderRowRaw(0xFF8B5CF6, "\u266F",
                 t("Nada", "Pitch"),
                 t("Lebih tinggi/rendah, kecepatan tetap sama.",
                         "Higher or lower, the speed stays the same."),
@@ -3931,13 +3935,13 @@ public class SettingsActivity extends Activity {
                                 + "further apart."),
                 "fxStereoWidth", 50, -100, 100,
                 v -> (v > 0 ? "+" : "") + v + "%"));
-        stereoBody.addView(fxSliderRow(0xFF0D9488, "\u21C4",
+        stereoBody.addView(fxSliderRow(0xFF0D9488, "\u27F7",
                 t("Offset", "Offset"),
                 t("Pendekatan level sisi tunda.",
                         "Delayed-side level approximation."),
                 "fxStereoOffset", 30, 0, 100,
                 v -> (v / 10) + "," + (v % 10) + " ms"));
-        stereoBody.addView(fxSwitchRow(0xFFF59E0B, "\u21C4",
+        stereoBody.addView(fxSwitchRow(0xFFF59E0B, "\u25C1",
                 t("Lemahkan sisi kiri", "Weaken the left side"),
                 t("Mati berarti sisi kanan yang dilemahkan. "
                                 + "Pendekatan level, bukan tunda "
@@ -3946,7 +3950,7 @@ public class SettingsActivity extends Activity {
                                 + "Level approximation, not a "
                                 + "true delay."),
                 "fxDelayLeft", false));
-        stereoBody.addView(fxSwitchRow(0xFFF43F5E, "\u2248",
+        stereoBody.addView(fxSwitchRow(0xFFF43F5E, "\u25CF",
                 t("Bass tetap di tengah",
                         "Keep the bass centred"),
                 t("Pendekatan: lebar efektif dipotong.",
@@ -3978,24 +3982,24 @@ public class SettingsActivity extends Activity {
                         + "berpengaruh saat Jumlah di atas 0.",
                 "Room size, damping, and stereo width apply "
                         + "while Amount is above 0.")));
-        reverbBody.addView(fxSliderRow(0xFF3B82F6, "\u25CE",
+        reverbBody.addView(fxSliderRow(0xFF3B82F6, "\u2726",
                 t("Jumlah", "Amount"),
                 t("Seberapa banyak reverb yang terdengar.",
                         "How much reverb you hear."),
                 "fxReverbAmount", 0, 0, 100,
                 v -> v == 0 ? t("Mati", "Off") : v + "%"));
-        reverbBody.addView(fxSliderRow(0xFF0D9488, "\u2194",
+        reverbBody.addView(fxSliderRow(0xFF0D9488, "\u2302",
                 t("Ukuran ruangan", "Room size"),
                 t("Kecil dan rapat, atau besar dan panjang.",
                         "Small and tight, or big and long."),
                 "fxReverbRoom", 50, 0, 100, pct -> pct + "%"));
-        reverbBody.addView(fxSliderRow(0xFF22C55E, "\u2248",
+        reverbBody.addView(fxSliderRow(0xFF22C55E, "\u25D1",
                 t("Damping", "Damping"),
                 t("Makin tinggi = makin gelap; makin rendah = "
                                 + "makin cerah.",
                         "Higher = darker; lower = brighter."),
                 "fxReverbDamping", 50, 0, 100, pct -> pct + "%"));
-        reverbBody.addView(fxSliderRow(0xFFF59E0B, "\u21C4",
+        reverbBody.addView(fxSliderRow(0xFFF59E0B, "\u2922",
                 t("Lebar stereo", "Stereo width"),
                 t("Dari tengah sampai menyebar lebar.",
                         "From centered to spread wide."),
@@ -4100,7 +4104,7 @@ public class SettingsActivity extends Activity {
             if (i < modes.length - 1) d8Body.addView(fxDivider());
         }
         style8dRadios(radioDots, prefs.getInt("fx8dMode", 2));
-        d8Body.addView(fxSliderRowCb(0xFF8B5CF6, "\u25D4",
+        d8Body.addView(fxSliderRowCb(0xFF8B5CF6, "\u00BB",
                 t("Kecepatan", "Speed"),
                 t("Seberapa cepat mengelilingi.",
                         "How fast it goes around."),
@@ -4112,7 +4116,7 @@ public class SettingsActivity extends Activity {
                         mini.setSpeedSec(v);
                     }
                 }));
-        d8Body.addView(fxSliderRowCb(0xFF0D9488, "\u2194",
+        d8Body.addView(fxSliderRowCb(0xFF0D9488, "\u21E3",
                 t("Kedalaman", "Depth"),
                 t("Seberapa jauh ke sisi. Terbaik dengan "
                                 + "crossfeed dan peningkat stereo "
@@ -4275,8 +4279,8 @@ public class SettingsActivity extends Activity {
         bg.setShape(GradientDrawable.OVAL);
         bg.setColor(dark ? p.surface2 : 0xFFF5F5F7);
         b.setBackground(bg);
-        int btnDp = bigGlyph ? 28 : 32;
-        b.addView(new FxGlyphView(glyph, p.text, bigGlyph ? 15 : 17),
+        int btnDp = bigGlyph ? 24 : 28;
+        b.addView(new FxGlyphView(glyph, p.text, bigGlyph ? 13 : 15),
                 Ui.centered(Ui.dp(this, btnDp), Ui.dp(this, btnDp)));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 Ui.dp(this, btnDp), Ui.dp(this, btnDp));
