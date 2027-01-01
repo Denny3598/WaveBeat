@@ -53,6 +53,14 @@ public class SettingsActivity extends Activity {
     private static final int PAGE_EQUALIZER = 1;
     private static final int PAGE_DOWNLOADS = 2;
     private static final int PAGE_APP_ICONS = 3;
+    private static final int PAGE_TAMPILAN = 4;
+    private static final int PAGE_BAHASA = 5;
+    private static final int PAGE_PEMUTARAN = 6;
+    private static final int PAGE_LIRIK = 7;
+    private static final int PAGE_UNDUHAN = 8;
+    private static final int PAGE_AKUN = 9;
+    private static final int PAGE_TENTANG = 10;
+    private static final int PAGE_DIAGNOSTIK = 11;
     private int page = PAGE_MAIN;
     private int displayedPage = -1;
     private ScrollView currentScroll;
@@ -62,7 +70,7 @@ public class SettingsActivity extends Activity {
     // Posisi disimpan per halaman selama activity ini hidup
     // dan lewat Bundle saat recreate (tema/bahasa/font/
     // aksen/login/backup), bukan persisten antar bukaan.
-    private final int[] pageScrollY = new int[4];
+    private final int[] pageScrollY = new int[16];
     private ScrollView pendingScroll;
     private int pendingScrollPage = -1;
     private int pendingScrollY = 0;
@@ -103,6 +111,8 @@ public class SettingsActivity extends Activity {
                 showAppIconsPage();
             } else if (page == PAGE_EQUALIZER) {
                 showEqualizerPage();
+            } else if (page >= PAGE_TAMPILAN) {
+                showCategory(page);
             } else {
                 build();
             }
@@ -217,7 +227,7 @@ public class SettingsActivity extends Activity {
         super.onCreate(savedInstanceState);
         Ui.refreshAccent(this);
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
-        dark = "dark".equals(NativeData.theme(this));
+        dark = NativeData.isDark(this);
         langCode = Lang.code(this);
         p = Ui.palette(dark);
         setupWindow();
@@ -240,6 +250,8 @@ public class SettingsActivity extends Activity {
                 showAppIconsPage();
             } else if (page == PAGE_EQUALIZER) {
                 showEqualizerPage();
+            } else if (page >= PAGE_TAMPILAN) {
+                showCategory(page);
             } else {
                 build();
             }
@@ -335,46 +347,395 @@ public class SettingsActivity extends Activity {
         page = PAGE_MAIN;
         diagrams.clear();
         LinearLayout col = pageRoot();
+        TextView title = Ui.text(this, t("Pengaturan", "Settings"), 28, true, p.text);
+        title.setGravity(Gravity.CENTER);
+        col.addView(title);
+        col.addView(profileWithUpdateCard(), topLp(18));
+        LinearLayout cats = group();
+        cats.setLayoutParams(topLp(16));
+        Object[][] rows = {
+            {Ui.IconView.PALETTE, 0xFF7C3AED, 0xFF2563EB, t("Tampilan","Appearance"), t("Tema, warna aksen, ikon aplikasi","Theme, accent colour, app icon"), PAGE_TAMPILAN},
+            {Ui.IconView.GLOBE, 0xFF0EA5E9, 0xFF2563EB, t("Bahasa","Language"), t("Bahasa aplikasi, konten, wilayah","App language, content, region"), PAGE_BAHASA},
+            {Ui.IconView.PLAY, 0xFFF97316, 0xFFEF4444, t("Pemutaran","Playback"), t("Kualitas audio, crossfade, timer","Audio quality, crossfade, timer"), PAGE_PEMUTARAN},
+            {Ui.IconView.SORT, 0xFF111111, 0xFF4B4B4F, t("Equalizer","Equalizer"), t("Bass, vokal, treble, dan efek suara","Bass, vocals, treble, and sound effects"), PAGE_EQUALIZER},
+            {Ui.IconView.MIC, 0xFFEC4899, 0xFF7C3AED, t("Lirik","Lyrics"), t("Sumber, ukuran, dan font lirik","Lyrics source, size, and font"), PAGE_LIRIK},
+            {Ui.IconView.DOWNLOAD, 0xFF0EA5E9, 0xFF2563EB, t("Unduhan & Cache","Downloads & Cache"), t("Unduhan offline dan batas cache","Offline downloads and cache limit"), PAGE_UNDUHAN},
+            {Ui.IconView.PERSON, 0xFF22C55E, 0xFF16A34A, t("Akun","Account"), t("Login dan putar full","Sign-in and full playback"), PAGE_AKUN},
+            {Ui.IconView.INFO, 0xFF0EA5E9, 0xFF64748B, t("Tentang","About"), t("Versi, privasi, dan info WaveBeat","Version, privacy, and WaveBeat info"), PAGE_TENTANG},
+            {Ui.IconView.BUG, 0xFFF97316, 0xFFEF4444, t("Diagnostik","Diagnostics"), t("Catatan pemutaran dan halaman","Playback and page logs"), PAGE_DIAGNOSTIK},
+        };
+        for (int i = 0; i < rows.length; i++) {
+            Object[] r = rows[i];
+            final int target = (Integer) r[5];
+            cats.addView(valueRow((Integer) r[0], (Integer) r[1], (Integer) r[2],
+                    (String) r[3], (String) r[4], "",
+                    () -> { if (target == PAGE_EQUALIZER) showEqualizerPage(); else showCategory(target); }));
+            if (i < rows.length - 1) cats.addView(divider());
+        }
+        col.addView(cats);
+        TextView foot = Ui.text(this,
+                t("Dibuat dengan \u2764\uFE0F di Indonesia", "Made with \u2764\uFE0F in Indonesia")
+                + "\n\u00A9 " + java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
+                + " WaveBeat \u2022 " + t("Versi","Version") + " " + versionName()
+                + " " + versionChannel() + " \uD83C\uDF0A",
+                13, false, p.muted);
+        foot.setGravity(Gravity.CENTER);
+        col.addView(foot, topLp(22));
+    }
 
-        // Header tampilan awal: tanpa tombol kembali
-        // (Denny, lebih aesthetic); spacer simetris menjaga
-        // judul tetap persis di tengah dan tinggi header
-        // sama. Halaman turunan tetap punya tombol kembali.
-        // Tanpa sticky: header tak terlihat tidak boleh
-        // menetap dan memblokir sentuhan isi di bawahnya.
+    private void showCategory(int target) {
+        page = target;
+        buildCategoryBody();
+    }
+
+    private String categoryTitle() {
+        switch (page) {
+            case PAGE_TAMPILAN: return t("Tampilan","Appearance");
+            case PAGE_BAHASA: return t("Bahasa","Language");
+            case PAGE_PEMUTARAN: return t("Pemutaran","Playback");
+            case PAGE_LIRIK: return t("Lirik","Lyrics");
+            case PAGE_UNDUHAN: return t("Unduhan & Cache","Downloads & Cache");
+            case PAGE_AKUN: return t("Akun","Account");
+            case PAGE_TENTANG: return t("Tentang","About");
+            default: return t("Diagnostik","Diagnostics");
+        }
+    }
+    private String categorySubtitle() {
+        switch (page) {
+            case PAGE_TAMPILAN: return t("Tema, warna aksen, ikon aplikasi","Theme, accent colour, app icon");
+            case PAGE_BAHASA: return t("Bahasa aplikasi, konten, dan wilayah","App language, content, and region");
+            case PAGE_PEMUTARAN: return t("Kualitas audio, crossfade, dan timer","Audio quality, crossfade, and timer");
+            case PAGE_LIRIK: return t("Sumber, ukuran, dan font lirik","Lyrics source, size, and font");
+            case PAGE_UNDUHAN: return t("Unduhan offline dan batas cache","Offline downloads and cache limit");
+            case PAGE_AKUN: return t("Login dan putar full","Sign-in and full playback");
+            case PAGE_TENTANG: return t("Versi dan info WaveBeat.","Version and WaveBeat info.");
+            default: return t("Catatan pemutaran dan halaman","Playback and page logs");
+        }
+    }
+    private void categoryHeader(LinearLayout col) {
+        FrameLayout back = circleBtn(Ui.IconView.CHEVRON_LEFT);
+        back.setOnClickListener(v -> build());
         LinearLayout head = new LinearLayout(this);
         head.setOrientation(LinearLayout.HORIZONTAL);
-        head.setGravity(Gravity.CENTER_VERTICAL);
-        head.addView(new View(this), new LinearLayout.LayoutParams(
-                Ui.dp(this, 42), Ui.dp(this, 42)));
-        TextView title = Ui.text(this, t("Pengaturan", "Settings"),
-                25, true, p.text);
+        head.addView(back, new LinearLayout.LayoutParams(Ui.dp(this,42), Ui.dp(this,42)));
+        col.addView(head, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this,42)));
+        Ui.stickyHeaderButtons(head);
+        col.addView(Ui.text(this, categoryTitle(), 32, true, p.text), topLp(10));
+        col.addView(Ui.text(this, categorySubtitle(), 14, false, p.muted), topLp(4));
+        View hero = categoryHero();
+        if (hero != null) col.addView(hero, topLp(16));
+    }
+    private View heroCard(int c1, int c2, String big, String small) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(Ui.dp(this,20), Ui.dp(this,20), Ui.dp(this,20), Ui.dp(this,20));
+        GradientDrawable bg = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{c1,c2});
+        bg.setCornerRadius(Ui.dp(this,24));
+        card.setBackground(bg);
+        TextView b = Ui.text(this, big, 24, true, 0xFFFFFFFF);
+        card.addView(b);
+        TextView sm = Ui.text(this, small, 14, false, 0xE6FFFFFF);
+        card.addView(sm, topLp(6));
+        return card;
+    }
+    private View categoryHero() {
+        switch (page) {
+            case PAGE_BAHASA: {
+                String greet = t("Halo, Sobat Musik!","Hello, Music Friend!");
+                return heroCard(0xFF0EA5E9,0xFF7C3AED,greet,
+                    Lang.NAMES[Math.max(0,Lang.indexOf(langCode))] + " \u2022 " + t("Bahasa aktif","Active language"));
+            }
+            case PAGE_PEMUTARAN:
+                return heroCard(0xFFF97316,0xFFEC4899,t("Suara WaveBeat","WaveBeat Sound"),
+                    t("Kualitas, crossfade, dan timer tidur","Quality, crossfade, and sleep timer"));
+            case PAGE_LIRIK:
+                return heroCard(0xFF111827,0xFF7C3AED,
+                    "\u201CBernyanyi bersama di bawah bintang\u201D",
+                    t("Pratinjau lirik kata demi kata","Word-by-word lyrics preview"));
+            case PAGE_UNDUHAN: {
+                long bytes = 0;
+                try { java.io.File[] fs = Downloads.dir(this).listFiles(); if (fs != null) for (java.io.File f : fs) bytes += f.length(); } catch (Throwable ignored) {}
+                String used = bytes >= 1073741824L ? String.format(java.util.Locale.US,"%.1f GB",bytes/1073741824.0)
+                    : String.format(java.util.Locale.US,"%.0f MB",bytes/1048576.0);
+                return heroCard(0xFF0EA5E9,0xFF22C55E,used,
+                    t("Unduhan tersimpan di perangkat ini","Downloads stored on this device"));
+            }
+            case PAGE_AKUN: {
+                JSONObject acc = account();
+                boolean logged = acc != null && !acc.optString("name").isEmpty();
+                return heroCard(0xFF22C55E,0xFF0EA5E9,
+                    logged ? acc.optString("name") : t("Belum masuk","Not signed in"),
+                    logged ? t("Sudah masuk \u2022 Putar full","Signed in \u2022 Full playback")
+                           : t("Masuk supaya Beranda jadi personal","Sign in for a personal Home"));
+            }
+            case PAGE_DIAGNOSTIK:
+                return heroCard(0xFF16A34A,0xFF0EA5E9,t("Siap diperiksa","Ready to check"),
+                    t("Tanpa token atau alamat pribadi","No tokens or private addresses"));
+            default: return null;
+        }
+    }
+    private View profileWithUpdateCard() {
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        wrap.setBackground(cardBg());
+        wrap.setClipToOutline(true);
+        View prof = profileCard();
+        prof.setBackground(null);
+        wrap.addView(prof);
+        View div = new View(this);
+        div.setBackgroundColor(p.line);
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1,Ui.dp(this,1)));
+        dlp.leftMargin = Ui.dp(this,18); dlp.rightMargin = Ui.dp(this,18);
+        wrap.addView(div, dlp);
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        // Perbarui / Sudah terbaru + spinner titik hanya sesudah diklik
+        LinearLayout upd = new LinearLayout(this);
+        upd.setOrientation(LinearLayout.HORIZONTAL);
+        upd.setGravity(Gravity.CENTER);
+        upd.setPadding(Ui.dp(this,8),Ui.dp(this,14),Ui.dp(this,8),Ui.dp(this,14));
+        final android.widget.ProgressBar spin = new android.widget.ProgressBar(this);
+        spin.setVisibility(View.GONE);
+        upd.addView(spin, new LinearLayout.LayoutParams(Ui.dp(this,18),Ui.dp(this,18)));
+        final TextView updText = Ui.text(this, t("Perbarui","Update"), 15, true, p.text);
+        updText.setSingleLine(true);
+        updText.setAutoSizeTextTypeUniformWithConfiguration(10,15,1,android.util.TypedValue.COMPLEX_UNIT_SP);
+        LinearLayout.LayoutParams utlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,ViewGroup.LayoutParams.WRAP_CONTENT);
+        utlp.leftMargin = Ui.dp(this,6);
+        upd.addView(updText, utlp);
+        upd.setContentDescription(t("Perbarui","Update"));
+        upd.setFocusable(true);
+        Ui.ripple(upd, 18, dark);
+        final boolean[] checking = {false};
+        upd.setOnClickListener(v -> {
+            if (checking[0]) return;
+            checking[0] = true;
+            spin.setVisibility(View.VISIBLE);
+            Updater.checkManual(this, new Updater.ManualCallback() {
+                public void onUpToDate() {
+                    checking[0]=false; spin.setVisibility(View.GONE);
+                    updText.setText(t("Sudah terbaru","Up to date"));
+                }
+                public void onFinished() {
+                    checking[0]=false; spin.setVisibility(View.GONE);
+                    updText.setText(t("Perbarui","Update"));
+                }
+            });
+        });
+        row.addView(upd, new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1f));
+        View vdiv = new View(this); vdiv.setBackgroundColor(p.line);
+        row.addView(vdiv, new LinearLayout.LayoutParams(Math.max(1,Ui.dp(this,1)),ViewGroup.LayoutParams.MATCH_PARENT));
+        TextView whats = Ui.text(this, "What's new", 15, true, p.text);
+        whats.setGravity(Gravity.CENTER);
+        whats.setSingleLine(true);
+        whats.setAutoSizeTextTypeUniformWithConfiguration(10,15,1,android.util.TypedValue.COMPLEX_UNIT_SP);
+        whats.setPadding(Ui.dp(this,8),Ui.dp(this,14),Ui.dp(this,8),Ui.dp(this,14));
+        whats.setFocusable(true);
+        Ui.ripple(whats, 18, dark);
+        whats.setOnClickListener(v -> showWhatsNew());
+        row.addView(whats, new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1f));
+        wrap.addView(row);
+        return wrap;
+    }
+    private void showWhatsNew() {
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(Ui.dp(this,22),Ui.dp(this,20),Ui.dp(this,22),Ui.dp(this,20));
+        GradientDrawable bg = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+            new int[]{dark?0xFF1F2937:0xFFFFF1F2, dark?0xFF111827:0xFFEFF6FF});
+        bg.setCornerRadius(Ui.dp(this,28));
+        col.setBackground(bg);
+        Ui.WaveBeatLogoView logo = new Ui.WaveBeatLogoView(this);
+        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(Ui.dp(this,132),Ui.dp(this,84));
+        llp.gravity = Gravity.CENTER_HORIZONTAL;
+        col.addView(logo, llp);
+        TextView title = Ui.text(this,"What's new",26,true,p.text);
         title.setGravity(Gravity.CENTER);
-        head.addView(title, new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        head.addView(new View(this), new LinearLayout.LayoutParams(
-                Ui.dp(this, 42), Ui.dp(this, 42)));
-        col.addView(head);
+        col.addView(title, topLp(10));
+        TextView pill = Ui.text(this,"  v"+versionName()+" "+versionChannel()+"  ",13,true,0xFFFFFFFF);
+        GradientDrawable pb = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,new int[]{0xFF8B5CF6,0xFFEC4899});
+        pb.setCornerRadius(Ui.dp(this,999)); pill.setBackground(pb);
+        pill.setPadding(Ui.dp(this,10),Ui.dp(this,4),Ui.dp(this,10),Ui.dp(this,4));
+        LinearLayout pillRow = new LinearLayout(this); pillRow.setGravity(Gravity.CENTER); pillRow.addView(pill);
+        col.addView(pillRow, topLp(10));
+        String[][] points = {
+            {t("Pengaturan baru","New Settings"), t("Kategori rapi, subhalaman visual, Equalizer sendiri.","Tidy categories, visual subpages, its own Equalizer.")},
+            {t("Tema Sistem","System theme"), t("Terang, gelap, atau ikuti HP, warna aksen langsung.","Light, dark, or follow your phone, accent inline.")},
+            {t("Perbarui tanpa toast","Update without toast"), t("Tombol Perbarui berubah jadi Sudah terbaru.","The Update button becomes Up to date.")},
+        };
+        for (String[] pt : points) {
+            TextView h = Ui.text(this,"\u25CF  "+pt[0],16,true,p.text);
+            col.addView(h, topLp(16));
+            col.addView(Ui.text(this,pt[1],14,false,p.muted), topLp(4));
+        }
+        final AlertDialog[] dlg = new AlertDialog[1];
+        TextView close = Ui.text(this,t("Tutup","Close"),16,true,0xFFFFFFFF);
+        close.setGravity(Gravity.CENTER);
+        GradientDrawable cb = new GradientDrawable(); cb.setColor(0xFFFA2D55); cb.setCornerRadius(Ui.dp(this,999));
+        close.setBackground(cb);
+        close.setPadding(Ui.dp(this,18),Ui.dp(this,13),Ui.dp(this,18),Ui.dp(this,13));
+        close.setOnClickListener(v -> { if (dlg[0]!=null) dlg[0].dismiss(); });
+        col.addView(close, topLp(22));
+        dlg[0] = new AlertDialog.Builder(this).setView(col).create();
+        activeDialog = dlg[0];
+        if (dlg[0].getWindow()!=null) {
+            dlg[0].getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
+            dlg[0].getWindow().setDimAmount(0.34f);
+            dlg[0].getWindow().addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+        }
+        dlg[0].show();
+    }
+    private View themeCard() {
+        LinearLayout card = group();
+        LinearLayout inner = new LinearLayout(this);
+        inner.setOrientation(LinearLayout.VERTICAL);
+        inner.setPadding(Ui.dp(this,18),Ui.dp(this,16),Ui.dp(this,18),Ui.dp(this,18));
+        inner.addView(Ui.text(this,t("Tema","Theme"),18,true,p.text));
+        inner.addView(Ui.text(this,t("Terang, gelap, atau ikuti HP","Light, dark, or follow your phone"),13,false,p.muted), topLp(3));
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        String[][] modes = {{"system",t("Sistem","System")},{"light",t("Terang","Light")},{"dark",t("Gelap","Dark")}};
+        String cur = NativeData.theme(this);
+        for (int i=0;i<modes.length;i++) {
+            final String mode = modes[i][0];
+            LinearLayout cell = new LinearLayout(this);
+            cell.setOrientation(LinearLayout.VERTICAL);
+            cell.setGravity(Gravity.CENTER_HORIZONTAL);
+            cell.setPadding(Ui.dp(this,8),Ui.dp(this,12),Ui.dp(this,8),Ui.dp(this,12));
+            GradientDrawable cb = new GradientDrawable();
+            cb.setColor(mode.equals("dark")?0xFF111827:mode.equals("light")?0xFFFFFFFF:0xFFE5E7EB);
+            cb.setCornerRadius(Ui.dp(this,16));
+            cb.setStroke(Ui.dp(this,mode.equals(cur)?3:1), mode.equals(cur)?0xFFEC4899:p.line);
+            cell.setBackground(cb);
+            TextView phone = Ui.text(this, mode.equals("dark")?"\u25CF":mode.equals("light")?"\u25CB":"\u25D0", 28, true,
+                mode.equals("dark")?0xFFFFFFFF:0xFF111111);
+            phone.setGravity(Gravity.CENTER);
+            cell.addView(phone);
+            TextView label = Ui.text(this,(mode.equals(cur)?"\u25C9 ":"\u25CB ")+modes[i][1],14,true,
+                mode.equals("dark")?0xFFFFFFFF:0xFF111111);
+            label.setGravity(Gravity.CENTER);
+            cell.addView(label, topLp(8));
+            cell.setFocusable(true);
+            cell.setOnClickListener(v -> {
+                NativeData.setRaw(this, NativeData.KEY_THEME, JSONObject.quote(mode));
+                recreate();
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1f);
+            if (i>0) lp.leftMargin = Ui.dp(this,10);
+            row.addView(cell, lp);
+        }
+        inner.addView(row, topLp(14));
+        card.addView(inner);
+        return card;
+    }
+    private View accentCard() {
+        LinearLayout card = group();
+        LinearLayout inner = new LinearLayout(this);
+        inner.setOrientation(LinearLayout.VERTICAL);
+        inner.setPadding(Ui.dp(this,18),Ui.dp(this,16),Ui.dp(this,18),Ui.dp(this,18));
+        inner.addView(Ui.text(this,t("Warna aksen","Accent colour"),18,true,p.text));
+        inner.addView(Ui.text(this,t("Warna tombol dan sorotan","Button and highlight colour"),13,false,p.muted), topLp(3));
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        String[] labels = accentLabels();
+        int sel = accentSelected();
+        for (int i=0;i<ACCENT_COLORS.length && i<labels.length;i++) {
+            final int which = i;
+            LinearLayout cell = new LinearLayout(this);
+            cell.setOrientation(LinearLayout.VERTICAL);
+            cell.setGravity(Gravity.CENTER_HORIZONTAL);
+            FrameLayout circle = new FrameLayout(this);
+            GradientDrawable cb = new GradientDrawable();
+            cb.setShape(GradientDrawable.OVAL);
+            cb.setColor(ACCENT_COLORS[i]);
+            if (i==sel) cb.setStroke(Ui.dp(this,3), p.text);
+            circle.setBackground(cb);
+            if (i==sel) {
+                TextView check = Ui.text(this,"\u2713",16,true,0xFFFFFFFF);
+                check.setGravity(Gravity.CENTER);
+                circle.addView(check, Ui.centered(Ui.dp(this,36),Ui.dp(this,36)));
+            }
+            cell.addView(circle, new LinearLayout.LayoutParams(Ui.dp(this,36),Ui.dp(this,36)));
+            TextView label = Ui.text(this,labels[i],10,i==sel,p.text);
+            label.setGravity(Gravity.CENTER);
+            label.setSingleLine(true);
+            label.setAutoSizeTextTypeUniformWithConfiguration(7,10,1,android.util.TypedValue.COMPLEX_UNIT_SP);
+            cell.addView(label, topLp(5));
+            cell.setContentDescription(labels[i]);
+            cell.setFocusable(true);
+            cell.setOnClickListener(v -> {
+                prefs.edit().putInt("accent", which).apply();
+                Ui.refreshAccent(this);
+                recreate();
+            });
+            row.addView(cell, new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1f));
+        }
+        inner.addView(row, topLp(14));
+        card.addView(inner);
+        return card;
+    }
+    private View aboutContentCard() {
+        // Seluruh isi About lama, tanpa CTA dan tanpa footer.
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(Ui.dp(this,20),Ui.dp(this,18),Ui.dp(this,20),Ui.dp(this,20));
+        GradientDrawable bg = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+            new int[]{0xFFFFF1F2,0xFFF5F3FF,0xFFEFF6FF});
+        bg.setCornerRadius(Ui.dp(this,24));
+        card.setBackground(bg);
+        card.addView(Ui.text(this,"\uD83C\uDFB5 \u2728 \uD83C\uDFB6 \uD83D\uDCAB",15,false,0xFF52525B));
+        Ui.WaveBeatLogoView logo = new Ui.WaveBeatLogoView(this);
+        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(Ui.dp(this,132),Ui.dp(this,84));
+        llp.gravity = Gravity.CENTER_HORIZONTAL; llp.topMargin = Ui.dp(this,10);
+        card.addView(logo, llp);
+        TextView name = Ui.text(this,"WaveBeat",30,true,0xFF111111);
+        name.setGravity(Gravity.CENTER);
+        card.addView(name, topLp(10));
+        TextView tag = Ui.text(this,t("MUSIK UNTUK SEMUA SUASANA","MUSIC FOR EVERY MOOD"),12,true,0xFFBE185D);
+        tag.setGravity(Gravity.CENTER); tag.setLetterSpacing(0.18f);
+        card.addView(tag, topLp(4));
+        card.addView(Ui.text(this,t("Tentang WaveBeat","About WaveBeat"),20,true,0xFF111111), topLp(20));
+        LinearLayout pillRow = new LinearLayout(this);
+        pillRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView pill = Ui.text(this,"  v"+versionName()+" "+versionChannel()+"  ",13,true,0xFFFFFFFF);
+        GradientDrawable pb = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,new int[]{0xFF8B5CF6,0xFFEC4899});
+        pb.setCornerRadius(Ui.dp(this,999)); pill.setBackground(pb);
+        pill.setPadding(Ui.dp(this,10),Ui.dp(this,4),Ui.dp(this,10),Ui.dp(this,4));
+        pillRow.addView(pill);
+        pillRow.addView(Ui.text(this,"  "+t("Halo, Sobat Musik!","Hello, Music Friend!")+" \uD83D\uDC4B\uD83C\uDFA7",15,true,0xFF111111));
+        card.addView(pillRow, topLp(10));
+        card.addView(Ui.text(this,t(
+            "WaveBeat adalah teman setiamu untuk mendengarkan musik, membuat playlist, dan menikmati beat favoritmu kapan saja, di mana saja. \uD83C\uDFB6\u2728",
+            "WaveBeat is your loyal friend for listening to music, making playlists, and enjoying your favourite beats anytime, anywhere. \uD83C\uDFB6\u2728"),
+            14.5f,false,0xFF3F3F46), topLp(10));
+        card.addView(Ui.text(this,t("Kenapa WaveBeat?","Why WaveBeat?"),17,true,0xFF111111), topLp(20));
+        String[][] feats = {
+            {"\uD83C\uDFA7","0xFFEDE9FE",t("Musik Tanpa Batas","Unlimited Music"),t("Katalog YouTube Music siap menemani harimu","The YouTube Music catalogue for your day")},
+            {"\uD83D\uDD0A","0xFFFCE7F3",t("Audio Jernih & Berkualitas","Clear, Quality Audio"),t("Kualitas mengikuti sumber dan koneksimu","Quality follows the source and your connection")},
+            {"\u26A1","0xFFE0F2FE",t("Ringan & Cepat","Light & Fast"),t("Buka aplikasi langsung siap dipakai","Opens ready to use")},
+            {"\uD83C\uDFA8","0xFFDCFCE7",t("Tampilan Kekinian","Modern Look"),t("Warna-warni, animasi halus, lirik kata demi kata","Colourful, smooth animations, word-by-word lyrics")},
+            {"\uD83D\uDC96","0xFFFFEDD5",t("Gratis & Selalu Update","Free & Always Updated"),t("Pembaruan langsung dari dalam aplikasi","Updates right inside the app")},
+        };
+        for (String[] f : feats) card.addView(aboutFeatureRow(f[0],(int)Long.parseLong(f[1].substring(2),16),f[2],f[3]), topLp(9));
+        card.addView(Ui.text(this,t("Ikuti Kami","Follow Us"),17,true,0xFF111111), topLp(22));
+        card.addView(aboutSocialRow(Ui.IconView.TIKTOK,0xFF111111,"TikTok","@dennydamara98","https://www.tiktok.com/@dennydamara98"), topLp(9));
+        card.addView(aboutSocialRow(Ui.IconView.INSTAGRAM,0xFFEC4899,"Instagram","@its.denny1998","https://www.instagram.com/its.denny1998"), topLp(9));
+        card.addView(aboutSocialRow(Ui.IconView.GITHUB,0xFF111111,"GitHub","Denny3598","https://github.com/Denny3598"), topLp(9));
+        card.addView(aboutSocialRow(Ui.IconView.THREADS,0xFF111111,"Threads","@its.denny1998","https://www.threads.net/@its.denny1998"), topLp(9));
+        return card;
+    }
 
-        col.addView(profileCard(), topLp(18));
+    private void buildCategoryBody() {
+        diagrams.clear();
+        LinearLayout col = pageRoot();
 
+        categoryHeader(col);
+        if (page == PAGE_TAMPILAN) {
         // ---- TAMPILAN ----
-        col.addView(sectionLabel(t("TAMPILAN", "APPEARANCE")));
         LinearLayout g1 = group();
-        g1.addView(switchRowCompact(Ui.IconView.MOON, 0xFF7C3AED, 0xFF2563EB,
-                t("Tema gelap", "Dark theme"),
-                dark ? t("Gelap", "Dark") : t("Terang", "Light"),
-                dark, on -> {
-                    NativeData.setRaw(this, NativeData.KEY_THEME,
-                            JSONObject.quote(on ? "dark" : "light"));
-                    recreate();
-                }));
-        g1.addView(divider(true));
-        g1.addView(accentRowCompact(Ui.IconView.PALETTE, 0xFFEC4899, 0xFFF97316,
-                t("Warna aksen", "Accent colour"),
-                t("Warna aplikasi", "App colour"),
-                "", this::pickAccent));
-        g1.addView(divider(true));
+        col.addView(themeCard(), topLp(14));
+        col.addView(accentCard(), topLp(14));
         g1.addView(logoValueRowCompact(0xFFF97316, 0xFF8B5CF6,
                 t("Ikon aplikasi", "App icon"),
                 t("Ikon WaveBeat di layar utama",
@@ -416,9 +777,10 @@ public class SettingsActivity extends Activity {
                                 .putBoolean("reduceAnimations", on)
                                 .apply()));
         col.addView(g1);
+        }
 
+        if (page == PAGE_BAHASA) {
         // ---- BAHASA ----
-        col.addView(sectionLabel(t("BAHASA", "LANGUAGE")));
         LinearLayout gLang = group();
         gLang.addView(valueRowCompact(Ui.IconView.GLOBE, 0xFF0EA5E9, 0xFF2563EB,
                 t("Bahasa aplikasi", "App language"),
@@ -442,9 +804,10 @@ public class SettingsActivity extends Activity {
                         "Latin under the lyrics"),
                 romanisationLabel(), this::pickRomanisation));
         col.addView(gLang);
+        }
 
+        if (page == PAGE_PEMUTARAN) {
         // ---- PEMUTARAN ----
-        col.addView(sectionLabel(t("PEMUTARAN", "PLAYBACK")));
         LinearLayout g2 = group();
         g2.addView(valueRow(Ui.IconView.BARS, 0xFF2563EB, 0xFF06B6D4,
                 t("Kualitas audio", "Audio quality"),
@@ -488,30 +851,16 @@ public class SettingsActivity extends Activity {
                                 + "skip stays instant"),
                 crossfadeLabel(), this::pickCrossfade));
         g2.addView(divider());
-        g2.addView(valueRow(Ui.IconView.SORT, 0xFF111111, 0xFF4B4B4F,
-                t("Equalizer", "Equalizer"),
-                t("Atur bass, vokal, dan treble",
-                        "Adjust bass, vocals, and treble"),
-                AudioFx.eqEnabled(this)
-                        ? t(AudioFx.eq9PresetLabel(this),
-                                AudioFx.eq9PresetLabel(this))
-                        : (prefs.getInt("fxTempo", 100) != 100
-                                        || prefs.getInt("fxPitch", 0)
-                                                != 0)
-                                ? t("Tempo & nada aktif",
-                                        "Tempo & pitch on")
-                                : t("Mati", "Off"),
-                this::showEqualizerPage));
-        g2.addView(divider());
         g2.addView(valueRow(Ui.IconView.CLOCK, 0xFF334155, 0xFF7C3AED,
                 t("Timer tidur bawaan", "Default sleep timer"),
                 t("Otomatis saat mulai memutar",
                         "Applied automatically when playback starts"),
                 sleepDefaultLabel(), this::pickSleepDefault));
         col.addView(g2);
+        }
 
+        if (page == PAGE_LIRIK) {
         // ---- LIRIK ----
-        col.addView(sectionLabel(t("LIRIK", "LYRICS")));
         LinearLayout g3 = group();
         g3.addView(valueRow(Ui.IconView.LIST, 0xFF7C3AED, 0xFFA855F7,
                 t("Sumber lirik utama", "Main lyrics source"),
@@ -531,9 +880,10 @@ public class SettingsActivity extends Activity {
                         "Lyrics text font on the lyrics page"),
                 lyricFontLabel(), this::pickLyricFont));
         col.addView(g3);
+        }
 
+        if (page == PAGE_UNDUHAN) {
         // ---- UNDUHAN & CACHE ----
-        col.addView(sectionLabel(t("UNDUHAN & CACHE", "DOWNLOADS & CACHE")));
         LinearLayout g4 = group();
         // Pindai unduhan/cache di latar belakang: membuka
         // Pengaturan tidak boleh macet di thread utama.
@@ -615,9 +965,10 @@ public class SettingsActivity extends Activity {
         g4.addView(clearCacheRow);
         asyncRowSubtitle(clearCacheRow, this::cacheSizeLabel);
         col.addView(g4);
+        }
 
+        if (page == PAGE_AKUN) {
         // ---- AKUN ----
-        col.addView(sectionLabel(t("AKUN", "ACCOUNT")));
         LinearLayout g5 = group();
         boolean loggedIn = Auth.isLoggedIn(this);
         if (!loggedIn) {
@@ -658,33 +1009,13 @@ public class SettingsActivity extends Activity {
                     "", this::confirmLogout));
         }
         col.addView(g5);
+        }
 
+        if (page == PAGE_TENTANG) {
         // ---- TENTANG ----
-        col.addView(sectionLabel(t("TENTANG", "ABOUT")));
+        col.addView(aboutContentCard(), topLp(14));
         LinearLayout g6 = group();
-        g6.addView(logoValueRow(0xFF2563EB, 0xFF7C3AED,
-                t("Versi WaveBeat", "WaveBeat version"),
-                t("Aplikasi pemutar musik", "Music player app"),
-                "v" + versionName(), this::showAbout));
-        g6.addView(divider());
-        g6.addView(valueRow(Ui.IconView.REFRESH, 0xFF22C55E, 0xFF14B8A6,
-                t("Cek pembaruan", "Check for updates"),
-                t("Periksa versi terbaru WaveBeat",
-                        "Check for the latest WaveBeat version"),
-                "", () -> {
-                    long now = System.currentTimeMillis();
-                    if (now - lastUpdateCheckMs < 15000) {
-                        toast(t("Baru saja dicek, tunggu "
-                                        + "sebentar",
-                                "Just checked, wait a moment"));
-                        return;
-                    }
-                    lastUpdateCheckMs = now;
-                    toast(t("Mengecek pembaruan\u2026",
-                            "Checking for updates\u2026"));
-                    Updater.checkManual(this);
-                }));
-        g6.addView(divider());
+        g6.setLayoutParams(topLp(14));
         g6.addView(valueRow(Ui.IconView.SHIELD, 0xFF0EA5E9, 0xFF22C55E,
                 t("Kebijakan privasi", "Privacy policy"),
                 t("Data yang dipakai WaveBeat",
@@ -710,14 +1041,15 @@ public class SettingsActivity extends Activity {
                         "Save or load a settings file"),
                 "", this::showBackupRestore));
         col.addView(g6);
+        }
 
+        if (page == PAGE_DIAGNOSTIK) {
         // ---- DIAGNOSTIK ----
         // Denny 2026-12-31 (mock disetujui): satu section
         // DIAGNOSTIK saja, kelompok hanya dipisah kartu
         // tanpa label LAGU/HALAMAN/APLIKASI; baris tetap
         // sendiri-sendiri, Salin laporan kartu sendiri di
         // bawah dan pilihan salinnya tetap satu-satu.
-        col.addView(sectionLabel(t("DIAGNOSTIK", "DIAGNOSTICS")));
         LinearLayout g7 = group();
         g7.addView(valueRow(Ui.IconView.HEADPHONE, 0xFF64748B, 0xFF334155,
                 t("Diagnostik pemutaran lagu",
@@ -792,6 +1124,7 @@ public class SettingsActivity extends Activity {
                 "", this::showCopyDiagnosticsChoice));
         col.addView(g7);
 
+        }
         // Tulisan paling bawah Pengaturan ("WaveBeat /
         // Dibuat dengan hati...") dihapus (Denny,
         // 2026-12-28): di About sudah ada.
@@ -2443,7 +2776,7 @@ public class SettingsActivity extends Activity {
         sliderBox.setPadding(Ui.dp(this, 10), Ui.dp(this, 14),
                 Ui.dp(this, 10), Ui.dp(this, 10));
         GradientDrawable boxBg = new GradientDrawable();
-        boxBg.setColor(dark ? p.surface2 : 0xFFF5F5F7);
+        boxBg.setColors(new int[]{0xFF2E1065,0xFF7C3AED}); boxBg.setOrientation(GradientDrawable.Orientation.TL_BR);
         boxBg.setCornerRadius(Ui.dp(this, 18));
         sliderBox.setBackground(boxBg);
         final EqSliderView[] sliders =
@@ -2473,14 +2806,14 @@ public class SettingsActivity extends Activity {
                     });
             slider.setContentDescription(
                     AudioFx.BAND9_LABELS[band]);
-            slider.setBandLabel(AudioFx.BAND9_LABELS[band]);
+            slider.setBandLabel(AudioFx.BAND9_LABELS[band]); slider.thumbColor = new int[]{0xFFF97316,0xFFFA2D55,0xFFEC4899,0xFF8B5CF6,0xFFF97316,0xFF8B5CF6,0xFFEC4899,0xFF06B6D4,0xFFF97316}[band];
             sliders[band] = slider;
             column.addView(slider, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     Ui.dp(this, 170)));
             TextView freq = Ui.text(this,
                     AudioFx.BAND9_LABELS[band], 11.5f, false,
-                    p.muted);
+                    0xE6FFFFFF);
             freq.setGravity(Gravity.CENTER);
             column.addView(freq);
             sliderBox.addView(column, new LinearLayout.LayoutParams(
@@ -4043,7 +4376,7 @@ public class SettingsActivity extends Activity {
     private class EqSliderView extends View {
         private int level;
         private final java.util.function.IntConsumer onLevel;
-        private String bandLabel = "";
+        private String bandLabel = ""; int thumbColor = 0xFFFA2D55;
 
         void setBandLabel(String label) {
             bandLabel = label;
@@ -4120,7 +4453,7 @@ public class SettingsActivity extends Activity {
             float fraction = AudioFx.fractionFromLevel(level);
             float thumbY = bottom - fraction * (bottom - top);
             paint.setStyle(android.graphics.Paint.Style.FILL);
-            paint.setColor(dark ? 0xFF3A3A3C : 0xFFE3E3E8);
+            paint.setColor(0xCCFFFFFF);
             canvas.drawRoundRect(new android.graphics.RectF(
                     cx - Ui.dp(getContext(), 2), top,
                     cx + Ui.dp(getContext(), 2), bottom),
@@ -4135,7 +4468,7 @@ public class SettingsActivity extends Activity {
                 canvas.drawCircle(x, midY, Ui.dp(getContext(), 1),
                         paint);
             }
-            paint.setColor(dark ? 0xFFAEAEB2 : 0xFF8E8E93);
+            paint.setColor(thumbColor);
             canvas.drawCircle(cx, thumbY, Ui.dp(getContext(), 10),
                     paint);
         }
@@ -5773,7 +6106,7 @@ public class SettingsActivity extends Activity {
         JSONObject root = new JSONObject();
         root.put("app", "WaveBeat");
         root.put("version", 1);
-        root.put("theme", dark ? "dark" : "light");
+        root.put("theme", NativeData.theme(this));
         root.put("settings", settings);
         root.put("exportedAt", System.currentTimeMillis());
         root.put("appVersion", versionName());
@@ -5993,7 +6326,8 @@ public class SettingsActivity extends Activity {
                 }
                 Object themeObj = root.get("theme");
                 if (!"dark".equals(themeObj)
-                        && !"light".equals(themeObj)) {
+                        && !"light".equals(themeObj)
+                        && !"system".equals(themeObj)) {
                     throw new Exception("bad theme");
                 }
                 theme = (String) themeObj;

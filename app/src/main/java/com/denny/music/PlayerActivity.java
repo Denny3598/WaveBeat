@@ -2017,7 +2017,7 @@ public class PlayerActivity extends Activity {
      *  sama dan tidak ada sambungan di tepi cover. Tema hitam
      *  tetap lebih gelap lagi (v1.7.6). */
     private int[] playerShadeColors() {
-        boolean dark = "dark".equals(NativeData.theme(this));
+        boolean dark = NativeData.isDark(this);
         return dark ? new int[]{0x33000000, 0x73000000, 0xB3000000}
                     : new int[]{0x00000000, 0x29000000, 0x6B000000};
     }
@@ -5726,7 +5726,7 @@ public class PlayerActivity extends Activity {
             cur.durationSec = Math.round(
                     PlayerService.durationMs() / 1000f);
         }
-        boolean dark = "dark".equals(NativeData.theme(this));
+        boolean dark = NativeData.isDark(this);
         Ui.P pal = Ui.palette(dark);
         LinearLayout panelView = SongMenu.newPanel(this, pal);
         TextView head = text("Sumber lirik", 19, true, pal.text);
@@ -5934,7 +5934,7 @@ public class PlayerActivity extends Activity {
     private void showSongMenu() {
         final InnerTube.Song cur = PlayerService.currentSong();
         if (cur == null) return;
-        boolean dark = "dark".equals(NativeData.theme(this));
+        boolean dark = NativeData.isDark(this);
         Ui.P pal = Ui.palette(dark);
         int textColor = pal.text;
         int mutedColor = pal.muted;
@@ -6117,7 +6117,7 @@ public class PlayerActivity extends Activity {
 
     /** v1.7.5 (Denny): timer tidur di popup pemutar. */
     private void showSleepTimer() {
-        boolean dark = "dark".equals(NativeData.theme(this));
+        boolean dark = NativeData.isDark(this);
         Ui.P pal = Ui.palette(dark);
         LinearLayout panelView = SongMenu.newPanel(this, pal);
         TextView head = text("Timer tidur", 20, true, pal.text);
@@ -6175,7 +6175,7 @@ public class PlayerActivity extends Activity {
      * Pipeline aktif dengan info nyata lagu yang jalan.
      */
     private void showAudioOutput() {
-        boolean dark = "dark".equals(NativeData.theme(this));
+        boolean dark = NativeData.isDark(this);
         Ui.P pal = Ui.palette(dark);
         LinearLayout panelView = SongMenu.newPanel(this, pal);
         TextView head = text("Audio output", 20, true, pal.text);
@@ -6390,7 +6390,7 @@ public class PlayerActivity extends Activity {
      * PlayerService + probe container di background.
      */
     private void showAudioPipeline() {
-        boolean dark = "dark".equals(NativeData.theme(this));
+        boolean dark = NativeData.isDark(this);
         Ui.P pal = Ui.palette(dark);
         InnerTube.Stream st = PlayerService.instance == null ? null
                 : PlayerService.instance.currentStreamInfo();
@@ -7416,8 +7416,7 @@ public class PlayerActivity extends Activity {
                 return PlayerActivity.this;
             }
             @Override public boolean dark() {
-                return "dark".equals(NativeData.theme(
-                        PlayerActivity.this));
+                return NativeData.isDark(PlayerActivity.this);
             }
             @Override public int insetTop() { return insetTop; }
             @Override public int insetBottom() { return insetBottom; }

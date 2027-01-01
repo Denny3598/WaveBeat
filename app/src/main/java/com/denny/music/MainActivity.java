@@ -450,7 +450,7 @@ public class MainActivity extends Activity implements Host {
         InnerTube.appContext = getApplicationContext();
         InnerTube.authCookie = Auth.cookie(this);
         PlayerService.autoplay = SettingsActivity.savedAutoplay(this);
-        dark = "dark".equals(NativeData.theme(this));
+        dark = NativeData.isDark(this);
         builtLang = Lang.code(this);
         builtContentVersion = getSharedPreferences(
                 SettingsActivity.PREFS, MODE_PRIVATE)
@@ -641,7 +641,7 @@ public class MainActivity extends Activity implements Host {
         super.onResume();
         // v1.7.6: tema/bahasa dari Pengaturan diterapkan di
         // semua tempat -- shell dibangun ulang saat berubah.
-        boolean nowDark = "dark".equals(NativeData.theme(this));
+        boolean nowDark = NativeData.isDark(this);
         int contentVersion = getSharedPreferences(
                 SettingsActivity.PREFS, MODE_PRIVATE)
                 .getInt("contentVersion", 0);
@@ -1113,8 +1113,7 @@ public class MainActivity extends Activity implements Host {
                             if (json == null || json.isEmpty()) return;
                             NativeData.importExportJson(MainActivity.this, json);
                             flag.edit().putBoolean("exported_v109", true).apply();
-                            dark = "dark".equals(
-                                    NativeData.theme(MainActivity.this));
+                            dark = NativeData.isDark(MainActivity.this);
                             loadAccountCache();
                             applyBarColors();
                             rebuildShellForTheme();

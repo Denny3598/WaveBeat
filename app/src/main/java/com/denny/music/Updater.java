@@ -287,6 +287,16 @@ public final class Updater {
     }
 
     /** Manual check from Settings: always reports the result. */
+    public interface ManualCallback {
+        void onUpToDate();
+        void onFinished();
+    }
+    private static volatile ManualCallback manualCallback;
+    public static void checkManual(Activity activity,
+                                   ManualCallback cb) {
+        manualCallback = cb;
+        checkManual(activity);
+    }
     public static void checkManual(Activity activity) {
         if (activity == null) return;
         dismissedVersion = ""; // manual abaikan Nanti saja
@@ -378,6 +388,20 @@ public final class Updater {
     }
     private static void reportManual(Activity a, boolean manual, String msg) {
         if (!manual) return;
+        ManualCallback cb = manualCallback;
+        if (cb != null) {
+            manualCallback = null;
+            a.runOnUiThread(() -> {
+                if (msg != null && (msg.contains("terbaru")
+                        || msg.toLowerCase().contains("up to date")
+                        || msg.toLowerCase().contains("latest"))) {
+                    cb.onUpToDate();
+                } else {
+                    cb.onFinished();
+                }
+            });
+            return;
+        }
         a.runOnUiThread(() -> android.widget.Toast.makeText(a, msg,
                 android.widget.Toast.LENGTH_LONG).show());
     }
@@ -520,6 +544,9 @@ public final class Updater {
                         return;
                     }
                     clearPendingUpdate();
+                    ManualCallback cb2 = manualCallback;
+                    manualCallback = null;
+                    if (cb2 != null) cb2.onFinished();
                     showUpdateDialog(target, current, latest, notes,
                             apkUrl, apkName);
                 });
@@ -595,7 +622,7 @@ public final class Updater {
     private static void showUpdateDialog(Activity activity, String current,
                                          String latest, String notes,
                                          String apkUrl, String apkName) {
-        boolean dark = "dark".equals(NativeData.theme(activity));
+        boolean dark = NativeData.isDark(activity);
         Ui.P pal = Ui.palette(dark);
 
         LinearLayout card = new LinearLayout(activity);
@@ -961,7 +988,7 @@ public final class Updater {
                                          String positiveLabel,
                                          Runnable positiveAction,
                                          String negativeLabel) {
-        boolean dark = "dark".equals(NativeData.theme(activity));
+        boolean dark = NativeData.isDark(activity);
         Ui.P pal = Ui.palette(dark);
         LinearLayout card = new LinearLayout(activity);
         card.setOrientation(LinearLayout.VERTICAL);

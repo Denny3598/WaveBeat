@@ -301,7 +301,7 @@ public class DetailActivity extends Activity implements Host {
         super.onCreate(savedInstanceState);
         Ui.refreshAccent(this);
         try {
-            darkTheme = "dark".equals(NativeData.theme(this));
+            darkTheme = NativeData.isDark(this);
             builtLang = Lang.code(this);
         } catch (Throwable ignored) {}
         item = itemFromIntent(getIntent());
@@ -339,7 +339,7 @@ public class DetailActivity extends Activity implements Host {
         mainHandler.post(miniPoll);
         // v1.7.6: tema/bahasa diganti di Pengaturan -> halaman
         // ini ikut berubah saat kembali, bukan tema lama.
-        boolean nowDark = "dark".equals(NativeData.theme(this));
+        boolean nowDark = NativeData.isDark(this);
         if (nowDark != darkTheme
                 || !Lang.code(this).equals(builtLang)) {
             recreate();
