@@ -93,7 +93,7 @@ should be as colorful and joyful as the songs inside it! 🌈
 - 🧵 Threads: [@its.denny1998](https://www.threads.net/@its.denny1998)
 - 📘 Facebook: [Denny Damara](https://www.facebook.com/share/1QVGii9gqK/)
 - ✖️ X: [@Dennydamara3598](https://x.com/Dennydamara3598)
-- ✈️ Telegram: [@wavebeatmusic](https://t.me/wavebeatmusic) — WaveBeat updates channel
+- ✈️ Telegram: [@wavebeatmusic](https://t.me/wavebeatmusic) — WaveBeat Beta updates channel
 - 🐙 GitHub: [@Denny3598](https://github.com/Denny3598)
 
 ---
