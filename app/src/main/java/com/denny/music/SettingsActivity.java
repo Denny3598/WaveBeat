@@ -985,21 +985,33 @@ public class SettingsActivity extends Activity {
         updBtnBg.setCornerRadius(Ui.dp(this,18));
         upd.setBackground(updBtnBg);
         upd.setElevation(0);
+        // Ikon+tulisan satu grup wrap_content di tengah
+        // tombol (Denny 2027-01-01); teks tidak lagi
+        // weight=1 yang mendorong grup ke kiri. Lebar
+        // maksimum teks dibatasi sisa tombol sesudah
+        // layout supaya autosize bekerja dan "Sudah
+        // terbaru" tidak kepotong.
+        LinearLayout updInner = new LinearLayout(this);
+        updInner.setOrientation(LinearLayout.HORIZONTAL);
+        updInner.setGravity(Gravity.CENTER_VERTICAL);
         Ui.IconView updGlyph = new Ui.IconView(this, Ui.IconView.DOWNLOAD);
         updGlyph.setIconColor(dark ? 0xFF86EFAC : 0xFF16A34A);
         updGlyph.setStrokeUnits(2.4f);
-        upd.addView(updGlyph, new LinearLayout.LayoutParams(Ui.dp(this,23),Ui.dp(this,23)));
-        // Tanpa simbol loading (Denny 2027-01-01).
-        // Teks dibatasi lebar sisa tombol (weight) supaya
-        // autosize benar-benar bekerja dan "Sudah
-        // terbaru" tidak kepotong; ukuran awal lebih kecil.
+        updInner.addView(updGlyph, new LinearLayout.LayoutParams(Ui.dp(this,23),Ui.dp(this,23)));
         final TextView updText = Ui.text(this, t("Perbarui","Update"), 14.5f, true, dark ? 0xFFBBF7D0 : 0xFF15803D);
         updText.setSingleLine(true);
         updText.setEllipsize(null);
         updText.setAutoSizeTextTypeUniformWithConfiguration(9,15,1,android.util.TypedValue.COMPLEX_UNIT_SP);
-        LinearLayout.LayoutParams utlp = new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1f);
+        LinearLayout.LayoutParams utlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,ViewGroup.LayoutParams.WRAP_CONTENT);
         utlp.leftMargin = Ui.dp(this,6);
-        upd.addView(updText, utlp);
+        updInner.addView(updText, utlp);
+        upd.addView(updInner, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,ViewGroup.LayoutParams.WRAP_CONTENT));
+        upd.addOnLayoutChangeListener((v,l,t2,r,b,ol,ot,orr,ob) -> {
+            int max = (r-l) - Ui.dp(this,16) - Ui.dp(this,23) - Ui.dp(this,6);
+            if (max > 0 && updText.getMaxWidth() != max) updText.setMaxWidth(max);
+        });
         upd.setContentDescription(t("Perbarui","Update"));
         upd.setFocusable(true);
         Ui.ripple(upd, 18, dark);
@@ -1028,17 +1040,26 @@ public class SettingsActivity extends Activity {
         whatsBtnBg.setCornerRadius(Ui.dp(this,18));
         whats.setBackground(whatsBtnBg);
         whats.setElevation(0);
+        LinearLayout whatsInner = new LinearLayout(this);
+        whatsInner.setOrientation(LinearLayout.HORIZONTAL);
+        whatsInner.setGravity(Gravity.CENTER_VERTICAL);
         Ui.IconView whatsGlyph = new Ui.IconView(this, Ui.IconView.SPARKLE);
         whatsGlyph.setIconColor(dark ? 0xFFFCD34D : 0xFFB45309);
         whatsGlyph.setStrokeUnits(2.4f);
-        whats.addView(whatsGlyph, new LinearLayout.LayoutParams(Ui.dp(this,23),Ui.dp(this,23)));
+        whatsInner.addView(whatsGlyph, new LinearLayout.LayoutParams(Ui.dp(this,23),Ui.dp(this,23)));
         TextView whatsText = Ui.text(this, "What's new", 16, true, dark ? 0xFFFDE68A : 0xFFB45309);
         whatsText.setSingleLine(true);
         whatsText.setAutoSizeTextTypeUniformWithConfiguration(9,16,1,android.util.TypedValue.COMPLEX_UNIT_SP);
         LinearLayout.LayoutParams wtlp = new LinearLayout.LayoutParams(
-                0,ViewGroup.LayoutParams.WRAP_CONTENT,1f);
+                ViewGroup.LayoutParams.WRAP_CONTENT,ViewGroup.LayoutParams.WRAP_CONTENT);
         wtlp.leftMargin = Ui.dp(this,8);
-        whats.addView(whatsText, wtlp);
+        whatsInner.addView(whatsText, wtlp);
+        whats.addView(whatsInner, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,ViewGroup.LayoutParams.WRAP_CONTENT));
+        whats.addOnLayoutChangeListener((v,l,t2,r,b,ol,ot,orr,ob) -> {
+            int max = (r-l) - Ui.dp(this,16) - Ui.dp(this,23) - Ui.dp(this,8);
+            if (max > 0 && whatsText.getMaxWidth() != max) whatsText.setMaxWidth(max);
+        });
         whats.setFocusable(true);
         whats.setContentDescription("What's new");
         Ui.ripple(whats, 18, dark);
@@ -1064,7 +1085,8 @@ public class SettingsActivity extends Activity {
         TextView title = Ui.text(this,"What's new",26,true,p.text);
         title.setGravity(Gravity.CENTER);
         col.addView(title, topLp(10));
-        TextView pill = Ui.text(this,"  v"+versionName()+" "+versionChannelPill()+"  ",13,true,0xFFFFFFFF);
+        TextView pill = Ui.text(this,"v"+versionName()+" "+versionChannelPill(),13,true,0xFFFFFFFF);
+        pill.setSingleLine(true); pill.setIncludeFontPadding(false); pill.setGravity(Gravity.CENTER);
         GradientDrawable pb = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,new int[]{0xFF8B5CF6,0xFFEC4899});
         pb.setCornerRadius(Ui.dp(this,999)); pill.setBackground(pb);
         pill.setPadding(Ui.dp(this,10),Ui.dp(this,4),Ui.dp(this,10),Ui.dp(this,4));
@@ -1075,7 +1097,7 @@ public class SettingsActivity extends Activity {
             {"\uD83C\uDF10", t("Tema dan aksen langsung","Theme and accent inline"), t("Sistem, Terang, Gelap dan warna aksen tanpa popup.","System, Light, Dark and accent colours without popups.")},
             {"\u2728", t("Perbarui dan What's new","Update and What's new"), t("Tombol besar di kartu profil, tanpa bayangan dan tanpa garis.","Big buttons on the profile card, no shadow, no divider.")},
             {"\uD83C\uDF9A\uFE0F", t("Equalizer lebih pas","Better Equalizer"), t("Pill jadi tombol aktif, tombol kecil lebih pas, slider tidak kepotong.","The pill is the power button; smaller buttons; sliders unclipped.")},
-            {"\uD83D\uDC99", t("Ikuti Kami bertambah","More ways to follow"), t("Facebook, X, dan Telegram ditambahkan.","Facebook, X, and Telegram added.")},
+            {"\uD83D\uDC99", t("Ikuti Kami bertambah","More ways to follow"), t("Facebook, X, dan Telegram ditambahkan, kini kartu sendiri.","Facebook, X, and Telegram added, now its own card.")},
             {"\uD83C\uDFAC", t("Animasi halaman","Page animation"), t("Membuka halaman Pengaturan meluncur halus.","Opening Settings pages slides smoothly.")},
             {"\uD83D\uDCF8", t("Foto artis terbaru","Latest artist photo"), t("Foto terbaru tetap tampil dan halaman artis tidak berkedip putih.","The latest photo stays and artist pages no longer flicker white.")},
         };
@@ -1253,7 +1275,7 @@ public class SettingsActivity extends Activity {
         card.addView(tag, topLp(4));
         // Pill versi di tengah di bawah logo/tagline.
         TextView pill = Ui.text(this,"v"+versionName()+" "+versionChannelPill(),13,true,0xFFFFFFFF);
-        pill.setSingleLine(true); pill.setIncludeFontPadding(true);
+        pill.setSingleLine(true); pill.setIncludeFontPadding(false);
         pill.setGravity(Gravity.CENTER);
         GradientDrawable pb = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,new int[]{0xFF8B5CF6,0xFFEC4899});
         pb.setCornerRadius(Ui.dp(this,999)); pill.setBackground(pb);
@@ -1293,10 +1315,19 @@ public class SettingsActivity extends Activity {
             {"\uD83D\uDC96","0xFFFFEDD5",t("Gratis & Selalu Update","Free & Always Updated"),t("Pembaruan langsung dari dalam aplikasi","Updates right inside the app")},
         };
         for (String[] f : feats) card.addView(aboutFeatureRow(f[0],(int)Long.parseLong(f[1].substring(2),16),f[2],f[3]), topLp(9));
-        TextView followHead = Ui.text(this,t("Ikuti Kami","Follow Us"),17,true,0xFF111111);
+        return card;
+    }
+
+    // Ikuti Kami kartu putih terpisah di bawah kartu Tentang
+    // (mock disetujui Denny 2027-01-01); urutan selang-seling
+    // hitam-warna tetap, daftar sama persis.
+    private View followCard() {
+        LinearLayout card = group();
+        card.setPadding(Ui.dp(this,16),Ui.dp(this,18),Ui.dp(this,16),Ui.dp(this,18));
+        TextView followHead = Ui.text(this,t("Ikuti Kami","Follow Us"),17,true,p.text);
         followHead.setGravity(Gravity.CENTER); followHead.setIncludeFontPadding(true);
-        card.addView(followHead, topLp(22));
-        card.addView(aboutSocialRow(Ui.IconView.TIKTOK,0xFF111111,"TikTok","@dennydamara98","https://www.tiktok.com/@dennydamara98"), topLp(9));
+        card.addView(followHead);
+        card.addView(aboutSocialRow(Ui.IconView.TIKTOK,0xFF111111,"TikTok","@dennydamara98","https://www.tiktok.com/@dennydamara98"), topLp(12));
         card.addView(aboutSocialRow(Ui.IconView.INSTAGRAM,0xFFEC4899,"Instagram","@its.denny1998","https://www.instagram.com/its.denny1998"), topLp(9));
         card.addView(aboutSocialRow(Ui.IconView.THREADS,0xFF111111,"Threads","@its.denny1998","https://www.threads.net/@its.denny1998"), topLp(9));
         card.addView(aboutSocialRow(Ui.IconView.FACEBOOK,0xFF1877F2,"Facebook","Denny Damara","https://www.facebook.com/share/1QVGii9gqK/"), topLp(9));
@@ -1700,6 +1731,7 @@ public class SettingsActivity extends Activity {
 
         if (page == PAGE_TENTANG) {
             col.addView(aboutContentCard(), topLp(20));
+            col.addView(followCard(), topLp(18));
             LinearLayout gPriv = group();
             cardHeader(gPriv, t("Privasi & lisensi","Privacy & licences"),
                     t("Dokumen resmi WaveBeat","Official WaveBeat documents"));
@@ -5837,7 +5869,8 @@ public class SettingsActivity extends Activity {
         TextView pill = Ui.text(this, "v" + versionName()
                         + " " + versionChannelPill(),
                 13, true, 0xFFFFFFFF);
-        pill.setSingleLine(true); pill.setIncludeFontPadding(true);
+        pill.setSingleLine(true); pill.setIncludeFontPadding(false);
+        pill.setGravity(Gravity.CENTER);
         GradientDrawable pillBg = new GradientDrawable(
                 GradientDrawable.Orientation.LEFT_RIGHT,
                 new int[]{0xFF8B5CF6, 0xFFEC4899});
