@@ -1,0 +1,204 @@
+name: 🔧 Build bnerin WaveBeat 🌊
+
+# Paste this file in GitHub as:
+#   .github/workflows/bnerin.yml
+#
+# "bnerin" builds are signed exactly like stable releases, so the APK
+# installs over the WaveBeat already on the phone, but they are NOT
+# published: no tag, no GitHub Release, and no commit is created.
+# The signed APK is uploaded as a workflow artifact (kept 7 days).
+#
+# Triggers:
+#   - every push to the "bnerin" branch
+#   - manual run (Actions tab -> this workflow -> Run workflow),
+#     choosing branch "bnerin". For the manual button to appear,
+#     this file must also exist on the default branch (main).
+#
+# Signing reuses the EXISTING encrypted key keystore/release.jks.enc
+# and the EXISTING KEYSTORE_PASSWORD repository secret. This workflow
+# never generates a new key: if the encrypted key file is missing it
+# fails on purpose, because a new key would not install over the app.
+# Never change or delete the KEYSTORE_PASSWORD secret.
+
+on:
+  push:
+    branches:
+      - bnerin
+  workflow_dispatch:
+
+# Read-only: this workflow must never commit, tag, or release.
+permissions:
+  contents: read
+
+# A newer bnerin push supersedes an older still-running build.
+concurrency:
+  group: wavebeat-bnerin-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    # Only ever build the bnerin branch, even for manual runs.
+    if: github.ref == 'refs/heads/bnerin'
+    runs-on: ubuntu-latest
+    env:
+      KEY_ALIAS: wavebeat
+    steps:
+      - name: 📥 Checkout bnerin
+        uses: actions/checkout@v5
+
+      - name: 🔢 Resolve version from manifest
+        id: ver
+        run: |
+          set -euo pipefail
+          MANIFEST="app/src/main/AndroidManifest.xml"
+          NAME=$(grep -o 'android:versionName="[^"]*"' "$MANIFEST" | head -1 | cut -d'"' -f2)
+          CODE=$(grep -o 'android:versionCode="[0-9]*"' "$MANIFEST" | head -1 | grep -o '[0-9]*')
+          if ! printf '%s' "$NAME" | grep -Eq '^[0-9]+(\.[0-9]+){1,3}$'; then
+            echo "::error::Invalid versionName '$NAME' in $MANIFEST."
+            exit 1
+          fi
+          if ! printf '%s' "$CODE" | grep -Eq '^[0-9]+$'; then
+            echo "::error::Invalid versionCode '$CODE' in $MANIFEST."
+            exit 1
+          fi
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          echo "code=$CODE" >> "$GITHUB_OUTPUT"
+          echo "apk=WaveBeat-v$NAME.apk" >> "$GITHUB_OUTPUT"
+          echo "🔧 bnerin build v$NAME (code $CODE) — artifact only, no release."
+
+      - name: ☕ Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: 🤖 Set up Android SDK (preinstalled, no sdkmanager if usable)
+        run: |
+          # Same proven logic as release.yml: ubuntu-latest preinstalls
+          # an Android SDK and build.sh accepts the newest installed
+          # platform/build-tools, so sdkmanager is only a best-effort
+          # fallback. No set -e/pipefail on purpose.
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "$SDK" ]; then
+            for candidate in /usr/local/lib/android/sdk "$HOME/Android/Sdk"; do
+              if [ -d "$candidate" ]; then SDK="$candidate"; break; fi
+            done
+          fi
+          echo "ANDROID_HOME='${ANDROID_HOME:-}' ANDROID_SDK_ROOT='${ANDROID_SDK_ROOT:-}'"
+          echo "Using SDK candidate: $SDK"
+          echo "--- $SDK/platforms ---"; ls "$SDK/platforms" 2>/dev/null || echo "(none)"
+          echo "--- $SDK/build-tools ---"; ls "$SDK/build-tools" 2>/dev/null || echo "(none)"
+
+          usable() {
+            local jar="" d
+            for d in "$SDK"/platforms/android-*; do
+              [ -f "$d/android.jar" ] && jar="$d/android.jar"
+            done
+            [ -n "$jar" ] || return 1
+            for d in "$SDK"/build-tools/*; do
+              if [ -x "$d/aapt2" ] && [ -x "$d/d8" ] && [ -x "$d/zipalign" ] && [ -x "$d/apksigner" ]; then
+                return 0
+              fi
+            done
+            return 1
+          }
+
+          if usable; then
+            echo "✅ Usable preinstalled SDK found — skipping sdkmanager entirely."
+          else
+            echo "⚠️ No complete preinstalled SDK — trying sdkmanager install (best effort)."
+            SDKMANAGER=""
+            for candidate in \
+              "$SDK/cmdline-tools/latest/bin/sdkmanager" \
+              "$SDK/cmdline-tools/bin/sdkmanager" \
+              "$SDK/tools/bin/sdkmanager"; do
+              if [ -x "$candidate" ]; then SDKMANAGER="$candidate"; break; fi
+            done
+            if [ -z "$SDKMANAGER" ]; then
+              SDKMANAGER="$(find "$SDK/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort | tail -1)"
+            fi
+            if [ -n "$SDKMANAGER" ] && [ -x "$SDKMANAGER" ]; then
+              echo "Using sdkmanager at $SDKMANAGER"
+              set +o pipefail
+              yes 2>/dev/null | "$SDKMANAGER" --sdk_root="$SDK" --licenses > /dev/null 2>&1
+              "$SDKMANAGER" --sdk_root="$SDK" "platforms;android-34" "build-tools;34.0.0" || \
+                echo "⚠️ sdkmanager install failed; will re-check for usable pieces."
+            else
+              echo "⚠️ sdkmanager not found under $SDK/cmdline-tools."
+            fi
+          fi
+
+          if usable; then
+            echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+            echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+            echo "✅ Android SDK ready at $SDK"
+            exit 0
+          fi
+          echo "::error::No usable Android SDK at $SDK (see platform/build-tools listing above)."
+          exit 1
+
+      - name: 🔐 Decrypt existing signing key (never generate a new one)
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${KEYSTORE_PASSWORD:-}" ]; then
+            echo "::error::Secret KEYSTORE_PASSWORD is missing or empty. It must be the existing WaveBeat signing secret; do not create a different one."
+            exit 1
+          fi
+          if [ "${#KEYSTORE_PASSWORD}" -lt 16 ]; then
+            echo "::error::KEYSTORE_PASSWORD is too short (minimum 16 characters). Restore the original secret value; do not change it."
+            exit 1
+          fi
+          ENC="keystore/release.jks.enc"
+          KS="$RUNNER_TEMP/release.jks"
+          if [ ! -f "$ENC" ]; then
+            echo "::error::$ENC not found on this branch. Refusing to generate a new signing key, because its APK would not install over WaveBeat. Create the bnerin branch from main so it includes the existing encrypted key."
+            exit 1
+          fi
+          echo "Encrypted key found — decrypting and reusing it."
+          if ! openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 \
+              -in "$ENC" -out "$KS" -pass env:KEYSTORE_PASSWORD; then
+            echo "::error::Could not decrypt $ENC. The KEYSTORE_PASSWORD secret was probably changed after the first release. Restore the original password — do not delete the encrypted key file."
+            exit 1
+          fi
+          chmod 600 "$KS"
+          # Sanity check: key opens with the password and alias exists.
+          keytool -list -keystore "$KS" -alias "$KEY_ALIAS" \
+            -storepass "$KEYSTORE_PASSWORD" > /dev/null
+          echo "✅ Existing signing key ready (alias $KEY_ALIAS)."
+
+      - name: 🛠️ Build signed APK
+        env:
+          KEYSTORE_PATH: ${{ runner.temp }}/release.jks
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          VERSION_NAME: ${{ steps.ver.outputs.name }}
+          VERSION_CODE: ${{ steps.ver.outputs.code }}
+          OUT: ${{ github.workspace }}/${{ steps.ver.outputs.apk }}
+        run: |
+          set -euo pipefail
+          chmod +x build.sh
+          ./build.sh
+
+      - name: 🧾 Show APK checksum
+        env:
+          APK: ${{ steps.ver.outputs.apk }}
+        run: |
+          set -euo pipefail
+          test -f "$APK"
+          sha256sum "$APK"
+          ls -lh "$APK"
+
+      - name: 📦 Upload APK artifact (kept 7 days)
+        uses: actions/upload-artifact@v4
+        with:
+          name: WaveBeat-v${{ steps.ver.outputs.name }}-bnerin-${{ github.run_number }}
+          path: ${{ steps.ver.outputs.apk }}
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+      - name: 🧹 Remove decrypted signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.jks"
