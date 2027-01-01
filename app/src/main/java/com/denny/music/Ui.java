@@ -1545,7 +1545,11 @@ public final class Ui {
                 // v1.29: video cover artis, ikon khusus
                 // beda dari semua ikon Pengaturan lain
                 // (orang + putar + busur gerak).
-                ARTIST_MOTION = 69;
+                ARTIST_MOTION = 69,
+                // v1.29.6: diagnostik video cover artis,
+                // bingkai video + orang + centang kecil;
+                // beda dari ARTIST_MOTION/PERSON/BARCODE.
+                ARTIST_DIAG = 70;
 
         private int type;
         private int color = Color.BLACK;
@@ -2303,6 +2307,19 @@ public final class Ui {
                             {15.6f, 19.4f}, {19.8f, 17}},
                             true, clear);
                     c.restoreToCount(save);
+                    break;
+                }
+                case ARTIST_DIAG: {
+                    // Bingkai cover, kepala+bahu di dalam,
+                    // centang kecil kanan bawah (diagnostik).
+                    c.drawRoundRect(new RectF(3, 4.5f, 21, 19.5f),
+                            2.5f, 2.5f, stroke);
+                    c.drawCircle(10.5f, 10, 2.7f, stroke);
+                    c.drawArc(new RectF(5.5f, 13.5f, 15.5f, 22),
+                            180, 180, false, stroke);
+                    path(c, new float[][]{{14.5f, 17.5f},
+                            {16.3f, 19.3f}, {19.8f, 15.8f}},
+                            false, stroke);
                     break;
                 }
                 case LOGIN: {

@@ -759,6 +759,14 @@ public class SettingsActivity extends Activity {
                         "Last opened artist and failed parts"),
                 "", this::showArtistDiagnostics));
         g7.addView(divider());
+        g7.addView(valueRow(Ui.IconView.ARTIST_DIAG,
+                0xFF7C3AED, 0xFFEC4899,
+                t("Diagnostik video cover artis",
+                        "Artist video cover diagnostics"),
+                t("Video, foto terpilih, latar, dan alasan gagal",
+                        "Video, chosen photo, background, and failure reasons"),
+                "", this::showArtistCoverDiagnostics));
+        g7.addView(divider());
         g7.addView(valueRow(Ui.IconView.BARCODE, 0xFF111827, 0xFF475569,
                 t("Diagnostik cover bergerak + barcode",
                         "Animated cover + barcode diagnostics"),
@@ -6402,6 +6410,29 @@ public class SettingsActivity extends Activity {
         frostedPanel(panel);
     }
 
+    private String artistCoverDiagText() {
+        String raw = AppleArt.lastArtistDiag(this);
+        if (raw == null || raw.isEmpty()) {
+            return t("Belum ada halaman artis yang dicek video cover-nya.",
+                    "No artist page video cover has been checked yet.");
+        }
+        return sanitizeDiagnostics(raw);
+    }
+
+    private void showArtistCoverDiagnostics() {
+        TextView tv = Ui.text(this, artistCoverDiagText(),
+                12.5f, false, p.text);
+        tv.setTextIsSelectable(true);
+        int pad = Ui.dp(this, 20);
+        tv.setPadding(pad, pad, pad, pad);
+        LinearLayout panel = SongMenu.newPanel(this, p);
+        panel.addView(popupTitle(
+                t("Diagnostik video cover artis",
+                        "Artist video cover diagnostics")));
+        panel.addView(tv);
+        frostedPanel(panel);
+    }
+
     private void showPlaylistDiagnostics() {
         TextView tv = Ui.text(this, playlistDiagText(),
                 12.5f, false, p.text);
@@ -6453,6 +6484,8 @@ public class SettingsActivity extends Activity {
                         "Animated cover + barcode diagnostics"),
                 t("Diagnostik lirik album",
                         "Album lyrics diagnostics"),
+                t("Diagnostik video cover artis",
+                        "Artist video cover diagnostics"),
                 t("Semua", "All")};
         pick(t("Salin laporan diagnostik",
                         "Copy diagnostics report"),
@@ -6461,7 +6494,8 @@ public class SettingsActivity extends Activity {
 
     /** Satu bagian laporan: 0 pemutaran lagu, 1 lirik,
      *  2 aplikasi, 3 album, 4 playlist, 5 artis,
-     *  6 cover bergerak + barcode, 7 lirik album. */
+     *  6 cover bergerak + barcode, 7 lirik album,
+     *  8 video cover artis. */
     private String diagnosticsSection(int which) {
         return diagnosticsSection(which, false);
     }
@@ -6503,6 +6537,10 @@ public class SettingsActivity extends Activity {
                 return t("Diagnostik lirik album",
                         "Album lyrics diagnostics")
                         + ":\n" + albumLyricDiagText();
+            case 8:
+                return t("Diagnostik video cover artis",
+                        "Artist video cover diagnostics")
+                        + ":\n" + artistCoverDiagText();
             default:
                 return t("Diagnostik playlist",
                         "Playlist diagnostics") + ":\n"
@@ -6511,9 +6549,9 @@ public class SettingsActivity extends Activity {
     }
 
     /**
-     * Menyalin bagian terpilih (0-7) dengan header
+     * Menyalin bagian terpilih (0-8) dengan header
      * versi/tanggal/perangkat, atau laporan lengkap
-     * (8 = Semua). Semua menaruh playlist + album di depan
+     * (9 = Semua). Semua menaruh playlist + album di depan
      * dan aplikasi bentuk ringkas di belakang, supaya
      * bukti album tidak terpotong saat ditempel ke chat;
      * stack trace lengkap tetap di Diagnostik aplikasi
@@ -6529,10 +6567,11 @@ public class SettingsActivity extends Activity {
                 + "\n" + t("Perangkat", "Device") + ": "
                 + Build.MANUFACTURER + " " + Build.MODEL
                 + " (Android " + Build.VERSION.RELEASE + ")";
-        String report = header + "\n\n" + (which == 8
+        String report = header + "\n\n" + (which == 9
                 ? diagnosticsSection(4) + "\n\n"
                         + diagnosticsSection(3) + "\n\n"
                         + diagnosticsSection(6) + "\n\n"
+                        + diagnosticsSection(8) + "\n\n"
                         + diagnosticsSection(5) + "\n\n"
                         + diagnosticsSection(0) + "\n\n"
                         + diagnosticsSection(1) + "\n\n"

@@ -199,6 +199,7 @@ public class DetailActivity extends Activity implements Host {
     private int artistBackdropAvg = 0;
     private boolean artistBackdropSampling = false;
     private String artistPhotoRequestedFor = "";
+    private String artistBgDiagSource = "";
     private String artistPhotoUrl = "";
     private int photoDominantColor = 0;
     private final Runnable artistBackdropSample = new Runnable() {
@@ -576,6 +577,7 @@ public class DetailActivity extends Activity implements Host {
                 coverOverlayColors());
         fade.setGradientType(GradientDrawable.LINEAR_GRADIENT);
         bgFade.setBackground(fade);
+        refreshDetailFrosted();
     }
 
     private void buildShell() {
@@ -2464,6 +2466,11 @@ public class DetailActivity extends Activity implements Host {
             // mengikuti frame video, foto terbaru hanya
             // jadi latar cadangan saat video berhenti.
             if (artistVideoBackdropActive) return;
+            if (pageIsArtist) {
+                recordArtistBgDiag(artistPhotoUrl.isEmpty()
+                        ? "foto YouTube Music"
+                        : "foto Apple Music terpilih");
+            }
             heroBackdrop = blurred;
             updateHeroFade();
             bgBlur.setImageBitmap(blurred);
@@ -2474,6 +2481,7 @@ public class DetailActivity extends Activity implements Host {
                 bgBlur.animate().cancel();
                 bgBlur.setAlpha(1f);
             }
+            refreshDetailFrosted();
         } else if (heroFadeColor != 0) {
             root.setBackgroundColor(heroFadeColor);
         }
@@ -2879,9 +2887,27 @@ public class DetailActivity extends Activity implements Host {
         });
     }
 
+    /** v1.29.6: sumber latar untuk diagnostik video
+     *  cover artis; dicatat hanya saat sumber berganti
+     *  supaya sampling berkala tidak menulis terus. */
+    private void recordArtistBgDiag(String source) {
+        if (!pageIsArtist || artistPhotoRequestedFor.isEmpty()
+                || source.equals(artistBgDiagSource)) return;
+        artistBgDiagSource = source;
+        AppleArt.recordArtistDiag(this,
+                artistPhotoRequestedFor, "bg",
+                "Latar: sumber=" + source
+                + " | waktu=" + new java.text.SimpleDateFormat(
+                "yyyy-MM-dd HH:mm:ss z", java.util.Locale.ROOT)
+                .format(new java.util.Date()));
+    }
+
     private void crossfadeArtistBackdrop(Bitmap blurred) {
         if (blurred == null || blurred.isRecycled()) return;
         artistVideoBackdropActive = true;
+        recordArtistBgDiag("frame video artis yang jalan");
+        refreshDetailFrosted();
+        mainHandler.postDelayed(this::refreshDetailFrosted, 750);
         heroBackdropPrev = heroBackdrop;
         heroBackdrop = blurred;
         heroBackdropBlendAt = System.currentTimeMillis();
@@ -2912,6 +2938,11 @@ public class DetailActivity extends Activity implements Host {
         artistBackdropSampling = false;
         if (!artistVideoBackdropActive) return;
         artistVideoBackdropActive = false;
+        recordArtistBgDiag(artistPhotoUrl.isEmpty()
+                ? "foto YouTube Music"
+                : "foto Apple Music terpilih");
+        refreshDetailFrosted();
+        mainHandler.postDelayed(this::refreshDetailFrosted, 550);
         artistBackdropAvg = 0;
         if (heroBackdropPhoto != null
                 && !heroBackdropPhoto.isRecycled()) {
@@ -4627,6 +4658,19 @@ public class DetailActivity extends Activity implements Host {
         overridePendingTransition(0, 0);
     }
 
+    /** v1.29.6: latar berubah (foto/video/tema):
+     *  backdrop kaca mini/bottom/lingkaran disegarkan
+     *  seperti halaman tab, tidak menunggu basi 4 detik. */
+    private void refreshDetailFrosted() {
+        Ui.refreshFrosted(detailMini);
+        if (detailDockHolder != null
+                && detailDockHolder.getChildCount() > 0) {
+            Ui.refreshFrosted(detailDockHolder.getChildAt(0));
+        }
+        Ui.refreshFrosted(compactActiveCircle);
+        Ui.refreshFrosted(compactSearchCircle);
+    }
+
     private void buildBottomBar(Ui.P p) {
         bottomBar = new LinearLayout(this);
         bottomBar.setOrientation(LinearLayout.VERTICAL);
@@ -4842,6 +4886,13 @@ public class DetailActivity extends Activity implements Host {
                     shownLabel.length() > 9 ? 9.5f : 10.5f, i == originTab,
                     i == originTab ? p.text : (darkTheme ? 0xFFD1D1D6 : 0xFF3A3A3C))); // v1.7.3 hitam
             label.setGravity(Gravity.CENTER);
+            // v1.29.6 (Denny): ukuran teks label persis
+            // halaman tab, autosize 8-11sp yang sama.
+            if (android.os.Build.VERSION.SDK_INT >= 26) {
+                label.setAutoSizeTextTypeUniformWithConfiguration(
+                        8, 11, 1,
+                        android.util.TypedValue.COMPLEX_UNIT_SP);
+            }
             item.addView(label);
             // Ripple oval tab sama seperti dock utama:
             // warna ikon tab, terpotong slot, digerakkan
@@ -4982,18 +5033,30 @@ public class DetailActivity extends Activity implements Host {
         cscLp.bottomMargin = insetBottomPx + Ui.dp(this, 14);
         compactSearchCircle.setVisibility(View.GONE);
         root.addView(compactSearchCircle, cscLp);
-        Ui.installFrosted(detailMini, darkTheme, bgBlur, scroll,
-                explorePages == null ? null
-                        : explorePages.overlayView());
+        // v1.29.6 (Denny): blur kaca detail persis tab:
+        // snapshot memasukkan SEMUA lapisan latar asli
+        // terbaru (bgBlur + crossfade bgBlurNext +
+        // overlay tema bgFade) lalu isi scroll dan
+        // overlay Lihat Semua, untuk mini, bottom bar,
+        // dan kedua lingkaran menyusut. Sebelumnya
+        // bgBlurNext/bgFade terlewat, jadi kaca lebih
+        // jenuh/tertinggal dari latar di belakangnya.
+        View exploreOverlay = explorePages == null ? null
+                : explorePages.overlayView();
+        Ui.installFrosted(detailMini, darkTheme, bgBlur,
+                bgBlurNext, bgFade, scroll, exploreOverlay);
         if (detailDockHolder != null
                 && detailDockHolder.getChildCount() > 0) {
             Ui.installFrosted(detailDockHolder.getChildAt(0),
-                    darkTheme, bgBlur, scroll,
-                    explorePages == null ? null
-                            : explorePages.overlayView());
+                    darkTheme, bgBlur, bgBlurNext, bgFade,
+                    scroll, exploreOverlay);
         }
-        Ui.installFrosted(compactActiveCircle, darkTheme, bgBlur, scroll);
-        Ui.installFrosted(compactSearchCircle, darkTheme, bgBlur, scroll);
+        Ui.installFrosted(compactActiveCircle, darkTheme,
+                bgBlur, bgBlurNext, bgFade, scroll,
+                exploreOverlay);
+        Ui.installFrosted(compactSearchCircle, darkTheme,
+                bgBlur, bgBlurNext, bgFade, scroll,
+                exploreOverlay);
         if (scroll != null) {
             scroll.setOnScrollChangeListener((v, x, y, ox, oy) -> {
                 // Replika latar overlay video artis harus

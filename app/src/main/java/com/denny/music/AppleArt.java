@@ -170,6 +170,17 @@ public final class AppleArt {
     private static volatile String lastInfoDiag = "";
     private static final String DIAG_MOTION_KEY = "diagMotion1";
     private static final String DIAG_INFO_KEY = "diagInfo1";
+    // v1.29.6: diagnostik video cover artis (video +
+    // foto terpilih + latar), persisten per artis
+    // terakhir. Tanpa token/URL editorial/foto.
+    private static final String DIAG_ARTIST_NAME_KEY =
+            "diagArtistName1";
+    private static final String DIAG_ARTIST_VIDEO_KEY =
+            "diagArtistVideo1";
+    private static final String DIAG_ARTIST_PHOTO_KEY =
+            "diagArtistPhoto1";
+    private static final String DIAG_ARTIST_BG_KEY =
+            "diagArtistBg1";
     // Sumber hit cache dicatat fungsi cache yang berjalan
     // sinkron di thread yang sama; ThreadLocal membuat
     // lookup cover dan barcode yang bersamaan tidak saling
@@ -359,6 +370,98 @@ public final class AppleArt {
             prefs(ctx).edit().putString(DIAG_INFO_KEY,
                     lastInfoDiag).apply();
         } catch (Throwable ignored) {}
+    }
+
+    /** Catat satu bagian diagnostik artis; artis baru
+     *  menghapus bagian artis sebelumnya supaya video,
+     *  foto, dan latar tidak tercampur antar-artis. */
+    public static void recordArtistDiag(Context ctx,
+                                        String artist,
+                                        String part,
+                                        String text) {
+        if (ctx == null || artist == null
+                || artist.trim().isEmpty() || part == null) {
+            return;
+        }
+        try {
+            SharedPreferences p = prefs(ctx);
+            String prev = p.getString(
+                    DIAG_ARTIST_NAME_KEY, "");
+            SharedPreferences.Editor e = p.edit();
+            if (!artist.trim().equals(prev)) {
+                e.remove(DIAG_ARTIST_VIDEO_KEY)
+                        .remove(DIAG_ARTIST_PHOTO_KEY)
+                        .remove(DIAG_ARTIST_BG_KEY)
+                        .putString(DIAG_ARTIST_NAME_KEY,
+                                artist.trim());
+            }
+            String key = "video".equals(part)
+                    ? DIAG_ARTIST_VIDEO_KEY
+                    : "photo".equals(part)
+                    ? DIAG_ARTIST_PHOTO_KEY
+                    : DIAG_ARTIST_BG_KEY;
+            e.putString(key, text == null ? "" : text).apply();
+        } catch (Throwable ignored) {}
+    }
+
+    public static String lastArtistDiag(Context ctx) {
+        try {
+            SharedPreferences p = prefs(ctx);
+            String artist = p.getString(
+                    DIAG_ARTIST_NAME_KEY, "");
+            if (artist == null || artist.isEmpty()) return "";
+            StringBuilder b = new StringBuilder();
+            b.append("Video cover artis: artis=")
+                    .append(artist);
+            String video = p.getString(
+                    DIAG_ARTIST_VIDEO_KEY, "");
+            String photo = p.getString(
+                    DIAG_ARTIST_PHOTO_KEY, "");
+            String bg = p.getString(DIAG_ARTIST_BG_KEY, "");
+            if (video != null && !video.isEmpty()) {
+                b.append("\n").append(video);
+            }
+            if (photo != null && !photo.isEmpty()) {
+                b.append("\n").append(photo);
+            }
+            if (bg != null && !bg.isEmpty()) {
+                b.append("\n").append(bg);
+            }
+            if (b.indexOf("\n") < 0) return "";
+            return b.toString();
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private static String artistGateText(Context ctx) {
+        return "toggle-video-artis="
+                + SettingsActivity.artistMotionEnabled(ctx)
+                + " kurangi-animasi="
+                + SettingsActivity.reduceAnimationsEnabled(ctx)
+                + " hemat-data="
+                + SettingsActivity.dataSaverEnabled(ctx)
+                + " hemat-data-menahan-lookup="
+                + motionBlockedByDataSaver(ctx);
+    }
+
+    private static String proofText(Set<String> proof) {
+        if (proof == null || proof.isEmpty()) {
+            return "belum ada";
+        }
+        StringBuilder b = new StringBuilder();
+        int n = 0;
+        for (String t : proof) {
+            if (n >= 4) break;
+            if (n > 0) b.append(", ");
+            b.append(t);
+            n++;
+        }
+        if (proof.size() > n) {
+            b.append(" (+").append(proof.size() - n)
+                    .append(" lagi)");
+        }
+        return b.toString();
     }
 
     private static SharedPreferences prefs(Context ctx) {
@@ -5490,6 +5593,17 @@ public final class AppleArt {
         if (nameKey.isEmpty() || wanted.isEmpty()
                 || !SettingsActivity.artistMotionEnabled(app)
                 || SettingsActivity.reduceAnimationsEnabled(app)) {
+            recordArtistDiag(app, name, "video",
+                    "Video: hasil=tidak dicari | alasan="
+                    + (nameKey.isEmpty() ? "nama kosong"
+                    : wanted.isEmpty()
+                    ? "tidak ada judul bukti dari halaman"
+                    : !SettingsActivity.artistMotionEnabled(app)
+                    ? "toggle video artis mati"
+                    : "kurangi animasi aktif")
+                    + " | " + artistGateText(app)
+                    + " | waktu="
+                    + diagTime(System.currentTimeMillis()));
             deliver(cb, "");
             return;
         }
@@ -5509,6 +5623,16 @@ public final class AppleArt {
                     + artistId) + ".mp4");
             if (artistId > 0 && proof && validMp4(cached)) {
                 cached.setLastModified(System.currentTimeMillis());
+                recordArtistDiag(app, name, "video",
+                        "Video: hasil=tampil dari cache"
+                        + " | kandidat-artis-id=" + artistId
+                        + " | bukti-judul-cache=cocok"
+                        + " | editorial=ada (file cache valid, "
+                        + cached.length() + " byte)"
+                        + " | unduhan=tidak perlu"
+                        + " | " + artistGateText(app)
+                        + " | waktu="
+                        + diagTime(System.currentTimeMillis()));
                 deliver(cb, cached.getAbsolutePath());
                 return;
             }
@@ -5516,11 +5640,27 @@ public final class AppleArt {
             long negMs = p.getLong(key + ":negMs", 0);
             if (negAt > 0
                     && System.currentTimeMillis() - negAt < negMs) {
+                recordArtistDiag(app, name, "video",
+                        "Video: hasil=foto diam | alasan="
+                        + "editorial terverifikasi kosong, "
+                        + "kunci negatif sisa "
+                        + ((negMs - (System.currentTimeMillis()
+                        - negAt)) / 60000) + " menit"
+                        + " | " + artistGateText(app)
+                        + " | waktu="
+                        + diagTime(System.currentTimeMillis()));
                 deliver(cb, "");
                 return;
             }
         } catch (Throwable ignored) {}
         if (motionBlockedByDataSaver(app)) {
+            recordArtistDiag(app, name, "video",
+                    "Video: hasil=tidak dicari | alasan="
+                    + "hemat data di data seluler menahan "
+                    + "lookup/unduhan baru"
+                    + " | " + artistGateText(app)
+                    + " | waktu="
+                    + diagTime(System.currentTimeMillis()));
             deliver(cb, "");
             return;
         }
@@ -5559,11 +5699,15 @@ public final class AppleArt {
         // lalu pencarian nama persis + bukti judul.
         LinkedHashSet<Long> artistIds = new LinkedHashSet<>();
         Set<String> proofTitles = new HashSet<>();
+        StringBuilder diagCand = new StringBuilder();
+        StringBuilder diagStores = new StringBuilder();
+        String diagSource = "pencarian nama persis";
         LogoEntry logo = loadLogoEntry(app, nameKey);
         if (logo != null && logo.artistId > 0
                 && logoUsable(logo, wanted)) {
             artistIds.add(logo.artistId);
             proofTitles.addAll(logo.titles);
+            diagSource = "entri signature terbukti";
         }
         boolean transientFail = false;
         if (artistIds.isEmpty()) {
@@ -5609,6 +5753,11 @@ public final class AppleArt {
                         proofTitles.addAll(sh.appleTitles);
                     }
                     artistIds.add(aid);
+                    if (diagCand.length() > 0) {
+                        diagCand.append(", ");
+                    }
+                    diagCand.append(aid).append("@")
+                            .append(country);
                 }
                 if (!artistIds.isEmpty()) break;
             }
@@ -5616,11 +5765,37 @@ public final class AppleArt {
         if (artistIds.isEmpty()) {
             // Kandidat 0 bukan bukti ketiadaan: tanpa kunci
             // negatif, buka berikutnya mencoba lagi.
+            recordArtistDiag(app, name, "video",
+                    "Video: hasil=foto diam | alasan="
+                    + (transientFail
+                    ? "pencarian kandidat gagal sementara"
+                    : "tidak ada kandidat nama persis "
+                    + "dengan bukti judul")
+                    + " | kandidat=0 | bukti-judul="
+                    + proofText(proofTitles)
+                    + " | " + artistGateText(app)
+                    + " | waktu="
+                    + diagTime(System.currentTimeMillis()));
             return "";
+        }
+        if (diagCand.length() == 0) {
+            diagCand.append(artistIds);
         }
         Diag diag = new Diag();
         String tok = appleToken(false, diag);
-        if (tok.isEmpty()) return "";
+        if (tok.isEmpty()) {
+            recordArtistDiag(app, name, "video",
+                    "Video: hasil=foto diam | alasan="
+                    + "token katalog gagal"
+                    + " | kandidat=" + diagCand
+                    + " (" + diagSource + ")"
+                    + " | bukti-judul=" + proofText(proofTitles)
+                    + " | token=" + diag.token
+                    + " | " + artistGateText(app)
+                    + " | waktu="
+                    + diagTime(System.currentTimeMillis()));
+            return "";
+        }
         LinkedHashSet<String> stores = new LinkedHashSet<>(
                 Arrays.asList("us", "id", "kr", "jp", "gb"));
         try {
@@ -5637,6 +5812,11 @@ public final class AppleArt {
                         + "/v1/catalog/" + store + "/artists/"
                         + aid + "?extend=editorialVideo";
                 Http h = getHttpRetry(url, tok, 512 * 1024);
+                if (diagStores.length() > 0) {
+                    diagStores.append(", ");
+                }
+                diagStores.append(store).append("=")
+                        .append(h.code);
                 if (h.code == 429 || h.code == 0 || h.code >= 500) {
                     unknownStore = true;
                     continue;
@@ -5660,8 +5840,11 @@ public final class AppleArt {
                     List<String> videos = editorialUrls(attrs);
                     if (videos.isEmpty()) {
                         verifiedEmpty = true;
+                        diagStores.append("(editorial-kosong)");
                         continue;
                     }
+                    diagStores.append("(editorial-ada:")
+                            .append(videos.size()).append(")");
                     File dir = new File(app.getCacheDir(),
                             "apple_motion");
                     if (!dir.exists()) dir.mkdirs();
@@ -5688,6 +5871,24 @@ public final class AppleArt {
                                     .remove(key + ":negMs")
                                     .apply();
                             pruneMotion(dir);
+                            recordArtistDiag(app, name,
+                                    "video",
+                                    "Video: hasil=tampil"
+                                    + " | kandidat=" + diagCand
+                                    + " (" + diagSource + ")"
+                                    + " | artis-terpilih-id="
+                                    + aid
+                                    + " | bukti-judul="
+                                    + proofText(proofTitles)
+                                    + " | storefront="
+                                    + diagStores
+                                    + " | editorial=ada"
+                                    + " | unduhan=baru berhasil ("
+                                    + out.length() + " byte)"
+                                    + " | cache=tersimpan"
+                                    + " | " + artistGateText(app)
+                                    + " | waktu=" + diagTime(
+                                    System.currentTimeMillis()));
                             return out.getAbsolutePath();
                         }
                     }
@@ -5704,6 +5905,23 @@ public final class AppleArt {
                     .putLong(key + ":negMs", NEG_DEFINITIVE_MS)
                     .apply();
         }
+        recordArtistDiag(app, name, "video",
+                "Video: hasil=foto diam | alasan="
+                + (verifiedEmpty && !unknownStore
+                ? "editorial terverifikasi kosong di "
+                + "semua storefront yang menjawab"
+                : "editorial/unduhan belum terbukti "
+                + "(gagal sementara, dicoba lagi nanti)")
+                + " | kandidat=" + diagCand
+                + " (" + diagSource + ")"
+                + " | bukti-judul=" + proofText(proofTitles)
+                + " | storefront=" + diagStores
+                + " | editorial="
+                + (verifiedEmpty ? "kosong" : "belum terbukti")
+                + " | unduhan=tidak ada file valid"
+                + " | " + artistGateText(app)
+                + " | waktu="
+                + diagTime(System.currentTimeMillis()));
         return "";
     }
 
@@ -5732,6 +5950,13 @@ public final class AppleArt {
         final String nameKey = norm(name == null ? "" : name);
         final Set<String> wanted = normTitles(knownTitles);
         if (nameKey.isEmpty() || wanted.isEmpty()) {
+            recordArtistDiag(app, name, "photo",
+                    "Foto: terpilih=YouTube Music | alasan="
+                    + (nameKey.isEmpty() ? "nama kosong"
+                    : "tidak ada judul bukti dari halaman")
+                    + " | " + artistGateText(app)
+                    + " | waktu="
+                    + diagTime(System.currentTimeMillis()));
             deliver(cb, "");
             return;
         }
@@ -5753,6 +5978,15 @@ public final class AppleArt {
                 cachedUrl = url;
                 if (System.currentTimeMillis() - at
                         < 7L * 24 * 3600 * 1000) {
+                    recordArtistDiag(app, name, "photo",
+                            "Foto: terpilih=Apple Music"
+                            + " | sumber=cache (umur "
+                            + ((System.currentTimeMillis() - at)
+                            / 3600000) + " jam)"
+                            + " | bukti-judul-cache=cocok"
+                            + " | " + artistGateText(app)
+                            + " | waktu=" + diagTime(
+                            System.currentTimeMillis()));
                     deliver(cb, url);
                     return;
                 }
@@ -5761,11 +5995,32 @@ public final class AppleArt {
             long negMs = p.getLong(key + ":negMs", 0);
             if (cachedUrl.isEmpty() && negAt > 0
                     && System.currentTimeMillis() - negAt < negMs) {
+                recordArtistDiag(app, name, "photo",
+                        "Foto: terpilih=YouTube Music"
+                        + " | alasan=artwork Apple "
+                        + "terverifikasi kosong, kunci negatif "
+                        + "sisa " + ((negMs
+                        - (System.currentTimeMillis() - negAt))
+                        / 60000) + " menit"
+                        + " | " + artistGateText(app)
+                        + " | waktu=" + diagTime(
+                        System.currentTimeMillis()));
                 deliver(cb, "");
                 return;
             }
         } catch (Throwable ignored) {}
         if (motionBlockedByDataSaver(app)) {
+            recordArtistDiag(app, name, "photo",
+                    "Foto: terpilih="
+                    + (cachedUrl.isEmpty()
+                    ? "YouTube Music" : "Apple Music")
+                    + " | alasan=hemat data menahan lookup "
+                    + "baru"
+                    + (cachedUrl.isEmpty() ? ""
+                    : ", cache Apple lama dipakai")
+                    + " | " + artistGateText(app)
+                    + " | waktu="
+                    + diagTime(System.currentTimeMillis()));
             deliver(cb, cachedUrl);
             return;
         }
@@ -5816,6 +6071,8 @@ public final class AppleArt {
         countries.addAll(scriptCountries(name));
         boolean transientFail = false;
         boolean caseExactFound = false;
+        StringBuilder diagCand = new StringBuilder();
+        StringBuilder diagStores = new StringBuilder();
         for (String country : countries) {
             if (caseExactFound) break;
             String body = get("https://itunes.apple.com/search"
@@ -5852,12 +6109,28 @@ public final class AppleArt {
                         .equals(name.trim());
                 candidates.put(aid, caseExact);
                 proofById.put(aid, new HashSet<>(sh.appleTitles));
+                if (diagCand.length() > 0) {
+                    diagCand.append(", ");
+                }
+                diagCand.append(aid).append("@").append(country)
+                        .append(caseExact
+                        ? "(huruf-persis)" : "(huruf-beda)");
                 if (caseExact) caseExactFound = true;
             }
         }
         if (candidates.isEmpty()) {
             // Kandidat 0 bukan bukti ketiadaan (pencarian
             // Apple berlubang): tanpa kunci negatif.
+            recordArtistDiag(app, name, "photo",
+                    "Foto: terpilih=YouTube Music | alasan="
+                    + (transientFail
+                    ? "pencarian kandidat gagal sementara"
+                    : "tidak ada kandidat nama persis "
+                    + "dengan bukti judul")
+                    + " | kandidat=0"
+                    + " | " + artistGateText(app)
+                    + " | waktu="
+                    + diagTime(System.currentTimeMillis()));
             return "";
         }
         // Huruf persis dulu, baru kandidat terbukti lain.
@@ -5874,7 +6147,17 @@ public final class AppleArt {
         }
         Diag diag = new Diag();
         String tok = appleToken(false, diag);
-        if (tok.isEmpty()) return "";
+        if (tok.isEmpty()) {
+            recordArtistDiag(app, name, "photo",
+                    "Foto: terpilih=YouTube Music | alasan="
+                    + "token katalog gagal"
+                    + " | kandidat=" + diagCand
+                    + " | token=" + diag.token
+                    + " | " + artistGateText(app)
+                    + " | waktu="
+                    + diagTime(System.currentTimeMillis()));
+            return "";
+        }
         LinkedHashSet<String> stores = new LinkedHashSet<>();
         try {
             String gl = ContentLocale.gl();
@@ -5891,6 +6174,11 @@ public final class AppleArt {
                         + "/v1/catalog/" + store + "/artists/"
                         + aid + "?extend=editorialVideo";
                 Http h = getHttpRetry(url, tok, 512 * 1024);
+                if (diagStores.length() > 0) {
+                    diagStores.append(", ");
+                }
+                diagStores.append(store).append("=")
+                        .append(h.code);
                 if (h.code == 429 || h.code == 0 || h.code >= 500) {
                     unknownStore = true;
                     continue;
@@ -5918,8 +6206,10 @@ public final class AppleArt {
                             : art.optString("url");
                     if (template.isEmpty()) {
                         verifiedEmpty = true;
+                        diagStores.append("(artwork-kosong)");
                         continue;
                     }
+                    diagStores.append("(artwork-ada)");
                     String photo = template
                             .replace("{w}x{h}", "1200x1200")
                             .replace("{w}", "1200")
@@ -5949,6 +6239,18 @@ public final class AppleArt {
                             .remove(key + ":negAt")
                             .remove(key + ":negMs")
                             .apply();
+                    recordArtistDiag(app, name, "photo",
+                            "Foto: terpilih=Apple Music"
+                            + " | kandidat=" + diagCand
+                            + " | artis-terpilih-id=" + aid
+                            + " | bukti-judul="
+                            + proofText(proof)
+                            + " | storefront=" + diagStores
+                            + " | artwork=ada"
+                            + " | cache=tersimpan 7 hari"
+                            + " | " + artistGateText(app)
+                            + " | waktu=" + diagTime(
+                            System.currentTimeMillis()));
                     return photo;
                 } catch (Throwable t) {
                     unknownStore = true;
@@ -5962,6 +6264,19 @@ public final class AppleArt {
                     .putLong(key + ":negMs", NEG_DEFINITIVE_MS)
                     .apply();
         }
+        recordArtistDiag(app, name, "photo",
+                "Foto: terpilih=YouTube Music | alasan="
+                + (verifiedEmpty && !unknownStore
+                ? "artwork Apple terverifikasi kosong"
+                : "artwork belum terbukti (gagal "
+                + "sementara, dicoba lagi nanti)")
+                + " | kandidat=" + diagCand
+                + " | storefront=" + diagStores
+                + " | artwork="
+                + (verifiedEmpty ? "kosong" : "belum terbukti")
+                + " | " + artistGateText(app)
+                + " | waktu="
+                + diagTime(System.currentTimeMillis()));
         return "";
     }
 
