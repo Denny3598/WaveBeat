@@ -15,7 +15,9 @@ import android.graphics.PorterDuffXfermode;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.TransitionDrawable;
 import android.graphics.SurfaceTexture;
 import android.media.MediaPlayer;
 import android.view.Surface;
@@ -149,6 +151,47 @@ public class DetailActivity extends Activity implements Host {
     // tidak memproses ulang fade/blur, tidak me-restart
     // cover bergerak, tidak memanggil ulang barcode.
     private String heroBitmapKey = "";
+    // v1.29.10: cache bitmap hero terproses lintas
+    // Activity (raw+faded+blur, maks 6): halaman artis
+    // yang dibuka lagi memasang gambar + latar sinkron
+    // sebelum frame pertama, tidak putih kosong dulu
+    // lalu foto/video/latar datang bertahap (kedip
+    // Raim Laode/Ziva). Kunci sama dengan heroBitmapKey.
+    private static final java.util.LinkedHashMap<String,
+            Bitmap[]> HERO_PROCESSED =
+            new java.util.LinkedHashMap<String, Bitmap[]>(
+                    8, 0.75f, true) {
+                @Override protected boolean
+                        removeEldestEntry(java.util.Map.Entry<
+                                String, Bitmap[]> e) {
+                    return size() > 6;
+                }
+            };
+    private static Bitmap[] heroProcessedGet(String key) {
+        synchronized (HERO_PROCESSED) {
+            Bitmap[] v = HERO_PROCESSED.get(key);
+            if (v == null) return null;
+            for (Bitmap b : v) {
+                if (b == null || b.isRecycled()) {
+                    HERO_PROCESSED.remove(key);
+                    return null;
+                }
+            }
+            return v;
+        }
+    }
+    private static void heroProcessedPut(String key,
+            Bitmap raw, Bitmap faded, Bitmap blurred) {
+        if (raw == null || faded == null || blurred == null
+                || raw.isRecycled() || faded.isRecycled()
+                || blurred.isRecycled()) return;
+        synchronized (HERO_PROCESSED) {
+            HERO_PROCESSED.put(key,
+                    new Bitmap[]{raw, faded, blurred});
+        }
+    }
+    private boolean heroIsArtist = false;
+    private String heroTitle = "";
     private android.graphics.Bitmap heroRawBitmap;
     private android.graphics.Bitmap heroFadedBitmap;
     private String barcodeCacheKey = "";
@@ -203,6 +246,14 @@ public class DetailActivity extends Activity implements Host {
     // tampil) tidak boleh mengunci dedupe; dicoba lagi
     // begitu judul bukti tiba.
     private boolean artistPhotoHadProof = false;
+    // v1.29.8: status foto diam yang jelas. 0=belum,
+    // 1=sedang diminta, 2=selesai (termasuk hasil
+    // kosong). Token permintaan sendiri, bukan
+    // loadGen halaman: refresh snapshot menaikkan
+    // loadGen dan dulu membuang callback foto yang
+    // sebenarnya masih untuk artis yang sama.
+    private int artistPhotoState = 0;
+    private int artistPhotoSeq = 0;
     private String artistBgDiagSource = "";
     private String artistPhotoUrl = "";
     private int photoDominantColor = 0;
@@ -250,7 +301,7 @@ public class DetailActivity extends Activity implements Host {
         super.onCreate(savedInstanceState);
         Ui.refreshAccent(this);
         try {
-            darkTheme = "dark".equals(NativeData.theme(this));
+            darkTheme = NativeData.isDark(this);
             builtLang = Lang.code(this);
         } catch (Throwable ignored) {}
         item = itemFromIntent(getIntent());
@@ -288,7 +339,7 @@ public class DetailActivity extends Activity implements Host {
         mainHandler.post(miniPoll);
         // v1.7.6: tema/bahasa diganti di Pengaturan -> halaman
         // ini ikut berubah saat kembali, bukan tema lama.
-        boolean nowDark = "dark".equals(NativeData.theme(this));
+        boolean nowDark = NativeData.isDark(this);
         if (nowDark != darkTheme
                 || !Lang.code(this).equals(builtLang)) {
             recreate();
@@ -1123,15 +1174,27 @@ public class DetailActivity extends Activity implements Host {
         // berubah playlist->album (tinggi hero sama, fade
         // diperbarui di tempat); artis/cover kosong tetap
         // membangun ulang seperti sebelumnya.
-        boolean keepHero = !isArtist && !cover.isEmpty()
+        // v1.29.10: hero artis yang sama juga dipertahankan
+        // antar render progresif (snapshot->early->final):
+        // TextureView/nama/logo tidak dibongkar, jadi
+        // foto/video tidak kedip stop-nyala. Artis lain
+        // atau klasifikasi berganti tetap bangun ulang.
+        boolean keepHero = !cover.isEmpty()
                 && heroContainer != null
+                && heroIsArtist == isArtist
+                && (!isArtist || title.equals(heroTitle))
                 && heroContainer.getParent() == content
                 && content.getChildCount() > 0
                 && content.getChildAt(0) == heroContainer
                 && heroMotion != null
                 && heroMotion.getParent() == heroContainer
-                && heroFade != null
-                && heroFade.getParent() == heroContainer;
+                && (isArtist
+                        ? artistMotionFade != null
+                                && artistMotionFade.getParent()
+                                        == heroContainer
+                        : heroFade != null
+                                && heroFade.getParent()
+                                        == heroContainer);
         if (keepHero) {
             while (content.getChildCount() > 1) {
                 content.removeViewAt(1);
@@ -1943,9 +2006,33 @@ public class DetailActivity extends Activity implements Host {
         img.setTag("hero");
         // Bitmap hero yang sudah diproses dipasang
         // sinkron: render progresif tidak berkedip kosong.
+        // v1.29.10: buka pertama pun diseed dari cache
+        // terproses lintas Activity, atau bitmap mentah
+        // Img.peek, sebelum frame pertama -- tidak ada
+        // putih kosong menunggu jalur async.
         if (heroFadedBitmap != null
                 && !heroFadedBitmap.isRecycled()) {
             img.setImageBitmap(heroFadedBitmap);
+        } else {
+            Bitmap[] seed = null;
+            String[] seedKeys = isArtist
+                    ? new String[]{cover + "|false|false"}
+                    : new String[]{cover + "|true|true",
+                            cover + "|false|true",
+                            cover + "|false|false"};
+            for (String k : seedKeys) {
+                seed = heroProcessedGet(k);
+                if (seed != null) break;
+            }
+            if (seed != null) {
+                img.setImageBitmap(seed[1]);
+            } else {
+                Bitmap raw = Img.peek(Img.thumb(cover, 800));
+                if (raw == null) raw = Img.peek(cover);
+                if (raw != null && !raw.isRecycled()) {
+                    img.setImageBitmap(raw);
+                }
+            }
         }
         hero.addView(img, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -2144,9 +2231,11 @@ public class DetailActivity extends Activity implements Host {
         }
         hero.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, height));
-        // Hanya hero non-artis yang boleh dipertahankan antar
-        // render progresif (artis punya nama/logo di hero).
-        heroContainer = isArtist ? null : hero;
+        // v1.29.10: hero artis juga dipertahankan antar
+        // render progresif untuk artis yang sama.
+        heroContainer = hero;
+        heroIsArtist = isArtist;
+        heroTitle = title;
         return hero;
     }
 
@@ -2158,7 +2247,10 @@ public class DetailActivity extends Activity implements Host {
         int width = root != null && root.getWidth() > 0
                 ? root.getWidth()
                 : getResources().getDisplayMetrics().widthPixels;
-        int height = width; // non-artis: persegi
+        // Artis: 1,1x lebar seperti heroView; geometri/
+        // lebur video tidak diubah, hanya dipertahankan.
+        int height = heroIsArtist
+                ? Math.round(width * 1.1f) : width;
         ViewGroup.LayoutParams lp = heroContainer.getLayoutParams();
         if (lp == null) {
             heroContainer.setLayoutParams(
@@ -2187,6 +2279,14 @@ public class DetailActivity extends Activity implements Host {
                     && heroMotion.isAvailable()) {
                 attachHeroSurface(heroMotionPlayer);
             }
+        }
+        if (heroIsArtist) {
+            if (artistMotionFade != null) {
+                artistMotionFade.setAlpha(
+                        heroMotionPlayer != null ? 1f : 0f);
+                artistMotionFade.invalidate();
+            }
+            return;
         }
         if (heroFade != null) {
             int meltTail = heroLongMelt ? Ui.dp(this, 300)
@@ -2359,6 +2459,19 @@ public class DetailActivity extends Activity implements Host {
                     heroFadedBitmap, heroBackdrop, false);
             return;
         }
+        // v1.29.10: cache terproses lintas Activity
+        // dipasang sinkron (hero + latar, tanpa fade
+        // dari putih) sebelum jalur async apa pun.
+        Bitmap[] seed = heroProcessedGet(key);
+        if (seed != null) {
+            heroGen++;
+            heroBitmapKey = key;
+            heroRawBitmap = seed[0];
+            heroFadedBitmap = seed[1];
+            applyHeroBitmapsReady(seed[0], seed[1], seed[2],
+                    false);
+            return;
+        }
         final int gen = ++heroGen;
         if (!key.equals(heroBitmapRetryKey)) {
             heroBitmapRetryKey = key;
@@ -2441,6 +2554,7 @@ public class DetailActivity extends Activity implements Host {
                 heroBitmapKey = key;
                 heroRawBitmap = bmp;
                 heroFadedBitmap = faded;
+                heroProcessedPut(key, bmp, faded, blurred);
                 applyHeroBitmapsReady(bmp, faded, blurred,
                         true);
             });
@@ -2453,7 +2567,27 @@ public class DetailActivity extends Activity implements Host {
                                        boolean animateBlur) {
         ImageView hero = findHeroImage();
         if (hero != null && faded != null) {
-            hero.setImageBitmap(faded);
+            // v1.29.10: foto terbaru masuk crossfade di
+            // atas seed yang sudah tampil, hero tidak
+            // pernah dikosongkan. Frame pertama (belum
+            // ada gambar) tetap pasang langsung.
+            android.graphics.drawable.Drawable old =
+                    hero.getDrawable();
+            if (pageIsArtist && old != null
+                    && !Ui.reduceAnimations(this)) {
+                TransitionDrawable td =
+                        new TransitionDrawable(
+                                new android.graphics.drawable
+                                        .Drawable[]{old,
+                                        new BitmapDrawable(
+                                                getResources(),
+                                                faded)});
+                td.setCrossFadeEnabled(true);
+                hero.setImageDrawable(td);
+                td.startTransition(280);
+            } else {
+                hero.setImageBitmap(faded);
+            }
         }
         if (artistMotionFade != null) {
             artistMotionFade.invalidate();
@@ -2477,13 +2611,34 @@ public class DetailActivity extends Activity implements Host {
             }
             heroBackdrop = blurred;
             updateHeroFade();
-            bgBlur.setImageBitmap(blurred);
-            if (animateBlur) {
-                bgBlur.animate().alpha(1f)
-                        .setDuration(350).start();
+            // v1.29.10: latar yang sudah tampil diganti
+            // crossfade lewat bgBlurNext, bukan lompat;
+            // latar pertama tetap fade dari tema.
+            if (pageIsArtist && animateBlur
+                    && bgBlur.getAlpha() > 0.5f
+                    && bgBlurNext != null
+                    && !Ui.reduceAnimations(this)) {
+                final Bitmap target = blurred;
+                bgBlurNext.animate().cancel();
+                bgBlurNext.setImageBitmap(target);
+                bgBlurNext.setAlpha(0f);
+                bgBlurNext.animate().alpha(1f)
+                        .setDuration(350)
+                        .withEndAction(() -> {
+                            bgBlur.animate().cancel();
+                            bgBlur.setImageBitmap(target);
+                            bgBlur.setAlpha(1f);
+                            bgBlurNext.setAlpha(0f);
+                        }).start();
             } else {
-                bgBlur.animate().cancel();
-                bgBlur.setAlpha(1f);
+                bgBlur.setImageBitmap(blurred);
+                if (animateBlur) {
+                    bgBlur.animate().alpha(1f)
+                            .setDuration(350).start();
+                } else {
+                    bgBlur.animate().cancel();
+                    bgBlur.setAlpha(1f);
+                }
             }
             refreshDetailFrosted();
         } else if (heroFadeColor != 0) {
@@ -2831,31 +2986,56 @@ public class DetailActivity extends Activity implements Host {
                 }
             }
         }
-        if (title.equals(artistPhotoRequestedFor)
-                && (artistPhotoHadProof || titles.isEmpty())) {
-            if (!artistPhotoUrl.isEmpty()
-                    && !artistPhotoUrl.equals(ytmCover)) {
-                loadHeroBitmaps(artistPhotoUrl, false);
+        if (title.equals(artistPhotoRequestedFor)) {
+            // Selesai: pakai hasil yang sudah ada, jangan
+            // cari lagi (termasuk artis tanpa foto Apple).
+            // Sedang diminta dengan bukti: tunggu callback
+            // yang sama, render berulang tidak menembak
+            // pencarian baru. Sedang diminta tanpa bukti
+            // lalu bukti tiba: naikkan ke pencarian
+            // berbukti di bawah (v1.29.7).
+            if (artistPhotoState == 2
+                    || (artistPhotoState == 1
+                            && (artistPhotoHadProof
+                                    || titles.isEmpty()))) {
+                if (!artistPhotoUrl.isEmpty()
+                        && !artistPhotoUrl.equals(ytmCover)) {
+                    loadHeroBitmaps(artistPhotoUrl, false);
+                }
+                return;
             }
-            return;
         }
         // v1.29.7: render awal tanpa lagu tidak lagi
         // mengunci dedupe (Lady Gaga/Beyonce/DJ Emps:
         // foto Apple tidak pernah dicari). Begitu judul
         // bukti tiba, pencarian foto dicoba lagi; bagian
         // video tidak diubah sama sekali.
+        // v1.29.8: callback tidak lagi diikat loadGen.
+        // Buka lagi dari snapshot: render snapshot
+        // memulai pencarian berbukti, lalu load()
+        // menaikkan loadGen untuk data segar dan
+        // callback foto dibuang sebagai hasil lama;
+        // dedupe lalu mengunci foto lama. Sekarang
+        // callback hanya dibuang bila artis berganti
+        // atau permintaan yang lebih baru menggantikannya.
         if (!title.equals(artistPhotoRequestedFor)) {
             artistPhotoUrl = "";
         }
         artistPhotoRequestedFor = title;
         artistPhotoHadProof = !titles.isEmpty();
-        final int gen = loadGen;
+        artistPhotoState = 1;
+        final int seq = ++artistPhotoSeq;
         AppleArt.artistPhotoUrl(this, title, titles, url -> {
-            if (destroyed || url == null || url.isEmpty()
-                    || gen != loadGen || !pageIsArtist
+            if (destroyed || seq != artistPhotoSeq
+                    || !pageIsArtist
                     || !title.equals(artistPhotoRequestedFor)) {
                 return;
             }
+            // Selesai hanya bila permintaan ini berbukti;
+            // hasil tanpa bukti bukan keputusan akhir,
+            // pencarian dicoba lagi begitu bukti tiba.
+            artistPhotoState = artistPhotoHadProof ? 2 : 0;
+            if (url == null || url.isEmpty()) return;
             artistPhotoUrl = url;
             if (!url.equals(ytmCover)) {
                 loadHeroBitmaps(url, false);

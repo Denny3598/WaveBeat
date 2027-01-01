@@ -60,7 +60,7 @@ public class LoginActivity extends Activity {
         super.onCreate(savedInstanceState);
         getWindow().addFlags(
                 android.view.WindowManager.LayoutParams.FLAG_SECURE);
-        boolean dark = "dark".equals(NativeData.theme(this));
+        boolean dark = NativeData.isDark(this);
         Ui.P pal = Ui.palette(dark);
         INK = pal.text;
         GREY = pal.muted;

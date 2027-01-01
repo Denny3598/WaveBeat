@@ -521,11 +521,23 @@ public final class NativeData {
         return getRaw(ctx, KEY_RECENT_SEARCHES, "[]");
     }
 
-    /** "light"/"dark" (unquoted), default "light" like the WebView. */
+    /** "system"/"light"/"dark" (unquoted), default "light". */
     public static String theme(Context ctx) {
         Object v = parse(getRaw(ctx, KEY_THEME, null));
         return v instanceof String && !((String) v).isEmpty()
                 ? (String) v : "light";
+    }
+
+    /** Tema efektif: "system" mengikuti mode gelap HP. */
+    public static boolean isDark(Context ctx) {
+        String th = theme(ctx);
+        if ("dark".equals(th)) return true;
+        if ("system".equals(th)) {
+            int mode = ctx.getResources().getConfiguration().uiMode
+                    & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
+            return mode == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+        }
+        return false;
     }
 
     public static String accountJson(Context ctx) {

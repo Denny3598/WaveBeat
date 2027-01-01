@@ -1505,7 +1505,7 @@ public final class SongMenu {
                 w.setStatusBarColor(Color.TRANSPARENT);
                 w.setNavigationBarColor(Color.TRANSPARENT);
                 Ui.applySystemBars(w,
-                        "dark".equals(NativeData.theme(ctx)));
+                        NativeData.isDark(ctx));
                 w.setSoftInputMode(WindowManager.LayoutParams
                         .SOFT_INPUT_ADJUST_RESIZE);
                 w.addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS);

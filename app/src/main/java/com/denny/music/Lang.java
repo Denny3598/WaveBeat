@@ -24,7 +24,7 @@ public final class Lang {
             "jv", "su", "ko", "ja", "zh", "es", "pt",
             "hi", "ar"};
     public static final String[] NAMES = {"Indonesia",
-            "English", "Melayu", "Basa Jawa", "Basa Sunda",
+            "English", "Melayu", "Jawa", "Sunda",
             "한국어", "日本語", "中文", "Español",
             "Português", "हिन्दी", "العربية"};
 

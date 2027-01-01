@@ -1549,7 +1549,8 @@ public final class Ui {
                 // v1.29.6: diagnostik video cover artis,
                 // bingkai video + orang + centang kecil;
                 // beda dari ARTIST_MOTION/PERSON/BARCODE.
-                ARTIST_DIAG = 70;
+                ARTIST_DIAG = 70, FACEBOOK = 71, X_SOCIAL = 72,
+                TELEGRAM = 73;
 
         private int type;
         private int color = Color.BLACK;
@@ -2068,6 +2069,44 @@ public final class Ui {
                     path(c, new float[][]{{16, 8.6f}, {16, 14.8f}}, false, stroke);
                     c.drawCircle(12, 12, 1.3f, fill);
                     break;
+                case FACEBOOK: {
+                    // Huruf f Facebook flat.
+                    Path p = new Path();
+                    p.moveTo(15.5f, 21.5f); p.lineTo(15.5f, 13.2f);
+                    p.lineTo(18.6f, 13.2f); p.lineTo(19.1f, 9.8f);
+                    p.lineTo(15.5f, 9.8f); p.lineTo(15.5f, 7.8f);
+                    p.cubicTo(15.5f, 6.7f, 15.9f, 6.2f, 17, 6.2f);
+                    p.lineTo(19.2f, 6.2f); p.lineTo(19.2f, 3.2f);
+                    p.lineTo(15.8f, 3.2f);
+                    p.cubicTo(13, 3.2f, 11.7f, 4.7f, 11.7f, 7.6f);
+                    p.lineTo(11.7f, 9.8f); p.lineTo(9.2f, 9.8f);
+                    p.lineTo(9.2f, 13.2f); p.lineTo(11.7f, 13.2f);
+                    p.lineTo(11.7f, 21.5f); p.close();
+                    c.drawPath(p, fill);
+                    break;
+                }
+                case X_SOCIAL: {
+                    // Huruf X flat tebal.
+                    Path p = new Path();
+                    p.moveTo(4.5f, 3.5f); p.lineTo(8.2f, 3.5f);
+                    p.lineTo(11.7f, 8.4f); p.lineTo(15.6f, 3.5f);
+                    p.lineTo(19.5f, 3.5f); p.lineTo(13.8f, 10.7f);
+                    p.lineTo(19.8f, 20.5f); p.lineTo(16.1f, 20.5f);
+                    p.lineTo(12.2f, 14.7f); p.lineTo(8.1f, 20.5f);
+                    p.lineTo(4.2f, 20.5f); p.lineTo(10.2f, 12.9f);
+                    p.close(); c.drawPath(p, fill);
+                    break;
+                }
+                case TELEGRAM: {
+                    // Pesawat kertas Telegram flat.
+                    Path p = new Path();
+                    p.moveTo(21.5f, 3.5f); p.lineTo(2.8f, 10.6f);
+                    p.lineTo(7.6f, 12.4f); p.lineTo(9.4f, 19.2f);
+                    p.lineTo(12.4f, 15.4f); p.lineTo(17.2f, 19f);
+                    p.lineTo(19.6f, 7.2f); p.lineTo(8.6f, 13.6f);
+                    p.close(); c.drawPath(p, fill);
+                    break;
+                }
                 case COPY:
                     c.drawRoundRect(new RectF(8.5f, 8.5f, 20, 20), 2.5f, 2.5f, stroke);
                     c.drawRoundRect(new RectF(4, 4, 15.5f, 15.5f), 2.5f, 2.5f, stroke);
