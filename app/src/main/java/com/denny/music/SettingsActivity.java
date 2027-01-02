@@ -69,6 +69,11 @@ public class SettingsActivity extends Activity {
     // subhalaman (Beta v1.29.32); recreate/resume tidak.
     private boolean pageEnterPending = false;
     private boolean pageClosing = false;
+    // Gambar halaman lama antar-activity (Beta
+    // v1.29.37): bergeser 25% + meredup di belakang
+    // Pengaturan, kembali persis saat keluar.
+    private android.widget.ImageView pageUnderImg;
+    private View pageUnderDim;
     private ScrollView currentScroll;
     // Denny, 2026-12-29: Pengaturan yang dibuka dari awal
     // selalu scroll 0; membuka pilihan/halaman turunan lalu
@@ -124,18 +129,31 @@ public class SettingsActivity extends Activity {
             ((ViewGroup) old.getParent()).removeView(old);
         }
         FrameLayout stage = new FrameLayout(this);
-        View dim = Ui.pageDim(this);
+        View dim = pageUnderDim != null
+                ? pageUnderDim : Ui.pageDim(this);
+        if (dim.getParent() instanceof ViewGroup) {
+            ((ViewGroup) dim.getParent()).removeView(dim);
+        }
         // Redup mengikuti posisi luncuran saat ini
         // (kembali di tengah luncuran masuk tidak lompat).
         dim.setAlpha(0.45f * Math.max(0f, Math.min(1f,
                 1f - old.getTranslationX() / Math.max(1,
                         getResources().getDisplayMetrics()
                                 .widthPixels))));
+        if (pageUnderImg != null) {
+            if (pageUnderImg.getParent()
+                    instanceof ViewGroup) {
+                ((ViewGroup) pageUnderImg.getParent())
+                        .removeView(pageUnderImg);
+            }
+            stage.addView(pageUnderImg, Ui.matchParent());
+        }
         stage.addView(dim, Ui.matchParent());
         stage.addView(old, Ui.matchParent());
         stage.addView(Ui.pageBlocker(this), Ui.matchParent());
         setContentView(stage);
-        Ui.pageExit(this, old, dim, this::finish);
+        Ui.pageExit(this, old, dim, this::finish,
+                pageUnderImg);
     }
 
     @Override
@@ -183,6 +201,7 @@ public class SettingsActivity extends Activity {
 
     @Override
     protected void onPause() {
+        if (!pageClosing) Ui.capturePageUnder(this);
         super.onPause();
         for (Fx8dView d : diagrams) d.setRunning(false);
         if (pageClosing && !isFinishing()) finish();
@@ -195,6 +214,8 @@ public class SettingsActivity extends Activity {
             catch (Throwable ignored) {}
         }
         diagrams.clear();
+        Ui.recyclePageUnder(pageUnderImg);
+        pageUnderImg = null;
         super.onDestroy();
     }
 
@@ -449,22 +470,41 @@ public class SettingsActivity extends Activity {
             pageEnterPending = false;
             FrameLayout stage = new FrameLayout(this);
             View dim = Ui.pageDim(this);
+            pageUnderDim = dim;
             stage.addView(dim, Ui.matchParent());
             stage.addView(root, Ui.matchParent());
             stage.addView(Ui.pageBlocker(this),
                     Ui.matchParent());
+            // Di luar kanan sejak frame pertama selagi
+            // gambar halaman lama diambil.
+            root.setTranslationX(getResources()
+                    .getDisplayMetrics().widthPixels);
             setContentView(stage);
-            Ui.pageEnter(this, root, dim, () -> {
-                if (currentRoot == root) {
-                    if (root.getParent() instanceof ViewGroup)
-                        ((ViewGroup) root.getParent())
-                                .removeView(root);
-                    setContentView(root);
-                    getWindow().setBackgroundDrawable(
-                            new android.graphics.drawable
-                                    .ColorDrawable(dark ? p.bg
-                                            : 0xFFF5F5F7));
+            Ui.takePageUnder(bmp -> {
+                if (pageClosing || isFinishing()) {
+                    if (bmp != null) bmp.recycle();
+                    return;
                 }
+                if (bmp != null) {
+                    pageUnderImg = Ui.pageUnderImage(this,
+                            bmp, 0, 0);
+                    stage.addView(pageUnderImg, 0,
+                            Ui.matchParent());
+                }
+                Ui.pageEnter(this, root, dim, () -> {
+                    if (currentRoot == root) {
+                        if (root.getParent()
+                                instanceof ViewGroup)
+                            ((ViewGroup) root.getParent())
+                                    .removeView(root);
+                        setContentView(root);
+                        getWindow().setBackgroundDrawable(
+                                new android.graphics.drawable
+                                        .ColorDrawable(
+                                                dark ? p.bg
+                                                : 0xFFF5F5F7));
+                    }
+                }, pageUnderImg);
             });
         } else {
             setContentView(root);
@@ -1224,6 +1264,7 @@ public class SettingsActivity extends Activity {
         LinearLayout pillRow = new LinearLayout(this); pillRow.setGravity(Gravity.CENTER); pillRow.addView(pill);
         col.addView(pillRow, topLp(10));
         String[][] points = {
+            {"\uD83C\uDFAC", t("Animasi Halaman Sama Banget Seperti Pengaturan","Page Animation Exactly Like Settings"), t("Masuk halaman baru meluncur dari kanan, halaman lama ikut bergeser ke kiri dan meredup, kembali terbalik persis, sama banget seperti mock Pengaturan untuk semua halaman: album, artis, playlist, podcast, Lihat semua, Pengaturan, dan login. Latar dan isi tidak lagi berpisah jadi bidang berwarna kosong, dock dan minibar tetap diam, Kurangi animasi tetap tanpa animasi.","A new page slides in from the right, the old page shifts left and dims, and going back reverses it exactly, just like the Settings mock on every page: albums, artists, playlists, podcasts, see-all pages, Settings, and login. Background and content no longer separate into an empty coloured field, the dock and minibar stay still, and reduce animation still means no animation.")},
             {"\uD83C\uDFAC", t("Animasi Halaman Benar-Benar Bersih","Page Animation Truly Clean"), t("Masuk dan kembali semua halaman kini meluncur sebagai satu gambar utuh seperti Pengaturan, tanpa bidang berwarna kosong tertinggal, isi hilang duluan, atau halaman bertumpuk. Berlaku album, artis, playlist, podcast, Lihat semua, Pengaturan, dan login; dock dan minibar tetap diam.","Entering and leaving every page now slides as one whole picture like Settings, with no empty coloured field left behind, content vanishing first, or overlapping pages. This applies to albums, artists, playlists, podcasts, see-all pages, Settings, and login; the dock and minibar stay still.")},
             {"\uD83E\uDD91", t("Squid Game 1-3 Dikenali","Squid Game 1-3 Recognised"), t("Cover bergerak dan barcode Squid Game 1, 2, dan 3 kini dikenali walau nama artisnya beda spasi dan label tipenya tertulis Single untuk album 20 lagu. Musim, tahun, jumlah lagu, dan lagunya tetap dibedakan, jadi tidak tertukar ke musim sebelah atau Single aslinya.","Animated cover and barcode for Squid Game 1, 2, and 3 are now recognised even though the artist name spacing differs and the type label says Single for a 20-track album. Season, year, track count, and songs still distinguish them, so they never swap to a neighbouring season or the real single.")},
             {"\uD83D\uDEE1\uFE0F", t("Cover dan Barcode Tidak Salah Ambil","Cover and Barcode Never Take the Wrong Release"), t("Hasil yang identitasnya belum lengkap tidak lagi menjadi bukti permanen, registry dan file terbukti divalidasi ulang terhadap rilisan yang dibuka, dan edisi atau bahasa di ekor judul menjadi pembeda. Yang sudah benar tidak berubah.","Results with incomplete identity no longer become permanent proof, the registry and proven files are revalidated against the opened release, and editions or languages at the end of a title now distinguish releases. What was already correct does not change.")},

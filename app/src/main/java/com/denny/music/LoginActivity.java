@@ -61,6 +61,8 @@ public class LoginActivity extends Activity {
     private View pageRootView;
     private boolean pageEnterPending = false;
     private boolean pageClosing = false;
+    private android.widget.ImageView pageUnderImg;
+    private View pageUnderDim;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -220,15 +222,28 @@ public class LoginActivity extends Activity {
         if (pageEnterPending) {
             FrameLayout stage = new FrameLayout(this);
             View dim = Ui.pageDim(this);
+            pageUnderDim = dim;
             stage.addView(dim, Ui.matchParent());
             stage.addView(scroll, Ui.matchParent());
             stage.addView(Ui.pageBlocker(this),
                     Ui.matchParent());
+            scroll.setTranslationX(getResources()
+                    .getDisplayMetrics().widthPixels);
             setContentView(stage);
-            scroll.post(() -> {
-                if (pageClosing || isFinishing()) return;
+            Ui.takePageUnder(bmp -> {
+                if (pageClosing || isFinishing()) {
+                    if (bmp != null) bmp.recycle();
+                    return;
+                }
+                if (bmp != null) {
+                    pageUnderImg = Ui.pageUnderImage(this,
+                            bmp, 0, 0);
+                    stage.addView(pageUnderImg, 0,
+                            Ui.matchParent());
+                }
                 Ui.pageEnter(this, scroll, dim, () -> {
-                    if (scroll.getParent() instanceof ViewGroup) {
+                    if (scroll.getParent()
+                            instanceof ViewGroup) {
                         ((ViewGroup) scroll.getParent())
                                 .removeView(scroll);
                     }
@@ -236,7 +251,7 @@ public class LoginActivity extends Activity {
                     getWindow().setBackgroundDrawable(
                             new android.graphics.drawable
                                     .ColorDrawable(pageBg));
-                });
+                }, pageUnderImg);
             });
         } else {
             setContentView(scroll);
@@ -266,16 +281,29 @@ public class LoginActivity extends Activity {
             ((ViewGroup) old.getParent()).removeView(old);
         }
         FrameLayout stage = new FrameLayout(this);
-        View dim = Ui.pageDim(this);
+        View dim = pageUnderDim != null
+                ? pageUnderDim : Ui.pageDim(this);
+        if (dim.getParent() instanceof ViewGroup) {
+            ((ViewGroup) dim.getParent()).removeView(dim);
+        }
         dim.setAlpha(0.45f * Math.max(0f, Math.min(1f,
                 1f - old.getTranslationX() / Math.max(1,
                         getResources().getDisplayMetrics()
                                 .widthPixels))));
+        if (pageUnderImg != null) {
+            if (pageUnderImg.getParent()
+                    instanceof ViewGroup) {
+                ((ViewGroup) pageUnderImg.getParent())
+                        .removeView(pageUnderImg);
+            }
+            stage.addView(pageUnderImg, Ui.matchParent());
+        }
         stage.addView(dim, Ui.matchParent());
         stage.addView(old, Ui.matchParent());
         stage.addView(Ui.pageBlocker(this), Ui.matchParent());
         setContentView(stage);
-        Ui.pageExit(this, old, dim, this::finishNow);
+        Ui.pageExit(this, old, dim, this::finishNow,
+                pageUnderImg);
     }
 
     @Override
@@ -486,6 +514,8 @@ public class LoginActivity extends Activity {
     @Override
     protected void onDestroy() {
         stopped = true;
+        Ui.recyclePageUnder(pageUnderImg);
+        pageUnderImg = null;
         flowToken.incrementAndGet();
         Auth.DeviceCode d = current;
         current = null;

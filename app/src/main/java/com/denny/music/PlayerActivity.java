@@ -1999,6 +1999,7 @@ public class PlayerActivity extends Activity {
 
     @Override
     protected void onPause() {
+        Ui.capturePageUnder(this);
         resumed = false;
         if (motionPlayer != null) {
             try { motionPlayer.pause(); } catch (Throwable ignored) {}

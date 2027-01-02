@@ -677,6 +677,7 @@ public class MainActivity extends Activity implements Host {
 
     @Override
     protected void onPause() {
+        Ui.capturePageUnder(this);
         main.removeCallbacks(poll);
         super.onPause();
     }

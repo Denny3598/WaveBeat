@@ -138,45 +138,42 @@ public final class Ui {
                 ? Math.min(normalMs, 60L) : normalMs;
     }
 
-    // ---- animasi masuk/kembali halaman (Denny, Beta
-    // v1.29.32): SEMUA halaman seperti subhalaman
-    // Pengaturan -- halaman baru meluncur dari kanan
-    // 320ms decelerate, halaman lama bergeser 25% ke
-    // kiri dan meredup (alpha 0,55), kembali terbalik
-    // persis. Kurangi animasi = tanpa animasi sama
-    // sekali (sama seperti Pengaturan), bukan
-    // dipersingkat. Rebuild/resume biasa tidak memanggil
-    // helper ini, jadi tidak beranimasi.
+    // ---- animasi masuk/kembali halaman (mock Pengaturan
+    // wavebeat-pengaturan-animasi-buka-halaman.gif):
+    // halaman baru meluncur dari kanan penuh 320ms
+    // decelerate, halaman lama bergeser 25% ke kiri dan
+    // meredup (terlihat 0,55), kembali terbalik persis.
+    // Kurangi animasi = tanpa animasi sama sekali.
+    // Rebuild/resume biasa tidak memanggil helper ini.
     //
-    // Animasi level KONTEN, bukan jendela: dock + mini
-    // bar tetap diam di tempatnya (aturan v1.2.0) dan
-    // morph pemutar tidak disentuh. Antar-activity
-    // jendela halaman baru translusen + lapisan redup
-    // (dim) di belakang kontennya, jadi halaman lama
-    // terlihat meredup di sisi kiri selagi halaman baru
-    // meluncur; halaman lama sendiri tidak bisa digeser
-    // dari activity lain, redupnya yang meniru. Di dalam
-    // satu activity (overlay tab) halaman lama benar-
-    // benar bergeser 25% + meredup.
+    // Beta v1.29.37 akar perbaikan: snapshot bitmap di
+    // atas halaman hidup (v1.29.35/36) dibuang -- dua
+    // lapisan yang sama-sama bergerak membuat latar
+    // (bgBlur diskala 1,18, clipChildren=false, root
+    // clipChildren=false) menjulur keluar tepi snapshot
+    // sebagai bidang berwarna tertinggal. Sekarang
+    // halaman HIDUP yang meluncur, dipotong persis di
+    // tepinya sendiri (clipBounds) dan dirender sebagai
+    // satu lapisan hardware selama luncuran, jadi latar,
+    // cover/video, judul, daftar, dan tombol tidak bisa
+    // berpisah. Antar-activity halaman lama tidak bisa
+    // digeser dari activity lain, jadi gambarnya
+    // ditangkap (PixelCopy, termasuk video) sebelum
+    // activity lama berhenti, lalu gambar itu yang
+    // bergeser 25% + meredup di belakang halaman baru
+    // dan kembali persis saat keluar -- sama banget
+    // seperti subhalaman Pengaturan di dalam satu
+    // activity. Dock/minibar tetap diam.
     public static final long PAGE_ANIM_MS = 320L;
 
     public static boolean pageAnimEnabled(Context ctx) {
         return !reduceAnimations(ctx);
     }
 
-    /** Matikan animasi jendela sistem untuk halaman yang
-     *  meluncur sendiri level konten (Beta v1.29.33).
-     *  overridePendingTransition saja tidak cukup di
-     *  Android 14+: sistem masih bisa meluncurkan
-     *  jendelanya sendiri, jadi isi halaman bergerak dua
-     *  kali (jendela + konten) sedangkan latarnya tertinggal
-     *  sebagai bidang kosong berwarna di sisi kiri --
-     *  persis video Denny di album Lemonade Mouth kuning.
-     *  API 34+ memakai overrideActivityTransition untuk
-     *  buka DAN tutup; di bawahnya cara lama. Dipanggil
-     *  di onCreate (buka) dan finish (tutup) tiap halaman
-     *  antar-activity: Detail, Pengaturan, Login, WebLogin.
-     *  Pemutar tidak disentuh (morph-nya sendiri). */
+    /** Matikan animasi jendela sistem: halaman meluncur
+     *  sendiri level konten, jendela tidak boleh ikut
+     *  meluncur (isi bergerak dua kali). API 34+ memakai
+     *  overrideActivityTransition buka DAN tutup. */
     public static void noWindowTransition(Activity a) {
         if (a == null) return;
         try {
@@ -191,136 +188,145 @@ public final class Ui {
         } catch (Throwable ignored) {}
     }
 
-    /** Snapshot halaman sebagai SATU bitmap yang meluncur
-     *  menutupi halaman aslinya selama luncuran (Beta
-     *  v1.29.35). Akar bidang merah/kuning kosong di video
-     *  Denny: latar blur + gradasi halaman detail adalah
-     *  lapisan kompositor terpisah dari isi scroll-nya
-     *  (clipChildren=false, bgBlur diskala 1,18, backdrop
-     *  frosted), dan lapisan hardware v1.29.33 hanya
-     *  menangkap latarnya saja -- isi hilang, bidang
-     *  berwarna tertinggal meluncur sendiri di atas grid.
-     *  Bitmap tidak bisa terpisah: latar, cover, judul,
-     *  daftar lagu, dan tombol meluncur sebagai satu
-     *  gambar utuh persis seperti subhalaman Pengaturan.
-     *  Halaman asli tetap meluncur di bawahnya dengan
-     *  nilai yang sama (backdrop frosted dock tetap
-     *  mengikuti), snapshot dibuang begitu mendarat /
-     *  dibatalkan, jadi tampilan diam (lebur hero, video
-     *  cover, clipChildren=false) persis seperti
-     *  sebelumnya. Halaman yang belum ter-layout (root
-     *  Pengaturan/overlay baru) atau induknya bukan
-     *  FrameLayout tidak di-snapshot: halaman opak polos
-     *  seperti itu sudah bersih tanpa snapshot. */
-    private static class PageSnap {
-        ImageView img;
-        Bitmap bmp;
-        void cleanup() {
-            try {
-                if (img != null
-                        && img.getParent() instanceof ViewGroup) {
-                    ((ViewGroup) img.getParent()).removeView(img);
-                }
-            } catch (Throwable ignored) {}
-            img = null;
-            if (bmp != null) {
-                try { bmp.recycle(); } catch (Throwable ignored) {}
-                bmp = null;
-            }
-        }
-    }
+    // ---- gambar halaman lama antar-activity ----
+    private static Bitmap pageUnderBmp;
+    private static long pageUnderAtMs;
+    private static boolean pageUnderCapturing;
+    private static java.util.function.Consumer<Bitmap>
+            pageUnderWaiter;
+    private static final Handler PAGE_UNDER_HANDLER =
+            new Handler(Looper.getMainLooper());
 
-    private static PageSnap pageSnapshot(Context ctx, View v,
-                                         float startX,
-                                         float startAlpha) {
+    /** Tangkap gambar halaman ini sebelum activity lain
+     *  menutupinya (dipanggil di onPause). PixelCopy
+     *  menangkap permukaan jendela yang sudah
+     *  terkomposisi, termasuk video TextureView dan
+     *  kaca frosted, yang tidak bisa digambar ulang
+     *  view.draw(). Jendela FLAG_SECURE (login) tidak
+     *  ditangkap. Hasilnya diambil halaman tujuan lewat
+     *  takePageUnder(); basi >1,5 detik dibuang. */
+    public static void capturePageUnder(Activity a) {
+        if (a == null || a.isFinishing()
+                || !pageAnimEnabled(a)) return;
         try {
-            if (v == null
-                    || !(v.getParent() instanceof FrameLayout)) {
-                return null;
+            if ((a.getWindow().getAttributes().flags
+                    & android.view.WindowManager
+                            .LayoutParams.FLAG_SECURE) != 0) {
+                return;
             }
-            int w = v.getWidth(), h = v.getHeight();
-            if (w <= 0 || h <= 0
-                    || (long) w * h > 12000000L) return null;
-            Bitmap bmp = Bitmap.createBitmap(w, h,
+            View decor = a.getWindow().getDecorView();
+            int w = decor.getWidth(), h = decor.getHeight();
+            if (w <= 0 || h <= 0) return;
+            if (pageUnderBmp != null) {
+                try { pageUnderBmp.recycle(); }
+                catch (Throwable ignored) {}
+                pageUnderBmp = null;
+            }
+            final Bitmap bmp = Bitmap.createBitmap(w, h,
                     Bitmap.Config.ARGB_8888);
-            Canvas canvas = new Canvas(bmp);
-            canvas.clipRect(0, 0, w, h);
-            v.draw(canvas);
-            FrameLayout parent = (FrameLayout) v.getParent();
-            ImageView img = new ImageView(ctx);
-            img.setScaleType(ImageView.ScaleType.FIT_XY);
-            img.setImageBitmap(bmp);
-            img.setClickable(false);
-            img.setFocusable(false);
-            img.setImportantForAccessibility(
-                    View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            img.setTranslationX(startX);
-            img.setAlpha(startAlpha);
-            FrameLayout.LayoutParams lp =
-                    new FrameLayout.LayoutParams(w, h);
-            lp.gravity = Gravity.TOP | Gravity.START;
-            lp.leftMargin = v.getLeft();
-            lp.topMargin = v.getTop();
-            parent.addView(img, parent.indexOfChild(v) + 1, lp);
-            PageSnap snap = new PageSnap();
-            snap.img = img;
-            snap.bmp = bmp;
-            return snap;
-        } catch (Throwable t) {
-            return null;
-        }
-    }
-
-    private static void pageSnapAnimate(PageSnap snap, float toX,
-                                        Float toAlpha) {
-        if (snap == null || snap.img == null) return;
-        android.view.ViewPropertyAnimator a = snap.img.animate()
-                .translationX(toX)
-                .setDuration(PAGE_ANIM_MS)
-                .setInterpolator(pageInterpolator());
-        if (toAlpha != null) a.alpha(toAlpha);
-        a.start();
-    }
-
-    /** Selama luncuran halaman dipotong persis di tepi
-     *  halamannya: bgBlur yang diskala 1,18 dan isi
-     *  clipChildren=false tidak boleh menjulur ke sisi
-     *  kiri halaman yang sedang pergi/masuk (bidang
-     *  berwarna tertinggal di atas halaman lama).
-     *  Keadaan clip asli dipulihkan sesudahnya. */
-    private static Runnable pageClipOn(View... views) {
-        final java.util.ArrayList<Object[]> saved =
-                new java.util.ArrayList<>();
-        if (views != null) {
-            for (View v : views) {
-                if (v instanceof ViewGroup) {
-                    ViewGroup g = (ViewGroup) v;
-                    saved.add(new Object[]{g,
-                            g.getClipChildren(),
-                            g.getClipToPadding()});
-                    g.setClipChildren(true);
-                    g.setClipToPadding(true);
+            pageUnderCapturing = true;
+            android.view.PixelCopy.request(a.getWindow(),
+                    bmp, result -> {
+                pageUnderCapturing = false;
+                if (result == android.view.PixelCopy.SUCCESS) {
+                    pageUnderBmp = bmp;
+                    pageUnderAtMs =
+                            System.currentTimeMillis();
+                    java.util.function.Consumer<Bitmap> waiter =
+                            pageUnderWaiter;
+                    pageUnderWaiter = null;
+                    if (waiter != null) {
+                        pageUnderBmp = null;
+                        waiter.accept(bmp);
+                    }
+                } else {
+                    try { bmp.recycle(); }
+                    catch (Throwable ignored) {}
+                    java.util.function.Consumer<Bitmap> waiter =
+                            pageUnderWaiter;
+                    pageUnderWaiter = null;
+                    if (waiter != null) waiter.accept(null);
                 }
-            }
+            }, PAGE_UNDER_HANDLER);
+        } catch (Throwable ignored) {
+            pageUnderCapturing = false;
         }
-        return () -> {
-            for (Object[] s : saved) {
-                ViewGroup g = (ViewGroup) s[0];
-                g.setClipChildren((Boolean) s[1]);
-                g.setClipToPadding((Boolean) s[2]);
-            }
-        };
     }
 
-    private static View[] pageClipViews(View main,
-                                        View... under) {
-        java.util.ArrayList<View> out =
-                new java.util.ArrayList<>();
-        if (main != null) out.add(main);
-        if (under != null) {
-            for (View u : under) if (u != null) out.add(u);
+    /** Ambil gambar halaman lama untuk halaman tujuan.
+     *  Bila tangkapan belum selesai, callback dipanggil
+     *  begitu selesai; lewat 350ms callback menerima
+     *  null (halaman tujuan meluncur dengan redup saja,
+     *  tidak macet menunggu). Kepemilikan bitmap pindah
+     *  ke penerima. */
+    public static void takePageUnder(
+            java.util.function.Consumer<Bitmap> cb) {
+        if (cb == null) return;
+        Bitmap bmp = pageUnderBmp;
+        pageUnderBmp = null;
+        if (bmp != null) {
+            if (System.currentTimeMillis() - pageUnderAtMs
+                    <= 1500L) {
+                cb.accept(bmp);
+            } else {
+                try { bmp.recycle(); }
+                catch (Throwable ignored) {}
+                cb.accept(null);
+            }
+            return;
         }
-        return out.toArray(new View[0]);
+        if (!pageUnderCapturing) {
+            cb.accept(null);
+            return;
+        }
+        pageUnderWaiter = cb;
+        PAGE_UNDER_HANDLER.postDelayed(() -> {
+            if (pageUnderWaiter == cb) {
+                pageUnderWaiter = null;
+                cb.accept(null);
+            }
+        }, 350L);
+    }
+
+    /** ImageView gambar halaman lama: dipotong di
+     *  cropTopPx dari atas (area halaman di atas
+     *  dock/minibar yang tetap diam), selebihnya penuh.
+     *  Bitmap asal didaur ulang, hasil potongan milik
+     *  pemanggil (simpan untuk didaur ulang). */
+    public static ImageView pageUnderImage(Context ctx,
+            Bitmap bmp, int cropTopPx, int rootHeightPx) {
+        ImageView img = new ImageView(ctx);
+        img.setScaleType(ImageView.ScaleType.FIT_XY);
+        img.setClickable(false);
+        img.setFocusable(false);
+        img.setImportantForAccessibility(
+                View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        if (bmp != null && cropTopPx > 0
+                && rootHeightPx > cropTopPx) {
+            int bh = Math.max(1, Math.round(
+                    (float) bmp.getHeight() * cropTopPx
+                            / rootHeightPx));
+            if (bh < bmp.getHeight()) {
+                Bitmap cropped = Bitmap.createBitmap(bmp,
+                        0, 0, bmp.getWidth(), bh);
+                try { bmp.recycle(); }
+                catch (Throwable ignored) {}
+                bmp = cropped;
+            }
+        }
+        img.setImageBitmap(bmp);
+        img.setTag(bmp);
+        return img;
+    }
+
+    /** Daur ulang gambar halaman lama milik activity. */
+    public static void recyclePageUnder(ImageView img) {
+        if (img != null && img.getTag() instanceof Bitmap) {
+            try { ((Bitmap) img.getTag()).recycle(); }
+            catch (Throwable ignored) {}
+            img.setImageBitmap(null);
+            img.setTag(null);
+        }
     }
 
     /** Lapisan redup halaman lama (alpha 0,45 = halaman
@@ -337,9 +343,8 @@ public final class Ui {
     }
 
     /** Penahan sentuhan transparan selama halaman
-     *  meluncur masuk/keluar antar-activity: ketukan di
-     *  tengah luncuran tidak membuka halaman lain /
-     *  memutar lagu dari halaman yang sedang pergi. */
+     *  meluncur: ketukan di tengah luncuran tidak
+     *  membuka halaman lain dari halaman yang pergi. */
     public static View pageBlocker(Context ctx) {
         View blocker = new View(ctx);
         blocker.setClickable(true);
@@ -364,48 +369,25 @@ public final class Ui {
                 .DecelerateInterpolator(1.6f);
     }
 
-    /** Akhir animasi hanya jalan bila tidak dibatalkan
-     *  animasi berikutnya (mis. kembali di tengah
-     *  luncuran masuk membatalkan akhir masuknya). */
-    private static void pageAnimEnd(View v,
-                                    final Runnable end,
-                                    final Runnable cleanup) {
-        final boolean[] cancelled = {false};
-        v.animate().setListener(
-                new android.animation.AnimatorListenerAdapter() {
-            @Override public void onAnimationCancel(
-                    android.animation.Animator a) {
-                cancelled[0] = true;
+    private static class PageAnimState {
+        android.animation.ValueAnimator anim;
+        final java.util.ArrayList<Object[]> saved =
+                new java.util.ArrayList<>();
+        boolean restored;
+        void restore() {
+            if (restored) return;
+            restored = true;
+            for (Object[] s : saved) {
+                View v = (View) s[0];
+                v.setClipBounds((Rect) s[1]);
+                v.setLayerType((Integer) s[2], null);
             }
-            @Override public void onAnimationEnd(
-                    android.animation.Animator a) {
-                v.animate().setListener(null);
-                // Snapshot + clip dibuang walau dibatalkan:
-                // animasi berikutnya memasangnya lagi
-                // sesudah cancel ini, jadi tidak tertimpa.
-                if (cleanup != null) cleanup.run();
-                if (!cancelled[0] && end != null) end.run();
-            }
-        });
+            saved.clear();
+        }
     }
 
-    // Beta v1.29.36: SATU ValueAnimator mengemudi
-    // snapshot + halaman asli + halaman lama + dim dari
-    // fraksi yang sama, dan luncuran baru mulai sesudah
-    // layout pertama (OnPreDraw) supaya snapshot MASUK
-    // benar-benar terambil -- sebelumnya pageEnter
-    // dipanggil sebelum layout (width 0), snapshot null,
-    // halaman masuk utuh seketika tanpa meluncur, dan
-    // dua ViewPropertyAnimator terpisah membuat tepi
-    // snapshot/halaman bisa berpisah. Halaman lama juga
-    // di-snapshot (anak-anak pageWrap di ExplorePages
-    // tidak lagi bergeser sendiri-sendiri). Snapshot
-    // memudar 90ms sesudah mendarat supaya isi yang
-    // tiba selama luncuran (tahap hero artis/render)
-    // terungkap sebagai crossfade, bukan pop.
-    private static final WeakHashMap<View,
-            android.animation.ValueAnimator> PAGE_ANIMS =
-            new WeakHashMap<>();
+    private static final WeakHashMap<View, PageAnimState>
+            PAGE_ANIMS = new WeakHashMap<>();
     private static final WeakHashMap<View, Integer>
             PAGE_GEN = new WeakHashMap<>();
 
@@ -419,14 +401,32 @@ public final class Ui {
     public static void pageAnimCancel(View v) {
         if (v == null) return;
         pageGenNext(v);
-        android.animation.ValueAnimator a =
-                PAGE_ANIMS.remove(v);
-        if (a != null) a.cancel();
+        PageAnimState st = PAGE_ANIMS.remove(v);
+        if (st != null) {
+            st.restore();
+            if (st.anim != null) st.anim.cancel();
+        }
         v.animate().cancel();
     }
 
     private static float lerp(float a, float b, float f) {
         return a + (b - a) * f;
+    }
+
+    /** Potong halaman persis di tepinya + satu lapisan
+     *  hardware selama luncuran: latar yang diskala /
+     *  clipChildren=false tidak menjulur keluar tepi
+     *  halaman, dan seluruh isi bergerak sebagai satu
+     *  permukaan terkomposisi. Keadaan asli dipulihkan
+     *  sesudah mendarat/dibatalkan. */
+    private static void pageSeal(PageAnimState st, View v) {
+        if (v == null || v.getWidth() <= 0
+                || v.getHeight() <= 0) return;
+        st.saved.add(new Object[]{v, v.getClipBounds(),
+                v.getLayerType()});
+        v.setClipBounds(new Rect(0, 0,
+                v.getWidth(), v.getHeight()));
+        v.setLayerType(View.LAYER_TYPE_HARDWARE, null);
     }
 
     /** mode: 0 masuk, 1 keluar, 2 kembali-tampil. */
@@ -456,9 +456,7 @@ public final class Ui {
                 : mode == 2 ? -w * 0.25f
                 : main.getTranslationX();
         final float mainToX = mode == 1 ? w : 0f;
-        final float mainFromA = mode == 2 ? 0.55f
-                : mode == 0 ? 1f : main.getAlpha();
-        final float mainToA = 1f;
+        final float mainFromA = mode == 2 ? 0.55f : 1f;
         final float dimFrom = dim == null ? 0f
                 : mode == 0 ? 0f : dim.getAlpha();
         final float dimTo = mode == 0 ? 0.45f : 0f;
@@ -468,8 +466,7 @@ public final class Ui {
         final float[] underToA = new float[unders.size()];
         for (int i = 0; i < unders.size(); i++) {
             View u = unders.get(i);
-            underFromX[i] = mode == 0 ? u.getTranslationX()
-                    : u.getTranslationX();
+            underFromX[i] = u.getTranslationX();
             underToX[i] = mode == 0 ? -w * 0.25f : 0f;
             underFromA[i] = u.getAlpha();
             underToA[i] = dim == null
@@ -478,7 +475,7 @@ public final class Ui {
         }
         Runnable applyFinal = () -> {
             main.setTranslationX(mainToX);
-            main.setAlpha(mainToA);
+            main.setAlpha(1f);
             if (dim != null) dim.setAlpha(dimTo);
             for (int i = 0; i < unders.size(); i++) {
                 unders.get(i).setTranslationX(underToX[i]);
@@ -490,8 +487,10 @@ public final class Ui {
             if (end != null) end.run();
             return;
         }
-        // Keadaan awal dipasang sebelum frame pertama:
-        // halaman masuk di luar kanan, tidak ada flash.
+        // Keadaan awal sebelum frame pertama: halaman
+        // masuk di luar kanan penuh, halaman lama di
+        // tempatnya belum meredup -- persis frame pertama
+        // mock, tidak ada kedip.
         main.setTranslationX(mainFromX);
         main.setAlpha(mainFromA);
         if (dim != null) dim.setAlpha(dimFrom);
@@ -506,23 +505,9 @@ public final class Ui {
             started[0] = true;
             Integer g = PAGE_GEN.get(main);
             if (g == null || g != gen) return;
-            final Runnable unclip = pageClipOn(
-                    pageClipViews(main,
-                            unders.toArray(new View[0])));
-            final java.util.ArrayList<PageSnap> snaps =
-                    new java.util.ArrayList<>();
-            final java.util.ArrayList<PageSnap> underSnaps =
-                    new java.util.ArrayList<>();
-            for (int i = 0; i < unders.size(); i++) {
-                PageSnap sn = pageSnapshot(ctx,
-                        unders.get(i), underFromX[i],
-                        underFromA[i]);
-                underSnaps.add(sn);
-                if (sn != null) snaps.add(sn);
-            }
-            final PageSnap mainSnap = pageSnapshot(ctx,
-                    main, mainFromX, mainFromA);
-            if (mainSnap != null) snaps.add(mainSnap);
+            final PageAnimState st = new PageAnimState();
+            pageSeal(st, main);
+            for (View u : unders) pageSeal(st, u);
             final boolean[] cancelled = {false};
             android.animation.ValueAnimator anim =
                     android.animation.ValueAnimator
@@ -531,30 +516,17 @@ public final class Ui {
             anim.setInterpolator(pageInterpolator());
             anim.addUpdateListener(a -> {
                 float f = (Float) a.getAnimatedValue();
-                float mx = lerp(mainFromX, mainToX, f);
-                float ma = lerp(mainFromA, mainToA, f);
-                main.setTranslationX(mx);
-                main.setAlpha(ma);
-                if (mainSnap != null
-                        && mainSnap.img != null) {
-                    mainSnap.img.setTranslationX(mx);
-                    mainSnap.img.setAlpha(ma);
-                }
+                main.setTranslationX(
+                        lerp(mainFromX, mainToX, f));
+                main.setAlpha(lerp(mainFromA, 1f, f));
                 if (dim != null) {
                     dim.setAlpha(lerp(dimFrom, dimTo, f));
                 }
                 for (int i = 0; i < unders.size(); i++) {
-                    float ux = lerp(underFromX[i],
-                            underToX[i], f);
-                    float ua = lerp(underFromA[i],
-                            underToA[i], f);
-                    unders.get(i).setTranslationX(ux);
-                    unders.get(i).setAlpha(ua);
-                    PageSnap sn = underSnaps.get(i);
-                    if (sn != null && sn.img != null) {
-                        sn.img.setTranslationX(ux);
-                        sn.img.setAlpha(ua);
-                    }
+                    unders.get(i).setTranslationX(lerp(
+                            underFromX[i], underToX[i], f));
+                    unders.get(i).setAlpha(lerp(
+                            underFromA[i], underToA[i], f));
                 }
             });
             anim.addListener(new android.animation
@@ -565,60 +537,25 @@ public final class Ui {
                 }
                 @Override public void onAnimationEnd(
                         android.animation.Animator a) {
-                    PAGE_ANIMS.remove(main);
-                    if (cancelled[0]) {
-                        for (PageSnap sn : snaps) {
-                            sn.cleanup();
-                        }
-                        unclip.run();
-                        return;
+                    if (PAGE_ANIMS.get(main) == st) {
+                        PAGE_ANIMS.remove(main);
                     }
-                    applyFinal.run();
-                    if (mode == 1 || snaps.isEmpty()) {
-                        for (PageSnap sn : snaps) {
-                            sn.cleanup();
-                        }
-                        unclip.run();
+                    st.restore();
+                    if (!cancelled[0]) {
+                        applyFinal.run();
                         if (end != null) end.run();
-                        return;
-                    }
-                    // Mendarat: snapshot memudar singkat
-                    // mengungkap isi terbaru (tahap hero
-                    // berikutnya) tanpa pop.
-                    final int[] left = {snaps.size()};
-                    for (PageSnap sn : snaps) {
-                        if (sn.img == null) {
-                            sn.cleanup();
-                            if (--left[0] == 0) {
-                                unclip.run();
-                                if (end != null) end.run();
-                            }
-                            continue;
-                        }
-                        sn.img.animate().alpha(0f)
-                                .setDuration(90L)
-                                .withEndAction(() -> {
-                                    sn.cleanup();
-                                    if (--left[0] == 0) {
-                                        unclip.run();
-                                        if (end != null) {
-                                            end.run();
-                                        }
-                                    }
-                                }).start();
                     }
                 }
             });
-            PAGE_ANIMS.put(main, anim);
+            st.anim = anim;
+            PAGE_ANIMS.put(main, st);
             anim.start();
         };
-        // Tunggu layout pertama sebelum snapshot+start:
-        // view masuk yang belum ter-layout (width 0)
-        // dulu membuat snapshot null dan luncuran
-        // tertelan. Halaman sudah di luar layar, jadi
-        // menunggu satu pre-draw tidak menimbulkan flash.
-        if (main.getWidth() > 0 && main.getHeight() > 0
-                && mode != 0) {
+        // Halaman masuk yang belum ter-layout menunggu
+        // satu pre-draw supaya lebar/tinggi segelnya
+        // benar; halaman sudah di luar layar jadi tidak
+        // ada kedip. Yang sudah ter-layout mulai sekarang.
+        if (main.getWidth() > 0 && main.getHeight() > 0) {
             start.run();
             return;
         }
@@ -642,9 +579,6 @@ public final class Ui {
                         return true;
                     }
                 });
-                // Jaring pengaman: pre-draw tidak datang
-                // (view tidak pernah digambar) -> mulai
-                // juga sesudah 120ms, jangan macet.
                 main.postDelayed(() -> {
                     if (!started[0]) start.run();
                 }, 120L);
@@ -654,10 +588,8 @@ public final class Ui {
         main.post(start);
     }
 
-    /** Halaman masuk: entering dari kanan penuh ke
-     *  tempatnya; under bergeser 25% ke kiri dan
-     *  meredup (alpha sendiri bila dim null, lapisan
-     *  dim bila ada). */
+    /** Halaman masuk dari kanan penuh; halaman lama
+     *  bergeser 25% ke kiri dan meredup. */
     public static void pageEnter(Context ctx, View entering,
                                  View dim, Runnable end,
                                  View... under) {

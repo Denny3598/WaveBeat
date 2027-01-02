@@ -132,6 +132,10 @@ public class DetailActivity extends Activity implements Host {
     private FrameLayout pageWrap;
     private View pageDim;
     private View pageBlocker;
+    // Gambar halaman lama (Beta v1.29.37): bergeser 25%
+    // + meredup di belakang halaman ini persis mock
+    // Pengaturan, dipakai lagi terbalik saat kembali.
+    private ImageView pageUnderImg;
     private boolean pageEnterPending = false;
     private boolean pageClosing = false;
     private int pageBgColor = 0;
@@ -483,19 +487,53 @@ public class DetailActivity extends Activity implements Host {
             load();
         }
         if (pageEnterPending && pageWrap != null) {
-            // Konten sudah digeser keluar layar di
-            // buildShell; luncuran mulai frame pertama.
-            // Urutan hero artis tidak diubah: foto lama HD
-            // tetap tahap pertama, hanya ikut meluncur.
-            pageWrap.post(() -> {
-                if (pageClosing || isFinishing()) return;
+            // Konten sudah di luar kanan sejak buildShell.
+            // Gambar halaman lama diambil dulu (tangkapan
+            // PixelCopy activity sebelumnya), dipasang di
+            // belakang redup sebatas area di atas
+            // dock/minibar yang tetap diam, lalu luncuran
+            // mulai: halaman lama bergeser 25% + meredup,
+            // halaman ini masuk dari kanan -- persis mock
+            // Pengaturan. Urutan hero artis tidak diubah.
+            Ui.takePageUnder(bmp -> {
+                if (pageClosing || isFinishing()) {
+                    if (bmp != null) bmp.recycle();
+                    return;
+                }
+                int rootH = root.getHeight() > 0
+                        ? root.getHeight()
+                        : getResources().getDisplayMetrics()
+                                .heightPixels;
+                int cropTop = bottomBar != null
+                        && bottomBar.getTop() > 0
+                        ? bottomBar.getTop() : rootH;
+                if (bmp != null) {
+                    pageUnderImg = Ui.pageUnderImage(this,
+                            bmp, cropTop, rootH);
+                    FrameLayout.LayoutParams ulp =
+                            new FrameLayout.LayoutParams(
+                                    ViewGroup.LayoutParams
+                                            .MATCH_PARENT,
+                                    cropTop);
+                    ulp.gravity = Gravity.TOP;
+                    root.addView(pageUnderImg, 0, ulp);
+                }
+                if (pageDim != null) {
+                    FrameLayout.LayoutParams dlp =
+                            new FrameLayout.LayoutParams(
+                                    ViewGroup.LayoutParams
+                                            .MATCH_PARENT,
+                                    cropTop);
+                    dlp.gravity = Gravity.TOP;
+                    pageDim.setLayoutParams(dlp);
+                }
                 Ui.pageEnter(this, pageWrap, pageDim, () -> {
                     if (pageBlocker != null) {
                         pageBlocker.setVisibility(View.GONE);
                     }
                     getWindow().setBackgroundDrawable(
                             new ColorDrawable(pageBgColor));
-                });
+                }, pageUnderImg);
             });
         }
     }
@@ -517,7 +555,8 @@ public class DetailActivity extends Activity implements Host {
             pageBlocker.setVisibility(View.VISIBLE);
             pageBlocker.bringToFront();
         }
-        Ui.pageExit(this, pageWrap, pageDim, this::finish);
+        Ui.pageExit(this, pageWrap, pageDim, this::finish,
+                pageUnderImg);
     }
 
     @Override
@@ -738,6 +777,9 @@ public class DetailActivity extends Activity implements Host {
 
     @Override
     protected void onPause() {
+        // Gambar halaman ini untuk halaman tujuan
+        // (bergeser 25% + meredup di belakangnya).
+        if (!pageClosing) Ui.capturePageUnder(this);
         resumed = false;
         mainHandler.removeCallbacks(miniPoll);
         // Hero tidak jalan di latar (baterai/decoder).
@@ -863,6 +905,16 @@ public class DetailActivity extends Activity implements Host {
     @Override
     protected void onDestroy() {
         destroyed = true;
+        if (pageUnderImg != null
+                && pageUnderImg.getTag()
+                        instanceof android.graphics.Bitmap) {
+            try {
+                ((android.graphics.Bitmap)
+                        pageUnderImg.getTag()).recycle();
+            } catch (Throwable ignored) {}
+            pageUnderImg.setImageBitmap(null);
+            pageUnderImg = null;
+        }
         // Fallback exhaustive album yang ditutup
         // berhenti supaya tidak meracuni album
         // berikutnya dengan kuota/429.
@@ -1162,12 +1214,10 @@ public class DetailActivity extends Activity implements Host {
             // meredup, sentuhan ditahan sampai mendarat.
             pageWrap.setTranslationX(getResources()
                     .getDisplayMetrics().widthPixels);
-            // Snapshot satu bitmap diambil pageEnter
-            // (Beta v1.29.35): latar blur/gradasi dan isi
-            // meluncur sebagai satu gambar utuh, tidak
-            // terpisah seperti bidang merah/kuning kosong
-            // di video Denny. Lapisan hardware lama hanya
-            // menangkap latarnya saja, jadi dibuang.
+            // Beta v1.29.37: halaman hidup dipotong persis
+            // di tepinya dan meluncur sebagai satu lapisan;
+            // gambar halaman lama bergeser + meredup di
+            // belakangnya persis mock Pengaturan.
             pageBlocker.setVisibility(View.VISIBLE);
         }
         setContentView(root);

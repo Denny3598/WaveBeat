@@ -51,6 +51,8 @@ public class WebLoginActivity extends Activity {
     // riwayat web, tanpa animasi halaman.
     private boolean pageEnterPending = false;
     private boolean pageClosing = false;
+    private android.widget.ImageView pageUnderImg;
+    private View pageUnderDim;
 
     private static final int INK = Color.rgb(29, 29, 31);
     private static final int CONTROL = Color.rgb(242, 242, 247);
@@ -134,23 +136,37 @@ public class WebLoginActivity extends Activity {
         if (pageEnterPending) {
             FrameLayout stage = new FrameLayout(this);
             View dim = Ui.pageDim(this);
+            pageUnderDim = dim;
             stage.addView(dim, Ui.matchParent());
             stage.addView(root, Ui.matchParent());
             stage.addView(Ui.pageBlocker(this),
                     Ui.matchParent());
+            root.setTranslationX(getResources()
+                    .getDisplayMetrics().widthPixels);
             setContentView(stage);
-            root.post(() -> {
-                if (pageClosing || isFinishing()) return;
+            Ui.takePageUnder(bmp -> {
+                if (pageClosing || isFinishing()) {
+                    if (bmp != null) bmp.recycle();
+                    return;
+                }
+                if (bmp != null) {
+                    pageUnderImg = Ui.pageUnderImage(this,
+                            bmp, 0, 0);
+                    stage.addView(pageUnderImg, 0,
+                            Ui.matchParent());
+                }
                 Ui.pageEnter(this, root, dim, () -> {
-                    if (root.getParent() instanceof ViewGroup) {
+                    if (root.getParent()
+                            instanceof ViewGroup) {
                         ((ViewGroup) root.getParent())
                                 .removeView(root);
                     }
                     setContentView(root);
                     getWindow().setBackgroundDrawable(
                             new android.graphics.drawable
-                                    .ColorDrawable(Color.WHITE));
-                });
+                                    .ColorDrawable(
+                                            Color.WHITE));
+                }, pageUnderImg);
             });
         } else {
             setContentView(root);
@@ -324,16 +340,29 @@ public class WebLoginActivity extends Activity {
             ((ViewGroup) old.getParent()).removeView(old);
         }
         FrameLayout stage = new FrameLayout(this);
-        View dim = Ui.pageDim(this);
+        View dim = pageUnderDim != null
+                ? pageUnderDim : Ui.pageDim(this);
+        if (dim.getParent() instanceof ViewGroup) {
+            ((ViewGroup) dim.getParent()).removeView(dim);
+        }
         dim.setAlpha(0.45f * Math.max(0f, Math.min(1f,
                 1f - old.getTranslationX() / Math.max(1,
                         getResources().getDisplayMetrics()
                                 .widthPixels))));
+        if (pageUnderImg != null) {
+            if (pageUnderImg.getParent()
+                    instanceof ViewGroup) {
+                ((ViewGroup) pageUnderImg.getParent())
+                        .removeView(pageUnderImg);
+            }
+            stage.addView(pageUnderImg, Ui.matchParent());
+        }
         stage.addView(dim, Ui.matchParent());
         stage.addView(old, Ui.matchParent());
         stage.addView(Ui.pageBlocker(this), Ui.matchParent());
         setContentView(stage);
-        Ui.pageExit(this, old, dim, this::finishNow);
+        Ui.pageExit(this, old, dim, this::finishNow,
+                pageUnderImg);
     }
 
     @Override
@@ -355,6 +384,8 @@ public class WebLoginActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        Ui.recyclePageUnder(pageUnderImg);
+        pageUnderImg = null;
         if (web != null) {
             try {
                 web.stopLoading();
