@@ -2177,11 +2177,38 @@ public final class AppleArt {
      *  barcode album ini. Judul/tipe/edisi/tahun/
      *  jumlah lagu/rating dan bukti lagu katalog tetap
      *  wajib seperti sebelumnya. */
+    /** Beta v1.29.36: romanisasi Korea beda spasi
+     *  ("jung jaeil" vs "Jung Jae Il", "Kim Sungsoo"
+     *  vs "Kim Sung Soo") adalah artis yang sama.
+     *  Hanya kesetaraan penuh tanpa spasi (bukan
+     *  awalan/substring), hanya konteks rilisan --
+     *  canonArtist/kunci cache tidak berubah. */
+    private static String compactArtist(String canon) {
+        return canon == null ? ""
+                : canon.replace(" ", "");
+    }
+
     private static int artistScoreRelease(String apple,
                                           String appleAlbum,
                                           ReleaseIdentity id) {
         int as = artistScore(apple, id.artist);
         if (as >= 70) return as;
+        String ca = compactArtist(canonArtist(apple));
+        String cb = compactArtist(canonArtist(id.artist));
+        if (ca.length() >= 5 && ca.equals(cb)) return 90;
+        java.util.Set<String> ma = new java.util.HashSet<>();
+        for (String m : artistMembers(apple)) {
+            ma.add(compactArtist(m));
+        }
+        java.util.Set<String> mb = new java.util.HashSet<>();
+        for (String m : artistMembers(id.artist)) {
+            mb.add(compactArtist(m));
+        }
+        if (!ma.isEmpty() && !mb.isEmpty()
+                && (mb.containsAll(ma)
+                        || ma.containsAll(mb))) {
+            return 80;
+        }
         String core = sharedCastCore(apple, id.artist);
         if (core.isEmpty()) return as;
         if (castCoreBoundToAlbum(core, id.album)
@@ -2300,8 +2327,9 @@ public final class AppleArt {
             return false;
         }
         if (id.type == TYPE_UNKNOWN
-                || candidateType(candName, candTrackCount,
-                        candSingle) != id.type) {
+                || !typeCompatible(candName, candTrackCount,
+                        candSingle, candYear, candExplicit,
+                        titleScore, 70, id)) {
             return false;
         }
         if (!editionsEqual(editionMarkers(candName), id.edition)) {
@@ -2555,6 +2583,15 @@ public final class AppleArt {
             {"thai", "lang:thai"},
             {"vietnamese", "lang:vietnamese"},
             {"indonesian", "lang:indonesian"},
+            {"bahasa indonesia", "lang:indonesian"},
+            {"indonesia", "lang:indonesian"},
+            {"deutsch", "lang:german"},
+            {"francais", "lang:french"},
+            {"nederlands", "lang:dutch"},
+            {"portugues", "lang:portuguese"},
+            {"italiano", "lang:italian"},
+            {"turkce", "lang:turkish"},
+            {"polski", "lang:polish"},
             {"malay", "lang:malay"},
             {"tagalog", "lang:tagalog"},
             {"filipino", "lang:tagalog"},
@@ -2618,10 +2655,26 @@ public final class AppleArt {
                                            String norm) {
         if (norm == null || norm.isEmpty()) return;
         String n = " " + norm + " ";
+        boolean qualified = n.contains(
+                        " brazilian portuguese ")
+                || n.contains(" european portuguese ")
+                || n.contains(" portugues brasileiro ")
+                || n.contains(" latin american spanish ")
+                || n.contains(" castilian spanish ")
+                || n.contains(" mandarin chinese ");
         for (String[] lang : LANGUAGE_MARKERS) {
+            if (qualified && (lang[1].equals(
+                            "lang:portuguese")
+                    || lang[1].equals("lang:spanish")
+                    || lang[0].equals("chinese"))) {
+                continue;
+            }
             if (n.contains(" " + lang[0] + " ")) {
+                // Beta v1.29.36: satu segmen bisa
+                // memuat dua bahasa ("Chinese and
+                // English Version") -- keduanya
+                // identitas edisi.
                 out.add(lang[1]);
-                return; // satu bahasa per segmen
             }
         }
     }
@@ -2865,6 +2918,63 @@ public final class AppleArt {
                 // frasa edisi generik tidak menambah marker
                 // version terpisah (B9).
             }
+            // Beta v1.29.36: segmen kurung/dash yang
+            // bukan deskriptor asal/feat/rating/tahun/
+            // tipe adalah diskriminator bernama --
+            // "(Red)", "(Edition 2)", "(2024 Version)",
+            // "(Live at Wembley)" tidak boleh lolos
+            // containment sebagai rilisan standar.
+            boolean featSeg = judged.startsWith("feat ")
+                    || judged.startsWith("ft ")
+                    || judged.startsWith("featuring ")
+                    || judged.startsWith("with ");
+            boolean plainSeg = judged.matches("\\d{4}")
+                    || judged.equals("single")
+                    || judged.equals("ep")
+                    || judged.equals("album");
+            boolean hasLang = false;
+            for (String m : out) {
+                if (m.startsWith("lang:")) hasLang = true;
+            }
+            if (!featSeg && !plainSeg && !hasLang
+                    && !judged.contains("anniversary")
+                    && !judged.contains("remaster")) {
+                boolean allGeneric = true;
+                for (String w : judged.split(" ")) {
+                    if (!genericEdition.contains(w)
+                            && !w.equals("soundtrack")) {
+                        allGeneric = false;
+                        break;
+                    }
+                }
+                boolean liveLike = judged.contains("live")
+                        || judged.contains("remix")
+                        || judged.contains("acoustic")
+                        || judged.contains("instrumental")
+                        || judged.contains("karaoke");
+                if (!allGeneric
+                        && (liveLike
+                                || !judged.endsWith(" edition")
+                                && !judged.endsWith(
+                                        " version")
+                                || judged.matches(
+                                        ".*\\d.*"))) {
+                    // Segmen bernama polos / live ber-
+                    // venue / versi bernomor: nama
+                    // penuhnya identitas. Frasa
+                    // "<nama> Version/Edition" sudah
+                    // ditangani named di atas.
+                    boolean alreadyNamed = false;
+                    for (String m : out) {
+                        if (m.startsWith("named:")) {
+                            alreadyNamed = true;
+                        }
+                    }
+                    if (!alreadyNamed) {
+                        out.add("named:" + judged);
+                    }
+                }
+            }
         }
         // Ekor tanpa kurung/dash: "Album Deluxe",
         // "Album Deluxe Edition", "Album Super
@@ -2936,6 +3046,48 @@ public final class AppleArt {
                         || tailNorm.endsWith(
                                 "original edition")) {
                     out.add("standard");
+                }
+                // Beta v1.29.36: ekor tanpa kurung
+                // "Album Mandarin Chinese Version" /
+                // "Album Taylor's Version" sama seperti
+                // bentuk kurungnya.
+                if (tailNorm.endsWith(" version")
+                        || tailNorm.endsWith(" edition")) {
+                    int before = out.size();
+                    addLanguageMarkers(out, tailNorm);
+                    boolean langAdded = out.size() > before;
+                    String[] tw = tailNorm.split(" ");
+                    if (!langAdded && tw.length >= 2) {
+                        String prev = tw[tw.length - 2];
+                        boolean genericPrev =
+                                genericEdition.contains(prev)
+                                || prev.equals("soundtrack")
+                                || prev.equals("explicit")
+                                || prev.equals("clean")
+                                || prev.equals("anniversary")
+                                || prev.equals("remaster")
+                                || prev.equals("remastered");
+                        if (!genericPrev) {
+                            String namedTail = prev + " "
+                                    + tw[tw.length - 1];
+                            if (prev.equals("s")
+                                    && tw.length >= 3) {
+                                namedTail = tw[tw.length - 3]
+                                        + " s "
+                                        + tw[tw.length - 1];
+                            }
+                            boolean already = false;
+                            for (String m : out) {
+                                if (m.startsWith("named:")) {
+                                    already = true;
+                                }
+                            }
+                            if (!already) {
+                                out.add("named:"
+                                        + namedTail);
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -3025,6 +3177,72 @@ public final class AppleArt {
             return marked == TYPE_SINGLE || appleSingle;
         }
         return false;
+    }
+
+    /** Beta v1.29.36 (Squid Game): label tipe layanan
+     *  bisa salah untuk rilisan panjang -- kita
+     *  "Single • 2021 • 20 lagu", Apple Album 20 lagu
+     *  judul/artis/tahun/edisi persis. Album vs
+     *  Single/EP hanya diterima bila jumlah lagu
+     *  identik >=8 (di bawah itu Single/EP vs Album
+     *  bisa produk berbeda sungguhan), tahun persis,
+     *  judul >=90, edisi sama, artis cocok, rating
+     *  tidak beda, dan lagu diketahui untuk bukti
+     *  katalog. Single asli 1 lagu setitle tetap
+     *  ditolak jumlah lagu; musim/sekuel dibedakan
+     *  judul inti + tahun. */
+    private static boolean crossAlbumLabel(String appleName,
+            int appleTrackCount, boolean appleSingle,
+            int appleYear, int appleExplicit,
+            int titleScore, int artistScore,
+            ReleaseIdentity id) {
+        if (id.title.isEmpty() || titleScore < 90
+                || artistScore < 70) return false;
+        int ct = candidateType(appleName, appleTrackCount,
+                appleSingle);
+        boolean oneAlbum = (ct == TYPE_ALBUM)
+                != (id.type == TYPE_ALBUM);
+        if (!oneAlbum || id.type == TYPE_UNKNOWN) {
+            return false;
+        }
+        if (id.trackCount < 8
+                || appleTrackCount != id.trackCount) {
+            return false;
+        }
+        if (id.year <= 0 || appleYear != id.year) {
+            return false;
+        }
+        if (id.explicitState >= 0 && appleExplicit >= 0
+                && appleExplicit != id.explicitState) {
+            return false;
+        }
+        return editionsEqual(editionMarkers(appleName),
+                id.edition);
+    }
+
+    private static boolean typeCompatible(String appleName,
+            int appleTrackCount, boolean appleSingle,
+            int appleYear, int appleExplicit,
+            int titleScore, int artistScore,
+            ReleaseIdentity id) {
+        int ct = candidateType(appleName, appleTrackCount,
+                appleSingle);
+        if (id.type == TYPE_UNKNOWN || ct == id.type) {
+            return true;
+        }
+        boolean unmarkedEp = id.type == TYPE_EP
+                && ct == TYPE_ALBUM
+                && markerType(appleName) == TYPE_UNKNOWN
+                && appleTrackCount > 1
+                && appleTrackCount <= 7;
+        return unmarkedEp
+                || crossSingleEp(appleName, appleTrackCount,
+                        appleSingle, appleYear,
+                        artistScore, id)
+                || crossAlbumLabel(appleName,
+                        appleTrackCount, appleSingle,
+                        appleYear, appleExplicit,
+                        titleScore, artistScore, id);
     }
 
     /**
@@ -3308,8 +3526,10 @@ public final class AppleArt {
             boolean repeatedProof = !id.title.isEmpty()
                     && editionsEqual(editionMarkers(appleName), id.edition)
                     && id.type != TYPE_UNKNOWN
-                    && candidateType(appleName, appleTrackCount,
-                            appleSingle) == id.type
+                    && typeCompatible(appleName,
+                            appleTrackCount, appleSingle,
+                            appleYear, appleExplicit, ts, as,
+                            id)
                     && id.year > 0 && appleYear == id.year
                     && id.trackCount > 0
                     && appleTrackCount == id.trackCount;
@@ -3321,7 +3541,11 @@ public final class AppleArt {
             boolean containmentProof = ts >= 60
                     && !id.title.isEmpty() && as >= 70
                     && editionsEqual(editionMarkers(appleName), id.edition)
-                    && id.type != TYPE_UNKNOWN && ct0 == id.type
+                    && id.type != TYPE_UNKNOWN
+                    && typeCompatible(appleName,
+                            appleTrackCount, appleSingle,
+                            appleYear, appleExplicit, ts, as,
+                            id)
                     && id.year > 0
                     && (appleYear == 0 || appleYear == id.year)
                     && id.trackCount > 0
@@ -3343,8 +3567,10 @@ public final class AppleArt {
             boolean strictVarious = id.allowVariousNoTrack
                     && bothVarious && ts >= 90
                     && id.type != TYPE_UNKNOWN
-                    && candidateType(appleName, appleTrackCount,
-                            appleSingle) == id.type
+                    && typeCompatible(appleName,
+                            appleTrackCount, appleSingle,
+                            appleYear, appleExplicit, ts, as,
+                            id)
                     && id.year > 0 && appleYear == id.year
                     && id.trackCount > 0
                     && appleTrackCount == id.trackCount;
@@ -3364,14 +3590,10 @@ public final class AppleArt {
         int ct = candidateType(appleName, appleTrackCount, appleSingle);
         boolean crossType = false;
         if (id.type != TYPE_UNKNOWN) {
-            boolean unmarkedEp = id.type == TYPE_EP
-                    && ct == TYPE_ALBUM
-                    && markerType(appleName) == TYPE_UNKNOWN
-                    && appleTrackCount > 1 && appleTrackCount <= 7;
-            crossType = ct != id.type && crossSingleEp(
+            crossType = ct != id.type && typeCompatible(
                     appleName, appleTrackCount, appleSingle,
-                    appleYear, as, id);
-            if (ct != id.type && !unmarkedEp && !crossType) {
+                    appleYear, appleExplicit, ts, as, id);
+            if (ct != id.type && !crossType) {
                 return -1;
             }
         } else if (!id.album.isEmpty() && id.title.isEmpty()) {
@@ -4059,15 +4281,12 @@ public final class AppleArt {
             if (artist == null || artist.isEmpty()) continue;
             String alias = artistAliasCanon(artist);
             if (alias.isEmpty()) continue;
+            // Beta v1.29.36: alias penuh saja (anggota
+            // bernama ikut); kunci cast-only membuang
+            // anggota bernama dan bisa menyamakan
+            // kredit berbeda berinti cast sama.
             keys.add(infoCacheKeyArtist(id, rating,
                     "alias:" + alias));
-            for (String member : artistMembers(artist)) {
-                String core = castCore(member);
-                if (core != null) {
-                    keys.add(infoCacheKeyArtist(id, rating,
-                            "cast:" + core));
-                }
-            }
         }
         return new ArrayList<>(keys);
     }
@@ -4093,10 +4312,27 @@ public final class AppleArt {
      *  tanpa pencarian dari nol. Rating kembaran
      *  dipisah kunci; albumId sendiri membedakan
      *  kembaran explicit/clean. */
+    /** Identitas lengkap untuk bukti permanen:
+     *  prefetch/retry tanpa lagu, tipe/tahun/jumlah
+     *  lagu belum diketahui, atau rating kandidat
+     *  dan kita sama-sama belum diketahui hanya
+     *  boleh jadi seed, bukan registry/UPC/binding
+     *  permanen yang tidak dinilai ulang. */
+    private static boolean persistComplete(
+            ReleaseIdentity id, Candidate cand) {
+        return id != null && cand != null
+                && !id.title.isEmpty()
+                && id.type != TYPE_UNKNOWN
+                && id.year > 0 && id.trackCount > 0
+                && (cand.explicitState >= 0
+                        || id.explicitState >= 0);
+    }
+
     private static void rememberRegistry(
             ReleaseIdentity id, Candidate cand,
             JSONObject attrs, String store) {
         if (staleWork() || id == null || cand == null
+                || !persistComplete(id, cand)
                 || !usableAlbumId(id.albumId)) return;
         Context ctx = appCtx;
         if (ctx == null) return;
@@ -4158,9 +4394,50 @@ public final class AppleArt {
                 return null;
             }
             int rating = o.optInt("explicitState", -1);
-            if (id.explicitState >= 0 && rating >= 0
-                    && rating != id.explicitState) {
+            if (id.explicitState >= 0 && rating
+                    != id.explicitState) {
+                // Entri rating belum diketahui tidak
+                // melayani pembaca rating diketahui:
+                // itu bisa kembaran explicit/clean lain.
                 return null;
+            }
+            // Beta v1.29.36: registry divalidasi ulang
+            // terhadap identitas yang dibuka, bukan
+            // dipercaya dari albumId saja.
+            String name = o.optString("name");
+            String artist = o.optString("artist");
+            if (!name.isEmpty()) {
+                int ts = releaseTitleScore(name,
+                        !id.album.isEmpty() ? id.album
+                                : id.title);
+                int tracks = o.optInt("trackCount");
+                int year = o.optInt("year");
+                int type = o.optInt("type");
+                boolean artistOk = artistScoreRelease(
+                        artist, name, id) >= 70
+                        || !franchiseCore(name, artist, id)
+                                .isEmpty()
+                        || soundtrackSharedMember(artist,
+                                id, name);
+                if (ts < 90 || !artistOk
+                        || !editionsEqual(
+                                editionMarkers(name),
+                                id.edition)
+                        || (id.year > 0 && year > 0
+                                && year != id.year)
+                        || (id.trackCount > 0 && tracks > 0
+                                && tracks != id.trackCount)
+                        || (id.type != TYPE_UNKNOWN
+                                && type != TYPE_UNKNOWN
+                                && !typeCompatible(name,
+                                        tracks,
+                                        type == TYPE_SINGLE,
+                                        year, rating, ts,
+                                        artistScoreRelease(
+                                                artist, name,
+                                                id), id))) {
+                    return null;
+                }
             }
             return o;
         } catch (Throwable t) {
@@ -4184,6 +4461,7 @@ public final class AppleArt {
                                           JSONObject attrs,
                                           String upc) {
         if (staleWork() || cand == null || attrs == null
+                || !persistComplete(id, cand)
                 || upc == null || upc.isEmpty()) return;
         Context ctx = appCtx;
         if (ctx == null) return;
@@ -5216,16 +5494,9 @@ public final class AppleArt {
             if (!alias.isEmpty()) {
                 segments.add("alias:" + alias);
             }
-            for (String member : artistMembers(artist)) {
-                String core = castCore(member);
-                if (core != null) {
-                    segments.add("cast:" + core);
-                }
-            }
-            String wholeCore = castCore(canonArtist(artist));
-            if (wholeCore != null) {
-                segments.add("cast:" + wholeCore);
-            }
+            // Cast-only segment dibuang (v1.29.36):
+            // alias penuh mempertahankan anggota
+            // bernama di samping inti cast.
         }
         return new ArrayList<>(segments);
     }
@@ -5306,6 +5577,16 @@ public final class AppleArt {
             String[] parts = motionKeyParts(key);
             int rating = parts != null && parts.length > 5
                     ? motionKeyInt(parts[5]) : -1;
+            // Binding permanen hanya dari kunci
+            // identitas lengkap (tipe/tahun/jumlah
+            // lagu/rating diketahui).
+            if (parts == null || parts.length <= 5
+                    || motionKeyInt(parts[2]) == 0
+                    || motionKeyInt(parts[3]) == 0
+                    || motionKeyInt(parts[4]) == 0
+                    || rating < 0) {
+                return;
+            }
             prefs(ctx).edit()
                     .putString("motionAlbumId1:"
                             + albumId.trim() + "|" + rating,
@@ -5388,8 +5669,41 @@ public final class AppleArt {
                 // rating berlawanan yang diketahui tetap
                 // ditolak.
                 if (identity.explicitState >= 0
-                        && rating >= 0
                         && rating != identity.explicitState) {
+                    return "";
+                }
+                // Fingerprint entri wajib cocok album
+                // yang dibuka (albumId lagu pertama
+                // bisa menunjuk edisi lain).
+                if (!identity.album.isEmpty()
+                        && releaseTitleScore(parts[0],
+                                identity.album) < 90) {
+                    return "";
+                }
+                if (!editionsEqual(editionMarkers(parts[0]),
+                        identity.edition)) {
+                    return "";
+                }
+                if (identity.year > 0
+                        && motionKeyInt(parts[3]) > 0
+                        && motionKeyInt(parts[3])
+                                != identity.year) {
+                    return "";
+                }
+                if (identity.trackCount > 0
+                        && motionKeyInt(parts[4]) > 0
+                        && motionKeyInt(parts[4])
+                                != identity.trackCount) {
+                    return "";
+                }
+                if (identity.type != TYPE_UNKNOWN
+                        && motionKeyInt(parts[2])
+                                != TYPE_UNKNOWN
+                        && motionKeyInt(parts[2])
+                                != identity.type
+                        && !(identity.trackCount >= 8
+                                && motionKeyInt(parts[4])
+                                        == identity.trackCount)) {
                     return "";
                 }
                 File f = new File(dir,
@@ -7729,12 +8043,46 @@ public final class AppleArt {
                         && System.currentTimeMillis() - at
                                 < 10L * 60 * 1000
                         && hit.hasCandidates()) {
-                    SearchState snap = hit.snapshot();
-                    snap.incomplete = false;
-                    fillCandDiag(diag, snap,
-                            "cache kandidat (retry tanpa"
-                                    + " bukti lagu)");
-                    return snap;
+                    // Dinilai ulang identitas no-track:
+                    // kandidat provisional berbukti lagu
+                    // tidak otomatis lolos retry ini.
+                    SearchState snap = new SearchState();
+                    for (Candidate c
+                            : hit.snapshot()
+                                    .candidateList()) {
+                        Candidate copy = new Candidate();
+                        copy.id = c.id;
+                        copy.name = c.name;
+                        copy.artist = c.artist;
+                        copy.trackCount = c.trackCount;
+                        copy.year = c.year;
+                        copy.type = c.type;
+                        copy.explicitState =
+                                c.explicitState;
+                        copy.artwork = c.artwork;
+                        copy.verified = false;
+                        copy.titleScore =
+                                releaseTitleScore(copy.name,
+                                        id.album);
+                        copy.score = releaseScore(copy.name,
+                                copy.artist,
+                                copy.trackCount,
+                                copy.type == TYPE_SINGLE,
+                                copy.year,
+                                copy.explicitState, id);
+                        if (copy.score >= 0) snap.add(copy);
+                    }
+                    if (!snap.hasCandidates()) {
+                        // Jatuh ke pencarian biasa di
+                        // bawah, jangan kembalikan kosong.
+                    } else {
+                        snap.incomplete = false;
+                        fillCandDiag(diag, snap,
+                                "cache kandidat (retry"
+                                        + " tanpa bukti lagu,"
+                                        + " dinilai ulang)");
+                        return snap;
+                    }
                 }
             }
         }
@@ -7815,7 +8163,7 @@ public final class AppleArt {
                     copy.type = c.type;
                     copy.explicitState = c.explicitState;
                     copy.artwork = c.artwork;
-                    copy.verified = c.verified;
+                    copy.verified = false; // verifikasi identitas lain tidak ikut
                     copy.titleScore = releaseTitleScore(
                             copy.name,
                             !id.album.isEmpty()
@@ -8338,12 +8686,11 @@ public final class AppleArt {
             return false;
         }
         if (id.type != TYPE_UNKNOWN && c.type != id.type
-                && !(c.trackCount > 1
-                        && ((id.type == TYPE_SINGLE
-                                && c.type == TYPE_EP)
-                                || (id.type == TYPE_EP
-                                        && c.type
-                                                == TYPE_SINGLE)))) {
+                && !typeCompatible(c.name, c.trackCount,
+                        c.type == TYPE_SINGLE, c.year,
+                        c.explicitState, c.titleScore,
+                        artistScoreRelease(c.artist, c.name,
+                                id), id)) {
             return false;
         }
         if (id.year > 0 && c.year > 0 && c.year != id.year) {
@@ -8425,13 +8772,14 @@ public final class AppleArt {
                             || Math.abs(c.trackCount
                                     - id.trackCount) <= 1)
                     && (id.type == TYPE_UNKNOWN
-                            || c.type == id.type
-                            || (c.trackCount > 1
-                                    && ((id.type == TYPE_SINGLE
-                                            && c.type == TYPE_EP)
-                                            || (id.type == TYPE_EP
-                                                    && c.type
-                                                            == TYPE_SINGLE))))
+                            || typeCompatible(c.name,
+                                    c.trackCount,
+                                    c.type == TYPE_SINGLE,
+                                    c.year, c.explicitState,
+                                    c.titleScore,
+                                    artistScoreRelease(
+                                            c.artist, c.name,
+                                            id), id))
                     && (id.year == 0 || c.year == 0
                             || Math.abs(c.year - id.year) <= 1
                             // Beta v1.29.20: kandidat
@@ -8468,13 +8816,12 @@ public final class AppleArt {
                         || c.explicitState == id.explicitState)
                 && (id.trackCount == 0
                         || c.trackCount == id.trackCount)
-                && (id.type == TYPE_UNKNOWN || c.type == id.type
-                        || (c.trackCount > 1
-                                && ((id.type == TYPE_SINGLE
-                                        && c.type == TYPE_EP)
-                                        || (id.type == TYPE_EP
-                                                && c.type
-                                                        == TYPE_SINGLE))))
+                && (id.type == TYPE_UNKNOWN
+                        || typeCompatible(c.name, c.trackCount,
+                                c.type == TYPE_SINGLE, c.year,
+                                c.explicitState, c.titleScore,
+                                artistScoreRelease(c.artist,
+                                        c.name, id), id))
                 && (id.year == 0 || c.year == id.year)
                 && editionsEqual(editionMarkers(c.name), id.edition);
     }
@@ -8514,13 +8861,11 @@ public final class AppleArt {
                     && c.explicitState != id.explicitState) {
                 continue;
             }
-            boolean typeOk = c.type == id.type
-                    || (c.trackCount > 1
-                            && ((id.type == TYPE_SINGLE
-                                    && c.type == TYPE_EP)
-                                    || (id.type == TYPE_EP
-                                            && c.type
-                                                    == TYPE_SINGLE)));
+            boolean typeOk = typeCompatible(c.name,
+                    c.trackCount, c.type == TYPE_SINGLE,
+                    c.year, c.explicitState, c.titleScore,
+                    artistScoreRelease(c.artist, c.name, id),
+                    id);
             if (!typeOk) continue;
             if (!editionsEqual(editionMarkers(c.name), id.edition)
                     && !deluxeSameListing(c.name,
@@ -10943,6 +11288,11 @@ public final class AppleArt {
                         canonTitle(catalogName));
         Set<String> ours = artistMembers(id.artist);
         Set<String> theirs = artistMembers(catalogArtist);
+        // Spasi romanisasi tidak membedakan anggota.
+        Set<String> theirsCompact = new HashSet<>();
+        for (String m : theirs) {
+            theirsCompact.add(compactArtist(m));
+        }
         if (!shape) {
             for (String m : ours) {
                 if (castCore(m) != null
@@ -10963,7 +11313,9 @@ public final class AppleArt {
         }
         if (!shape) return false;
         for (String m : ours) {
-            if (!theirs.contains(m)) continue;
+            if (!theirs.contains(m)
+                    && !theirsCompact.contains(
+                            compactArtist(m))) continue;
             if (m.equals("disney")
                     || m.equals("various artists")
                     || m.equals("various")
@@ -11028,7 +11380,14 @@ public final class AppleArt {
                 attrs.optString("name"), id);
         boolean oursVarious =
                 isVariousCanon(canonArtist(id.artist));
-        boolean albumArtistOk = albumArtist >= 70 || oursVarious;
+        boolean theirsVarious = isVariousCanon(
+                canonArtist(attrs.optString("artistName")));
+        // Various kita saja bukan bukti: wajib
+        // Various dua sisi, atau bentuk soundtrack
+        // persis (di bawah, sesudah lagu ketemu),
+        // bukan kredit karaoke/kids setitle.
+        boolean albumArtistOk = albumArtist >= 70
+                || (oursVarious && theirsVarious);
         if (id.title.isEmpty()) {
             return albumArtistOk ? ""
                     : "artis-album-tidak-cocok";
@@ -11054,10 +11413,41 @@ public final class AppleArt {
             // 뛰어(JUMP)) hanya bukti bila identitas
             // rilisan katalog sudah lolos gerbang persis
             // di atas dan artis album cocok.
+            int trackArtistEarly = artistScoreRelease(
+                    ta.optString("artistName"),
+                    attrs.optString("name"), id);
             if (trackTitle < 90 && !(trackTitle >= 60
-                    && albumArtistOk)) continue;
+                    && albumArtistOk
+                    && trackArtistEarly >= 70)) continue;
             titleFound = true;
             if (albumArtistOk) return "";
+            if (trackTitle >= 90 && oursVarious
+                    && (hasSoundtrackDescriptorCanon(
+                                canonTitle(id.album))
+                            || hasSoundtrackDescriptorCanon(
+                                canonTitle(attrs
+                                        .optString("name"))))
+                    && !canonArtist(attrs
+                            .optString("artistName"))
+                            .contains("kidz")
+                    && !canonArtist(attrs
+                            .optString("artistName"))
+                            .contains("karaoke")
+                    && releaseTitleScore(
+                            attrs.optString("name"),
+                            !id.album.isEmpty() ? id.album
+                                    : id.title) >= 90
+                    && editionsEqual(editionMarkers(
+                            attrs.optString("name")),
+                            id.edition)
+                    && (id.year <= 0 || releaseYear(attrs
+                            .optString("releaseDate"))
+                            == id.year)
+                    && (id.trackCount <= 0
+                            || attrs.optInt("trackCount")
+                                    == id.trackCount)) {
+                return "";
+            }
             // Beta v1.29.32: franchise persis + lagu yang
             // diketahui benar-benar ditemukan di katalog
             // (judul lagu >=90) adalah buktinya; artis
@@ -11139,7 +11529,21 @@ public final class AppleArt {
         // provisional itu bukan bukti apa pun.
         int catalogTracks = attrs.optInt("trackCount");
         if (albumArtistOk && catalogTracks > 0
-                && data.length() < catalogTracks) {
+                && data.length() < catalogTracks
+                && releaseTitleScore(
+                        attrs.optString("name"),
+                        !id.album.isEmpty() ? id.album
+                                : id.title) >= 90
+                && editionsEqual(editionMarkers(
+                        attrs.optString("name")),
+                        id.edition)
+                && (id.year <= 0 || catalogYear == id.year)
+                && (id.trackCount <= 0
+                        || catalogTracks == id.trackCount)
+                && (id.explicitState < 0
+                        || explicitStateOf(attrs.optString(
+                                "contentRating"))
+                                == id.explicitState)) {
             return "";
         }
         return "lagu-tidak-ditemukan-di-katalog(halaman="

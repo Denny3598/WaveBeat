@@ -389,174 +389,293 @@ public final class Ui {
         });
     }
 
+    // Beta v1.29.36: SATU ValueAnimator mengemudi
+    // snapshot + halaman asli + halaman lama + dim dari
+    // fraksi yang sama, dan luncuran baru mulai sesudah
+    // layout pertama (OnPreDraw) supaya snapshot MASUK
+    // benar-benar terambil -- sebelumnya pageEnter
+    // dipanggil sebelum layout (width 0), snapshot null,
+    // halaman masuk utuh seketika tanpa meluncur, dan
+    // dua ViewPropertyAnimator terpisah membuat tepi
+    // snapshot/halaman bisa berpisah. Halaman lama juga
+    // di-snapshot (anak-anak pageWrap di ExplorePages
+    // tidak lagi bergeser sendiri-sendiri). Snapshot
+    // memudar 90ms sesudah mendarat supaya isi yang
+    // tiba selama luncuran (tahap hero artis/render)
+    // terungkap sebagai crossfade, bukan pop.
+    private static final WeakHashMap<View,
+            android.animation.ValueAnimator> PAGE_ANIMS =
+            new WeakHashMap<>();
+    private static final WeakHashMap<View, Integer>
+            PAGE_GEN = new WeakHashMap<>();
+
+    private static int pageGenNext(View v) {
+        Integer g = PAGE_GEN.get(v);
+        int next = (g == null ? 0 : g) + 1;
+        PAGE_GEN.put(v, next);
+        return next;
+    }
+
+    public static void pageAnimCancel(View v) {
+        if (v == null) return;
+        pageGenNext(v);
+        android.animation.ValueAnimator a =
+                PAGE_ANIMS.remove(v);
+        if (a != null) a.cancel();
+        v.animate().cancel();
+    }
+
+    private static float lerp(float a, float b, float f) {
+        return a + (b - a) * f;
+    }
+
+    /** mode: 0 masuk, 1 keluar, 2 kembali-tampil. */
+    private static void pageAnim(final Context ctx,
+            final View main, final View dim,
+            final Runnable end, final View[] under,
+            final int mode) {
+        if (main == null) {
+            if (end != null) end.run();
+            return;
+        }
+        final int w = pageWidth(ctx, main);
+        pageAnimCancel(main);
+        if (dim != null) dim.animate().cancel();
+        final java.util.ArrayList<View> unders =
+                new java.util.ArrayList<>();
+        if (under != null) {
+            for (View u : under) {
+                if (u != null && u != main
+                        && !unders.contains(u)) {
+                    unders.add(u);
+                    u.animate().cancel();
+                }
+            }
+        }
+        final float mainFromX = mode == 0 ? w
+                : mode == 2 ? -w * 0.25f
+                : main.getTranslationX();
+        final float mainToX = mode == 1 ? w : 0f;
+        final float mainFromA = mode == 2 ? 0.55f
+                : mode == 0 ? 1f : main.getAlpha();
+        final float mainToA = 1f;
+        final float dimFrom = dim == null ? 0f
+                : mode == 0 ? 0f : dim.getAlpha();
+        final float dimTo = mode == 0 ? 0.45f : 0f;
+        final float[] underFromX = new float[unders.size()];
+        final float[] underToX = new float[unders.size()];
+        final float[] underFromA = new float[unders.size()];
+        final float[] underToA = new float[unders.size()];
+        for (int i = 0; i < unders.size(); i++) {
+            View u = unders.get(i);
+            underFromX[i] = mode == 0 ? u.getTranslationX()
+                    : u.getTranslationX();
+            underToX[i] = mode == 0 ? -w * 0.25f : 0f;
+            underFromA[i] = u.getAlpha();
+            underToA[i] = dim == null
+                    ? (mode == 0 ? 0.55f : 1f)
+                    : underFromA[i];
+        }
+        Runnable applyFinal = () -> {
+            main.setTranslationX(mainToX);
+            main.setAlpha(mainToA);
+            if (dim != null) dim.setAlpha(dimTo);
+            for (int i = 0; i < unders.size(); i++) {
+                unders.get(i).setTranslationX(underToX[i]);
+                unders.get(i).setAlpha(underToA[i]);
+            }
+        };
+        if (!pageAnimEnabled(ctx)) {
+            applyFinal.run();
+            if (end != null) end.run();
+            return;
+        }
+        // Keadaan awal dipasang sebelum frame pertama:
+        // halaman masuk di luar kanan, tidak ada flash.
+        main.setTranslationX(mainFromX);
+        main.setAlpha(mainFromA);
+        if (dim != null) dim.setAlpha(dimFrom);
+        for (int i = 0; i < unders.size(); i++) {
+            unders.get(i).setTranslationX(underFromX[i]);
+            unders.get(i).setAlpha(underFromA[i]);
+        }
+        final int gen = pageGenNext(main);
+        final boolean[] started = {false};
+        Runnable start = () -> {
+            if (started[0]) return;
+            started[0] = true;
+            Integer g = PAGE_GEN.get(main);
+            if (g == null || g != gen) return;
+            final Runnable unclip = pageClipOn(
+                    pageClipViews(main,
+                            unders.toArray(new View[0])));
+            final java.util.ArrayList<PageSnap> snaps =
+                    new java.util.ArrayList<>();
+            final java.util.ArrayList<PageSnap> underSnaps =
+                    new java.util.ArrayList<>();
+            for (int i = 0; i < unders.size(); i++) {
+                PageSnap sn = pageSnapshot(ctx,
+                        unders.get(i), underFromX[i],
+                        underFromA[i]);
+                underSnaps.add(sn);
+                if (sn != null) snaps.add(sn);
+            }
+            final PageSnap mainSnap = pageSnapshot(ctx,
+                    main, mainFromX, mainFromA);
+            if (mainSnap != null) snaps.add(mainSnap);
+            final boolean[] cancelled = {false};
+            android.animation.ValueAnimator anim =
+                    android.animation.ValueAnimator
+                            .ofFloat(0f, 1f);
+            anim.setDuration(PAGE_ANIM_MS);
+            anim.setInterpolator(pageInterpolator());
+            anim.addUpdateListener(a -> {
+                float f = (Float) a.getAnimatedValue();
+                float mx = lerp(mainFromX, mainToX, f);
+                float ma = lerp(mainFromA, mainToA, f);
+                main.setTranslationX(mx);
+                main.setAlpha(ma);
+                if (mainSnap != null
+                        && mainSnap.img != null) {
+                    mainSnap.img.setTranslationX(mx);
+                    mainSnap.img.setAlpha(ma);
+                }
+                if (dim != null) {
+                    dim.setAlpha(lerp(dimFrom, dimTo, f));
+                }
+                for (int i = 0; i < unders.size(); i++) {
+                    float ux = lerp(underFromX[i],
+                            underToX[i], f);
+                    float ua = lerp(underFromA[i],
+                            underToA[i], f);
+                    unders.get(i).setTranslationX(ux);
+                    unders.get(i).setAlpha(ua);
+                    PageSnap sn = underSnaps.get(i);
+                    if (sn != null && sn.img != null) {
+                        sn.img.setTranslationX(ux);
+                        sn.img.setAlpha(ua);
+                    }
+                }
+            });
+            anim.addListener(new android.animation
+                    .AnimatorListenerAdapter() {
+                @Override public void onAnimationCancel(
+                        android.animation.Animator a) {
+                    cancelled[0] = true;
+                }
+                @Override public void onAnimationEnd(
+                        android.animation.Animator a) {
+                    PAGE_ANIMS.remove(main);
+                    if (cancelled[0]) {
+                        for (PageSnap sn : snaps) {
+                            sn.cleanup();
+                        }
+                        unclip.run();
+                        return;
+                    }
+                    applyFinal.run();
+                    if (mode == 1 || snaps.isEmpty()) {
+                        for (PageSnap sn : snaps) {
+                            sn.cleanup();
+                        }
+                        unclip.run();
+                        if (end != null) end.run();
+                        return;
+                    }
+                    // Mendarat: snapshot memudar singkat
+                    // mengungkap isi terbaru (tahap hero
+                    // berikutnya) tanpa pop.
+                    final int[] left = {snaps.size()};
+                    for (PageSnap sn : snaps) {
+                        if (sn.img == null) {
+                            sn.cleanup();
+                            if (--left[0] == 0) {
+                                unclip.run();
+                                if (end != null) end.run();
+                            }
+                            continue;
+                        }
+                        sn.img.animate().alpha(0f)
+                                .setDuration(90L)
+                                .withEndAction(() -> {
+                                    sn.cleanup();
+                                    if (--left[0] == 0) {
+                                        unclip.run();
+                                        if (end != null) {
+                                            end.run();
+                                        }
+                                    }
+                                }).start();
+                    }
+                }
+            });
+            PAGE_ANIMS.put(main, anim);
+            anim.start();
+        };
+        // Tunggu layout pertama sebelum snapshot+start:
+        // view masuk yang belum ter-layout (width 0)
+        // dulu membuat snapshot null dan luncuran
+        // tertelan. Halaman sudah di luar layar, jadi
+        // menunggu satu pre-draw tidak menimbulkan flash.
+        if (main.getWidth() > 0 && main.getHeight() > 0
+                && mode != 0) {
+            start.run();
+            return;
+        }
+        try {
+            android.view.ViewTreeObserver obs =
+                    main.getViewTreeObserver();
+            if (obs != null && obs.isAlive()) {
+                obs.addOnPreDrawListener(
+                        new android.view.ViewTreeObserver
+                                .OnPreDrawListener() {
+                    @Override public boolean onPreDraw() {
+                        try {
+                            android.view.ViewTreeObserver o =
+                                    main.getViewTreeObserver();
+                            if (o != null && o.isAlive()) {
+                                o.removeOnPreDrawListener(
+                                        this);
+                            }
+                        } catch (Throwable ignored) {}
+                        start.run();
+                        return true;
+                    }
+                });
+                // Jaring pengaman: pre-draw tidak datang
+                // (view tidak pernah digambar) -> mulai
+                // juga sesudah 120ms, jangan macet.
+                main.postDelayed(() -> {
+                    if (!started[0]) start.run();
+                }, 120L);
+                return;
+            }
+        } catch (Throwable ignored) {}
+        main.post(start);
+    }
+
     /** Halaman masuk: entering dari kanan penuh ke
-     *  tempatnya; under (halaman lama, boleh banyak
-     *  lapisan) bergeser 25% ke kiri dan meredup --
-     *  lewat alpha-nya sendiri bila dim null, lewat
-     *  lapisan dim (alpha 0 -> 0,45) bila dim ada
-     *  (lapisan lama yang alpha-nya bermakna, mis.
-     *  crossfade latar Detail, tidak diubah). */
+     *  tempatnya; under bergeser 25% ke kiri dan
+     *  meredup (alpha sendiri bila dim null, lapisan
+     *  dim bila ada). */
     public static void pageEnter(Context ctx, View entering,
                                  View dim, Runnable end,
                                  View... under) {
-        if (entering == null) {
-            if (end != null) end.run();
-            return;
-        }
-        int w = pageWidth(ctx, entering);
-        entering.animate().cancel();
-        if (dim != null) dim.animate().cancel();
-        if (under != null) {
-            for (View u : under) {
-                if (u != null) u.animate().cancel();
-            }
-        }
-        if (!pageAnimEnabled(ctx)) {
-            entering.setTranslationX(0f);
-            entering.setAlpha(1f);
-            if (dim != null) dim.setAlpha(0.45f);
-            if (under != null) {
-                for (View u : under) {
-                    if (u == null) continue;
-                    u.setTranslationX(-w * 0.25f);
-                    if (dim == null) u.setAlpha(0.55f);
-                }
-            }
-            if (end != null) end.run();
-            return;
-        }
-        entering.setTranslationX(w);
-        entering.setAlpha(1f);
-        final Runnable unclip = pageClipOn(
-                pageClipViews(entering, under));
-        final PageSnap snap = pageSnapshot(ctx, entering, w, 1f);
-        pageAnimEnd(entering, end, () -> {
-            if (snap != null) snap.cleanup();
-            unclip.run();
-        });
-        pageSnapAnimate(snap, 0f, null);
-        entering.animate().translationX(0f)
-                .setDuration(PAGE_ANIM_MS)
-                .setInterpolator(pageInterpolator())
-                .start();
-        if (dim != null) {
-            // Halaman lama meredup selagi tertutup
-            // halaman baru (0 -> 0,45).
-            dim.animate().alpha(0.45f)
-                    .setDuration(PAGE_ANIM_MS)
-                    .setInterpolator(pageInterpolator())
-                    .start();
-        }
-        if (under != null) {
-            for (View u : under) {
-                if (u == null) continue;
-                android.view.ViewPropertyAnimator a =
-                        u.animate().translationX(-w * 0.25f)
-                        .setDuration(PAGE_ANIM_MS)
-                        .setInterpolator(pageInterpolator());
-                if (dim == null) a.alpha(0.55f);
-                a.start();
-            }
-        }
+        pageAnim(ctx, entering, dim, end, under, 0);
     }
 
-    /** Halaman kembali: kebalikan persis pageEnter --
-     *  exiting meluncur keluar ke kanan penuh, under
-     *  kembali dari geseran 25%/redup ke tempatnya. */
+    /** Halaman kembali: kebalikan persis pageEnter. */
     public static void pageExit(Context ctx, View exiting,
                                 View dim, Runnable end,
                                 View... under) {
-        if (exiting == null) {
-            if (end != null) end.run();
-            return;
-        }
-        int w = pageWidth(ctx, exiting);
-        exiting.animate().cancel();
-        if (dim != null) dim.animate().cancel();
-        if (under != null) {
-            for (View u : under) {
-                if (u != null) u.animate().cancel();
-            }
-        }
-        if (!pageAnimEnabled(ctx)) {
-            exiting.setTranslationX(w);
-            if (dim != null) dim.setAlpha(0f);
-            if (under != null) {
-                for (View u : under) {
-                    if (u == null) continue;
-                    u.setTranslationX(0f);
-                    if (dim == null) u.setAlpha(1f);
-                }
-            }
-            if (end != null) end.run();
-            return;
-        }
-        final Runnable unclip = pageClipOn(
-                pageClipViews(exiting, under));
-        final PageSnap snap = pageSnapshot(ctx, exiting,
-                exiting.getTranslationX(), exiting.getAlpha());
-        pageAnimEnd(exiting, end, () -> {
-            if (snap != null) snap.cleanup();
-            unclip.run();
-        });
-        pageSnapAnimate(snap, w, null);
-        exiting.animate().translationX(w)
-                .setDuration(PAGE_ANIM_MS)
-                .setInterpolator(pageInterpolator())
-                .start();
-        if (dim != null) {
-            // Halaman lama kembali terang selagi
-            // terungkap lagi (0,45 -> 0).
-            dim.animate().alpha(0f)
-                    .setDuration(PAGE_ANIM_MS)
-                    .setInterpolator(pageInterpolator())
-                    .start();
-        }
-        if (under != null) {
-            for (View u : under) {
-                if (u == null) continue;
-                android.view.ViewPropertyAnimator a =
-                        u.animate().translationX(0f)
-                        .setDuration(PAGE_ANIM_MS)
-                        .setInterpolator(pageInterpolator());
-                if (dim == null) a.alpha(1f);
-                a.start();
-            }
-        }
+        pageAnim(ctx, exiting, dim, end, under, 1);
     }
 
-    /** Halaman lama kembali tampil sesudah halaman di
-     *  atasnya pergi, untuk isi yang dibangun ulang di
-     *  tempat (semua hasil Cari): dari geseran 25% kiri
-     *  + alpha 0,55 ke tempatnya, 320ms decelerate. */
+    /** Halaman lama kembali tampil dari geseran 25%
+     *  kiri + alpha 0,55 ke tempatnya. */
     public static void pageReturn(Context ctx, View v,
                                   Runnable end) {
-        if (v == null) {
-            if (end != null) end.run();
-            return;
-        }
-        int w = pageWidth(ctx, v);
-        v.animate().cancel();
-        if (!pageAnimEnabled(ctx)) {
-            v.setTranslationX(0f);
-            v.setAlpha(1f);
-            if (end != null) end.run();
-            return;
-        }
-        v.setTranslationX(-w * 0.25f);
-        v.setAlpha(0.55f);
-        final Runnable unclip = pageClipOn(v);
-        final PageSnap snap = pageSnapshot(ctx, v,
-                -w * 0.25f, 0.55f);
-        pageAnimEnd(v, end, () -> {
-            if (snap != null) snap.cleanup();
-            unclip.run();
-        });
-        pageSnapAnimate(snap, 0f, 1f);
-        v.animate().translationX(0f).alpha(1f)
-                .setDuration(PAGE_ANIM_MS)
-                .setInterpolator(pageInterpolator())
-                .start();
+        pageAnim(ctx, v, null, end, null, 2);
     }
 
     /** Halaman lama dipulihkan seketika (overlay ditutup
@@ -570,7 +689,7 @@ public final class Ui {
         if (under != null) {
             for (View u : under) {
                 if (u == null) continue;
-                u.animate().cancel();
+                pageAnimCancel(u);
                 u.setTranslationX(0f);
                 if (dim == null) u.setAlpha(1f);
             }

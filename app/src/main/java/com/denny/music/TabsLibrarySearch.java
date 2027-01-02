@@ -501,7 +501,7 @@ public final class TabsLibrarySearch {
             Context ctx = host.ctx();
             boolean wasOpen = open;
             gen++;
-            root.animate().cancel();
+            Ui.pageAnimCancel(root);
             root.removeAllViews();
             root.setOnClickListener(null);
             ScrollView scroll = new Ui.StickyScrollView(ctx);
@@ -555,7 +555,7 @@ public final class TabsLibrarySearch {
         void hideNow() {
             gen++;
             open = false;
-            root.animate().cancel();
+            Ui.pageAnimCancel(root);
             root.setVisibility(View.GONE);
             root.removeAllViews();
             root.setAlpha(1f);
@@ -3112,7 +3112,7 @@ fadeBody.addView(wrap);
         private void resetResultsAnim() {
             allResultsClosing = false;
             if (results == null) return;
-            results.animate().cancel();
+            Ui.pageAnimCancel(results);
             results.setTranslationX(0f);
             results.setAlpha(1f);
         }

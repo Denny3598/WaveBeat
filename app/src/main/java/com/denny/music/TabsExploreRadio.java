@@ -327,7 +327,7 @@ public final class TabsExploreRadio {
                 moodGen++;
                 gen++;
                 moodClosing = false;
-                moodPage.animate().cancel();
+                Ui.pageAnimCancel(moodPage);
                 moodPage.setVisibility(View.GONE);
                 moodPage.setTranslationX(0);
                 moodPage.setTranslationY(0);
@@ -639,7 +639,7 @@ public final class TabsExploreRadio {
             currentMood = mood;
             currentSections = null;
             moodClosing = false;
-            moodPage.animate().cancel();
+            Ui.pageAnimCancel(moodPage);
             renderMoodHead();
             moodBody.removeAllViews();
             moodPage.setVisibility(View.VISIBLE);
