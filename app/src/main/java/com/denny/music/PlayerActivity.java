@@ -314,6 +314,9 @@ public class PlayerActivity extends Activity {
     private long seenCacheGen = AppleArt.cacheGeneration();
     private String motionKey = "";
     private String motionEnrichForVid = "";
+    private long motionProvenCheckAt = 0;
+    private int motionGen = 0;
+    private int motionErrorRetries = 0;
     private String metaSig = "";
     private int lastIndexSeen = -1;
     private int queueBuiltVersion = -1;
@@ -1954,6 +1957,19 @@ public class PlayerActivity extends Activity {
                 && panelMode == MODE_NONE
                 && PlayerService.playing
                 && motionForVid.equals(songVid)) {
+            // Video selesai disiapkan selagi pemutar di
+            // latar: alpha/fade/surface dipulihkan,
+            // bukan hanya start (Beta v1.29.29).
+            if (motionView != null) {
+                motionView.setAlpha(1f);
+                if (motionView.isAvailable()) {
+                    setMotionSurface(
+                            motionView.getSurfaceTexture());
+                }
+            }
+            if (motionFade != null) {
+                motionFade.setVisibility(View.VISIBLE);
+            }
             try { motionPlayer.start(); } catch (Throwable ignored) {}
         } else if (motionPlayer != null) {
             try { motionPlayer.pause(); } catch (Throwable ignored) {}
@@ -1965,6 +1981,7 @@ public class PlayerActivity extends Activity {
             // baru membuktikan file-nya) mencoba lagi;
             // file terbukti album ketemu lewat indeks
             // sebelum jaringan/kunci negatif.
+            motionEnrichForVid = "";
             loadMotionCover(song);
         }
         // v1.8.0: resync clock sekembalinya dari background
@@ -2472,7 +2489,11 @@ public class PlayerActivity extends Activity {
             // ganti videoId: judul/artis/album/panel jangan
             // basi (sapuan3 G6, mega4#10 terkoreksi mega5).
             String sig = nz(cur.title) + "|" + nz(cur.artist)
-                    + "|" + nz(cur.album) + "|" + PlayerService.index;
+                    + "|" + nz(cur.album) + "|"
+                    + nz(cur.albumId) + "|" + cur.explicit
+                    + "|" + nz(cur.albumArtist) + "|"
+                    + nz(cur.albumMeta)
+                    + "|" + PlayerService.index;
             if (!sig.equals(metaSig)) {
                 boolean indexMoved = lastIndexSeen >= 0
                         && PlayerService.index != lastIndexSeen;
@@ -2491,8 +2512,13 @@ public class PlayerActivity extends Activity {
                 // sama: video cover harus dicari ulang.
                 if (!cleanAlbum.isEmpty()) {
                     String mk = nz(cur.album) + "|"
-                            + nz(cur.artist) + "|"
-                            + nz(cur.title);
+                            + (nz(cur.albumArtist).isEmpty()
+                                    ? nz(cur.artist)
+                                    : nz(cur.albumArtist))
+                            + "|" + nz(cur.title) + "|"
+                            + nz(cur.albumId) + "|"
+                            + cur.explicit + "|"
+                            + nz(cur.albumMeta);
                     if (!mk.equals(motionKey)) {
                         loadMotionCover(cur);
                     }
@@ -2512,6 +2538,31 @@ public class PlayerActivity extends Activity {
                 lastThumb800 = thumbUrl(cur.thumbnail, 800);
             }
             if (!lastThumb800.equals(coverForUrl)) loadCover(cur);
+            // Beta v1.29.29: pemutar tetap di depan
+            // sementara halaman album di latar baru
+            // membuktikan file video-nya: cek file
+            // terbukti berkala (tanpa jaringan) supaya
+            // langsung ikut, tidak menunggu resume.
+            if (motionPlayer == null && resumed
+                    && !finishing
+                    && SettingsActivity
+                            .coverMotionEnabled(this)
+                    && !AudioFx.isOfflineMode(this)
+                    && SystemClock.elapsedRealtime()
+                            - motionProvenCheckAt > 2000) {
+                motionProvenCheckAt =
+                        SystemClock.elapsedRealtime();
+                String proven = AppleArt.provenMotionFile(
+                        this, cur.album,
+                        nz(cur.albumArtist).isEmpty()
+                                ? cur.artist : cur.albumArtist,
+                        cur.title, cur.explicit ? 1 : -1,
+                        nz(cur.albumId));
+                if (!proven.isEmpty()) {
+                    motionKey = "";
+                    loadMotionCover(cur);
+                }
+            }
         }
 
         boolean playing = PlayerService.playing;
@@ -2721,8 +2772,12 @@ public class PlayerActivity extends Activity {
     }
 
     private void loadMotionCover(InnerTube.Song cur) {
-        String key = nz(cur.album) + "|" + nz(cur.artist)
-                + "|" + nz(cur.title);
+        String motionArtist = nz(cur.albumArtist).isEmpty()
+                ? cur.artist : cur.albumArtist;
+        String key = nz(cur.album) + "|" + nz(motionArtist)
+                + "|" + nz(cur.title) + "|"
+                + nz(cur.albumId) + "|" + cur.explicit
+                + "|" + nz(cur.albumMeta);
         // Thumbnail berubah lagu sama: motion exact-release
         // yang sama jangan restart dari awal (mega PA#13).
         if (key.equals(motionKey) && motionPlayer != null
@@ -2730,11 +2785,21 @@ public class PlayerActivity extends Activity {
         motionKey = key;
         stopMotion();
         motionKey = key;
-        if (AudioFx.isOfflineMode(this)) return;
+        if (AudioFx.isOfflineMode(this)) {
+            motionForVid = cur.videoId;
+            AppleArt.recordPlayerMotionGate(this, cur.album,
+                    cur.artist, cur.title,
+                    cur.explicit ? 1 : -1, nz(cur.albumId),
+                    cur.videoId,
+                    "mode offline, cover tidak dicari");
+            return;
+        }
         motionForVid = cur.videoId;
         motionDataSaverBlocked =
                 AppleArt.motionBlockedByDataSaver(this);
         final String vid = cur.videoId;
+        final int gen = ++motionGen;
+        motionErrorRetries = 0;
         // v1.27 (Denny): lagu Dengarkan lagi langsung
         // main tanpa album -> video cover tidak ketemu.
         // Lengkapi album secara ketat di latar, perbarui
@@ -2782,10 +2847,14 @@ public class PlayerActivity extends Activity {
                 });
             });
         }
-        AppleArt.motionFile(this, cur.album, cur.artist, cur.title, "",
+        AppleArt.motionFileForPlayer(this, cur.album,
+                motionArtist, cur.title, nz(cur.albumMeta),
                 cur.explicit ? 1 : -1, nz(cur.thumbnail),
-                resumed, url -> {
-            if (finishing || url.isEmpty() || !vid.equals(motionForVid)) return;
+                nz(cur.albumId), cur.videoId, resumed,
+                url -> {
+            if (finishing || url.isEmpty()
+                    || gen != motionGen
+                    || !vid.equals(motionForVid)) return;
             try {
                 // Callback dobel lagu yang sama tidak boleh
                 // menimpa player lama tanpa melepasnya.
@@ -2798,6 +2867,7 @@ public class PlayerActivity extends Activity {
                 mp.setDataSource(url);
                 mp.setOnPreparedListener(player -> {
                     if (finishing || player != motionPlayer
+                            || gen != motionGen
                             || !vid.equals(motionForVid)) return;
                     if (motionView.isAvailable()) {
                         setMotionSurface(
@@ -2823,8 +2893,35 @@ public class PlayerActivity extends Activity {
                     }
                 });
                 mp.setOnErrorListener((player, w, e) -> {
-                    if (player != motionPlayer) return true;
+                    if (player != motionPlayer
+                            || gen != motionGen) return true;
+                    // Error surface sesaat tidak langsung
+                    // menghapus file terbukti album:
+                    // siapkan ulang file yang sama dua
+                    // kali dulu (Beta v1.29.29).
+                    if (motionErrorRetries < 2) {
+                        motionErrorRetries++;
+                        try {
+                            player.reset();
+                            player.setVolume(0f, 0f);
+                            player.setLooping(true);
+                            player.setDataSource(url);
+                            if (motionView.isAvailable()) {
+                                setMotionSurface(motionView
+                                        .getSurfaceTexture());
+                            }
+                            player.prepareAsync();
+                            return true;
+                        } catch (Throwable ignored) {}
+                    }
                     AppleArt.invalidateMotion(url);
+                    AppleArt.recordPlayerMotionGate(
+                            PlayerActivity.this, cur.album,
+                            motionArtist, cur.title,
+                            cur.explicit ? 1 : -1,
+                            nz(cur.albumId), vid,
+                            "file cover gagal diputar,"
+                                    + " cache dibuang");
                     stopMotion();
                     return true;
                 });
@@ -2833,6 +2930,7 @@ public class PlayerActivity extends Activity {
                     @Override public void onSurfaceTextureAvailable(
                             SurfaceTexture st, int w, int h) {
                         if (motionPlayer == mp
+                                && gen == motionGen
                                 && vid.equals(motionForVid)) {
                             setMotionSurface(st);
                         }

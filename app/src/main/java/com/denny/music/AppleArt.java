@@ -363,6 +363,9 @@ public final class AppleArt {
             synchronized (LOGO_MEMORY) { LOGO_MEMORY.clear(); }
             MOTION_REVALIDATED.clear();
             INFO_REVALIDATED.clear();
+            synchronized (MOTION_DIAG_SINKS) {
+                MOTION_DIAG_SINKS.clear();
+            }
             synchronized (ACTIVE_DIAGS) {
                 ACTIVE_DIAGS.clear();
                 activeDiagTickerRunning = false;
@@ -371,10 +374,14 @@ public final class AppleArt {
             synchronized (MOTION_DIAG_SEQ_BY_KEY) {
                 MOTION_DIAG_SEQ_BY_KEY.clear();
             }
+            synchronized (PLAYER_MOTION_DIAG_SEQ_BY_KEY) {
+                PLAYER_MOTION_DIAG_SEQ_BY_KEY.clear();
+            }
             synchronized (INFO_DIAG_SEQ_BY_KEY) {
                 INFO_DIAG_SEQ_BY_KEY.clear();
             }
             lastMotionDiag = "";
+            lastPlayerMotionDiag = "";
             lastInfoDiag = "";
             prefs(ctx).edit().clear().apply();
         } catch (Throwable ignored) {}
@@ -455,6 +462,10 @@ public final class AppleArt {
     // masih bisa dibaca/disalin. Tidak ada token/URL
     // editorial/nilai rahasia yang dicatat.
     private static volatile String lastMotionDiag = "";
+    // Beta v1.29.29: diagnostik cover pemutar slot
+    // sendiri, digabung ke Diagnostik pemutaran;
+    // diagnostik album+barcode tetap milik album.
+    private static volatile String lastPlayerMotionDiag = "";
     private static volatile String lastInfoDiag = "";
     // Beta v1.29.22: diagnostik terikat album yang
     // dibuka. Setiap pembukaan foreground mengambil
@@ -467,13 +478,18 @@ public final class AppleArt {
     private static final AtomicLong DIAG_SEQ =
             new AtomicLong();
     private static volatile long lastMotionDiagSeq = 0;
+    private static volatile long lastPlayerMotionDiagSeq = 0;
     private static volatile long lastInfoDiagSeq = 0;
     private static final Map<String, Long>
             MOTION_DIAG_SEQ_BY_KEY = new HashMap<>();
     private static final Map<String, Long>
             INFO_DIAG_SEQ_BY_KEY = new HashMap<>();
+    private static final Map<String, Long>
+            PLAYER_MOTION_DIAG_SEQ_BY_KEY = new HashMap<>();
     private static final String DIAG_MOTION_KEY = "diagMotion1";
     private static final String DIAG_INFO_KEY = "diagInfo1";
+    private static final String DIAG_PLAYER_MOTION_KEY =
+            "diagPlayerMotion1";
     // v1.29.6: diagnostik video cover artis (video +
     // foto terpilih + latar), persisten per artis
     // terakhir. Tanpa token/URL editorial/foto.
@@ -514,6 +530,17 @@ public final class AppleArt {
                     DIAG_MOTION_KEY, "");
         } catch (Throwable ignored) {}
         return lastMotionDiag;
+    }
+
+    public static String lastPlayerMotionDiag(Context ctx) {
+        if (!lastPlayerMotionDiag.isEmpty()) {
+            return lastPlayerMotionDiag;
+        }
+        try {
+            lastPlayerMotionDiag = prefs(ctx).getString(
+                    DIAG_PLAYER_MOTION_KEY, "");
+        } catch (Throwable ignored) {}
+        return lastPlayerMotionDiag;
     }
 
     public static String lastInfoDiag(Context ctx) {
@@ -568,6 +595,45 @@ public final class AppleArt {
         volatile boolean seedUsed = false;
         volatile boolean backgroundPending = false;
         volatile boolean record = true;
+        volatile boolean player = false;
+        volatile String videoId = "";
+        volatile String albumId = "";
+
+        void copyStageFrom(Diag other) {
+            if (other == null) return;
+            candCount = other.candCount;
+            failCount = other.failCount;
+            candSource = other.candSource;
+            queryFails = other.queryFails;
+            token = other.token;
+            synchronized (catalog) {
+                catalog.clear();
+                synchronized (other.catalog) {
+                    catalog.addAll(other.catalog);
+                }
+            }
+            verified = other.verified;
+            editorial = other.editorial;
+            upc = other.upc;
+            download = other.download;
+            source = other.source;
+            candidates = other.candidates;
+            rejected = other.rejected;
+            extra = other.extra;
+            stage = other.stage;
+            startedAt = other.startedAt;
+            incomplete = other.incomplete;
+            seedUsed = other.seedUsed;
+            backgroundPending = other.backgroundPending;
+        }
+
+        void copyIdentityFrom(Diag other) {
+            if (other == null) return;
+            record = other.record;
+            player = other.player;
+            videoId = other.videoId;
+            albumId = other.albumId;
+        }
 
         void setStage(String next) {
             if (next != null && !next.isEmpty()) stage = next;
@@ -665,6 +731,15 @@ public final class AppleArt {
         return seq;
     }
 
+    private static long beginPlayerMotionDiag(String key) {
+        long seq = DIAG_SEQ.incrementAndGet();
+        synchronized (PLAYER_MOTION_DIAG_SEQ_BY_KEY) {
+            PLAYER_MOTION_DIAG_SEQ_BY_KEY.put(key, seq);
+        }
+        lastPlayerMotionDiagSeq = seq;
+        return seq;
+    }
+
     private static long beginInfoDiag(String key) {
         long seq = DIAG_SEQ.incrementAndGet();
         synchronized (INFO_DIAG_SEQ_BY_KEY) {
@@ -683,6 +758,16 @@ public final class AppleArt {
         }
     }
 
+    private static boolean playerMotionDiagCurrent(String key) {
+        if (key == null || key.isEmpty()) return true;
+        synchronized (PLAYER_MOTION_DIAG_SEQ_BY_KEY) {
+            Long seq = PLAYER_MOTION_DIAG_SEQ_BY_KEY.get(key);
+            return seq == null
+                    || seq.longValue()
+                            >= lastPlayerMotionDiagSeq;
+        }
+    }
+
     private static boolean infoDiagCurrent(String key) {
         if (key == null || key.isEmpty()) return true;
         synchronized (INFO_DIAG_SEQ_BY_KEY) {
@@ -695,19 +780,50 @@ public final class AppleArt {
     private static void recordMotionDiag(Context ctx, String key,
                                          ReleaseIdentity id,
                                          String outcome, Diag diag) {
+        recordMotionDiagInternal(ctx, key, id, outcome, diag);
+        if (key == null || key.isEmpty()) return;
+        List<MotionDiagSink> sinks;
+        synchronized (MOTION_DIAG_SINKS) {
+            List<MotionDiagSink> live =
+                    MOTION_DIAG_SINKS.get(key);
+            if (live == null) return;
+            sinks = new ArrayList<>(live);
+        }
+        for (MotionDiagSink sink : sinks) {
+            if (sink.diag == diag || !sink.diag.record) {
+                continue;
+            }
+            sink.diag.copyStageFrom(diag);
+            recordMotionDiagInternal(ctx, key, sink.id,
+                    outcome, sink.diag);
+        }
+    }
+
+    private static void recordMotionDiagInternal(
+            Context ctx, String key, ReleaseIdentity id,
+            String outcome, Diag diag) {
         if (staleWork()) return;
         if (diag != null && !diag.record) return;
-        if (!motionDiagCurrent(key)) {
+        boolean player = diag != null && diag.player;
+        if (!(player ? playerMotionDiagCurrent(key)
+                : motionDiagCurrent(key))) {
             finishActiveDiag(diag);
             return;
         }
         if (!outcome.startsWith("sedang dicari")) {
-            finishActiveDiag(diag, key, true);
+            finishActiveDiag(diag, key, true, player);
         }
         try {
-            lastMotionDiag = "Cover bergerak: album="
+            String text = (player
+                    ? "Cover bergerak pemutar: lagu="
+                            + id.title + " | videoId="
+                            + diag.videoId + " | album="
+                            + id.album + " | albumId="
+                            + diag.albumId + " | artis="
+                            + id.artist
+                    : "Cover bergerak: album="
                     + id.album + " | artis=" + id.artist
-                    + " | lagu=" + id.title
+                    + " | lagu=" + id.title)
                     + " | tipe=" + typeName(id.type)
                     + " (" + id.type + ") tahun=" + id.year
                     + " jumlahLagu=" + id.trackCount
@@ -723,8 +839,15 @@ public final class AppleArt {
                     + SettingsActivity.coverMotionEnabled(ctx)
                     + " hemat-data-menahan-lookup: "
                     + motionBlockedByDataSaver(ctx);
-            prefs(ctx).edit().putString(DIAG_MOTION_KEY,
-                    lastMotionDiag).apply();
+            if (player) {
+                lastPlayerMotionDiag = text;
+                prefs(ctx).edit().putString(
+                        DIAG_PLAYER_MOTION_KEY, text).apply();
+            } else {
+                lastMotionDiag = text;
+                prefs(ctx).edit().putString(DIAG_MOTION_KEY,
+                        text).apply();
+            }
         } catch (Throwable ignored) {}
     }
 
@@ -738,7 +861,7 @@ public final class AppleArt {
             return;
         }
         if (!outcome.startsWith("sedang dicari")) {
-            finishActiveDiag(diag, key, false);
+            finishActiveDiag(diag, key, false, false);
         }
         try {
             lastInfoDiag = "Barcode UPC: album="
@@ -773,6 +896,7 @@ public final class AppleArt {
         final ReleaseIdentity id;
         final Diag diag;
         final boolean motion;
+        final boolean player;
         ActiveDiag(Context ctx, String key,
                    ReleaseIdentity id, Diag diag,
                    boolean motion) {
@@ -781,11 +905,26 @@ public final class AppleArt {
             this.id = id;
             this.diag = diag;
             this.motion = motion;
+            this.player = diag != null && diag.player;
         }
     }
 
     private static final Map<Diag, ActiveDiag> ACTIVE_DIAGS =
             new HashMap<>();
+    // Lookup kunci sama yang digabung album+layar
+    // pemutar: tahap/final yang sama ditulis ke slot
+    // masing-masing, tidak saling menimpa dan tidak
+    // macet di placeholder (Beta v1.29.29).
+    private static final class MotionDiagSink {
+        final Diag diag;
+        final ReleaseIdentity id;
+        MotionDiagSink(Diag diag, ReleaseIdentity id) {
+            this.diag = diag;
+            this.id = id;
+        }
+    }
+    private static final Map<String, List<MotionDiagSink>>
+            MOTION_DIAG_SINKS = new HashMap<>();
     private static boolean activeDiagTickerRunning = false;
     private static final Runnable ACTIVE_DIAG_TICK = () -> {
         List<ActiveDiag> copy;
@@ -797,9 +936,11 @@ public final class AppleArt {
             }
         }
         for (ActiveDiag a : copy) {
-            boolean current = a.motion
-                    ? motionDiagCurrent(a.key)
-                    : infoDiagCurrent(a.key);
+            boolean current = a.player
+                    ? playerMotionDiagCurrent(a.key)
+                    : a.motion
+                            ? motionDiagCurrent(a.key)
+                            : infoDiagCurrent(a.key);
             if (!current) {
                 finishActiveDiag(a.diag);
                 continue;
@@ -848,14 +989,15 @@ public final class AppleArt {
     }
 
     private static void finishActiveDiag(Diag diag, String key,
-                                         boolean motion) {
+                                         boolean motion,
+                                         boolean player) {
         synchronized (ACTIVE_DIAGS) {
             if (diag != null) ACTIVE_DIAGS.remove(diag);
             Iterator<Map.Entry<Diag, ActiveDiag>> it =
                     ACTIVE_DIAGS.entrySet().iterator();
             while (it.hasNext()) {
                 ActiveDiag a = it.next().getValue();
-                if (a.motion == motion
+                if (a.motion == motion && a.player == player
                         && a.key != null && a.key.equals(key)) {
                     it.remove();
                 }
@@ -2265,7 +2407,7 @@ public final class AppleArt {
                 explicitState, artwork, true, cb);
     }
 
-    /** diagForeground=false untuk pemutar di latar:
+    /** diagForeground=false untuk lookup latar:
      *  lookup tetap jalan, tetapi diagnostik album yang
      *  sedang dibuka tidak ditimpa. */
     public static void motionFile(Context ctx, String album,
@@ -2274,6 +2416,82 @@ public final class AppleArt {
                                   String artwork,
                                   boolean diagForeground,
                                   Callback cb) {
+        motionFileInternal(ctx, album, artist, title, meta,
+                explicitState, artwork,
+                diagForeground ? 1 : 0, "", "", cb);
+    }
+
+    /** Halaman album: diagnostik album+barcode, dan
+     *  file terbukti diikat ke albumId rilisan ini
+     *  supaya pemutar lagu apa pun dari album yang
+     *  sama langsung ikut (Beta v1.29.29). */
+    public static void motionFileForAlbum(
+            Context ctx, String album, String artist,
+            String title, String meta, int explicitState,
+            String artwork, String albumId, Callback cb) {
+        motionFileInternal(ctx, album, artist, title, meta,
+                explicitState, artwork, 1, albumId, "", cb);
+    }
+
+    /** Pemutar: diagnostik sendiri yang digabung ke
+     *  Diagnostik pemutaran, terikat lagu/videoId yang
+     *  sedang diputar; tidak menimpa diagnostik album. */
+    public static void motionFileForPlayer(
+            Context ctx, String album, String artist,
+            String title, String meta, int explicitState,
+            String artwork, String albumId, String videoId,
+            boolean foreground, Callback cb) {
+        motionFileInternal(ctx, album, artist, title, meta,
+                explicitState, artwork, 2, albumId,
+                videoId, foreground, cb);
+    }
+
+    /** Hasil gerbang pemutar yang tidak sampai lookup
+     *  (offline/file gagal diputar) tetap tercatat
+     *  terikat videoId di Diagnostik pemutaran. */
+    public static void recordPlayerMotionGate(
+            Context ctx, String album, String artist,
+            String title, int explicitState, String albumId,
+            String videoId, String outcome) {
+        ReleaseIdentity identity =
+                releaseIdentity(album, artist, title, "");
+        identity.explicitState = explicitState;
+        Diag diag = new Diag();
+        diag.player = true;
+        diag.albumId = albumId == null ? "" : albumId.trim();
+        diag.videoId = videoId == null ? "" : videoId.trim();
+        diag.source = outcome;
+        diag.download = "tidak diunduh";
+        diag.setStage("selesai gerbang pemutar");
+        String albumPart = album != null
+                && !album.trim().isEmpty()
+                ? normRaw(album) : normRaw(title);
+        String key = "motion16:" + albumPart + "|"
+                + canonArtist(artist) + "|" + identity.type
+                + "|" + identity.year + "|"
+                + identity.trackCount + "|"
+                + identity.explicitState;
+        beginPlayerMotionDiag(key + "|" + diag.videoId);
+        recordMotionDiag(ctx, key, identity, outcome, diag);
+    }
+
+    private static void motionFileInternal(
+            Context ctx, String album, String artist,
+            String title, String meta, int explicitState,
+            String artwork, int diagMode, String albumId,
+            String videoId, Callback cb) {
+        motionFileInternal(ctx, album, artist, title, meta,
+                explicitState, artwork, diagMode, albumId,
+                videoId, diagMode != 0, cb);
+    }
+
+    private static void motionFileInternal(
+            Context ctx, String album, String artist,
+            String title, String meta, int explicitState,
+            String artwork, int diagMode, String albumId,
+            String videoId, boolean foreground,
+            Callback cb) {
+        final boolean diagForeground = diagMode != 0;
         appCtx = ctx.getApplicationContext();
         warmTokenAsync();
         final ReleaseIdentity identity =
@@ -2282,6 +2500,9 @@ public final class AppleArt {
         identity.artwork = artwork == null ? "" : artwork;
         final Diag diag = new Diag();
         diag.record = diagForeground;
+        diag.player = diagMode == 2;
+        diag.albumId = albumId == null ? "" : albumId.trim();
+        diag.videoId = videoId == null ? "" : videoId.trim();
         diag.setStage("antre jalur cepat cover");
         final String albumPart = album != null && !album.trim().isEmpty()
                 ? normRaw(album)
@@ -2289,6 +2510,34 @@ public final class AppleArt {
         final String artistPart =
                 canonArtist(artist == null ? "" : artist);
         if (albumPart.isEmpty() || artistPart.isEmpty()) {
+            if (!albumPart.isEmpty()
+                    && usableAlbumId(diag.albumId)
+                    && SettingsActivity
+                            .coverMotionEnabled(ctx)) {
+                String provenKey = "motion16:" + albumPart
+                        + "|" + artistPart + "|"
+                        + identity.type + "|" + identity.year
+                        + "|" + identity.trackCount + "|"
+                        + identity.explicitState;
+                String proven = albumIdMotionFile(ctx,
+                        new File(ctx.getCacheDir(),
+                                "apple_motion"),
+                        diag.albumId, identity, provenKey);
+                if (!proven.isEmpty()) {
+                    diag.source = MOTION_CACHE_SOURCE.get();
+                    diag.download = "file cache lokal"
+                            + " (tidak unduh, "
+                            + new File(proven).length()
+                            + " byte)";
+                    diag.setStage(
+                            "selesai file terbukti albumId");
+                    recordMotionDiag(ctx, provenKey,
+                            identity, "file cache lokal",
+                            diag);
+                    deliver(cb, proven);
+                    return;
+                }
+            }
             // Without a verifiable artist identity, never guess a cover.
             diag.source = "tidak dicari (identitas album/artis kosong)";
             diag.download = "tidak diunduh";
@@ -2334,11 +2583,16 @@ public final class AppleArt {
                 + "|" + identity.type + "|" + identity.year
                 + "|" + identity.trackCount + "|"
                 + identity.explicitState;
-        final long diagSeq = diagForeground
-                ? beginMotionDiag(key) : 0L;
+        final long diagSeq = diagMode == 2
+                ? beginPlayerMotionDiag(
+                        key + "|" + diag.videoId)
+                : diagForeground
+                        ? beginMotionDiag(key) : 0L;
         if (diagForeground) {
-            diag.source = "sedang dicari untuk album"
-                    + " yang dibuka ini";
+            diag.source = diagMode == 2
+                    ? "sedang dicari untuk lagu pemutar ini"
+                    : "sedang dicari untuk album"
+                            + " yang dibuka ini";
             diag.download = "belum selesai";
             beginActiveDiag(ctx, key, identity, diag, true);
             recordMotionDiag(ctx, key, identity,
@@ -2362,6 +2616,10 @@ public final class AppleArt {
             File dir = new File(ctx.getCacheDir(), "apple_motion");
             MOTION_CACHE_SOURCE.remove();
             String cached = cachedOrMigratedMotion(ctx, dir, key);
+            if (cached.isEmpty()) {
+                cached = albumIdMotionFile(ctx, dir,
+                        diag.albumId, identity, key);
+            }
             if (cached.isEmpty()) {
                 // Meta awal belum lengkap (tipe/tahun/jumlah
                 // lagu belum tiba) mengubah kunci cache,
@@ -2397,11 +2655,14 @@ public final class AppleArt {
                 // dicek lagi. Hemat data menahan validasi
                 // seperti lookup baru.
                 String cacheKey = MOTION_CACHE_KEY.get();
+                rememberMotionAlbumId(ctx, diag.albumId,
+                        cacheKey == null || cacheKey.isEmpty()
+                                ? key : cacheKey);
                 if (!motionBlockedByDataSaver(ctx)) {
                     maybeRevalidateLegacyMotion(ctx,
                             cacheKey == null || cacheKey.isEmpty()
                                     ? key : cacheKey,
-                            cached, identity);
+                            cached, identity, diag);
                 }
                 deliver(cb, cached);
                 return;
@@ -2413,6 +2674,15 @@ public final class AppleArt {
         // sebelum ada indeks) lalu berhenti sebelum jaringan.
         final boolean networkBlocked =
                 motionBlockedByDataSaver(ctx);
+        synchronized (MOTION_DIAG_SINKS) {
+            List<MotionDiagSink> sinks =
+                    MOTION_DIAG_SINKS.get(key);
+            if (sinks == null) {
+                sinks = new ArrayList<>();
+                MOTION_DIAG_SINKS.put(key, sinks);
+            }
+            sinks.add(new MotionDiagSink(diag, identity));
+        }
         synchronized (INFLIGHT) {
             List<Callback> waiting = INFLIGHT.get(key);
             if (waiting != null) {
@@ -2424,7 +2694,7 @@ public final class AppleArt {
             INFLIGHT.put(key, first);
         }
         final Context app = ctx.getApplicationContext();
-        final int priority = diagForeground
+        final int priority = foreground
                 ? PRI_FOREGROUND : PRI_NORMAL;
         IO.execute(() -> {
             MotionSyncResult result =
@@ -2442,13 +2712,25 @@ public final class AppleArt {
                 result = new MotionSyncResult("",
                         !networkBlocked);
             }
+            boolean toBackground = result.path.isEmpty()
+                    && result.needsBackground;
             List<Callback> waiting;
             synchronized (INFLIGHT) {
-                waiting = INFLIGHT.remove(key);
+                List<Callback> live = INFLIGHT.get(key);
+                waiting = live == null ? null
+                        : new ArrayList<>(live);
+                if (!toBackground) INFLIGHT.remove(key);
             }
             if (waiting != null) {
                 for (Callback w : waiting) {
                     deliver(w, result.path);
+                }
+            }
+            if (!(result.path.isEmpty()
+                    && result.needsBackground
+                    && waiting != null)) {
+                synchronized (MOTION_DIAG_SINKS) {
+                    MOTION_DIAG_SINKS.remove(key);
                 }
             }
             if (result.path.isEmpty()
@@ -2471,8 +2753,18 @@ public final class AppleArt {
                                 app, key, albumPart, artistPart,
                                 identity, true, MODE_FULL,
                                 diag);
+                        List<Callback> bgAll;
+                        synchronized (INFLIGHT) {
+                            List<Callback> live =
+                                    INFLIGHT.remove(key);
+                            bgAll = live == null ? bgWaiting
+                                    : new ArrayList<>(live);
+                        }
+                        synchronized (MOTION_DIAG_SINKS) {
+                            MOTION_DIAG_SINKS.remove(key);
+                        }
                         if (!bg.path.isEmpty()) {
-                            for (Callback w : bgWaiting) {
+                            for (Callback w : bgAll) {
                                 deliver(w, bg.path);
                             }
                         }
@@ -2486,6 +2778,12 @@ public final class AppleArt {
                         recordMotionDiag(app, key, identity,
                                 "fallback latar gagal, negatif"
                                         + " tidak ditulis", diag);
+                        synchronized (INFLIGHT) {
+                            INFLIGHT.remove(key);
+                        }
+                        synchronized (MOTION_DIAG_SINKS) {
+                            MOTION_DIAG_SINKS.remove(key);
+                        }
                     }
                 }, PRI_BACKGROUND, diagSeq);
             }
@@ -2962,7 +3260,7 @@ public final class AppleArt {
             noTrack.allowVariousNoTrack = true;
             Diag retryDiag = new Diag();
             retryDiag.startedAt = diag.startedAt;
-            retryDiag.record = diag.record;
+            retryDiag.copyIdentityFrom(diag);
             retryDiag.setStage("retry barcode tanpa bukti lagu");
             diag.setStage("retry barcode tanpa bukti lagu");
             InfoResult retry = fetchReleaseInfo(
@@ -3300,6 +3598,169 @@ public final class AppleArt {
         }
     }
 
+    // Beta v1.29.29: file terbukti halaman album
+    // diikat ke albumId rilisan YouTube Music yang
+    // sama. Pemutar sering membawa artis lagu (bukan
+    // artis album: soundtrack/Various/featured),
+    // jadi indeks album+artis persis melewatkannya;
+    // albumId yang sama adalah rilisan yang sama,
+    // bukan tebakan edisi tetangga.
+    private static boolean usableAlbumId(String albumId) {
+        return albumId != null
+                && albumId.trim().startsWith("MPRE");
+    }
+
+    private static void rememberMotionAlbumId(
+            Context ctx, String albumId, String key) {
+        if (staleWork() || !usableAlbumId(albumId)
+                || motionKeyParts(key) == null) {
+            return;
+        }
+        try {
+            String[] parts = motionKeyParts(key);
+            int rating = parts != null && parts.length > 5
+                    ? motionKeyInt(parts[5]) : -1;
+            prefs(ctx).edit()
+                    .putString("motionAlbumId1:"
+                            + albumId.trim() + "|" + rating,
+                            key)
+                    .putString("motionAlbumId1:"
+                            + albumId.trim(), key)
+                    .apply();
+        } catch (Throwable ignored) {}
+    }
+
+    private static File aliasMotionFile(
+            File dir, File src, String exactKey) {
+        try {
+            if (src == null || exactKey == null
+                    || exactKey.isEmpty()) return src;
+            File dst = new File(dir,
+                    sha256Hex(exactKey) + ".mp4");
+            if (dst.getAbsolutePath().equals(
+                    src.getAbsolutePath())) return src;
+            if (validMp4(dst)) return dst;
+            java.io.FileInputStream in =
+                    new java.io.FileInputStream(src);
+            java.io.FileOutputStream out =
+                    new java.io.FileOutputStream(dst);
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                out.write(buf, 0, n);
+            }
+            in.close();
+            out.close();
+            if (validMp4(dst)) {
+                MOTION_CACHE_KEY.set(exactKey);
+                return dst;
+            }
+            dst.delete();
+        } catch (Throwable ignored) {}
+        return src;
+    }
+
+    private static String albumIdMotionFile(
+            Context ctx, File dir, String albumId,
+            ReleaseIdentity identity, String exactKey) {
+        if (!usableAlbumId(albumId)) return "";
+        synchronized (MOTION_MIGRATION_LOCK) {
+            try {
+                SharedPreferences p = prefs(ctx);
+                String entry = "";
+                if (identity.explicitState >= 0) {
+                    entry = p.getString("motionAlbumId1:"
+                            + albumId.trim() + "|"
+                            + identity.explicitState, "");
+                }
+                if (entry == null || entry.isEmpty()) {
+                    entry = p.getString("motionAlbumId1:"
+                            + albumId.trim(), "");
+                }
+                String[] parts = motionKeyParts(entry);
+                if (parts == null) return "";
+                int rating = parts.length > 5
+                        ? motionKeyInt(parts[5]) : -1;
+                // albumId yang sama adalah rilisan yang
+                // sama; rating belum diketahui (-1) pada
+                // entri lama tidak menolak lagu explicit,
+                // rating berlawanan yang diketahui tetap
+                // ditolak.
+                if (identity.explicitState >= 0
+                        && rating >= 0
+                        && rating != identity.explicitState) {
+                    return "";
+                }
+                File f = new File(dir,
+                        sha256Hex(entry) + ".mp4");
+                if (!validMp4(f)) return "";
+                f = aliasMotionFile(dir, f, exactKey);
+                MOTION_CACHE_KEY.set(entry);
+                MOTION_CACHE_SOURCE.set(
+                        "file terbukti halaman album"
+                        + " (albumId sama, tipe="
+                        + typeName(motionKeyInt(parts[2]))
+                        + " tahun=" + parts[3]
+                        + " jumlahLagu=" + parts[4]
+                        + "); file tersimpan "
+                        + diagTime(f.lastModified()));
+                f.setLastModified(System.currentTimeMillis());
+                p.edit().remove(exactKey + ":negAt")
+                        .remove(exactKey + ":negMs")
+                        .remove(exactKey + ":negWhy").apply();
+                return f.getAbsolutePath();
+            } catch (Throwable ignored) {
+                return "";
+            }
+        }
+    }
+
+    /** Cek sinkron file terbukti saja (tanpa jaringan):
+     *  pemutar yang tetap di depan memakai ini berkala
+     *  supaya video yang baru dibuktikan halaman album
+     *  di latar langsung ikut, tanpa lookup ulang. */
+    public static String provenMotionFile(
+            Context ctx, String album, String artist,
+            String title, int explicitState,
+            String albumId) {
+        if (!SettingsActivity.coverMotionEnabled(ctx)) {
+            return "";
+        }
+        try {
+            ReleaseIdentity identity =
+                    releaseIdentity(album, artist, title, "");
+            identity.explicitState = explicitState;
+            String albumPart = album != null
+                    && !album.trim().isEmpty()
+                    ? normRaw(album)
+                    : normRaw(title == null ? "" : title);
+            String artistPart =
+                    canonArtist(artist == null ? "" : artist);
+            if (albumPart.isEmpty()) return "";
+            String key = "motion16:" + albumPart + "|"
+                    + artistPart + "|" + identity.type + "|"
+                    + identity.year + "|"
+                    + identity.trackCount + "|"
+                    + identity.explicitState;
+            File dir = new File(ctx.getCacheDir(),
+                    "apple_motion");
+            MOTION_CACHE_SOURCE.remove();
+            String cached = cachedOrMigratedMotion(
+                    ctx, dir, key);
+            if (cached.isEmpty()) {
+                cached = albumIdMotionFile(ctx, dir,
+                        albumId, identity, key);
+            }
+            if (cached.isEmpty()) {
+                cached = indexedMotionFile(ctx, dir,
+                        albumPart, artistPart, identity, key);
+            }
+            return cached;
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
     private static boolean motionFieldCompatible(int known,
                                                  int entry) {
         return known == 0 || entry == 0 || known == entry;
@@ -3399,6 +3860,9 @@ public final class AppleArt {
                                 ? compatible.iterator().next()
                                 : "";
                 if (chosen.isEmpty()) return "";
+                chosen = aliasMotionFile(dir,
+                        new File(chosen), exactKey)
+                        .getAbsolutePath();
                 File chosenFile = new File(chosen);
                 String chosenEntry = "";
                 for (String entry : keep) {
@@ -3735,7 +4199,15 @@ public final class AppleArt {
      */
     private static void maybeRevalidateLegacyMotion(
             Context ctx, String cacheKey, String path,
-            ReleaseIdentity identity) {
+            ReleaseIdentity identity, Diag origin) {
+        // Identitas pemutar yang belum lengkap tidak
+        // boleh menghapus file terbukti album lewat
+        // validasi ulang (Beta v1.29.29).
+        if (identity == null || identity.type == 0
+                || identity.year == 0
+                || identity.trackCount == 0) {
+            return;
+        }
         try {
             if (cacheKey == null || cacheKey.isEmpty()
                     || path == null || path.isEmpty()) return;
@@ -3755,7 +4227,7 @@ public final class AppleArt {
             IO.execute(() -> {
                 try {
                     revalidateLegacyMotion(app, cacheKey,
-                            file, identity);
+                            file, identity, origin);
                 } catch (Throwable ignored) {}
             }, PRI_REVALIDATE, 0L);
         } catch (Throwable ignored) {}
@@ -3763,9 +4235,13 @@ public final class AppleArt {
 
     private static void revalidateLegacyMotion(
             Context app, String cacheKey, File file,
-            ReleaseIdentity identity) {
+            ReleaseIdentity identity, Diag origin) {
         if (!validMp4(file)) return;
         MotionResult r = fetchMotion(identity);
+        if (r.diag != null) {
+            if (origin == null) r.diag.record = false;
+            else r.diag.copyIdentityFrom(origin);
+        }
         SharedPreferences p = prefs(app);
         if (r.status == ST_DEFINITIVE) {
             // Rilisan persis terverifikasi tidak punya
@@ -3909,6 +4385,10 @@ public final class AppleArt {
         MOTION_CACHE_SOURCE.remove();
         String cached = cachedOrMigratedMotion(app, dir, key);
         if (cached.isEmpty()) {
+            cached = albumIdMotionFile(app, dir,
+                    diag.albumId, identity, key);
+        }
+        if (cached.isEmpty()) {
             cached = indexedMotionFile(app, dir, albumPart,
                     artistPart, identity, key);
         }
@@ -3929,11 +4409,13 @@ public final class AppleArt {
             diag.setStage("selesai file cache lokal");
             recordMotionDiag(app, key, identity,
                     "file cache lokal", diag);
+            String ck = MOTION_CACHE_KEY.get();
+            rememberMotionAlbumId(app, diag.albumId,
+                    ck == null || ck.isEmpty() ? key : ck);
             if (allowNetwork) {
-                String ck = MOTION_CACHE_KEY.get();
                 maybeRevalidateLegacyMotion(app,
                         ck == null || ck.isEmpty() ? key : ck,
-                        cached, identity);
+                        cached, identity, diag);
             }
             return new MotionSyncResult(cached, false);
         }
@@ -3994,7 +4476,7 @@ public final class AppleArt {
             noTrack.artwork = identity.artwork;
             Diag retryDiag = new Diag();
             retryDiag.startedAt = diag.startedAt;
-            retryDiag.record = diag.record;
+            retryDiag.copyIdentityFrom(diag);
             retryDiag.setStage("retry cover tanpa bukti lagu");
             diag.setStage("retry cover tanpa bukti lagu");
             MotionResult retry = fetchMotion(
@@ -4062,6 +4544,10 @@ public final class AppleArt {
                                     + "|sha256=" + fileSha256(out))
                     .apply();
             rememberMotionFile(app, key);
+            rememberMotionAlbumId(app,
+                    diag.albumId.isEmpty() && r.diag != null
+                            ? r.diag.albumId : diag.albumId,
+                    key);
             pruneMotion(dir);
             if (r.diag != null) {
                 r.diag.source = "unduhan baru editorial dari"
@@ -4155,6 +4641,25 @@ public final class AppleArt {
                             : motionStatusName(r.status))
                             + ", negatif tidak ditulis", r.diag);
             return new MotionSyncResult("", false);
+        }
+        // File bisa baru dibuktikan halaman album
+        // selagi lookup ini jalan: cek lagi sebelum
+        // menulis kunci negatif definitif.
+        String provenNow = albumIdMotionFile(app, dir,
+                diag.albumId, identity, key);
+        if (provenNow.isEmpty()) {
+            provenNow = indexedMotionFile(app, dir,
+                    albumPart, artistPart, identity, key);
+        }
+        if (!provenNow.isEmpty()) {
+            diag.source = MOTION_CACHE_SOURCE.get();
+            diag.download = "file cache lokal (tidak unduh, "
+                    + new File(provenNow).length() + " byte)";
+            diag.backgroundPending = false;
+            diag.setStage("selesai file terbukti album");
+            recordMotionDiag(app, key, identity,
+                    "file cache lokal", diag);
+            return new MotionSyncResult(provenNow, false);
         }
         long duration = NEG_DEFINITIVE_MS;
         p.edit().putLong(key + ":negAt", System.currentTimeMillis())

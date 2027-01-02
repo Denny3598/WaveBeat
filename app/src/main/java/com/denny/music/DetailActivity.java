@@ -603,6 +603,18 @@ public class DetailActivity extends Activity implements Host {
         super.onDestroy();
     }
 
+    private static String firstMpre(String... ids) {
+        if (ids != null) {
+            for (String id : ids) {
+                if (id != null
+                        && id.trim().startsWith("MPRE")) {
+                    return id.trim();
+                }
+            }
+        }
+        return "";
+    }
+
     private Api.Item itemFromIntent(Intent intent) {
         Api.Item it = new Api.Item();
         try {
@@ -1179,10 +1191,17 @@ public class DetailActivity extends Activity implements Host {
                     if (nz(s.displayArtist).isEmpty()) {
                         s.displayArtist = s.artist;
                     }
-                    if (nz(s.albumId).isEmpty()) {
+                    String mpre = firstMpre(s.albumId,
+                            item.albumId, item.browseId,
+                            d == null ? "" : d.browseId);
+                    if (!mpre.isEmpty()) s.albumId = mpre;
+                    else if (nz(s.albumId).isEmpty()) {
                         s.albumId = firstNonEmpty(item.albumId,
                                 item.browseId);
                     }
+                    s.albumArtist = albumArtist;
+                    s.albumMeta = firstNonEmpty(
+                            d == null ? "" : d.meta, subtitle);
                 } else if (isArtist && nz(s.artist).isEmpty()) {
                     s.artist = InnerTube.cleanArtistText(
                             firstNonEmpty(
@@ -3760,8 +3779,16 @@ public class DetailActivity extends Activity implements Host {
         heroMotionAttemptedSignature = signature;
         heroMotionTriedSignatures.add(signature);
         heroMotionRetryPending = false;
-        AppleArt.motionFile(this, album, artist, firstTrack, meta,
-                detailExplicitState, detailCoverUrl, path -> {
+        AppleArt.motionFileForAlbum(this, album, artist,
+                firstTrack, meta, detailExplicitState,
+                detailCoverUrl,
+                firstMpre(nz(item.albumId),
+                        nz(item.browseId),
+                        detail == null ? ""
+                                : nz(detail.browseId),
+                        originalSongs.isEmpty() ? ""
+                                : nz(originalSongs.get(0)
+                                        .albumId)), path -> {
             if (!path.isEmpty()) {
                 heroMotionRetryPending = false;
             }

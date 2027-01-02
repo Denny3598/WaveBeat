@@ -50,6 +50,7 @@ public final class Api {
         public String kind = "song"; // song|album|artist|playlist|podcast|mix|tile
         public String videoId = "", title = "", artist = "", artistId = "";
         public String album = "", albumId = "", thumbnail = "";
+        public String albumArtist = "", albumMeta = "";
         public String browseId = "", playlistId = "", subtitle = "";
         public String query = ""; // v1.6.7 kartu Radio harian
         public int durationSec = 0;
@@ -87,6 +88,8 @@ public final class Api {
             s.title = nz(title);
             s.artistId = nz(artistId);
             s.albumId = nz(albumId);
+            s.albumArtist = nz(albumArtist);
+            s.albumMeta = nz(albumMeta);
             s.artist = InnerTube.cleanArtistText(
                     nz(artist), s.artistId);
             s.album = InnerTube.cleanAlbumText(
@@ -116,6 +119,8 @@ public final class Api {
             i.title = nz(s.title);
             i.artistId = nz(s.artistId);
             i.albumId = nz(s.albumId);
+            i.albumArtist = nz(s.albumArtist);
+            i.albumMeta = nz(s.albumMeta);
             i.artist = InnerTube.cleanArtistText(
                     nz(s.artist), i.artistId);
             i.album = InnerTube.cleanAlbumText(

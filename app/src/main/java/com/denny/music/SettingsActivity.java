@@ -1127,6 +1127,7 @@ public class SettingsActivity extends Activity {
         LinearLayout pillRow = new LinearLayout(this); pillRow.setGravity(Gravity.CENTER); pillRow.addView(pill);
         col.addView(pillRow, topLp(10));
         String[][] points = {
+            {"\uD83E\uDE7A", t("Diagnostik Cover Pemutar di Pemutaran","Player Cover Diagnostics in Playback"), t("Diagnostik cover bergerak pemutar kini digabung ke Diagnostik pemutaran dan terikat lagu yang diputar; diagnostik cover dan barcode tetap milik halaman album. Video cover pemutar juga ikut file terbukti album yang sama walau artis lagunya beda dari artis album, dan langsung ikut bila album membuktikannya selagi pemutar terbuka.","Player animated-cover diagnostics are now merged into Playback diagnostics and bound to the playing song; cover and barcode diagnostics remain the album page's. The player video cover also follows the same album's proven file even when the song artist differs from the album artist, and joins right away if the album proves it while the player is open.")},
             {"\uD83C\uDFA1", t("Frozen 2 Deluxe Dikenali","Frozen 2 Deluxe Recognised"), t("Soundtrack kredit ramai yang berbagi anggota persis, seperti Christophe Beck di Frozen 2, diterima untuk cover bergerak dan barcode bila judul, edisi, tahun, jumlah lagu, dan lagunya terbukti sama.","Crowded-credit soundtracks sharing an exact member, like Christophe Beck on Frozen 2, are accepted for animated cover and barcode when title, edition, year, track count, and song are proven identical.")},
             {"\uD83E\uDDF9", t("Hapus Cache Mencari Ulang","Clearing Cache Searches Again"), t("Sesudah cache dihapus, video cover, barcode, logo, dan foto artis mencari ulang dari nol; lookup lama yang belum selesai tidak menulis ulang cache yang baru dihapus.","After clearing cache, animated covers, barcodes, logos, and artist photos search again from scratch; unfinished old lookups cannot rewrite the just-cleared cache.")},
             {"\uD83C\uDFAC", t("Video Cover Pemutar Ikut Album","Player Video Cover Follows the Album"), t("Kembali ke pemutar tanpa video cover kini mencoba lagi, memakai file yang sudah terbukti di halaman album bila ada.","Returning to the player without a video cover now retries, using the file already proven on the album page when there is one.")},
@@ -7548,6 +7549,34 @@ public class SettingsActivity extends Activity {
         return sanitizeDiagnostics(b.toString());
     }
 
+    /** Beta v1.29.29: cover bergerak pemutar digabung
+     *  ke Diagnostik pemutaran (terikat lagu/videoId
+     *  yang diputar); diagnostik cover+barcode di
+     *  bawah tetap milik halaman album. */
+    private String playerMotionDiagText() {
+        String raw = AppleArt.lastPlayerMotionDiag(this);
+        if (raw == null || raw.isEmpty()) {
+            return t("Belum ada cover bergerak pemutar"
+                            + " yang dicek. Putar lagu dan"
+                            + " buka pemutar dulu.",
+                    "No player animated cover has been"
+                            + " checked yet. Play a song and"
+                            + " open the player first.");
+        }
+        return sanitizeDiagnostics(raw);
+    }
+
+    private String playbackDiagText() {
+        return dataSourcesText()
+                + "\n\n--- "
+                + t("Cover bergerak pemutar",
+                        "Player animated cover")
+                + " ---\n" + playerMotionDiagText()
+                + "\n\n"
+                + sanitizeDiagnostics(
+                        InnerTube.diagSummary());
+    }
+
     private void showCoverBarcodeDiagnostics() {
         TextView tv = Ui.text(this, coverBarcodeDiagText(),
                 12.5f, false, p.text);
@@ -7689,8 +7718,7 @@ public class SettingsActivity extends Activity {
             case 0:
                 return t("Diagnostik pemutaran lagu",
                         "Song playback diagnostics") + ":\n"
-                        + dataSourcesText() + "\n\n"
-                        + InnerTube.diagSummary();
+                        + playbackDiagText();
             case 1:
                 return t("Diagnostik lirik",
                         "Lyrics diagnostics") + ":\n"
@@ -7848,10 +7876,7 @@ public class SettingsActivity extends Activity {
     }
 
     private void showDiagnostics() {
-        TextView tv = Ui.text(this,
-                dataSourcesText() + "\n\n"
-                        + sanitizeDiagnostics(
-                                InnerTube.diagSummary()),
+        TextView tv = Ui.text(this, playbackDiagText(),
                 12.5f, false, p.text);
         tv.setTextIsSelectable(true);
         int pad = Ui.dp(this, 20);

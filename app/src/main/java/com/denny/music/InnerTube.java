@@ -4778,6 +4778,10 @@ public class InnerTube {
     public static class Song {
         public String videoId = "", title = "", artist = "", artistId = "",
                 album = "", albumId = "", thumbnail = "";
+        // Beta v1.29.29: identitas rilisan album ikut
+        // antrean supaya cover pemutar tidak menebak
+        // tipe/tahun/jumlah lagu dari lagu saja.
+        public String albumArtist = "", albumMeta = "";
         public int durationSec = 0;
         public String durationRaw = "";
         public String musicVideoType = "";
@@ -4798,6 +4802,8 @@ public class InnerTube {
                     "artistId", artistId,
                     "album", cleanAlbumText(album, albumId),
                     "albumId", albumId,
+                    "albumArtist", albumArtist,
+                    "albumMeta", albumMeta,
                     "thumbnail", thumbnail, "durationSec", durationSec,
                     "musicVideoType", musicVideoType,
                     "explicit", explicit,
@@ -4816,6 +4822,8 @@ public class InnerTube {
             s.artistId = o.optString("artistId");
             s.album = o.optString("album");
             s.albumId = o.optString("albumId");
+            s.albumArtist = o.optString("albumArtist");
+            s.albumMeta = o.optString("albumMeta");
             s.thumbnail = o.optString("thumbnail");
             s.durationSec = o.optInt("durationSec");
             s.musicVideoType = o.optString("musicVideoType");
