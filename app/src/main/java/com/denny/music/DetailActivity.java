@@ -441,6 +441,18 @@ public class DetailActivity extends Activity implements Host {
                 || nz(item.browseId).startsWith("MPRE")
                 || nz(item.albumId).startsWith("MPRE")) {
             AppleArt.prefetchToken(this);
+            // Beta v1.29.34: lookup cover+barcode
+            // mulai saat kartu diketuk, bersamaan
+            // halaman dimuat.
+            if (!AudioFx.isOfflineMode(this)) {
+                AppleArt.prefetchRelease(this,
+                        nz(item.title), nz(item.artist),
+                        nz(item.subtitle),
+                        item.explicit ? 1 : -1,
+                        nz(item.thumbnail),
+                        firstMpre(nz(item.albumId),
+                                nz(item.browseId)));
+            }
         }
         // v1.6.8 (Denny): sort by diingat per playlist, keluar
         // masuk halaman tidak balik ke urutan asli lagi.
@@ -851,6 +863,13 @@ public class DetailActivity extends Activity implements Host {
     @Override
     protected void onDestroy() {
         destroyed = true;
+        // Fallback exhaustive album yang ditutup
+        // berhenti supaya tidak meracuni album
+        // berikutnya dengan kuota/429.
+        try {
+            AppleArt.cancelAlbumBackground(
+                    nz(item.title), nz(item.artist));
+        } catch (Throwable ignored) {}
         mainHandler.removeCallbacks(miniPoll);
         mainHandler.removeCallbacks(
                 pendingArtistPhotoTimeout);
@@ -1703,6 +1722,31 @@ public class DetailActivity extends Activity implements Host {
                         originalSongs.isEmpty() ? ""
                                 : nz(originalSongs.get(0).title),
                         firstNonEmpty(d.meta, subtitle));
+                // Barcode diminta bersama cover, bukan
+                // menunggu render daftar lagu selesai;
+                // footer nanti memakai hasil/dedupe
+                // yang sama.
+                if (resumed && !destroyed) {
+                    String bcArtistEarly = firstNonEmpty(
+                            d.artist, item.artist);
+                    String bcFirstEarly =
+                            originalSongs.isEmpty() ? ""
+                                    : nz(originalSongs.get(0)
+                                            .title);
+                    String bcMetaEarly = firstNonEmpty(
+                            d.meta, subtitle);
+                    String bcKeyEarly = title + "|"
+                            + bcArtistEarly + "|"
+                            + bcFirstEarly + "|"
+                            + bcMetaEarly + "|"
+                            + detailExplicitState;
+                    if (!bcKeyEarly.equals(
+                            barcodeCacheKey)) {
+                        requestBarcode(bcKeyEarly, title,
+                                bcArtistEarly, bcFirstEarly,
+                                bcMetaEarly);
+                    }
+                }
             }
         } else {
             View spacer = new View(this);
@@ -1974,7 +2018,15 @@ public class DetailActivity extends Activity implements Host {
         barcodeRequestedKey = bcKey;
         AppleArt.releaseInfo(this, title, bcArtist,
                 bcFirst, bcMeta, detailExplicitState,
-                detailCoverUrl, info -> {
+                detailCoverUrl,
+                firstMpre(nz(item.albumId),
+                        nz(item.browseId),
+                        detail == null ? ""
+                                : nz(detail.browseId),
+                        originalSongs.isEmpty() ? ""
+                                : nz(originalSongs.get(0)
+                                        .albumId)),
+                info -> {
                     if (info != null
                             && !info.upc.isEmpty()) {
                         barcodeCacheKey = bcKey;
