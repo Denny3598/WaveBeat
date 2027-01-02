@@ -278,6 +278,13 @@ public class PlayerService extends Service {
     private volatile int queueGeneration = 0;
     private long playSessionSeq = 0;
     private boolean preservePlaySession = false;
+    // v1.29.26: lagu asal sebelum swap audio/alternatif,
+    // untuk snapshot diagnostik kegagalan (InnerTube.
+    // capturePlaybackFailure). Dipertahankan melewati
+    // loadAndPlay hasil swap/alternatif saja; muat lagu
+    // lain mengosongkannya.
+    private InnerTube.Song failureOriginSong = null;
+    private boolean preserveFailureOrigin = false;
     private volatile boolean stopped = false;
     private boolean waitingForRadio = false;
     private int waitingRadioGeneration = -1;
@@ -1345,6 +1352,11 @@ public class PlayerService extends Service {
         } else {
             playSessionSeq++;
         }
+        if (preserveFailureOrigin) {
+            preserveFailureOrigin = false;
+        } else {
+            failureOriginSong = null;
+        }
         buffering = true;
         // Niat jeda pengguna dipertahankan melewati
         // load/failSkip/alternate (mega PSFX#1): hanya
@@ -1471,6 +1483,12 @@ public class PlayerService extends Service {
                         emit("state");
                         return;
                     }
+                    // Asal sebelum swap ikut ke snapshot
+                    // bila versi audionya pun gagal diputar.
+                    if (failureOriginSong == null) {
+                        failureOriginSong = song;
+                    }
+                    preserveFailureOrigin = true;
                     loadAndPlay(gateIdx);
                 });
             });
@@ -2235,6 +2253,12 @@ public class PlayerService extends Service {
                 emit("alternate");
                 emit("queue");
                 preservePlaySession = true;
+                // Asal sebelum alternatif ikut ke snapshot
+                // bila alternatifnya pun gagal diputar.
+                if (failureOriginSong == null) {
+                    failureOriginSong = song;
+                }
+                preserveFailureOrigin = true;
                 loadAndPlay(idx);
             });
         });
@@ -2250,6 +2274,24 @@ public class PlayerService extends Service {
         buffering = false;
         prepared = false;
         lastError = message;
+        // v1.29.26: bekukan diagnostik lagu gagal ini
+        // SEBELUM lanjut ke lagu berikutnya di bawah:
+        // sesudah pindah, diag klien sudah milik lagu
+        // berikutnya dan lastError dikosongkan loadAndPlay,
+        // jadi penyebab lagu ini (mis. Your Idol) hilang.
+        // Snapshot tampil di Diagnostik pemutaran walau
+        // lagu berikutnya berhasil. Jalur playback/
+        // resolve/swap tidak diubah sama sekali.
+        InnerTube.Song failedSong = currentSong();
+        if (failedSong != null && currentVideoId != null
+                && !currentVideoId.isEmpty()
+                && !currentVideoId.equals(failedSong.videoId)) {
+            // Antrean sudah berubah di bawah hasil telat:
+            // jangan tempelkan kegagalan ke lagu lain.
+            failedSong = null;
+        }
+        InnerTube.capturePlaybackFailure(failedSong,
+                failureOriginSong, message);
         emit("error");
         consecutiveFailures++;
         int qsize;

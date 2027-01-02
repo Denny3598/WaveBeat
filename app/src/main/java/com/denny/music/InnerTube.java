@@ -570,47 +570,92 @@ public class InnerTube {
     private static volatile int diagPotGvsLen = 0;
     private static volatile String diagPotBinding = "-";
 
+    // v1.29.26: snapshot kegagalan pemutaran terakhir.
+    // Diag di atas selalu milik lagu TERAKHIR yang di-resolve/
+    // diputar, jadi lagu yang gagal lalu otomatis lanjut ke
+    // lagu berikutnya (mis. Your Idol) hilang dari diagnostik:
+    // resolve lagu berikutnya menimpa diagVideoId/klien dan
+    // loadAndPlay mengosongkan lastError. Snapshot ini dibekukan
+    // PlayerService.failSkip SEBELUM pindah lagu, tidak ditimpa
+    // lagu berikutnya yang berhasil, dan disimpan ke prefs
+    // supaya tetap ada sesudah aplikasi ditutup/dibuka lagi.
+    // Isinya sama kelasnya dengan diagSummary (judul/artis/
+    // videoId publik, status klien, eror): tanpa cookie, token,
+    // atau URL stream.
+    private static final String PREF_LAST_FAILURE_DIAG =
+            "lastPlaybackFailureDiag";
+    private static String lastFailureSnapshot = "";
+    private static boolean lastFailureLoaded = false;
+
+    /** Satu resolve yang tercatat, untuk snapshot kegagalan:
+     *  percobaan login lalu anonim (dan asal sebelum swap/
+     *  alternatif) tidak saling menimpa sebelum dibekukan. */
+    private static class DiagResolve {
+        final String videoId;
+        final String text;
+        DiagResolve(String videoId, String text) {
+            this.videoId = videoId;
+            this.text = text;
+        }
+    }
+    private static final java.util.ArrayDeque<DiagResolve>
+            diagResolveHistory = new java.util.ArrayDeque<>();
+
     public static String diagSummary() {
         synchronized (DIAG_LOCK) {
-            if (diagVideoId.isEmpty() && diagPrimary.equals("-")) {
-                return "Belum ada lagu diputar.";
-            }
-            StringBuilder b = new StringBuilder();
-            b.append("Video: ").append(diagVideoId.isEmpty()
-                    ? "-" : diagVideoId).append('\n');
-            b.append("Login dipakai: ").append(diagUseAuth ? "ya" : "tidak")
-                    .append(" | auth terkirim ke MUSIC: ")
-                    .append(diagAuthSent ? "ya" : "tidak").append('\n');
-            b.append("poToken: ").append(PoToken.lastStatus)
-                    .append(" | player(videoId)=")
-                    .append(diagPotPlayerLen)
-                    .append(" gvs(").append(diagPotBinding)
-                    .append(")=").append(diagPotGvsLen)
-                    .append('\n');
-            b.append("Cookie ada: ").append(cookieNamesPresent())
-                    .append('\n');
-            b.append("Klien: ").append(diagClients).append('\n');
-            b.append("Pool: ").append(diagPool).append('\n');
-            b.append("Utama: ").append(diagPrimary)
-                    .append(" | pot=: ")
-                    .append(diagPrimaryPot ? "ada" : "tidak ada")
-                    .append('\n');
-            b.append("Bearer login kode: ")
-                    .append(diagBearer ? "ada" : "tidak ada")
-                    .append(" | ");
-            b.append("URL MUSIC login: ")
-                    .append(diagMusicUrl ? "ada" : "tidak ada")
-                    .append(" | HLS MUSIC login: ")
-                    .append(diagHlsMusic ? "ada" : "tidak ada");
-            if (!diagLate.isEmpty()) {
-                b.append('\n').append("MUSIC telat: ").append(diagLate);
-            }
-            b.append('\n').append("403 pertama: ").append(diag403);
-            b.append('\n').append("Unduh HLS: ").append(diagHlsDl);
-            b.append('\n').append("Eror player: ")
-                    .append(diagPlayerErr);
-            return b.toString();
+            String current = currentDiagLocked();
+            String failure = lastFailureSnapshotLocked();
+            if (failure.isEmpty()) return current;
+            // Snapshot kegagalan selalu ikut, walau diag di
+            // atas sudah milik lagu berikutnya yang berhasil:
+            // itulah bukti lagu yang gagal sebelum auto-lanjut.
+            return current
+                    + "\n\n--- Kegagalan pemutaran terakhir "
+                    + "(tersimpan, tidak tertimpa lagu "
+                    + "berikutnya) ---\n" + failure;
         }
+    }
+
+    /** Diag lagu terakhir yang di-resolve/diputar. DIAG_LOCK. */
+    private static String currentDiagLocked() {
+        if (diagVideoId.isEmpty() && diagPrimary.equals("-")) {
+            return "Belum ada lagu diputar.";
+        }
+        StringBuilder b = new StringBuilder();
+        b.append("Video: ").append(diagVideoId.isEmpty()
+                ? "-" : diagVideoId).append('\n');
+        b.append("Login dipakai: ").append(diagUseAuth ? "ya" : "tidak")
+                .append(" | auth terkirim ke MUSIC: ")
+                .append(diagAuthSent ? "ya" : "tidak").append('\n');
+        b.append("poToken: ").append(PoToken.lastStatus)
+                .append(" | player(videoId)=")
+                .append(diagPotPlayerLen)
+                .append(" gvs(").append(diagPotBinding)
+                .append(")=").append(diagPotGvsLen)
+                .append('\n');
+        b.append("Cookie ada: ").append(cookieNamesPresent())
+                .append('\n');
+        b.append("Klien: ").append(diagClients).append('\n');
+        b.append("Pool: ").append(diagPool).append('\n');
+        b.append("Utama: ").append(diagPrimary)
+                .append(" | pot=: ")
+                .append(diagPrimaryPot ? "ada" : "tidak ada")
+                .append('\n');
+        b.append("Bearer login kode: ")
+                .append(diagBearer ? "ada" : "tidak ada")
+                .append(" | ");
+        b.append("URL MUSIC login: ")
+                .append(diagMusicUrl ? "ada" : "tidak ada")
+                .append(" | HLS MUSIC login: ")
+                .append(diagHlsMusic ? "ada" : "tidak ada");
+        if (!diagLate.isEmpty()) {
+            b.append('\n').append("MUSIC telat: ").append(diagLate);
+        }
+        b.append('\n').append("403 pertama: ").append(diag403);
+        b.append('\n').append("Unduh HLS: ").append(diagHlsDl);
+        b.append('\n').append("Eror player: ")
+                .append(diagPlayerErr);
+        return b.toString();
     }
 
     private static void recordResolve(String videoId, boolean useAuth,
@@ -712,6 +757,24 @@ public class InnerTube {
                 diagPrimary = "-";
                 diagPrimaryPot = false;
             }
+            // v1.29.26: simpan resolve ini di riwayat kecil
+            // supaya snapshot kegagalan bisa memuat SEMUA
+            // percobaan lagu yang gagal (login lalu anonim,
+            // asal lalu alternatif), bukan hanya resolve
+            // terakhir yang kebetulan masih menempel di diag.
+            String time = new java.text.SimpleDateFormat(
+                    "HH:mm:ss", java.util.Locale.US)
+                    .format(new java.util.Date());
+            diagResolveHistory.addLast(new DiagResolve(videoId,
+                    "[" + time + "] videoId: " + videoId
+                            + " | login dipakai: "
+                            + (useAuth ? "ya" : "tidak")
+                            + "\n  Klien: " + diagClients
+                            + "\n  Pool: " + diagPool
+                            + "\n  Utama: " + diagPrimary));
+            while (diagResolveHistory.size() > 8) {
+                diagResolveHistory.removeFirst();
+            }
         }
     }
 
@@ -794,6 +857,176 @@ public class InnerTube {
                 if (detail.contains("OK")) diagMusicUrl = true;
             }
         }
+    }
+
+    /** Snapshot tersimpan (prefs) dimuat sekali. DIAG_LOCK. */
+    private static String lastFailureSnapshotLocked() {
+        if (!lastFailureLoaded) {
+            lastFailureLoaded = true;
+            try {
+                if (appContext != null) {
+                    String saved = appContext
+                            .getSharedPreferences(
+                                    SettingsActivity.PREFS,
+                                    android.content.Context
+                                            .MODE_PRIVATE)
+                            .getString(PREF_LAST_FAILURE_DIAG, "");
+                    if (saved != null) {
+                        lastFailureSnapshot = saved;
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+        return lastFailureSnapshot == null
+                ? "" : lastFailureSnapshot;
+    }
+
+    private static String diagSongLine(String label, Song s) {
+        String artist = s.displayArtist != null
+                && !s.displayArtist.isEmpty()
+                ? s.displayArtist : s.artist;
+        StringBuilder b = new StringBuilder();
+        b.append(label).append(": ")
+                .append(s.title == null || s.title.isEmpty()
+                        ? "-" : s.title)
+                .append(" — ")
+                .append(artist == null || artist.isEmpty()
+                        ? "-" : artist)
+                .append('\n');
+        b.append("videoId: ")
+                .append(s.videoId == null || s.videoId.isEmpty()
+                        ? "-" : s.videoId);
+        if (s.album != null && !s.album.isEmpty()) {
+            b.append(" | album: ").append(s.album);
+        }
+        b.append(" | durasi: ").append(s.durationSec)
+                .append(" dtk");
+        b.append(" | tipe: ")
+                .append(s.musicVideoType == null
+                        || s.musicVideoType.isEmpty()
+                        ? "-" : s.musicVideoType);
+        b.append(" | swap audio pending: ")
+                .append(s.audioSwapPending ? "ya" : "tidak");
+        b.append(" | explicit: ")
+                .append(s.explicit ? "ya" : "tidak");
+        return b.toString();
+    }
+
+    /**
+     * Bekukan diagnostik lagu yang baru saja gagal total,
+     * SEBELUM antrean lanjut ke lagu berikutnya (v1.29.26,
+     * Your Idol): sesudah auto-lanjut, diag biasa sudah milik
+     * lagu berikutnya dan eror lagu gagal terhapus, jadi tanpa
+     * snapshot ini penyebabnya tidak bisa dibaca lagi di
+     * Pengaturan > Diagnostik > Diagnostik pemutaran.
+     *
+     * origin = lagu asal sebelum swap audio/alternatif (boleh
+     * null/sama): videoId asalnya ikut disimpan, dan hasil
+     * klien kedua videoId diambil dari riwayat resolve.
+     * Hasil klien lagu LAIN tidak pernah ditempelkan sebagai
+     * bukti lagu ini: bila lagu gagal tidak pernah di-resolve
+     * (mis. gagal di gerbang swap audio sebelum resolve
+     * stream), itu ditulis apa adanya.
+     */
+    public static void capturePlaybackFailure(Song failed,
+                                              Song origin,
+                                              String error) {
+        Song song = failed != null ? failed : origin;
+        if (song == null) return;
+        if (origin != null && origin.videoId != null
+                && origin.videoId.equals(song.videoId)) {
+            origin = null;
+        }
+        synchronized (DIAG_LOCK) {
+            StringBuilder b = new StringBuilder();
+            b.append("Waktu gagal: ")
+                    .append(new java.text.SimpleDateFormat(
+                            "yyyy-MM-dd HH:mm:ss z",
+                            java.util.Locale.US)
+                            .format(new java.util.Date()))
+                    .append('\n');
+            b.append(diagSongLine("Lagu gagal", song))
+                    .append('\n');
+            if (origin != null) {
+                b.append(diagSongLine(
+                        "Asal sebelum swap/alternatif", origin))
+                        .append('\n');
+            }
+            b.append("Eror: ")
+                    .append(error == null || error.isEmpty()
+                            ? "-" : error.replace('\n', ' '))
+                    .append('\n');
+            java.util.List<DiagResolve> matches =
+                    new ArrayList<>();
+            for (DiagResolve r : diagResolveHistory) {
+                if (r.videoId.equals(song.videoId)
+                        || (origin != null
+                                && r.videoId.equals(
+                                        origin.videoId))) {
+                    matches.add(r);
+                }
+            }
+            if (matches.isEmpty()) {
+                b.append("Hasil klien: tidak ada resolve "
+                        + "stream untuk videoId ini di sesi "
+                        + "ini (gagal sebelum resolve, dari "
+                        + "cache/preload/unduhan, atau resolve "
+                        + "sesi sebelumnya)");
+            } else {
+                b.append("Hasil klien (")
+                        .append(matches.size())
+                        .append(" resolve terakhir lagu ini):");
+                int from = Math.max(0, matches.size() - 4);
+                for (int i = from; i < matches.size(); i++) {
+                    b.append('\n').append(matches.get(i).text);
+                }
+            }
+            boolean diagIsThisSong =
+                    song.videoId != null
+                            && (song.videoId.equals(diagVideoId)
+                                    || (origin != null
+                                            && origin.videoId
+                                                    .equals(
+                                                            diagVideoId)));
+            if (diagIsThisSong) {
+                // 403/HLS/eror player hanya ditempel bila
+                // diag terakhir memang milik lagu ini.
+                b.append("\nKeadaan terakhir lagu ini: "
+                        + "klien ").append(diagClients)
+                        .append(" | pool ").append(diagPool)
+                        .append(" | utama ").append(diagPrimary)
+                        .append("\n403 pertama: ").append(diag403)
+                        .append(" | unduh HLS: ")
+                        .append(diagHlsDl)
+                        .append(" | eror player: ")
+                        .append(diagPlayerErr);
+                if (!diagLate.isEmpty()) {
+                    b.append(" | MUSIC telat: ")
+                            .append(diagLate);
+                }
+            } else if (!diagVideoId.isEmpty()) {
+                b.append("\nDiag klien terakhir milik "
+                        + "videoId lain (")
+                        .append(diagVideoId)
+                        .append("), tidak dipakai sebagai "
+                                + "bukti lagu ini.");
+            }
+            lastFailureSnapshot = b.toString();
+            lastFailureLoaded = true;
+        }
+        // Tulis prefs di luar DIAG_LOCK (apply asinkron).
+        try {
+            if (appContext != null) {
+                appContext.getSharedPreferences(
+                                SettingsActivity.PREFS,
+                                android.content.Context
+                                        .MODE_PRIVATE)
+                        .edit()
+                        .putString(PREF_LAST_FAILURE_DIAG,
+                                lastFailureSnapshot)
+                        .apply();
+            }
+        } catch (Throwable ignored) {}
     }
 
     private static volatile String visitorData = "";

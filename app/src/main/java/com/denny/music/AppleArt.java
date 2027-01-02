@@ -32,6 +32,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletionService;
+import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Future;
 import java.util.concurrent.ExecutorService;
@@ -90,6 +92,32 @@ public final class AppleArt {
     private static final ExecutorService INFO_IO =
             Executors.newFixedThreadPool(3, r -> {
                 Thread t = new Thread(r, "apple-release-info");
+                t.setDaemon(true);
+                return t;
+            });
+    // Beta v1.29.26 percepat cover+barcode: pool bersama
+    // terbatas 3 untuk cek katalog per storefront dan
+    // pencarian kandidat paralel (konkurensi 6 pernah
+    // memicu 429; 3 batas yang sudah terbukti). Pool
+    // bersama juga membatasi total panggilan Apple saat
+    // cover+barcode+album lain jalan bersamaan, bukan
+    // 3 per lookup. Token dipanaskan di thread sendiri
+    // supaya scrape bundle tidak menahan pencarian.
+    private static final ExecutorService CATALOG_IO =
+            Executors.newFixedThreadPool(3, r -> {
+                Thread t = new Thread(r, "apple-catalog");
+                t.setDaemon(true);
+                return t;
+            });
+    private static final ExecutorService SEARCH_IO =
+            Executors.newFixedThreadPool(3, r -> {
+                Thread t = new Thread(r, "apple-search");
+                t.setDaemon(true);
+                return t;
+            });
+    private static final ExecutorService TOKEN_IO =
+            Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "apple-token");
                 t.setDaemon(true);
                 return t;
             });
@@ -168,9 +196,9 @@ public final class AppleArt {
     // negatif motion/barcode; hanya throttle token yang jalan.
     private static final int ST_TOKEN_FAIL = 6;
 
-    private static String token = "";
-    private static long tokenUntil = 0;
-    private static long tokenFailAt = 0;
+    private static volatile String token = "";
+    private static volatile long tokenUntil = 0;
+    private static volatile long tokenFailAt = 0;
     /** JWTs the catalog already rejected with 401/403. A refresh
      *  scrape must move to the next bundle JWT, not re-accept the
      *  same rejected one and fail every album again. */
@@ -1668,11 +1696,16 @@ public final class AppleArt {
     }
 
     private static Http getHttp(String url, String bearer, int maxBytes) {
+        return getHttp(url, bearer, maxBytes, 10000, 15000);
+    }
+
+    private static Http getHttp(String url, String bearer, int maxBytes,
+                                int connectMs, int readMs) {
         HttpURLConnection c = null;
         try {
             c = (HttpURLConnection) new URL(url).openConnection();
-            c.setConnectTimeout(10000);
-            c.setReadTimeout(15000);
+            c.setConnectTimeout(connectMs);
+            c.setReadTimeout(readMs);
             c.setRequestProperty("User-Agent",
                     "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36");
             // v1.29.5 percepat muat: katalog JSON terkompresi
@@ -1721,6 +1754,23 @@ public final class AppleArt {
         if (h.code == 0 || h.code >= 500) {
             try { Thread.sleep(400); } catch (Throwable ignored) {}
             h = getHttp(url, bearer, maxBytes);
+        }
+        return h;
+    }
+
+    /** Beta v1.29.26: panggilan katalog (album/search)
+     *  timeout lebih pendek dan TIDAK diulang saat
+     *  timeout/jaringan putus (kode 0): mengulang
+     *  storefront lambat menggandakan waktu tunggu batch
+     *  paralel, padahal storefront lain tetap dicek dan
+     *  hasil parsial tidak dikunci negatif (buka
+     *  berikutnya mencoba lagi). 5xx tetap diulang
+     *  sekali; 4xx (termasuk 429) tidak pernah. */
+    private static Http getHttpCatalog(String url, String bearer) {
+        Http h = getHttp(url, bearer, 512 * 1024, 8000, 12000);
+        if (h.code >= 500) {
+            try { Thread.sleep(400); } catch (Throwable ignored) {}
+            h = getHttp(url, bearer, 512 * 1024, 8000, 12000);
         }
         return h;
     }
@@ -4767,7 +4817,11 @@ public final class AppleArt {
      *  (Dead End, DEADLINE hitam explicit, BLACKPINK EP
      *  lama, BTS lama) padahal rilisan ada di daftar artis.
      *  Artis wajib cocok >=70 (penjaga nama sama), semua
-     *  rilisan lewat candidateFrom yang sama persis. */
+     *  rilisan lewat candidateFrom yang sama persis.
+     *  Beta v1.29.26: lookup diskografi per artis x
+     *  negara jalan paralel batch 3 (dulu berurutan,
+     *  tiap respons limit=200 besar); gabung urutan asal,
+     *  berhenti sesudah batch bila kandidat lengkap. */
     private static void artistLookupAlbums(ReleaseIdentity id,
                                            SearchState st) {
         String artistFirst = firstArtistRaw(id.artist);
@@ -4796,25 +4850,32 @@ public final class AppleArt {
             }
             if (!artistIds.isEmpty()) break;
         }
-        for (Long aid : artistIds) {
-            for (String country : countries) {
-                JSONArray rs = itunesLookup("id=" + aid
-                        + "&entity=album&limit=200", country, st);
-                if (rs != null) {
-                    for (int i = 0; i < rs.length(); i++) {
-                        JSONObject r = rs.optJSONObject(i);
-                        if (r == null) continue;
-                        if (!"collection".equals(
-                                r.optString("wrapperType"))) {
-                            continue;
+        List<SearchTask> tasks = new ArrayList<>();
+        for (Long aidBox : artistIds) {
+            final long aid = aidBox;
+            for (String countryBox : countries) {
+                final String country = countryBox;
+                tasks.add(part -> {
+                    JSONArray rs = itunesLookup("id=" + aid
+                            + "&entity=album&limit=200",
+                            country, part);
+                    if (rs != null) {
+                        for (int i = 0; i < rs.length(); i++) {
+                            JSONObject r = rs.optJSONObject(i);
+                            if (r == null) continue;
+                            if (!"collection".equals(
+                                    r.optString("wrapperType"))) {
+                                continue;
+                            }
+                            part.add(candidateFrom(r, id, 0, part));
                         }
-                        st.add(candidateFrom(r, id, 0, st));
                     }
-                }
-                if (hasCompleteCandidate(st, id)) return;
-                if (st.failCount >= 3) return;
+                });
             }
         }
+        runSearchBatches(st, tasks, 3,
+                () -> hasCompleteCandidate(st, id)
+                        || st.failCount >= 3);
     }
 
     /** Gabung hasil pencarian paralel satu storefront ke
@@ -4838,6 +4899,54 @@ public final class AppleArt {
         }
     }
 
+    /** Beta v1.29.26: jalankan tugas pencarian kandidat
+     *  paralel terbatas (batchSize <= 3, pool bersama
+     *  SEARCH_IO) dan gabung hasilnya dalam urutan tugas
+     *  asal, supaya urutan kandidat pertama-ketemu dan
+     *  diagnostik query-gagal tidak berubah. Berhenti
+     *  sesudah batch bila stopAfterBatch benar (kandidat
+     *  persis/kuat/lengkap ketemu); tugas dalam batch
+     *  yang sama mungkin sudah jalan, itu batas volume
+     *  tambahannya. Gerbang identitas tiap tugas sama
+     *  persis seperti jalur berurutan. */
+    private interface SearchTask {
+        void run(SearchState part);
+    }
+
+    private static void runSearchBatches(
+            SearchState st, List<SearchTask> tasks,
+            int batchSize,
+            java.util.function.BooleanSupplier stopAfterBatch) {
+        for (int from = 0; from < tasks.size();
+                from += batchSize) {
+            int to = Math.min(tasks.size(), from + batchSize);
+            List<Future<SearchState>> futures = new ArrayList<>();
+            for (int i = from; i < to; i++) {
+                final SearchTask task = tasks.get(i);
+                futures.add(SEARCH_IO.submit(
+                        (Callable<SearchState>) () -> {
+                    SearchState part = new SearchState();
+                    task.run(part);
+                    return part;
+                }));
+            }
+            for (Future<SearchState> f : futures) {
+                try {
+                    mergeSearch(st, f.get(120, TimeUnit.SECONDS));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    st.failCount++;
+                } catch (Throwable t) {
+                    st.failCount++;
+                }
+            }
+            if (stopAfterBatch != null
+                    && stopAfterBatch.getAsBoolean()) {
+                return;
+            }
+        }
+    }
+
     /** Beta v1.29.22: indeks iTunes Search melewatkan
      *  kembaran Deluxe/bahasa (Coco Deluxe 2017 kredit
      *  komposer dan Snow White Mandarin tidak muncul di
@@ -4849,7 +4958,141 @@ public final class AppleArt {
      *  sama persis, edisi tetangga tetap ditolak.
      *  Jalan hanya bila belum ada kandidat kuat
      *  (tahun persis), sebelum keliling semua
-     *  storefront membakar kuota sampai 429. */
+     *  storefront membakar kuota sampai 429.
+     *  Beta v1.29.26: pasangan storefront x istilah
+     *  jalan paralel batch 3 (dulu berurutan sampai
+     *  6 storefront x 2 istilah sebelum fase berikut),
+     *  gabung urutan asal, berhenti sesudah batch bila
+     *  kandidat kuat ketemu. Token ditolak di batch:
+     *  refresh sekali (dedup antar-thread) lalu hanya
+     *  tugas yang ditolak diulang. */
+    private static final class CatalogSearchPart {
+        final SearchState part = new SearchState();
+        int code = 0;
+        String store = "";
+        String term = "";
+    }
+
+    private static CatalogSearchPart catalogSearchOne(
+            ReleaseIdentity id, String store, String term,
+            String tok) {
+        CatalogSearchPart out = new CatalogSearchPart();
+        out.store = store;
+        out.term = term;
+        SearchState st = out.part;
+        String url = "https://amp-api.music.apple.com"
+                + "/v1/catalog/" + store
+                + "/search?term=" + enc(term)
+                + "&types=albums&limit=25";
+        Http h = getHttpCatalog(url, tok);
+        out.code = h.code;
+        if (h.code != 200) {
+            st.failCount++;
+            if (st.queryFails.size() < 12) {
+                st.queryFails.add(store + ":katalog" + h.code);
+            }
+            return out;
+        }
+        try {
+            JSONObject results = new JSONObject(h.body)
+                    .optJSONObject("results");
+            JSONObject albums = results == null ? null
+                    : results.optJSONObject("albums");
+            JSONArray data = albums == null ? null
+                    : albums.optJSONArray("data");
+            if (data == null) return out;
+            for (int i = 0; i < data.length(); i++) {
+                JSONObject item = data.optJSONObject(i);
+                JSONObject attrs = item == null ? null
+                        : item.optJSONObject("attributes");
+                if (item == null || attrs == null) continue;
+                Candidate cand = new Candidate();
+                try {
+                    cand.id = Long.parseLong(item.optString("id"));
+                } catch (Throwable t) {
+                    continue;
+                }
+                cand.name = attrs.optString("name");
+                cand.artist = attrs.optString("artistName");
+                cand.trackCount = attrs.optInt("trackCount");
+                cand.year = releaseYear(
+                        attrs.optString("releaseDate"));
+                cand.type = candidateType(cand.name,
+                        cand.trackCount,
+                        attrs.optBoolean("isSingle"));
+                cand.explicitState = explicitStateOf(
+                        attrs.optString("contentRating"));
+                JSONObject art = attrs.optJSONObject("artwork");
+                cand.artwork = art == null ? ""
+                        : art.optString("url");
+                int score = releaseScore(cand.name, cand.artist,
+                        cand.trackCount,
+                        attrs.optBoolean("isSingle"), cand.year,
+                        cand.explicitState, id);
+                if (score < 0) {
+                    String ours = !id.album.isEmpty()
+                            ? id.album : id.title;
+                    int ts = releaseTitleScore(cand.name, ours);
+                    int as = artistScore(cand.artist, id.artist);
+                    if (ts >= 60 || as >= 70) {
+                        cand.titleScore = ts;
+                        st.addRejected(cand.id,
+                                ts * 10 + Math.max(as, 0),
+                                candidateText(cand)
+                                        + " alasan="
+                                        + rejectReason(cand.name,
+                                                cand.artist,
+                                                cand.trackCount,
+                                                attrs.optBoolean(
+                                                        "isSingle"),
+                                                cand.year, id)
+                                        + " (pencarian katalog)");
+                    }
+                    continue;
+                }
+                cand.titleScore = releaseTitleScore(cand.name,
+                        !id.album.isEmpty() ? id.album : id.title);
+                cand.score = score;
+                st.add(cand);
+            }
+        } catch (Throwable t) {
+            st.failCount++;
+            if (st.queryFails.size() < 12) {
+                st.queryFails.add(store + ":katalog-parse-gagal");
+            }
+        }
+        return out;
+    }
+
+    private static List<CatalogSearchPart> catalogSearchBatch(
+            ReleaseIdentity id, List<String[]> jobs, String tok) {
+        List<Future<CatalogSearchPart>> futures = new ArrayList<>();
+        for (String[] job : jobs) {
+            final String store = job[0];
+            final String term = job[1];
+            futures.add(SEARCH_IO.submit(
+                    (Callable<CatalogSearchPart>) () ->
+                            catalogSearchOne(id, store, term, tok)));
+        }
+        List<CatalogSearchPart> parts = new ArrayList<>();
+        for (int i = 0; i < futures.size(); i++) {
+            try {
+                parts.add(futures.get(i).get(
+                        120, TimeUnit.SECONDS));
+            } catch (Throwable t) {
+                if (t instanceof InterruptedException) {
+                    Thread.currentThread().interrupt();
+                }
+                CatalogSearchPart failed = new CatalogSearchPart();
+                failed.store = jobs.get(i)[0];
+                failed.term = jobs.get(i)[1];
+                failed.part.failCount++;
+                parts.add(failed);
+            }
+        }
+        return parts;
+    }
+
     private static void catalogSearchAlbums(ReleaseIdentity id,
                                             SearchState st) {
         String tok = appleToken(false, null);
@@ -4877,141 +5120,80 @@ public final class AppleArt {
             terms.add(id.album.trim());
             String clean = cleanTerm(id.album);
             if (!clean.equals(id.album.trim())) {
-                terms.add(clean + " "
-                        + firstArtistRaw(id.artist));
+                terms.add(clean + " " + firstArtistRaw(id.artist));
             }
         } else if (!id.title.isEmpty()) {
             terms.add(cleanTerm(id.title) + " "
                     + firstArtistRaw(id.artist));
         }
-        boolean tokenRefreshed = false;
+        List<String[]> jobs = new ArrayList<>();
         int storeTried = 0;
         for (String store : stores) {
             if (++storeTried > 6) break;
             for (String term : terms) {
-                String url = "https://amp-api.music.apple.com"
-                        + "/v1/catalog/" + store
-                        + "/search?term=" + enc(term)
-                        + "&types=albums&limit=25";
-                Http h = getHttpRetry(url, tok, 512 * 1024);
-                if ((h.code == 401 || h.code == 403)
-                        && !tokenRefreshed) {
-                    rejectedTokens.add(tok);
-                    tokenRefreshed = true;
-                    tok = appleToken(true, null);
-                    if (tok.isEmpty()) {
-                        st.failCount++;
-                        if (st.queryFails.size() < 12) {
-                            st.queryFails.add(
-                                    "katalog:token-gagal");
-                        }
-                        return;
-                    }
-                    h = getHttpRetry(url, tok, 512 * 1024);
-                }
-                if (h.code != 200) {
-                    st.failCount++;
-                    if (st.queryFails.size() < 12) {
-                        st.queryFails.add(store
-                                + ":katalog" + h.code);
-                    }
-                    continue;
-                }
-                try {
-                    JSONObject results = new JSONObject(h.body)
-                            .optJSONObject("results");
-                    JSONObject albums = results == null ? null
-                            : results.optJSONObject("albums");
-                    JSONArray data = albums == null ? null
-                            : albums.optJSONArray("data");
-                    if (data == null) continue;
-                    for (int i = 0; i < data.length(); i++) {
-                        JSONObject item = data.optJSONObject(i);
-                        JSONObject attrs = item == null ? null
-                                : item.optJSONObject(
-                                        "attributes");
-                        if (item == null || attrs == null) {
-                            continue;
-                        }
-                        Candidate cand = new Candidate();
-                        try {
-                            cand.id = Long.parseLong(
-                                    item.optString("id"));
-                        } catch (Throwable t) {
-                            continue;
-                        }
-                        cand.name = attrs.optString("name");
-                        cand.artist =
-                                attrs.optString("artistName");
-                        cand.trackCount =
-                                attrs.optInt("trackCount");
-                        cand.year = releaseYear(attrs.optString(
-                                "releaseDate"));
-                        cand.type = candidateType(cand.name,
-                                cand.trackCount,
-                                attrs.optBoolean("isSingle"));
-                        cand.explicitState = explicitStateOf(
-                                attrs.optString(
-                                        "contentRating"));
-                        JSONObject art = attrs.optJSONObject(
-                                "artwork");
-                        cand.artwork = art == null ? ""
-                                : art.optString("url");
-                        int score = releaseScore(cand.name,
-                                cand.artist, cand.trackCount,
-                                attrs.optBoolean("isSingle"),
-                                cand.year, cand.explicitState,
-                                id);
-                        if (score < 0) {
-                            String ours = !id.album.isEmpty()
-                                    ? id.album : id.title;
-                            int ts = releaseTitleScore(
-                                    cand.name, ours);
-                            int as = artistScore(cand.artist,
-                                    id.artist);
-                            if (ts >= 60 || as >= 70) {
-                                cand.titleScore = ts;
-                                st.addRejected(cand.id,
-                                        ts * 10
-                                                + Math.max(as, 0),
-                                        candidateText(cand)
-                                                + " alasan="
-                                                + rejectReason(
-                                                        cand.name,
-                                                        cand.artist,
-                                                        cand.trackCount,
-                                                        attrs.optBoolean(
-                                                                "isSingle"),
-                                                        cand.year,
-                                                        id)
-                                                + " (pencarian"
-                                                + " katalog)");
-                            }
-                            continue;
-                        }
-                        cand.titleScore = releaseTitleScore(
-                                cand.name,
-                                !id.album.isEmpty()
-                                        ? id.album : id.title);
-                        cand.score = score;
-                        st.add(cand);
-                    }
-                } catch (Throwable t) {
-                    st.failCount++;
-                    if (st.queryFails.size() < 12) {
-                        st.queryFails.add(store
-                                + ":katalog-parse-gagal");
-                    }
-                }
-                if (hasStrongCandidate(st, id)) return;
+                jobs.add(new String[]{store, term});
             }
-            if (hasStrongCandidate(st, id)) return;
-            if (st.failCount >= 18) return;
+        }
+        boolean tokenRefreshed = false;
+        for (int from = 0; from < jobs.size(); from += 3) {
+            List<String[]> batch = jobs.subList(from,
+                    Math.min(jobs.size(), from + 3));
+            List<CatalogSearchPart> parts =
+                    catalogSearchBatch(id, batch, tok);
+            boolean anyReject = false;
+            for (CatalogSearchPart part : parts) {
+                if (part.code == 401 || part.code == 403) {
+                    anyReject = true;
+                }
+            }
+            if (anyReject && !tokenRefreshed) {
+                tokenRefreshed = true;
+                String fresh = refreshTokenAfterReject(tok, null);
+                if (fresh.isEmpty()) {
+                    for (CatalogSearchPart part : parts) {
+                        if (part.code != 401 && part.code != 403) {
+                            mergeSearch(st, part.part);
+                        }
+                    }
+                    st.failCount++;
+                    if (st.queryFails.size() < 12) {
+                        st.queryFails.add("katalog:token-gagal");
+                    }
+                    return;
+                }
+                tok = fresh;
+                List<String[]> retryJobs = new ArrayList<>();
+                List<Integer> retryAt = new ArrayList<>();
+                for (int i = 0; i < parts.size(); i++) {
+                    if (parts.get(i).code == 401
+                            || parts.get(i).code == 403) {
+                        retryJobs.add(batch.get(i));
+                        retryAt.add(i);
+                    }
+                }
+                List<CatalogSearchPart> retried =
+                        catalogSearchBatch(id, retryJobs, tok);
+                for (int i = 0; i < retried.size(); i++) {
+                    parts.set(retryAt.get(i), retried.get(i));
+                }
+            }
+            for (CatalogSearchPart part : parts) {
+                mergeSearch(st, part.part);
+            }
+            if (hasStrongCandidate(st, id)
+                    || st.failCount >= 18) {
+                return;
+            }
         }
     }
 
     private static SearchState collectCandidatesFresh(
             ReleaseIdentity id) {
+        // Beta v1.29.26: token katalog dipanaskan
+        // bersamaan pencarian kandidat iTunes (yang tidak
+        // butuh token), jadi fase katalog tidak lagi
+        // menunggu scrape bundle sesudah pencarian selesai.
+        warmTokenAsync();
         SearchState st = new SearchState();
         String album = id.album;
         String title = id.title;
@@ -5020,6 +5202,12 @@ public final class AppleArt {
         String artistFull = artistQueryTerm(id.artist);
         String artistFirst = firstArtistRaw(id.artist);
 
+        // Beta v1.29.26: pasangan ID+US per istilah jalan
+        // paralel (dulu berurutan; album soundtrack
+        // Deluxe seperti Frozen 2 membayar dua RTT penuh
+        // per istilah sebelum kandidat pertama dinilai).
+        // Set query dan gerbang persis sama; berhenti
+        // sesudah pasangan bila kandidat persis ketemu.
         if (albumKnown) {
             String cleanAlbum = cleanTerm(album);
             // Known year goes in the query itself: Aladdin has
@@ -5034,23 +5222,34 @@ public final class AppleArt {
                     : dedupeTerms(
                             cleanAlbum + " " + artistFull,
                             cleanAlbum + " " + artistFirst);
-            for (String term : terms) {
-                searchAlbums(term, "ID", id, st);
-                if (hasExactCandidate(st, id)) break;
-                searchAlbums(term, "US", id, st);
+            for (String termBox : terms) {
+                final String term = termBox;
+                runSearchBatches(st, Arrays.asList(
+                        part -> searchAlbums(term, "ID", id, part),
+                        part -> searchAlbums(term, "US", id, part)),
+                        2, null);
                 if (hasExactCandidate(st, id)) break;
             }
             if (st.cands.isEmpty() && st.failCount < 3) {
                 searchAlbums(terms.get(0), "GB", id, st);
                 if (st.cands.isEmpty()) {
-                    for (String country : new String[]{"ID", "US", "GB"}) {
-                        searchAlbums(cleanAlbum, country, id, st);
-                    }
+                    runSearchBatches(st, Arrays.asList(
+                            part -> searchAlbums(cleanAlbum,
+                                    "ID", id, part),
+                            part -> searchAlbums(cleanAlbum,
+                                    "US", id, part),
+                            part -> searchAlbums(cleanAlbum,
+                                    "GB", id, part)),
+                            3, null);
                 }
-                if (st.cands.isEmpty() && !cleanAlbum.equals(album.trim())) {
-                    String raw = album.trim() + " " + artistFirst;
-                    searchAlbums(raw, "ID", id, st);
-                    searchAlbums(raw, "US", id, st);
+                if (st.cands.isEmpty()
+                        && !cleanAlbum.equals(album.trim())) {
+                    final String raw = album.trim() + " "
+                            + artistFirst;
+                    runSearchBatches(st, Arrays.asList(
+                            part -> searchAlbums(raw, "ID", id, part),
+                            part -> searchAlbums(raw, "US", id, part)),
+                            2, null);
                 }
             }
             if (titleKnown && st.failCount < 3
@@ -5065,10 +5264,12 @@ public final class AppleArt {
                 List<String> songTerms = dedupeTerms(
                         cleanTerm(title) + " " + artistFull,
                         cleanTerm(title) + " " + artistFirst);
-                for (String term : songTerms) {
-                    searchSongs(term, "ID", id, st);
-                    if (hasExactCandidate(st, id)) break;
-                    searchSongs(term, "US", id, st);
+                for (String termBox : songTerms) {
+                    final String term = termBox;
+                    runSearchBatches(st, Arrays.asList(
+                            part -> searchSongs(term, "ID", id, part),
+                            part -> searchSongs(term, "US", id, part)),
+                            2, null);
                     if (hasExactCandidate(st, id)) break;
                 }
                 if (st.cands.isEmpty()) {
@@ -5080,17 +5281,23 @@ public final class AppleArt {
             List<String> terms = dedupeTerms(
                     cleanTitle + " " + artistFull,
                     cleanTitle + " " + artistFirst);
-            for (String term : terms) {
-                searchSongs(term, "ID", id, st);
-                if (hasExactCandidate(st, id)) break;
-                searchSongs(term, "US", id, st);
+            for (String termBox : terms) {
+                final String term = termBox;
+                runSearchBatches(st, Arrays.asList(
+                        part -> searchSongs(term, "ID", id, part),
+                        part -> searchSongs(term, "US", id, part)),
+                        2, null);
                 if (hasExactCandidate(st, id)) break;
             }
             if (st.cands.isEmpty() && st.failCount < 3) {
                 searchSongs(terms.get(0), "GB", id, st);
                 if (st.cands.isEmpty()) {
-                    searchSongs(cleanTitle, "ID", id, st);
-                    searchSongs(cleanTitle, "US", id, st);
+                    runSearchBatches(st, Arrays.asList(
+                            part -> searchSongs(cleanTitle,
+                                    "ID", id, part),
+                            part -> searchSongs(cleanTitle,
+                                    "US", id, part)),
+                            2, null);
                 }
             }
         }
@@ -5114,14 +5321,22 @@ public final class AppleArt {
                     + " " + id.artist));
             extra.remove("ID"); extra.remove("US");
             extra.remove("GB"); extra.remove("");
-            String term = albumKnown
+            final String term = albumKnown
                     ? cleanTerm(album) + " " + artistFirst
                     : cleanTerm(title) + " " + artistFirst;
-            for (String country : extra) {
-                if (albumKnown) searchAlbums(term, country, id, st);
-                else searchSongs(term, country, id, st);
-                if (hasCompleteCandidate(st, id)) break;
+            List<SearchTask> tasks = new ArrayList<>();
+            for (String countryBox : extra) {
+                final String country = countryBox;
+                tasks.add(part -> {
+                    if (albumKnown) {
+                        searchAlbums(term, country, id, part);
+                    } else {
+                        searchSongs(term, country, id, part);
+                    }
+                });
             }
+            runSearchBatches(st, tasks, 3,
+                    () -> hasCompleteCandidate(st, id));
         }
         // v1.29 fallback umum kandidat kosong/bolong, semua
         // artis/negara: varian istilah judul (pecahan
@@ -5131,6 +5346,8 @@ public final class AppleArt {
         // hitam, dan rilisan lama BTS/BLACKPINK yang tidak
         // muncul di indeks pencarian. Penerimaan tidak
         // dilonggarkan: semua lewat gerbang yang sama.
+        // Beta v1.29.26: varian x negara x album/lagu
+        // jalan paralel batch 3, gabung urutan asal.
         if (!hasCompleteCandidate(st, id) && st.failCount < 18) {
             LinkedHashSet<String> countries =
                     new LinkedHashSet<>(Arrays.asList("ID", "US"));
@@ -5138,24 +5355,28 @@ public final class AppleArt {
                     + " " + id.artist));
             List<String> variants = titleSearchVariants(
                     albumKnown ? album : title);
+            List<SearchTask> tasks = new ArrayList<>();
             int tried = 0;
-            for (String variant : variants) {
+            for (String variantBox : variants) {
                 if (tried++ >= 4) break;
-                for (String country : countries) {
+                final String variant = variantBox;
+                for (String countryBox : countries) {
+                    final String country = countryBox;
                     if (albumKnown) {
-                        searchAlbums(variant + " " + artistFirst,
-                                country, id, st);
+                        tasks.add(part -> searchAlbums(
+                                variant + " " + artistFirst,
+                                country, id, part));
                     }
                     if (titleKnown) {
-                        searchSongs(variant + " " + artistFirst,
-                                country, id, st);
+                        tasks.add(part -> searchSongs(
+                                variant + " " + artistFirst,
+                                country, id, part));
                     }
-                    if (hasCompleteCandidate(st, id)
-                            || st.failCount >= 3) break;
                 }
-                if (hasCompleteCandidate(st, id)
-                        || st.failCount >= 3) break;
             }
+            runSearchBatches(st, tasks, 3,
+                    () -> hasCompleteCandidate(st, id)
+                            || st.failCount >= 3);
         }
         if (!hasCompleteCandidate(st, id) && st.failCount < 18) {
             artistLookupAlbums(id, st);
@@ -5172,6 +5393,17 @@ public final class AppleArt {
         // paling depan, berhenti begitu kandidat lengkap
         // ketemu; gerbang identitas persis yang sama,
         // edisi tetangga tetap tidak bisa masuk.
+        // Beta v1.29.26: jendela geser 3, bukan batch
+        // kaku: storefront lambat tidak lagi menahan
+        // pengiriman storefront berikutnya (dulu batch
+        // menunggu yang paling lambat dari 3, tiap negara
+        // sampai 3 query berurutan). Set query, urutan
+        // pengiriman (skrip/bahasa, locale, lalu daftar
+        // utama) dan batas gagal sama; hasil digabung
+        // urutan selesai, berhenti mengirim begitu
+        // kandidat lengkap ketemu atau gagal >= 18
+        // (429 beruntun: berhenti membakar kuota, hasil
+        // yang sudah ada tetap dipakai, tidak dikunci).
         if (!hasCompleteCandidate(st, id) && st.failCount < 18) {
             LinkedHashSet<String> countries =
                     new LinkedHashSet<>(scriptCountries(
@@ -5195,66 +5427,54 @@ public final class AppleArt {
                     ? cleanTerm(title) + " " + artistFirst : "";
             List<String> orderedCountries =
                     new ArrayList<>(countries);
-            ExecutorService pool =
-                    Executors.newFixedThreadPool(3, r -> {
-                        Thread t = new Thread(r,
-                                "apple-storefront");
-                        t.setDaemon(true);
-                        return t;
-                    });
-            try {
-                int batchSize = 3;
-                for (int from = 0;
-                        from < orderedCountries.size()
-                                && !hasCompleteCandidate(st, id);
-                        from += batchSize) {
-                    List<Future<SearchState>> futures =
-                            new ArrayList<>();
-                    int to = Math.min(orderedCountries.size(),
-                            from + batchSize);
-                    for (int i = from; i < to; i++) {
-                        final String country =
-                                orderedCountries.get(i);
-                        futures.add(pool.submit(
-                                (Callable<SearchState>) () -> {
-                            SearchState part =
-                                    new SearchState();
-                            if (albumKnown) {
-                                searchAlbums(albumTerm,
-                                        country, id, part);
-                            }
-                            if (!hasCompleteCandidate(part, id)
-                                    && titleKnown) {
-                                searchSongs(songTerm,
-                                        country, id, part);
-                            }
-                            if (part.cands.isEmpty()
-                                    && albumKnown
-                                    && !albumOnly.equals(
-                                            albumTerm)) {
-                                searchAlbums(albumOnly,
-                                        country, id, part);
-                            }
-                            return part;
-                        }));
-                    }
-                    for (Future<SearchState> f : futures) {
-                        try {
-                            mergeSearch(st, f.get(
-                                    60, TimeUnit.SECONDS));
-                        } catch (Throwable ignored) {
-                            st.failCount++;
+            CompletionService<SearchState> done =
+                    new ExecutorCompletionService<>(SEARCH_IO);
+            List<Future<SearchState>> pending = new ArrayList<>();
+            int submitted = 0;
+            while ((submitted < orderedCountries.size()
+                            || !pending.isEmpty())
+                    && !hasCompleteCandidate(st, id)
+                    && st.failCount < 18) {
+                while (pending.size() < 3
+                        && submitted < orderedCountries.size()) {
+                    final String country =
+                            orderedCountries.get(submitted++);
+                    pending.add(done.submit(
+                            (Callable<SearchState>) () -> {
+                        SearchState part = new SearchState();
+                        if (albumKnown) {
+                            searchAlbums(albumTerm,
+                                    country, id, part);
                         }
-                    }
-                    // 429 beruntun di banyak storefront:
-                    // berhenti membakar kuota; hasil yang
-                    // sudah ada tetap dipakai dan buka
-                    // berikutnya mencari lagi (tidak
-                    // dikunci negatif).
-                    if (st.failCount >= 18) break;
+                        if (!hasCompleteCandidate(part, id)
+                                && titleKnown) {
+                            searchSongs(songTerm,
+                                    country, id, part);
+                        }
+                        if (part.cands.isEmpty()
+                                && albumKnown
+                                && !albumOnly.equals(albumTerm)) {
+                            searchAlbums(albumOnly,
+                                    country, id, part);
+                        }
+                        return part;
+                    }));
                 }
-            } finally {
-                pool.shutdownNow();
+                if (pending.isEmpty()) break;
+                try {
+                    Future<SearchState> finished = done.take();
+                    pending.remove(finished);
+                    mergeSearch(st, finished.get());
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    st.failCount++;
+                    break;
+                } catch (Throwable t) {
+                    st.failCount++;
+                }
+            }
+            for (Future<SearchState> f : pending) {
+                f.cancel(true);
             }
         }
         return st;
@@ -5320,6 +5540,360 @@ public final class AppleArt {
                         || hasSoundtrackDescriptorCanon(
                                 canonTitle(id.album))
                         || artistCloser);
+    }
+
+    // ---- cek katalog per storefront (cover + barcode) ----
+    //
+    // Beta v1.29.26 akar lambat Frozen 2 Deluxe (46 lagu)
+    // masih "sedang dicari": (1) cover bergerak dan
+    // barcode membuka album yang sama bersamaan tetapi
+    // masing-masing mengulang panggilan katalog yang
+    // PERSIS sama (kandidat x storefront, include=tracks
+    // 46 lagu) berurutan sampai ~14 storefront per
+    // kandidat; (2) storefront dicek satu-satu, jadi
+    // editorial/UPC kosong di US berarti 13 RTT lagi
+    // sebelum selesai, dan kandidat kembaran berikutnya
+    // mengulang semuanya. Sekarang: respons katalog
+    // album yang sama didedup in-flight + di-cache 10
+    // menit (hanya HTTP 200; 429/404/token tidak pernah
+    // di-cache, aturan kunci negatif tidak berubah),
+    // dan storefront dicek bertahap paralel terbatas 3
+    // (storefront pertama sendiri supaya hit US yang
+    // umum tetap 1 panggilan, lalu batch 3; konkurensi
+    // 6 pernah memicu 429). Hasil batch diproses dalam
+    // urutan storefront asal: diagnostik, gerbang
+    // catalogRejectReason tiap storefront, berhenti
+    // pada editorial/UPC terverifikasi pertama, batas
+    // 36 panggilan, refresh token sekali, dan klasifikasi
+    // definitif/parsial/transient sama persis seperti
+    // jalur berurutan. Identitas exact-release tidak
+    // dilonggarkan: respons yang dibagi tetap dinilai
+    // ulang catalogRejectReason oleh tiap pemanggil
+    // dengan identitasnya sendiri.
+    private static final class CatalogSession {
+        String tok;
+        boolean tokenRefreshed = false;
+        int calls = 0;
+        CatalogSession(String tok) { this.tok = tok; }
+    }
+
+    private static final class CatalogWalk {
+        boolean found = false;
+        boolean successData = false;
+        boolean notFound = false;
+        boolean unknownStore = false;
+        boolean transientFail = false;
+        boolean tokenFail = false;
+        boolean capHit = false;
+        List<String> videos = Collections.emptyList();
+        String upc = "";
+        JSONObject attrs = null;
+    }
+
+    private static final class CatalogFlight {
+        final CountDownLatch done = new CountDownLatch(1);
+        volatile Http result;
+    }
+
+    private static final Map<String, CatalogFlight>
+            CATALOG_INFLIGHT = new HashMap<>();
+    private static final Map<String, Http> CATALOG_CACHE =
+            new LinkedHashMap<String, Http>(16, 0.75f, true) {
+                @Override protected boolean removeEldestEntry(
+                        Map.Entry<String, Http> e) {
+                    return size() > 24;
+                }
+            };
+    private static final Map<String, Long> CATALOG_CACHE_AT =
+            new HashMap<>();
+
+    /** Satu panggilan katalog album per storefront x
+     *  kandidat, dibagi cover+barcode+validasi ulang
+     *  yang bersamaan. Penunggu menerima respons yang
+     *  sama (termasuk 429/token-ditolak; pemanggil tetap
+     *  menjalankan logika refresh/klasifikasinya). */
+    private static Http fetchCatalogAlbum(String store,
+                                          long candId,
+                                          String tok) {
+        String key = store + "|" + candId;
+        synchronized (CATALOG_CACHE) {
+            Http hit = CATALOG_CACHE.get(key);
+            Long at = CATALOG_CACHE_AT.get(key);
+            if (hit != null && at != null
+                    && System.currentTimeMillis() - at
+                            < 10L * 60 * 1000) {
+                return hit;
+            }
+            if (hit != null) {
+                CATALOG_CACHE.remove(key);
+                CATALOG_CACHE_AT.remove(key);
+            }
+        }
+        CatalogFlight flight;
+        boolean owner;
+        synchronized (CATALOG_INFLIGHT) {
+            flight = CATALOG_INFLIGHT.get(key);
+            if (flight == null) {
+                flight = new CatalogFlight();
+                CATALOG_INFLIGHT.put(key, flight);
+                owner = true;
+            } else {
+                owner = false;
+            }
+        }
+        String url = "https://amp-api.music.apple.com/v1/catalog/"
+                + store + "/albums/" + candId
+                + "?extend=editorialVideo&include=tracks";
+        if (!owner) {
+            boolean finished = false;
+            try {
+                finished = flight.done.await(
+                        120, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            if (finished && flight.result != null) {
+                return flight.result;
+            }
+            // Pemilik macet/gagal total: ambil sendiri
+            // daripada menggantung selamanya.
+            return getHttpCatalog(url, tok);
+        }
+        try {
+            Http h = getHttpCatalog(url, tok);
+            if (h.code == 200) {
+                synchronized (CATALOG_CACHE) {
+                    CATALOG_CACHE.put(key, h);
+                    CATALOG_CACHE_AT.put(key,
+                            System.currentTimeMillis());
+                }
+            }
+            flight.result = h;
+            return h;
+        } catch (Throwable t) {
+            flight.result = new Http(0, "");
+            return flight.result;
+        } finally {
+            synchronized (CATALOG_INFLIGHT) {
+                if (CATALOG_INFLIGHT.get(key) == flight) {
+                    CATALOG_INFLIGHT.remove(key);
+                }
+            }
+            flight.done.countDown();
+        }
+    }
+
+    /** Urutan storefront katalog: US/ID inti, skrip/bahasa
+     *  judul, locale konten, lalu pasar besar lain.
+     *  Editorial/UPC bisa hanya ada di storefront
+     *  tambahan, jadi semua tetap dicek sebelum
+     *  definitif kosong. */
+    private static String[] catalogStores(ReleaseIdentity id) {
+        LinkedHashSet<String> storeSet = new LinkedHashSet<>(
+                Arrays.asList("us", "id"));
+        for (String sc : scriptCountries(id.album + " "
+                + id.title + " " + id.artist)) {
+            storeSet.add(sc.toLowerCase(Locale.ROOT));
+        }
+        try {
+            String gl = ContentLocale.gl();
+            if (gl != null && gl.length() == 2) {
+                storeSet.add(gl.toLowerCase(Locale.ROOT));
+            }
+        } catch (Throwable ignored) {}
+        storeSet.addAll(Arrays.asList(
+                "gb", "jp", "kr", "tw", "hk", "sg", "au",
+                "ca", "de", "fr", "br", "mx"));
+        return storeSet.toArray(new String[0]);
+    }
+
+    private static CatalogWalk walkCatalog(
+            ReleaseIdentity id, Candidate cand,
+            boolean wantEditorial, CatalogSession session,
+            Diag diag) {
+        CatalogWalk w = new CatalogWalk();
+        String[] stores = catalogStores(id);
+        int idx = 0;
+        while (idx < stores.length) {
+            int remaining = 36 - session.calls;
+            if (remaining <= 0) {
+                diag.catalogAdd(stores[idx] + ":batas-katalog");
+                w.capHit = true;
+                return w;
+            }
+            int batchSize = idx == 0 ? 1 : 3;
+            int to = Math.min(stores.length,
+                    idx + Math.min(batchSize, remaining));
+            List<String> batchStores = new ArrayList<>();
+            List<Future<Http>> futures = new ArrayList<>();
+            final String tokAtLaunch = session.tok;
+            for (int i = idx; i < to; i++) {
+                final String store = stores[i];
+                batchStores.add(store);
+                session.calls++;
+                futures.add(CATALOG_IO.submit(
+                        (Callable<Http>) () -> fetchCatalogAlbum(
+                                store, cand.id, tokAtLaunch)));
+            }
+            Http[] results = new Http[batchStores.size()];
+            for (int i = 0; i < futures.size(); i++) {
+                try {
+                    results[i] = futures.get(i).get(
+                            120, TimeUnit.SECONDS);
+                } catch (Throwable t) {
+                    if (t instanceof InterruptedException) {
+                        Thread.currentThread().interrupt();
+                    }
+                    results[i] = new Http(0, "");
+                }
+            }
+            // Token ditolak di batch: refresh sekali untuk
+            // sesi ini (dedup antar cover/barcode), ulangi
+            // hanya storefront yang ditolak.
+            int firstReject = -1;
+            for (int i = 0; i < results.length; i++) {
+                if (results[i].code == 401
+                        || results[i].code == 403) {
+                    firstReject = i;
+                    break;
+                }
+            }
+            if (firstReject >= 0 && !session.tokenRefreshed) {
+                diag.catalogAdd(batchStores.get(firstReject)
+                        + ":" + results[firstReject].code
+                        + "-token-ditolak,refresh");
+                session.tokenRefreshed = true;
+                String fresh = refreshTokenAfterReject(
+                        session.tok, diag);
+                if (fresh.isEmpty()) {
+                    w.tokenFail = true;
+                    return w;
+                }
+                session.tok = fresh;
+                List<Integer> retryAt = new ArrayList<>();
+                List<Future<Http>> retryFutures =
+                        new ArrayList<>();
+                for (int i = 0; i < results.length; i++) {
+                    if (results[i].code == 401
+                            || results[i].code == 403) {
+                        final String store = batchStores.get(i);
+                        retryAt.add(i);
+                        retryFutures.add(CATALOG_IO.submit(
+                                (Callable<Http>) () ->
+                                        fetchCatalogAlbum(store,
+                                                cand.id, fresh)));
+                    }
+                }
+                for (int i = 0; i < retryFutures.size(); i++) {
+                    try {
+                        results[retryAt.get(i)] =
+                                retryFutures.get(i).get(
+                                        120, TimeUnit.SECONDS);
+                    } catch (Throwable t) {
+                        if (t instanceof InterruptedException) {
+                            Thread.currentThread().interrupt();
+                        }
+                        results[retryAt.get(i)] =
+                                new Http(0, "");
+                    }
+                }
+            }
+            // Proses urutan storefront asal: diagnostik dan
+            // titik berhenti sama seperti berurutan.
+            for (int i = 0; i < batchStores.size(); i++) {
+                String store = batchStores.get(i);
+                Http h = results[i];
+                if (h.code == 401 || h.code == 403) {
+                    // Token hasil refresh pun ditolak:
+                    // berhenti, jangan bakar katalog dengan
+                    // token mati dan jangan kunci negatif.
+                    diag.catalogAdd(store + ":" + h.code
+                            + "-token-ditolak");
+                    invalidateToken(session.tok);
+                    w.tokenFail = true;
+                    return w;
+                }
+                diag.catalogAdd(store + ":" + h.code);
+                if (h.code == 429) {
+                    // 429 satu storefront tidak membatalkan
+                    // storefront lain; editorial/UPC
+                    // terverifikasi di storefront mana pun
+                    // tetap dipakai, kosong terverifikasi +
+                    // unknown = parsial tanpa kunci negatif.
+                    w.unknownStore = true;
+                    w.transientFail = true;
+                    continue;
+                }
+                if (h.code == 200) {
+                    try {
+                        JSONArray data = new JSONObject(h.body)
+                                .optJSONArray("data");
+                        if (data == null || data.length() == 0) {
+                            diag.catalogAdd(store + ":data-kosong");
+                            w.notFound = true;
+                            continue;
+                        }
+                        JSONObject albumObj =
+                                data.optJSONObject(0);
+                        JSONObject attrs = albumObj == null ? null
+                                : albumObj.optJSONObject(
+                                        "attributes");
+                        String catalogReject = catalogRejectReason(
+                                albumObj, attrs, id);
+                        if (!catalogReject.isEmpty()) {
+                            // Search metadata and catalog
+                            // identity disagree: never take
+                            // this cover/UPC.
+                            diag.catalogAdd(store
+                                    + ":identitas-ditolak(id="
+                                    + cand.id + " " + cand.name
+                                    + ",alasan=" + catalogReject
+                                    + ")");
+                            w.notFound = true;
+                            continue;
+                        }
+                        w.successData = true;
+                        diag.verified = verifiedText(cand, attrs)
+                                + " storefront=" + store;
+                        List<String> videos = editorialUrls(attrs);
+                        diag.editorial = videos.isEmpty()
+                                ? "kosong (" + store + ")"
+                                : wantEditorial
+                                        ? "ada (" + store + ", "
+                                                + videos.size()
+                                                + " URL)"
+                                        : "ada (" + store + ")";
+                        String upc = normalizeUpc(
+                                attrs.optString("upc"));
+                        diag.upc = upc.isEmpty()
+                                ? "kosong (" + store + ")"
+                                : "ada (" + store + ", "
+                                        + upc + ")";
+                        if (wantEditorial
+                                ? !videos.isEmpty()
+                                : !upc.isEmpty()) {
+                            w.found = true;
+                            w.videos = videos;
+                            w.upc = upc;
+                            w.attrs = attrs;
+                            return w;
+                        }
+                    } catch (Throwable t) {
+                        w.unknownStore = true;
+                        w.transientFail = true;
+                    }
+                } else if (h.code == 404) {
+                    w.notFound = true;
+                } else {
+                    // 5xx/jaringan tambahan tidak membatalkan
+                    // inti; US+ID gagal pun GB/JP/KR dicoba.
+                    w.unknownStore = true;
+                    w.transientFail = true;
+                }
+            }
+            idx = to;
+        }
+        return w;
     }
 
     private static MotionResult fetchMotion(ReleaseIdentity id) {
@@ -5393,8 +5967,7 @@ public final class AppleArt {
         // membatalkan verifikasi katalog yang sudah
         // selesai; kandidat tetap wajib catalogMatches.
         boolean transientFail = false;
-        boolean tokenRefreshed = false;
-        int catalogCalls = 0;
+        CatalogSession session = new CatalogSession(tok);
         String verifiedKey = null;
         Candidate verifiedCand = null;
         boolean verifiedNoMotion = false;
@@ -5424,148 +5997,33 @@ public final class AppleArt {
                 verifiedComplete = false;
                 verifiedUnknown = false;
             }
-            boolean successData = false;
-            boolean notFound = false;
-            boolean unknownStore = false;
-            // US/ID dulu, lalu GB/JP/KR/asal: editorial
-            // bisa hanya ada di storefront tambahan.
-            LinkedHashSet<String> storeSet = new LinkedHashSet<>(
-                    Arrays.asList("us", "id"));
-            for (String sc : scriptCountries(id.album + " "
-                    + id.title + " " + id.artist)) {
-                storeSet.add(sc.toLowerCase(Locale.ROOT));
+            // Beta v1.29.26: storefront kandidat ini dicek
+            // bertahap paralel + didedup dengan barcode
+            // (walkCatalog); klasifikasi di bawah sama.
+            CatalogWalk w = walkCatalog(id, cand, true,
+                    session, diag);
+            if (w.capHit) {
+                return new MotionResult(
+                        verifiedNoMotion || w.successData
+                                ? ST_VERIFIED_PARTIAL
+                                : ST_TRANSIENT, "");
             }
-            storeSet.addAll(Arrays.asList(
-                    "gb", "jp", "kr", "tw", "hk", "sg", "au",
-                    "ca", "de", "fr", "br", "mx"));
-            try {
-                String gl = ContentLocale.gl();
-                if (gl != null && gl.length() == 2)
-                    storeSet.add(gl.toLowerCase(Locale.ROOT));
-            } catch (Throwable ignored) {}
-            String[] stores = storeSet.toArray(new String[0]);
-            for (int s = 0; s < stores.length; s++) {
-                // v1.27: editorialVideo bisa hanya ada di
-                // storefront lain (GB/JP/KR/asal). Berhenti
-                // di US/ID lalu mengunci "definitif tidak
-                // bergerak" 3 hari membuat cover yang
-                // aslinya bergerak tetap diam. Semua
-                // storefront dicek (catalogMatches tetap
-                // wajib tiap kali) sebelum definitif.
-                if (++catalogCalls > 36) {
-                    diag.catalogAdd(stores[s] + ":batas-katalog");
-                    return new MotionResult(
-                            verifiedNoMotion || successData
-                                    ? ST_VERIFIED_PARTIAL
-                                    : ST_TRANSIENT, "");
-                }
-                String url = "https://amp-api.music.apple.com/v1/catalog/"
-                        + stores[s] + "/albums/" + cand.id
-                        + "?extend=editorialVideo&include=tracks";
-                Http h = getHttpRetry(url, tok, 512 * 1024);
-                if ((h.code == 401 || h.code == 403) && !tokenRefreshed) {
-                    // Cached web token expired/revoked: remember
-                    // it as rejected, scrape the NEXT bundle JWT
-                    // and retry once, instead of re-accepting the
-                    // same token and failing every album again.
-                    diag.catalogAdd(stores[s] + ":" + h.code
-                            + "-token-ditolak,refresh");
-                    rejectedTokens.add(tok);
-                    tokenRefreshed = true;
-                    tok = appleToken(true, diag);
-                    if (tok.isEmpty()) {
-                        return new MotionResult(
-                                verifiedNoMotion || successData
-                                        ? ST_VERIFIED_PARTIAL
-                                        : ST_TOKEN_FAIL, "");
-                    }
-                    h = getHttpRetry(url, tok, 512 * 1024);
-                }
-                if (h.code == 401 || h.code == 403) {
-                    // Token hasil refresh pun ditolak: berhenti,
-                    // jangan bakar katalog dengan token mati dan
-                    // jangan kunci negatif rilisan.
-                    diag.catalogAdd(stores[s] + ":" + h.code
-                            + "-token-ditolak");
-                    invalidateToken(tok);
-                    return new MotionResult(
-                            verifiedNoMotion || successData
-                                    ? ST_VERIFIED_PARTIAL
-                                    : ST_TOKEN_FAIL, "");
-                }
-                diag.catalogAdd(stores[s] + ":" + h.code);
-                if (h.code == 429) {
-                    // v1.29: 429 satu storefront tidak
-                    // membatalkan storefront lain; editorial
-                    // terverifikasi di storefront mana pun
-                    // tetap dipakai, dan kosong terverifikasi
-                    // + unknown = parsial tanpa kunci negatif.
-                    unknownStore = true;
-                    transientFail = true;
-                    continue;
-                }
-                if (h.code == 200) {
-                    try {
-                        JSONArray data = new JSONObject(h.body)
-                                .optJSONArray("data");
-                        if (data == null || data.length() == 0) {
-                            diag.catalogAdd(stores[s]
-                                    + ":data-kosong");
-                            notFound = true;
-                            continue;
-                        }
-                        JSONObject albumObj = data.optJSONObject(0);
-                        JSONObject attrs = albumObj == null ? null
-                                : albumObj.optJSONObject("attributes");
-                        String catalogReject = catalogRejectReason(
-                                albumObj, attrs, id);
-                        if (!catalogReject.isEmpty()) {
-                            // Search metadata and catalog identity
-                            // disagree: never take this cover.
-                            diag.catalogAdd(stores[s]
-                                    + ":identitas-ditolak(id="
-                                    + cand.id + " "
-                                    + cand.name + ",alasan="
-                                    + catalogReject + ")");
-                            notFound = true;
-                            continue;
-                        }
-                        successData = true;
-                        diag.verified = verifiedText(cand, attrs)
-                                + " storefront=" + stores[s];
-                        List<String> videos = editorialUrls(attrs);
-                        diag.editorial = videos.isEmpty()
-                                ? "kosong (" + stores[s] + ")"
-                                : "ada (" + stores[s] + ", "
-                                        + videos.size() + " URL)";
-                        String upc = normalizeUpc(
-                                attrs.optString("upc"));
-                        diag.upc = upc.isEmpty()
-                                ? "kosong (" + stores[s] + ")"
-                                : "ada (" + stores[s] + ", "
-                                        + upc + ")";
-                        if (!videos.isEmpty()) {
-                            MotionResult found = new MotionResult(
-                                    ST_FOUND, videos);
-                            found.verifiedId = cand.id;
-                            found.verifiedName = cand.name;
-                            found.verifiedArtist = cand.artist;
-                            return found;
-                        }
-                    } catch (Throwable t) {
-                        unknownStore = true;
-                        transientFail = true;
-                    }
-                } else if (h.code == 404) {
-                    notFound = true;
-                } else {
-                    // 5xx/jaringan tambahan tidak membatalkan
-                    // inti; US+ID gagal pun GB/JP/KR dicoba.
-                    unknownStore = true;
-                    transientFail = true;
-                }
+            if (w.tokenFail) {
+                return new MotionResult(
+                        verifiedNoMotion || w.successData
+                                ? ST_VERIFIED_PARTIAL
+                                : ST_TOKEN_FAIL, "");
             }
-            if (successData) {
+            if (w.found) {
+                MotionResult found = new MotionResult(
+                        ST_FOUND, w.videos);
+                found.verifiedId = cand.id;
+                found.verifiedName = cand.name;
+                found.verifiedArtist = cand.artist;
+                return found;
+            }
+            if (w.transientFail) transientFail = true;
+            if (w.successData) {
                 if (verifiedKey == null && diag.extra.isEmpty()) {
                     diag.extra = "kandidat persis terverifikasi"
                             + " editorial kosong: "
@@ -5581,10 +6039,12 @@ public final class AppleArt {
                 // menjawab membatalkan definitif kembaran
                 // pertama yang lengkap: editorial bisa ada
                 // di storefront yang belum menjawab itu.
-                if (unknownStore) verifiedUnknown = true;
+                if (w.unknownStore) verifiedUnknown = true;
                 else verifiedComplete = true;
             }
-            if (!successData && !notFound) transientFail = true;
+            if (!w.successData && !w.notFound) {
+                transientFail = true;
+            }
         }
 
         if (verifiedComplete && !verifiedUnknown && !untried
@@ -5690,13 +6150,13 @@ public final class AppleArt {
         }
         // Kegagalan query pencarian redundan tidak membatalkan
         // verifikasi katalog; kandidat tetap wajib
-        // catalogMatches. US/ID adalah inti: storefront
-        // tambahan hanya dicoba bila rilisan persis sudah
-        // terverifikasi di inti tetapi UPC-nya kosong, dan
-        // kegagalan tambahan tidak membatalkan inti.
+        // catalogMatches. Beta v1.29.26: storefront dicek
+        // bertahap paralel + didedup dengan cover bergerak
+        // (walkCatalog, rute extend=editorialVideo yang
+        // sama); UPC terverifikasi di storefront mana pun
+        // langsung dipakai, klasifikasi sama seperti dulu.
         boolean transientFail = false;
-        boolean tokenRefreshed = false;
-        int catalogCalls = 0;
+        CatalogSession session = new CatalogSession(tok);
         String verifiedKey = null;
         Candidate verifiedCand = null;
         boolean verifiedPartial = false;
@@ -5718,143 +6178,42 @@ public final class AppleArt {
                 verifiedCand = null;
                 verifiedPartial = false;
             }
-            boolean successData = false;
-            boolean notFound = false;
-            boolean unknownStore = false;
-            LinkedHashSet<String> storeSet = new LinkedHashSet<>(
-                    Arrays.asList("us", "id"));
-            for (String sc : scriptCountries(id.album + " "
-                    + id.title + " " + id.artist)) {
-                storeSet.add(sc.toLowerCase(Locale.ROOT));
+            CatalogWalk w = walkCatalog(id, cand, false,
+                    session, diag);
+            if (w.capHit) {
+                return new InfoResult(
+                        verifiedKey != null || w.successData
+                                ? ST_VERIFIED_PARTIAL
+                                : ST_TRANSIENT, null);
             }
-            storeSet.addAll(Arrays.asList(
-                    "gb", "jp", "kr", "tw", "hk", "sg", "au",
-                    "ca", "de", "fr", "br", "mx"));
-            try {
-                String gl = ContentLocale.gl();
-                if (gl != null && gl.length() == 2) {
-                    storeSet.add(gl.toLowerCase(Locale.ROOT));
-                }
-            } catch (Throwable ignored) {}
-            String[] stores = storeSet.toArray(new String[0]);
-            for (int s = 0; s < stores.length; s++) {
-                // v1.29: storefront tambahan tetap dicoba
-                // bila inti 429/404; UPC terverifikasi di
-                // storefront mana pun langsung dipakai.
-                if (++catalogCalls > 36) {
-                    diag.catalogAdd(stores[s] + ":batas-katalog");
-                    return new InfoResult(
-                            verifiedKey != null || successData
-                                    ? ST_VERIFIED_PARTIAL
-                                    : ST_TRANSIENT, null);
-                }
-                // Rute katalog yang sama dengan cover bergerak
-                // yang terbukti jalan di HP Denny
-                // (extend=editorialVideo).
-                String url = "https://amp-api.music.apple.com/v1/catalog/"
-                        + stores[s] + "/albums/" + cand.id
-                        + "?extend=editorialVideo&include=tracks";
-                Http h = getHttpRetry(url, tok, 512 * 1024);
-                if ((h.code == 401 || h.code == 403)
-                        && !tokenRefreshed) {
-                    diag.catalogAdd(stores[s] + ":" + h.code
-                            + "-token-ditolak,refresh");
-                    rejectedTokens.add(tok);
-                    tokenRefreshed = true;
-                    tok = appleToken(true, diag);
-                    if (tok.isEmpty()) {
-                        return new InfoResult(
-                                verifiedKey != null || successData
-                                        ? ST_VERIFIED_PARTIAL
-                                        : ST_TOKEN_FAIL, null);
-                    }
-                    h = getHttpRetry(url, tok, 512 * 1024);
-                }
-                if (h.code == 401 || h.code == 403) {
-                    diag.catalogAdd(stores[s] + ":" + h.code
-                            + "-token-ditolak");
-                    invalidateToken(tok);
-                    return new InfoResult(
-                            verifiedKey != null || successData
-                                    ? ST_VERIFIED_PARTIAL
-                                    : ST_TOKEN_FAIL, null);
-                }
-                diag.catalogAdd(stores[s] + ":" + h.code);
-                if (h.code == 429) {
-                    // 429 satu storefront tidak langsung
-                    // membatalkan storefront inti lain atau
-                    // hasil terverifikasi.
-                    unknownStore = true;
-                    transientFail = true;
-                    continue;
-                }
-                if (h.code == 200) {
-                    try {
-                        JSONArray data = new JSONObject(h.body)
-                                .optJSONArray("data");
-                        if (data == null || data.length() == 0) {
-                            diag.catalogAdd(stores[s]
-                                    + ":data-kosong");
-                            notFound = true;
-                            continue;
-                        }
-                        JSONObject albumObj = data.optJSONObject(0);
-                        JSONObject attrs = albumObj == null ? null
-                                : albumObj.optJSONObject("attributes");
-                        String catalogReject = catalogRejectReason(
-                                albumObj, attrs, id);
-                        if (!catalogReject.isEmpty()) {
-                            diag.catalogAdd(stores[s]
-                                    + ":identitas-ditolak(id="
-                                    + cand.id + " "
-                                    + cand.name + ",alasan="
-                                    + catalogReject + ")");
-                            notFound = true;
-                            continue;
-                        }
-                        successData = true;
-                        diag.verified = verifiedText(cand, attrs)
-                                + " storefront=" + stores[s];
-                        diag.editorial = editorialUrls(attrs)
-                                .isEmpty()
-                                ? "kosong (" + stores[s] + ")"
-                                : "ada (" + stores[s] + ")";
-                        String upc = normalizeUpc(
-                                attrs.optString("upc"));
-                        diag.upc = upc.isEmpty()
-                                ? "kosong (" + stores[s] + ")"
-                                : "ada (" + stores[s] + ", "
-                                        + upc + ")";
-                        if (!upc.isEmpty()) {
-                            InfoResult found = new InfoResult(
-                                    ST_FOUND,
-                                    new ReleaseInfo(upc,
-                                            attrs.optString("copyright")
-                                                    .trim(),
-                                            attrs.optString("releaseDate")
-                                                    .trim()));
-                            found.verifiedId = cand.id;
-                            found.verifiedName = cand.name;
-                            found.verifiedArtist = cand.artist;
-                            return found;
-                        }
-                    } catch (Throwable t) {
-                        unknownStore = true;
-                        transientFail = true;
-                    }
-                } else if (h.code == 404) {
-                    notFound = true;
-                } else {
-                    unknownStore = true;
-                    transientFail = true;
-                }
+            if (w.tokenFail) {
+                return new InfoResult(
+                        verifiedKey != null || w.successData
+                                ? ST_VERIFIED_PARTIAL
+                                : ST_TOKEN_FAIL, null);
             }
-            if (successData) {
+            if (w.found) {
+                InfoResult found = new InfoResult(
+                        ST_FOUND,
+                        new ReleaseInfo(w.upc,
+                                w.attrs.optString("copyright")
+                                        .trim(),
+                                w.attrs.optString("releaseDate")
+                                        .trim()));
+                found.verifiedId = cand.id;
+                found.verifiedName = cand.name;
+                found.verifiedArtist = cand.artist;
+                return found;
+            }
+            if (w.transientFail) transientFail = true;
+            if (w.successData) {
                 verifiedKey = identityKey(cand, id);
                 verifiedCand = cand;
-                if (unknownStore) verifiedPartial = true;
+                if (w.unknownStore) verifiedPartial = true;
             }
-            if (!successData && !notFound) transientFail = true;
+            if (!w.successData && !w.notFound) {
+                transientFail = true;
+            }
         }
         if (verifiedPartial) {
             return new InfoResult(ST_VERIFIED_PARTIAL, null);
@@ -6343,6 +6702,41 @@ public final class AppleArt {
                 catch (Throwable ignored) {}
             });
         } catch (Throwable ignored) {}
+    }
+
+    /** Beta v1.29.26: panaskan token bersamaan pencarian
+     *  kandidat. Peek tanpa kunci (field volatile) supaya
+     *  tidak ikut menunggu scrape yang sedang jalan;
+     *  appleToken sendiri tetap terkunci dan throttle
+     *  kegagalan token tidak berubah. */
+    private static void warmTokenAsync() {
+        if (!token.isEmpty()
+                && System.currentTimeMillis() < tokenUntil) {
+            return;
+        }
+        TOKEN_IO.execute(() -> {
+            try { appleToken(false, null); }
+            catch (Throwable ignored) {}
+        });
+    }
+
+    /** Beta v1.29.26: refresh sesudah token ditolak,
+     *  didedup antar cover/barcode/pencarian katalog yang
+     *  bersamaan: yang kedua memakai token hasil refresh
+     *  yang pertama, bukan scrape bundle sekali lagi.
+     *  Token yang ditolak tetap diingat supaya scrape
+     *  berikutnya pindah ke JWT bundle berikutnya. */
+    private static synchronized String refreshTokenAfterReject(
+            String used, Diag diag) {
+        if (used != null && !used.isEmpty()) {
+            rejectedTokens.add(used);
+        }
+        if (!token.isEmpty() && !token.equals(used)
+                && System.currentTimeMillis() < tokenUntil) {
+            if (diag != null) diag.token = "ok (refresh bersama)";
+            return token;
+        }
+        return appleToken(true, diag);
     }
 
     private static synchronized String appleToken(
