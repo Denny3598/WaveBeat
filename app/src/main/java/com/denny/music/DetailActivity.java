@@ -106,6 +106,7 @@ public class DetailActivity extends Activity implements Host {
     // progresif: TextureView tidak pernah lepas dari window
     // hanya karena daftar lagu ditukar/dilengkapi.
     private FrameLayout heroContainer;
+    private long seenCacheGen = AppleArt.cacheGeneration();
     private String heroMotionFor = "";
     private String heroMotionPath = "";
     private String[] heroMotionArgs;
@@ -398,6 +399,49 @@ public class DetailActivity extends Activity implements Host {
             offlineBlocked = false;
             render(null, true);
             load();
+        }
+        // Beta v1.29.28: cache dihapus selagi di
+        // Pengaturan -> state halaman ini direset dan
+        // cover/barcode/logo/foto mencari ulang, bukan
+        // mempertahankan player/path/dedupe lama.
+        if (seenCacheGen != AppleArt.cacheGeneration()) {
+            seenCacheGen = AppleArt.cacheGeneration();
+            synchronized (HERO_PROCESSED) {
+                HERO_PROCESSED.clear();
+            }
+            synchronized (ARTIST_HERO_LATEST) {
+                ARTIST_HERO_LATEST.clear();
+            }
+            signatureBitmap = null;
+            signatureBitmapFor = "";
+            signatureFor = "";
+            signatureUrl = "";
+            heroBitmapKey = "";
+            barcodeCacheKey = "";
+            barcodeCacheInfo = null;
+            barcodeRequestedKey = "";
+            barcodeFooterKey = "";
+            logoRequestedKey = "";
+            heroMotionFor = "";
+            heroMotionPath = "";
+            heroMotionRequestedKey = "";
+            heroMotionAttemptedSignature = "";
+            heroMotionTriedSignatures.clear();
+            heroMotionRetryPending = false;
+            artistPhotoState = 0;
+            artistPhotoSeq++;
+            artistPhotoRequestedFor = "";
+            pendingArtistPhotoUrl = "";
+            pendingArtistMotionPath = "";
+            pendingArtistMotionKey = "";
+            mainHandler.removeCallbacks(
+                    pendingArtistPhotoTimeout);
+            mainHandler.removeCallbacks(
+                    pendingArtistMotionTimeout);
+            stopHeroMotion();
+            if (detail != null && !offlineBlocked) {
+                render(detail, false);
+            }
         }
         refreshDetailMini();
         if (barcodePendingArgs != null) {

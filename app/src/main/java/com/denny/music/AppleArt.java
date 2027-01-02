@@ -97,6 +97,25 @@ public final class AppleArt {
             new ThreadLocal<>();
     private static final ThreadLocal<Long> WORK_SEQ =
             new ThreadLocal<>();
+    // Beta v1.29.28: generasi hapus cache. Pekerjaan
+    // lookup lama yang selesai sesudah cache dihapus
+    // tidak boleh menulis ulang file/prefs/diagnostik
+    // atau mengantarkan callback basi.
+    private static final AtomicLong CACHE_GEN =
+            new AtomicLong();
+    private static final ThreadLocal<Long> WORK_GEN =
+            new ThreadLocal<>();
+    public static long cacheGeneration() {
+        return CACHE_GEN.get();
+    }
+    private static long currentWorkGen() {
+        Long g = WORK_GEN.get();
+        return g == null ? CACHE_GEN.get() : g.longValue();
+    }
+    private static boolean staleWork() {
+        Long g = WORK_GEN.get();
+        return g != null && g.longValue() != CACHE_GEN.get();
+    }
     private static final AtomicLong WORK_ORDER = new AtomicLong();
 
     private static int currentPriority() {
@@ -111,11 +130,14 @@ public final class AppleArt {
 
     private static Runnable withWork(int priority, long seq,
                                      Runnable task) {
+        long gen = currentWorkGen();
         return () -> {
             Integer oldP = WORK_PRIORITY.get();
             Long oldSeq = WORK_SEQ.get();
+            Long oldGen = WORK_GEN.get();
             WORK_PRIORITY.set(priority);
             WORK_SEQ.set(seq);
+            WORK_GEN.set(gen);
             try {
                 task.run();
             } finally {
@@ -123,6 +145,8 @@ public final class AppleArt {
                 else WORK_PRIORITY.set(oldP);
                 if (oldSeq == null) WORK_SEQ.remove();
                 else WORK_SEQ.set(oldSeq);
+                if (oldGen == null) WORK_GEN.remove();
+                else WORK_GEN.set(oldGen);
             }
         };
     }
@@ -198,12 +222,15 @@ public final class AppleArt {
 
         <T> Future<T> submit(Callable<T> task, int priority,
                              long seq) {
+            long gen = currentWorkGen();
             PriorityTask<T> future = new PriorityTask<>(
                     () -> {
                         Integer oldP = WORK_PRIORITY.get();
                         Long oldSeq = WORK_SEQ.get();
+                        Long oldGen = WORK_GEN.get();
                         WORK_PRIORITY.set(priority);
                         WORK_SEQ.set(seq);
+                        WORK_GEN.set(gen);
                         try {
                             return task.call();
                         } finally {
@@ -216,6 +243,11 @@ public final class AppleArt {
                                 WORK_SEQ.remove();
                             } else {
                                 WORK_SEQ.set(oldSeq);
+                            }
+                            if (oldGen == null) {
+                                WORK_GEN.remove();
+                            } else {
+                                WORK_GEN.set(oldGen);
                             }
                         }
                     }, priority, seq);
@@ -279,27 +311,72 @@ public final class AppleArt {
     private static final long MIN_MOTION_BYTES = 32768;
     private static final long MAX_MOTION_BYTES = 18L * 1024 * 1024;
     private static final int MAX_EDITORIAL_TRIES = 20;
-    /** Hapus cache: negatif cover/logo dibuang supaya
-     *  cover gagal dicoba lagi (D2). */
+    /** Beta v1.29.28: hapus cache benar-benar reset.
+     *  Generasi naik dulu, job/in-flight lama dibatalkan
+     *  dan callback-nya diabaikan, semua cache memori
+     *  dan prefs AppleArt (indeks/prov/UPC/kandidat/
+     *  logo/foto/diagnostik) dibuang, jadi halaman album
+     *  dan pemutar mencari ulang dari nol. Token katalog
+     *  dipertahankan. */
     public static void clearCaches(Context ctx) {
+        CACHE_GEN.incrementAndGet();
         try {
-            SharedPreferences p = prefs(ctx);
-            SharedPreferences.Editor ed = p.edit();
-            for (String k : p.getAll().keySet()) {
-                if (k.endsWith(":negAt") || k.endsWith(":negMs")
-                        || k.endsWith(":negWhy")
-                        || (k.startsWith("logo:")
-                                && p.getString(k, "").isEmpty())
-                        || (k.startsWith("logo3:")
-                                && p.getString(k, "").isEmpty())) {
-                    ed.remove(k);
+            synchronized (CAND_JOBS) {
+                for (CandJob job : CAND_JOBS.values()) {
+                    job.cancelled = true;
+                    job.fastDone.countDown();
+                    job.fullDone.countDown();
                 }
+                CAND_JOBS.clear();
             }
-            ed.apply();
-            synchronized (LOGO_MEMORY) {
-                LOGO_MEMORY.values().removeIf(
-                        e -> e.url.isEmpty());
+            synchronized (INFLIGHT) { INFLIGHT.clear(); }
+            synchronized (INFO_INFLIGHT) {
+                INFO_INFLIGHT.clear();
             }
+            synchronized (LOGO_INFLIGHT) {
+                LOGO_INFLIGHT.clear();
+            }
+            synchronized (ARTIST_MOTION_INFLIGHT) {
+                ARTIST_MOTION_INFLIGHT.clear();
+            }
+            synchronized (ARTIST_PHOTO_INFLIGHT) {
+                ARTIST_PHOTO_INFLIGHT.clear();
+            }
+            synchronized (CATALOG_INFLIGHT) {
+                for (CatalogFlight f
+                        : CATALOG_INFLIGHT.values()) {
+                    f.done.countDown();
+                }
+                CATALOG_INFLIGHT.clear();
+            }
+            synchronized (CAND_CACHE) {
+                CAND_CACHE.clear(); CAND_CACHE_AT.clear();
+            }
+            synchronized (CAND_BY_RELEASE) {
+                CAND_BY_RELEASE.clear();
+                CAND_BY_RELEASE_AT.clear();
+            }
+            synchronized (CATALOG_CACHE) {
+                CATALOG_CACHE.clear();
+                CATALOG_CACHE_AT.clear();
+            }
+            synchronized (LOGO_MEMORY) { LOGO_MEMORY.clear(); }
+            MOTION_REVALIDATED.clear();
+            INFO_REVALIDATED.clear();
+            synchronized (ACTIVE_DIAGS) {
+                ACTIVE_DIAGS.clear();
+                activeDiagTickerRunning = false;
+            }
+            MAIN.removeCallbacks(ACTIVE_DIAG_TICK);
+            synchronized (MOTION_DIAG_SEQ_BY_KEY) {
+                MOTION_DIAG_SEQ_BY_KEY.clear();
+            }
+            synchronized (INFO_DIAG_SEQ_BY_KEY) {
+                INFO_DIAG_SEQ_BY_KEY.clear();
+            }
+            lastMotionDiag = "";
+            lastInfoDiag = "";
+            prefs(ctx).edit().clear().apply();
         } catch (Throwable ignored) {}
     }
 
@@ -618,6 +695,7 @@ public final class AppleArt {
     private static void recordMotionDiag(Context ctx, String key,
                                          ReleaseIdentity id,
                                          String outcome, Diag diag) {
+        if (staleWork()) return;
         if (diag != null && !diag.record) return;
         if (!motionDiagCurrent(key)) {
             finishActiveDiag(diag);
@@ -653,6 +731,7 @@ public final class AppleArt {
     private static void recordInfoDiag(Context ctx, String key,
                                        ReleaseIdentity id,
                                        String outcome, Diag diag) {
+        if (staleWork()) return;
         if (diag != null && !diag.record) return;
         if (!infoDiagCurrent(key)) {
             finishActiveDiag(diag);
@@ -791,6 +870,7 @@ public final class AppleArt {
                                         String artist,
                                         String part,
                                         String text) {
+        if (staleWork()) return;
         if (ctx == null || artist == null
                 || artist.trim().isEmpty() || part == null) {
             return;
@@ -3185,6 +3265,7 @@ public final class AppleArt {
 
     private static void rememberMotionFile(Context ctx,
                                            String key) {
+        if (staleWork()) return;
         String[] parts = motionKeyParts(key);
         if (parts == null || parts[0].isEmpty()
                 || parts[1].isEmpty()) {
@@ -5320,6 +5401,7 @@ public final class AppleArt {
     }
 
     private static void cacheCandidateResult(CandJob job) {
+        if (staleWork() || job.cancelled) return;
         ReleaseIdentity id = job.identity;
         SearchState st = job.state.snapshot();
         st.incomplete = false;
@@ -5386,6 +5468,7 @@ public final class AppleArt {
     private static void persistCandidate(ReleaseIdentity id,
                                          Candidate cand,
                                          boolean verified) {
+        if (staleWork()) return;
         Context ctx = appCtx;
         if (ctx == null || cand == null || cand.id <= 0) {
             return;
@@ -5552,7 +5635,12 @@ public final class AppleArt {
                         || hasSoundtrackDescriptorCanon(
                                 canonTitle(id.album)))
                 && id.trackCount > 1
-                && c.trackCount == id.trackCount
+                && (c.trackCount == id.trackCount
+                        || (Math.abs(c.trackCount
+                                - id.trackCount) <= 1
+                                && soundtrackSharedMember(
+                                        c.artist, id,
+                                        c.name)))
                 && (editionMarkers(c.name).equals(id.edition)
                         || deluxeSameListing(c.name,
                                 c.trackCount,
@@ -6954,7 +7042,7 @@ public final class AppleArt {
         }
         try {
             Http h = getHttpCatalog(url, tok);
-            if (h.code == 200) {
+            if (h.code == 200 && !staleWork()) {
                 synchronized (CATALOG_CACHE) {
                     CATALOG_CACHE.put(key, h);
                     CATALOG_CACHE_AT.put(key,
@@ -7731,6 +7819,62 @@ public final class AppleArt {
                 : "identitas-katalog-tidak-cocok";
     }
 
+    // Beta v1.29.28 (Frozen 2 Deluxe): kredit
+    // soundtrack ramai (Disney/Cast/komposer) hanya
+    // berbagi satu anggota persis, Christophe Beck,
+    // jadi artistScore -1 dan bukti artis lagu pertama
+    // (Evan Rachel Wood vs kredit album) selalu gagal.
+    // Anggota khas yang sama persis + bentuk
+    // soundtrack/cast + lagu ditemukan persis di
+    // katalog adalah bukti rilisan ini; judul/edisi/
+    // tipe/tahun/jumlah lagu sudah lolos releaseScore.
+    // Anggota generik (Disney/Various/Cast) tidak
+    // dihitung, jadi Animal KIDZ BOP tetap ditolak.
+    private static boolean soundtrackSharedMember(
+            String catalogArtist, ReleaseIdentity id,
+            String catalogName) {
+        if (id.meta.isEmpty() || id.title.isEmpty()) {
+            return false;
+        }
+        boolean shape = hasSoundtrackDescriptorCanon(
+                        canonTitle(id.album))
+                || hasSoundtrackDescriptorCanon(
+                        canonTitle(catalogName));
+        Set<String> ours = artistMembers(id.artist);
+        Set<String> theirs = artistMembers(catalogArtist);
+        if (!shape) {
+            for (String m : ours) {
+                if (m.startsWith("cast of ")
+                        || m.equals("original cast")) {
+                    shape = true; break;
+                }
+            }
+        }
+        if (!shape) {
+            for (String m : theirs) {
+                if (m.startsWith("cast of ")
+                        || m.equals("original cast")) {
+                    shape = true; break;
+                }
+            }
+        }
+        if (!shape) return false;
+        for (String m : ours) {
+            if (!theirs.contains(m)) continue;
+            if (m.equals("disney")
+                    || m.equals("various artists")
+                    || m.equals("various")
+                    || m.startsWith("cast of ")
+                    || m.startsWith("cast ")
+                    || m.equals("original cast")
+                    || m.contains("soundtrack")) continue;
+            if (m.contains(" ") || hasNonAscii(m)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static String catalogRejectReason(JSONObject albumObj,
                                           JSONObject attrs,
                                           ReleaseIdentity id) {
@@ -7810,6 +7954,11 @@ public final class AppleArt {
                     && albumArtistOk)) continue;
             titleFound = true;
             if (albumArtistOk) return "";
+            if (trackTitle >= 90 && soundtrackSharedMember(
+                    attrs.optString("artistName"), id,
+                    attrs.optString("name"))) {
+                return "";
+            }
             int trackArtist = artistScore(
                     ta.optString("artistName"), id.artist);
             if (trackArtist >= 70) return "";
@@ -8316,6 +8465,7 @@ public final class AppleArt {
 
     private static void saveLogoEntry(Context ctx, String nameKey,
                                       LogoEntry e) {
+        if (staleWork()) return;
         synchronized (LOGO_MEMORY) {
             LOGO_MEMORY.put(nameKey, e);
         }

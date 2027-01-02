@@ -311,6 +311,7 @@ public class PlayerActivity extends Activity {
     private int lyricFrameGen = 0;
     private int switchPanelToken = 0;
     private int originTab = -1;
+    private long seenCacheGen = AppleArt.cacheGeneration();
     private String motionKey = "";
     private String motionEnrichForVid = "";
     private String metaSig = "";
@@ -1906,6 +1907,21 @@ public class PlayerActivity extends Activity {
         // Pengaturan: motion berhenti di seluler, jalan
         // lagi di Wi-Fi, tanpa membuka ulang pemutar.
         boolean blocked = AppleArt.motionBlockedByDataSaver(this);
+        boolean motionReloaded = false;
+        // Beta v1.29.28: cache dihapus -> video cover
+        // dan lirik pemutar mencari ulang.
+        if (seenCacheGen != AppleArt.cacheGeneration()) {
+            seenCacheGen = AppleArt.cacheGeneration();
+            stopMotion();
+            motionKey = "";
+            motionEnrichForVid = "";
+            lyrics = null;
+            lyricsForVid = "";
+            if (song != null && !finishing) {
+                loadMotionCover(song);
+                motionReloaded = true;
+            }
+        }
         if (blocked != motionDataSaverBlocked) {
             motionDataSaverBlocked = blocked;
             // Hemat data hanya menahan lookup/unduhan
@@ -1913,6 +1929,7 @@ public class PlayerActivity extends Activity {
             // sudah ada tetap boleh jalan.
             if (!blocked && song != null && !finishing) {
                 loadMotionCover(song);
+                motionReloaded = true;
             }
         }
         // Favorit bisa berubah di luar pemutar; cek sekali
@@ -1940,6 +1957,15 @@ public class PlayerActivity extends Activity {
             try { motionPlayer.start(); } catch (Throwable ignored) {}
         } else if (motionPlayer != null) {
             try { motionPlayer.pause(); } catch (Throwable ignored) {}
+        } else if (!motionReloaded && !finishing
+                && song != null && songVid != null
+                && songVid.equals(song.videoId)) {
+            // Beta v1.29.28: kembali ke pemutar tanpa
+            // video (lookup kosong/gagal, atau album
+            // baru membuktikan file-nya) mencoba lagi;
+            // file terbukti album ketemu lewat indeks
+            // sebelum jaringan/kunci negatif.
+            loadMotionCover(song);
         }
         // v1.8.0: resync clock sekembalinya dari background
         // (poll+frame berhenti di onPause, jam basi).
