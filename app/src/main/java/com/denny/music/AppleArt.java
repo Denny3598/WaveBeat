@@ -36,6 +36,10 @@ import java.util.concurrent.CompletionService;
 import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.PriorityBlockingQueue;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -77,44 +81,185 @@ public final class AppleArt {
 
     public interface Callback { void onUrl(String url); }
 
-    private static final ExecutorService IO = Executors.newFixedThreadPool(4, r -> {
-        Thread t = new Thread(r, "apple-art");
-        t.setDaemon(true);
-        return t;
-    });
+    // Beta v1.29.27: antrean prioritas. Album yang sedang
+    // dibuka (prioritas 0, paling baru dulu) mendahului
+    // fallback exhaustive album lama (prioritas 2) dan
+    // validasi ulang latar (prioritas 3) di pool cover,
+    // barcode, pencarian, katalog, dan koordinator
+    // kandidat. Tugas yang sudah berjalan tidak dipotong
+    // di tengah HTTP, tetapi timeout pencarian dipendekkan
+    // dan antrean berikutnya selalu foreground dulu.
+    private static final int PRI_FOREGROUND = 0;
+    private static final int PRI_NORMAL = 1;
+    private static final int PRI_BACKGROUND = 2;
+    private static final int PRI_REVALIDATE = 3;
+    private static final ThreadLocal<Integer> WORK_PRIORITY =
+            new ThreadLocal<>();
+    private static final ThreadLocal<Long> WORK_SEQ =
+            new ThreadLocal<>();
+    private static final AtomicLong WORK_ORDER = new AtomicLong();
+
+    private static int currentPriority() {
+        Integer p = WORK_PRIORITY.get();
+        return p == null ? PRI_NORMAL : p.intValue();
+    }
+
+    private static long currentWorkSeq() {
+        Long seq = WORK_SEQ.get();
+        return seq == null ? 0L : seq.longValue();
+    }
+
+    private static Runnable withWork(int priority, long seq,
+                                     Runnable task) {
+        return () -> {
+            Integer oldP = WORK_PRIORITY.get();
+            Long oldSeq = WORK_SEQ.get();
+            WORK_PRIORITY.set(priority);
+            WORK_SEQ.set(seq);
+            try {
+                task.run();
+            } finally {
+                if (oldP == null) WORK_PRIORITY.remove();
+                else WORK_PRIORITY.set(oldP);
+                if (oldSeq == null) WORK_SEQ.remove();
+                else WORK_SEQ.set(oldSeq);
+            }
+        };
+    }
+
+    private static final class PriorityTask<T>
+            extends FutureTask<T>
+            implements Comparable<PriorityTask<?>> {
+        final int priority;
+        final long seq;
+        final long order;
+
+        PriorityTask(Callable<T> task, int priority, long seq) {
+            super(task);
+            this.priority = priority;
+            this.seq = seq;
+            this.order = WORK_ORDER.incrementAndGet();
+        }
+
+        PriorityTask(Runnable task, T result, int priority,
+                     long seq) {
+            super(task, result);
+            this.priority = priority;
+            this.seq = seq;
+            this.order = WORK_ORDER.incrementAndGet();
+        }
+
+        @Override public int compareTo(PriorityTask<?> other) {
+            if (priority != other.priority) {
+                return Integer.compare(priority, other.priority);
+            }
+            if (seq != other.seq) {
+                // Foreground/normal: permintaan paling baru
+                // dulu. Latar: yang paling lama dulu supaya
+                // fallback tidak kelaparan selamanya.
+                return priority <= PRI_NORMAL
+                        ? Long.compare(other.seq, seq)
+                        : Long.compare(seq, other.seq);
+            }
+            return Long.compare(order, other.order);
+        }
+    }
+
+    private static final class PriorityExecutor
+            extends ThreadPoolExecutor {
+        PriorityExecutor(int threads, String name) {
+            super(threads, threads, 0L, TimeUnit.MILLISECONDS,
+                    new PriorityBlockingQueue<Runnable>(),
+                    (ThreadFactory) r -> {
+                        Thread t = new Thread(r, name);
+                        t.setDaemon(true);
+                        return t;
+                    });
+        }
+
+        @Override public void execute(Runnable task) {
+            execute(task, currentPriority(), currentWorkSeq());
+        }
+
+        void execute(Runnable task, int priority, long seq) {
+            if (task instanceof PriorityTask) {
+                super.execute(task);
+            } else {
+                super.execute(new PriorityTask<Object>(
+                        withWork(priority, seq, task), null,
+                        priority, seq));
+            }
+        }
+
+        @Override public <T> Future<T> submit(Callable<T> task) {
+            return submit(task, currentPriority(),
+                    currentWorkSeq());
+        }
+
+        <T> Future<T> submit(Callable<T> task, int priority,
+                             long seq) {
+            PriorityTask<T> future = new PriorityTask<>(
+                    () -> {
+                        Integer oldP = WORK_PRIORITY.get();
+                        Long oldSeq = WORK_SEQ.get();
+                        WORK_PRIORITY.set(priority);
+                        WORK_SEQ.set(seq);
+                        try {
+                            return task.call();
+                        } finally {
+                            if (oldP == null) {
+                                WORK_PRIORITY.remove();
+                            } else {
+                                WORK_PRIORITY.set(oldP);
+                            }
+                            if (oldSeq == null) {
+                                WORK_SEQ.remove();
+                            } else {
+                                WORK_SEQ.set(oldSeq);
+                            }
+                        }
+                    }, priority, seq);
+            super.execute(future);
+            return future;
+        }
+    }
+
+    private static <T> Future<T> submitPriority(
+            PriorityExecutor pool, int priority, long seq,
+            Callable<T> task) {
+        return pool.submit(task, priority, seq);
+    }
+
+    private static Future<?> submitPriority(
+            PriorityExecutor pool, int priority, long seq,
+            Runnable task) {
+        return pool.submit(() -> {
+            task.run();
+            return null;
+        }, priority, seq);
+    }
+
+    private static final PriorityExecutor IO =
+            new PriorityExecutor(6, "apple-art");
     // Barcode UPC jalur sendiri: lookup katalog kecilnya
-    // tidak lagi berebut dua thread IO dengan lookup/unduhan
-    // cover bergerak (yang bisa lama), dan sebaliknya cover
-    // tidak menunggu barcode. Beta v1.29.19: tiga thread
-    // supaya barcode halaman berikutnya tidak antre di
-    // belakang lookup semua-storefront halaman sebelumnya;
-    // per rilisan tetap didedup INFO_INFLIGHT.
-    private static final ExecutorService INFO_IO =
-            Executors.newFixedThreadPool(3, r -> {
-                Thread t = new Thread(r, "apple-release-info");
-                t.setDaemon(true);
-                return t;
-            });
-    // Beta v1.29.26 percepat cover+barcode: pool bersama
-    // terbatas 3 untuk cek katalog per storefront dan
-    // pencarian kandidat paralel (konkurensi 6 pernah
-    // memicu 429; 3 batas yang sudah terbukti). Pool
-    // bersama juga membatasi total panggilan Apple saat
-    // cover+barcode+album lain jalan bersamaan, bukan
-    // 3 per lookup. Token dipanaskan di thread sendiri
-    // supaya scrape bundle tidak menahan pencarian.
-    private static final ExecutorService CATALOG_IO =
-            Executors.newFixedThreadPool(3, r -> {
-                Thread t = new Thread(r, "apple-catalog");
-                t.setDaemon(true);
-                return t;
-            });
-    private static final ExecutorService SEARCH_IO =
-            Executors.newFixedThreadPool(3, r -> {
-                Thread t = new Thread(r, "apple-search");
-                t.setDaemon(true);
-                return t;
-            });
+    // tidak lagi berebut thread cover bergerak. Per
+    // rilisan tetap didedup INFO_INFLIGHT.
+    private static final PriorityExecutor INFO_IO =
+            new PriorityExecutor(5, "apple-release-info");
+    // Pool bersama terbatas 3 untuk cek katalog per
+    // storefront dan pencarian kandidat paralel
+    // (konkurensi 6 pernah memicu 429). Token dipanaskan
+    // di thread sendiri supaya scrape bundle tidak
+    // menahan pencarian iTunes.
+    private static final PriorityExecutor CATALOG_IO =
+            new PriorityExecutor(3, "apple-catalog");
+    private static final PriorityExecutor SEARCH_IO =
+            new PriorityExecutor(3, "apple-search");
+    // Koordinator job kandidat bersama cover+barcode:
+    // jalur cepat dan fallback exhaustive adalah tugas
+    // terpisah supaya fallback bisa turun prioritas.
+    private static final PriorityExecutor CAND_IO =
+            new PriorityExecutor(4, "apple-candidate");
     private static final ExecutorService TOKEN_IO =
             Executors.newSingleThreadExecutor(r -> {
                 Thread t = new Thread(r, "apple-token");
@@ -195,6 +340,13 @@ public final class AppleArt {
     // tentang rilisan, jadi tidak pernah menulis kunci
     // negatif motion/barcode; hanya throttle token yang jalan.
     private static final int ST_TOKEN_FAIL = 6;
+    // Beta v1.29.27: jalur cepat mengembalikan hasil
+    // sementara begitu kandidat layak terverifikasi atau
+    // fase cepat selesai; fallback exhaustive lanjut di
+    // latar dan callback dipanggil lagi bila ketemu.
+    private static final int MODE_FAST = 1;
+    private static final int MODE_FULL = 2;
+    private static volatile Context appCtx = null;
 
     private static volatile String token = "";
     private static volatile long tokenUntil = 0;
@@ -314,28 +466,56 @@ public final class AppleArt {
 
     /** Jejak satu lookup; diisi collectCandidates/fetch*. */
     private static final class Diag {
-        int candCount = -1;
-        int failCount = -1;
-        String candSource = "belum dicari";
-        String queryFails = "";
-        String token = "belum diminta";
+        volatile int candCount = -1;
+        volatile int failCount = -1;
+        volatile String candSource = "belum dicari";
+        volatile String queryFails = "";
+        volatile String token = "belum diminta";
         final List<String> catalog = new ArrayList<>();
-        String verified = "belum";
-        String editorial = "belum dicek";
-        String upc = "belum dicek";
-        String download = "belum diunduh";
-        String source = "belum ada sumber";
-        String candidates = "";
-        String rejected = "";
-        String extra = "";
+        volatile String verified = "belum";
+        volatile String editorial = "belum dicek";
+        volatile String upc = "belum dicek";
+        volatile String download = "belum diunduh";
+        volatile String source = "belum ada sumber";
+        volatile String candidates = "";
+        volatile String rejected = "";
+        volatile String extra = "";
+        // Beta v1.29.27: tahap berjalan + waktu mulai,
+        // diperbarui selama lookup/fallback latar jalan
+        // supaya diagnostik yang disalin di tengah jalan
+        // menyebut macetnya di mana, bukan hanya
+        // "sedang dicari" tanpa konteks.
+        volatile String stage = "antre jalur cepat";
+        volatile long startedAt = System.currentTimeMillis();
+        volatile boolean incomplete = false;
+        volatile boolean seedUsed = false;
+        volatile boolean backgroundPending = false;
+        volatile boolean record = true;
+
+        void setStage(String next) {
+            if (next != null && !next.isEmpty()) stage = next;
+        }
 
         void catalogAdd(String entry) {
-            if (catalog.size() < 24) catalog.add(entry);
+            synchronized (catalog) {
+                if (catalog.size() < 24) catalog.add(entry);
+            }
         }
 
         String stageText() {
             StringBuilder sb = new StringBuilder();
-            sb.append("kandidat=")
+            long elapsed = Math.max(0,
+                    (System.currentTimeMillis() - startedAt)
+                            / 1000);
+            sb.append("tahap=").append(stage)
+                    .append(" berjalan=").append(elapsed)
+                    .append(" dtk");
+            if (incomplete) sb.append(" belum-lengkap");
+            if (seedUsed) sb.append(" kandidat-persisten");
+            if (backgroundPending) {
+                sb.append(" fallback-latar=jalan");
+            }
+            sb.append(" | kandidat=")
                     .append(candCount < 0 ? "?" : candCount)
                     .append(" (").append(candSource).append(")")
                     .append(" query-gagal=")
@@ -345,11 +525,15 @@ public final class AppleArt {
             }
             sb.append(" | token=").append(token)
                     .append(" | katalog=");
-            if (catalog.isEmpty()) sb.append("belum ada");
+            List<String> catalogCopy;
+            synchronized (catalog) {
+                catalogCopy = new ArrayList<>(catalog);
+            }
+            if (catalogCopy.isEmpty()) sb.append("belum ada");
             else {
-                for (int i = 0; i < catalog.size(); i++) {
+                for (int i = 0; i < catalogCopy.size(); i++) {
                     if (i > 0) sb.append(", ");
-                    sb.append(catalog.get(i));
+                    sb.append(catalogCopy.get(i));
                 }
             }
             sb.append(" | identitas-terverifikasi=")
@@ -434,7 +618,14 @@ public final class AppleArt {
     private static void recordMotionDiag(Context ctx, String key,
                                          ReleaseIdentity id,
                                          String outcome, Diag diag) {
-        if (!motionDiagCurrent(key)) return;
+        if (diag != null && !diag.record) return;
+        if (!motionDiagCurrent(key)) {
+            finishActiveDiag(diag);
+            return;
+        }
+        if (!outcome.startsWith("sedang dicari")) {
+            finishActiveDiag(diag, key, true);
+        }
         try {
             lastMotionDiag = "Cover bergerak: album="
                     + id.album + " | artis=" + id.artist
@@ -462,7 +653,14 @@ public final class AppleArt {
     private static void recordInfoDiag(Context ctx, String key,
                                        ReleaseIdentity id,
                                        String outcome, Diag diag) {
-        if (!infoDiagCurrent(key)) return;
+        if (diag != null && !diag.record) return;
+        if (!infoDiagCurrent(key)) {
+            finishActiveDiag(diag);
+            return;
+        }
+        if (!outcome.startsWith("sedang dicari")) {
+            finishActiveDiag(diag, key, false);
+        }
         try {
             lastInfoDiag = "Barcode UPC: album="
                     + id.album + " | artis=" + id.artist
@@ -483,6 +681,107 @@ public final class AppleArt {
             prefs(ctx).edit().putString(DIAG_INFO_KEY,
                     lastInfoDiag).apply();
         } catch (Throwable ignored) {}
+    }
+
+    // Beta v1.29.27: diagnostik aktif album foreground
+    // ditulis ulang tiap detik selama jalur cepat /
+    // fallback latar berjalan, dengan tahap dan waktu
+    // berjalan terbaru. Album lama yang sudah diganti
+    // album berikutnya berhenti ditulis (seq lama).
+    private static final class ActiveDiag {
+        final Context ctx;
+        final String key;
+        final ReleaseIdentity id;
+        final Diag diag;
+        final boolean motion;
+        ActiveDiag(Context ctx, String key,
+                   ReleaseIdentity id, Diag diag,
+                   boolean motion) {
+            this.ctx = ctx;
+            this.key = key;
+            this.id = id;
+            this.diag = diag;
+            this.motion = motion;
+        }
+    }
+
+    private static final Map<Diag, ActiveDiag> ACTIVE_DIAGS =
+            new HashMap<>();
+    private static boolean activeDiagTickerRunning = false;
+    private static final Runnable ACTIVE_DIAG_TICK = () -> {
+        List<ActiveDiag> copy;
+        synchronized (ACTIVE_DIAGS) {
+            copy = new ArrayList<>(ACTIVE_DIAGS.values());
+            if (copy.isEmpty()) {
+                activeDiagTickerRunning = false;
+                return;
+            }
+        }
+        for (ActiveDiag a : copy) {
+            boolean current = a.motion
+                    ? motionDiagCurrent(a.key)
+                    : infoDiagCurrent(a.key);
+            if (!current) {
+                finishActiveDiag(a.diag);
+                continue;
+            }
+            String outcome = a.diag.backgroundPending
+                    ? "sedang dicari (fallback latar)"
+                    : "sedang dicari";
+            if (a.motion) {
+                recordMotionDiag(a.ctx, a.key, a.id,
+                        outcome, a.diag);
+            } else {
+                recordInfoDiag(a.ctx, a.key, a.id,
+                        outcome, a.diag);
+            }
+        }
+        synchronized (ACTIVE_DIAGS) {
+            if (ACTIVE_DIAGS.isEmpty()) {
+                activeDiagTickerRunning = false;
+                return;
+            }
+        }
+        MAIN.postDelayed(AppleArt.ACTIVE_DIAG_TICK, 1000);
+    };
+
+    private static void beginActiveDiag(Context ctx, String key,
+                                        ReleaseIdentity id,
+                                        Diag diag,
+                                        boolean motion) {
+        if (ctx == null || diag == null || !diag.record) return;
+        synchronized (ACTIVE_DIAGS) {
+            ACTIVE_DIAGS.put(diag, new ActiveDiag(
+                    ctx.getApplicationContext(), key, id,
+                    diag, motion));
+            if (!activeDiagTickerRunning) {
+                activeDiagTickerRunning = true;
+                MAIN.postDelayed(ACTIVE_DIAG_TICK, 1000);
+            }
+        }
+    }
+
+    private static void finishActiveDiag(Diag diag) {
+        if (diag == null) return;
+        synchronized (ACTIVE_DIAGS) {
+            ACTIVE_DIAGS.remove(diag);
+        }
+    }
+
+    private static void finishActiveDiag(Diag diag, String key,
+                                         boolean motion) {
+        synchronized (ACTIVE_DIAGS) {
+            if (diag != null) ACTIVE_DIAGS.remove(diag);
+            Iterator<Map.Entry<Diag, ActiveDiag>> it =
+                    ACTIVE_DIAGS.entrySet().iterator();
+            while (it.hasNext()) {
+                ActiveDiag a = it.next().getValue();
+                if (a.motion == motion
+                        && a.key != null && a.key.equals(key)) {
+                    it.remove();
+                }
+            }
+        }
     }
 
     /** Catat satu bagian diagnostik artis; artis baru
@@ -747,6 +1046,37 @@ public final class AppleArt {
         return stripBrackets(artist)
                 .replaceAll("(?i)" + FEAT_CLAUSE, "")
                 .replaceAll("\\s+", " ").trim();
+    }
+
+    /** Kredit paling khas untuk query judul persis:
+     *  "Disney, Cast of Frozen 2 & Christophe Beck" ->
+     *  Christophe Beck, bukan Disney yang generik.
+     *  Hanya istilah pencarian; identitas tetap gerbang
+     *  persis yang sama. */
+    private static String distinctArtistRaw(String artist) {
+        if (artist == null) return "";
+        String s = stripBrackets(artist)
+                .replaceAll("(?i)" + FEAT_CLAUSE, "").trim();
+        String[] parts = s.split("(?i)\\s*,\\s*|\\s*&\\s*"
+                + "|\\s+and\\s+|\\s+x\\s+|\\s*×\\s*"
+                + "|\\s*\\+\\s*|\\s*;\\s*|\\s+/\\s+");
+        String best = "";
+        for (String partBox : parts) {
+            String part = partBox.trim();
+            if (part.isEmpty()) continue;
+            String low = normRaw(part);
+            if (low.equals("disney")
+                    || low.equals("various artists")
+                    || low.equals("various")
+                    || low.startsWith("cast of ")
+                    || low.startsWith("cast ")
+                    || low.contains("soundtrack")
+                    || low.equals("original cast")) {
+                continue;
+            }
+            if (part.length() > best.length()) best = part;
+        }
+        return best.isEmpty() ? firstArtistRaw(artist) : best;
     }
 
     /** Search term: edition/feat noise removed, words/case kept. */
@@ -1775,6 +2105,20 @@ public final class AppleArt {
         return h;
     }
 
+    /** Beta v1.29.27: pencarian iTunes timeout pendek
+     *  dan tidak diulang saat macet/jaringan putus.
+     *  Query lain/storefront lain masih bisa menemukan
+     *  kandidat; mengulang query macet hanya menahan
+     *  jalur cepat dan fallback. 5xx diulang sekali. */
+    private static Http getHttpSearch(String url) {
+        Http h = getHttp(url, null, 1024 * 1024, 5000, 7000);
+        if (h.code >= 500) {
+            try { Thread.sleep(300); } catch (Throwable ignored) {}
+            h = getHttp(url, null, 1024 * 1024, 5000, 7000);
+        }
+        return h;
+    }
+
     private static String get(String url, String bearer, int maxBytes) {
         return getHttp(url, bearer, maxBytes).body;
     }
@@ -1850,10 +2194,15 @@ public final class AppleArt {
                                   String artwork,
                                   boolean diagForeground,
                                   Callback cb) {
+        appCtx = ctx.getApplicationContext();
+        warmTokenAsync();
         final ReleaseIdentity identity =
                 releaseIdentity(album, artist, title, meta);
         identity.explicitState = explicitState;
         identity.artwork = artwork == null ? "" : artwork;
+        final Diag diag = new Diag();
+        diag.record = diagForeground;
+        diag.setStage("antre jalur cepat cover");
         final String albumPart = album != null && !album.trim().isEmpty()
                 ? normRaw(album)
                 : (title == null ? "" : normRaw(title));
@@ -1861,9 +2210,9 @@ public final class AppleArt {
                 canonArtist(artist == null ? "" : artist);
         if (albumPart.isEmpty() || artistPart.isEmpty()) {
             // Without a verifiable artist identity, never guess a cover.
-            Diag diag = new Diag();
             diag.source = "tidak dicari (identitas album/artis kosong)";
             diag.download = "tidak diunduh";
+            diag.setStage("selesai identitas tidak lengkap");
             recordMotionDiag(ctx, "", identity,
                     "identitas tidak lengkap, cover tidak ditebak",
                     diag);
@@ -1905,22 +2254,23 @@ public final class AppleArt {
                 + "|" + identity.type + "|" + identity.year
                 + "|" + identity.trackCount + "|"
                 + identity.explicitState;
+        final long diagSeq = diagForeground
+                ? beginMotionDiag(key) : 0L;
         if (diagForeground) {
-            beginMotionDiag(key);
-            Diag pending = new Diag();
-            pending.source = "sedang dicari untuk album"
+            diag.source = "sedang dicari untuk album"
                     + " yang dibuka ini";
-            pending.download = "belum selesai";
+            diag.download = "belum selesai";
+            beginActiveDiag(ctx, key, identity, diag, true);
             recordMotionDiag(ctx, key, identity,
-                    "sedang dicari", pending);
+                    "sedang dicari", diag);
         }
         // Cover bergerak Mati di Pengaturan: cover diam
         // saja di pemutar + hero album (identitas rilisan
         // persis tidak berubah saat Aktif).
         if (!SettingsActivity.coverMotionEnabled(ctx)) {
-            Diag diag = new Diag();
             diag.source = "gate Cover bergerak mati";
             diag.download = "tidak diunduh (gate mati)";
+            diag.setStage("selesai gate mati");
             recordMotionDiag(ctx, key, identity,
                     "gate cover bergerak mati", diag);
             deliver(cb, "");
@@ -1946,12 +2296,12 @@ public final class AppleArt {
                         artistPart, identity, key);
             }
             if (!cached.isEmpty()) {
-                Diag diag = new Diag();
                 String src = MOTION_CACHE_SOURCE.get();
                 diag.source = src == null || src.isEmpty()
                         ? "file cache lokal" : src;
                 diag.download = "file cache lokal (tidak unduh, "
                         + new File(cached).length() + " byte)";
+                diag.setStage("selesai file cache lokal");
                 recordMotionDiag(ctx, key, identity,
                         "file cache lokal", diag);
                 // File lama tanpa bukti asal (diunduh
@@ -1994,20 +2344,72 @@ public final class AppleArt {
             INFLIGHT.put(key, first);
         }
         final Context app = ctx.getApplicationContext();
+        final int priority = diagForeground
+                ? PRI_FOREGROUND : PRI_NORMAL;
         IO.execute(() -> {
-            String path = "";
+            MotionSyncResult result =
+                    new MotionSyncResult("", false);
             try {
-                path = motionFileSync(app, key, albumPart,
-                        artistPart, identity, !networkBlocked);
-            } catch (Throwable ignored) {}
+                result = motionFileSync(app, key, albumPart,
+                        artistPart, identity, !networkBlocked,
+                        MODE_FAST, diag);
+            } catch (Throwable t) {
+                diag.setStage("jalur cepat gagal, fallback latar");
+                diag.extra = (diag.extra.isEmpty() ? ""
+                        : diag.extra + "; ")
+                        + "jalur cepat gagal: "
+                        + t.getClass().getSimpleName();
+                result = new MotionSyncResult("",
+                        !networkBlocked);
+            }
             List<Callback> waiting;
             synchronized (INFLIGHT) {
                 waiting = INFLIGHT.remove(key);
             }
             if (waiting != null) {
-                for (Callback w : waiting) deliver(w, path);
+                for (Callback w : waiting) {
+                    deliver(w, result.path);
+                }
             }
-        });
+            if (result.path.isEmpty()
+                    && result.needsBackground
+                    && waiting != null) {
+                // Hasil sementara sudah dikirim (cover diam
+                // dulu). Fallback exhaustive lanjut prioritas
+                // latar; callback yang sama dipanggil lagi
+                // hanya bila cover akhirnya ketemu, jadi
+                // halaman yang masih membuka album ini
+                // langsung berubah tanpa dibuka ulang.
+                diag.backgroundPending = true;
+                diag.setStage("fallback exhaustive latar");
+                recordMotionDiag(app, key, identity,
+                        "sedang dicari (fallback latar)", diag);
+                final List<Callback> bgWaiting = waiting;
+                IO.execute(() -> {
+                    try {
+                        MotionSyncResult bg = motionFileSync(
+                                app, key, albumPart, artistPart,
+                                identity, true, MODE_FULL,
+                                diag);
+                        if (!bg.path.isEmpty()) {
+                            for (Callback w : bgWaiting) {
+                                deliver(w, bg.path);
+                            }
+                        }
+                    } catch (Throwable t) {
+                        diag.backgroundPending = false;
+                        diag.setStage("fallback latar gagal");
+                        diag.extra = (diag.extra.isEmpty()
+                                ? "" : diag.extra + "; ")
+                                + "fallback latar gagal: "
+                                + t.getClass().getSimpleName();
+                        recordMotionDiag(app, key, identity,
+                                "fallback latar gagal, negatif"
+                                        + " tidak ditulis", diag);
+                    }
+                }, PRI_BACKGROUND, diagSeq);
+            }
+        }, priority, diagSeq);
     }
 
     // ---- barcode UPC + keterangan rilisan ------------------------------
@@ -2052,19 +2454,23 @@ public final class AppleArt {
                                    String artist, String firstTrack,
                                    String meta, int explicitState,
                                    String artwork, InfoCallback cb) {
+        appCtx = ctx.getApplicationContext();
+        warmTokenAsync();
         final ReleaseIdentity identity =
                 releaseIdentity(album, artist, firstTrack, meta);
         identity.explicitState = explicitState;
         identity.artwork = artwork == null ? "" : artwork;
+        final Diag diag = new Diag();
+        diag.setStage("antre jalur cepat barcode");
         final String albumPart = album != null && !album.trim().isEmpty()
                 ? normRaw(album)
                 : (firstTrack == null ? "" : normRaw(firstTrack));
         final String artistPart =
                 canonArtist(artist == null ? "" : artist);
         if (albumPart.isEmpty() || artistPart.isEmpty()) {
-            Diag diag = new Diag();
             diag.source = "tidak dicari (identitas album/artis kosong)";
             diag.download = "tidak diunduh";
+            diag.setStage("selesai identitas tidak lengkap");
             recordInfoDiag(ctx, "", identity,
                     "identitas tidak lengkap, barcode tidak ditebak",
                     diag);
@@ -2091,25 +2497,23 @@ public final class AppleArt {
                 + artistPart + "|" + identity.type + "|"
                 + identity.year + "|" + identity.trackCount
                 + "|" + identity.explicitState;
-        beginInfoDiag(key);
-        {
-            Diag pending = new Diag();
-            pending.source = "sedang dicari untuk album"
-                    + " yang dibuka ini";
-            pending.download = "belum selesai";
-            recordInfoDiag(ctx, key, identity,
-                    "sedang dicari", pending);
-        }
+        final long diagSeq = beginInfoDiag(key);
+        diag.source = "sedang dicari untuk album"
+                + " yang dibuka ini";
+        diag.download = "belum selesai";
+        beginActiveDiag(ctx, key, identity, diag, false);
+        recordInfoDiag(ctx, key, identity,
+                "sedang dicari", diag);
         final Context app = ctx.getApplicationContext();
         INFO_CACHE_SOURCE.remove();
         ReleaseInfo cached = readInfoCache(app, key);
         if (cached != null) {
-            Diag diag = new Diag();
             diag.upc = "ada (cache, " + cached.upc + ")";
             String src = INFO_CACHE_SOURCE.get();
             diag.source = src == null || src.isEmpty()
                     ? "cache barcode lokal" : src;
             diag.download = "tidak diunduh (cache)";
+            diag.setStage("selesai cache barcode lokal");
             recordInfoDiag(app, key, identity,
                     "cache lokal", diag);
             maybeRevalidateInfo(app, key, cached, identity);
@@ -2131,18 +2535,60 @@ public final class AppleArt {
             INFO_INFLIGHT.put(key, first);
         }
         INFO_IO.execute(() -> {
-            ReleaseInfo info = null;
+            InfoSyncResult result =
+                    new InfoSyncResult(null, false);
             try {
-                info = releaseInfoSync(app, key, identity);
-            } catch (Throwable ignored) {}
+                result = releaseInfoSync(app, key, identity,
+                        MODE_FAST, diag);
+            } catch (Throwable t) {
+                diag.setStage("jalur cepat gagal, fallback latar");
+                diag.extra = (diag.extra.isEmpty() ? ""
+                        : diag.extra + "; ")
+                        + "jalur cepat gagal: "
+                        + t.getClass().getSimpleName();
+                result = new InfoSyncResult(null, true);
+            }
             List<InfoCallback> waiting;
             synchronized (INFO_INFLIGHT) {
                 waiting = INFO_INFLIGHT.remove(key);
             }
             if (waiting != null) {
-                for (InfoCallback w : waiting) deliverInfo(w, info);
+                for (InfoCallback w : waiting) {
+                    deliverInfo(w, result.info);
+                }
             }
-        });
+            if (result.info == null
+                    && result.needsBackground
+                    && waiting != null) {
+                diag.backgroundPending = true;
+                diag.setStage("fallback exhaustive latar");
+                recordInfoDiag(app, key, identity,
+                        "sedang dicari (fallback latar)", diag);
+                final List<InfoCallback> bgWaiting = waiting;
+                INFO_IO.execute(() -> {
+                    try {
+                        InfoSyncResult bg = releaseInfoSync(
+                                app, key, identity, MODE_FULL,
+                                diag);
+                        if (bg.info != null) {
+                            for (InfoCallback w : bgWaiting) {
+                                deliverInfo(w, bg.info);
+                            }
+                        }
+                    } catch (Throwable t) {
+                        diag.backgroundPending = false;
+                        diag.setStage("fallback latar gagal");
+                        diag.extra = (diag.extra.isEmpty()
+                                ? "" : diag.extra + "; ")
+                                + "fallback latar gagal: "
+                                + t.getClass().getSimpleName();
+                        recordInfoDiag(app, key, identity,
+                                "fallback latar gagal, negatif"
+                                        + " tidak ditulis", diag);
+                    }
+                }, PRI_BACKGROUND, diagSeq);
+            }
+        }, PRI_FOREGROUND, diagSeq);
     }
 
     private static void deliverInfo(InfoCallback cb, ReleaseInfo info) {
@@ -2242,6 +2688,25 @@ public final class AppleArt {
         return new ReleaseInfo(upc,
                 p.getString(key + ":copyright", ""),
                 p.getString(key + ":releaseDate", ""));
+    }
+
+    private static final class MotionSyncResult {
+        final String path;
+        final boolean needsBackground;
+        MotionSyncResult(String path, boolean needsBackground) {
+            this.path = path == null ? "" : path;
+            this.needsBackground = needsBackground;
+        }
+    }
+
+    private static final class InfoSyncResult {
+        final ReleaseInfo info;
+        final boolean needsBackground;
+        InfoSyncResult(ReleaseInfo info,
+                       boolean needsBackground) {
+            this.info = info;
+            this.needsBackground = needsBackground;
+        }
     }
 
     /**
@@ -2344,43 +2809,51 @@ public final class AppleArt {
                                         + " terbukti", r.diag);
                     }
                 } catch (Throwable ignored) {}
-            });
+            }, PRI_REVALIDATE, 0L);
         } catch (Throwable ignored) {}
     }
 
-    private static ReleaseInfo releaseInfoSync(Context app, String key,
-                                               ReleaseIdentity identity) {
+    private static InfoSyncResult releaseInfoSync(
+            Context app, String key,
+            ReleaseIdentity identity, int mode, Diag diag) {
+        appCtx = app.getApplicationContext();
+        if (mode == MODE_FULL) {
+            diag.setStage("fallback exhaustive barcode");
+        }
         INFO_CACHE_SOURCE.remove();
         ReleaseInfo cached = readInfoCache(app, key);
         if (cached != null) {
-            Diag diag = new Diag();
             diag.upc = "ada (cache, " + cached.upc + ")";
             String src = INFO_CACHE_SOURCE.get();
             diag.source = src == null || src.isEmpty()
                     ? "cache barcode lokal" : src;
             diag.download = "tidak diunduh (cache)";
+            diag.backgroundPending = false;
+            diag.incomplete = false;
+            diag.setStage("selesai cache barcode lokal");
             recordInfoDiag(app, key, identity,
                     "cache lokal", diag);
             maybeRevalidateInfo(app, key, cached, identity);
-            return cached;
+            return new InfoSyncResult(cached, false);
         }
         SharedPreferences p = prefs(app);
         clearStaleNoMatchLock(p, key);
         long negAt = p.getLong(key + ":negAt", 0);
         long negMs = p.getLong(key + ":negMs", 0);
         if (negAt > 0 && System.currentTimeMillis() - negAt < negMs) {
-            Diag diag = new Diag();
             String why = p.getString(key + ":negWhy", "");
             diag.source = "kunci negatif barcode (lookup tidak"
                     + " diulang sampai sisa habis)"
                     + (why == null || why.isEmpty()
                             ? "" : "; alasan=" + why);
             diag.download = "tidak diunduh";
+            diag.backgroundPending = false;
+            diag.setStage("selesai kunci negatif barcode");
             recordInfoDiag(app, key, identity,
                     "kunci negatif masih aktif", diag);
-            return null;
+            return new InfoSyncResult(null, false);
         }
-        InfoResult r = fetchReleaseInfo(identity);
+        InfoResult r = fetchReleaseInfo(identity, mode, diag);
         if (r.info == null && r.status == ST_NO_MATCH
                 && !identity.title.isEmpty()
                 && !identity.album.isEmpty()) {
@@ -2407,7 +2880,13 @@ public final class AppleArt {
             noTrack.explicitState = identity.explicitState;
             noTrack.artwork = identity.artwork;
             noTrack.allowVariousNoTrack = true;
-            InfoResult retry = fetchReleaseInfo(noTrack);
+            Diag retryDiag = new Diag();
+            retryDiag.startedAt = diag.startedAt;
+            retryDiag.record = diag.record;
+            retryDiag.setStage("retry barcode tanpa bukti lagu");
+            diag.setStage("retry barcode tanpa bukti lagu");
+            InfoResult retry = fetchReleaseInfo(
+                    noTrack, mode, retryDiag);
             if (retry.info != null
                     || retry.status == ST_TOKEN_FAIL) {
                 // Token gagal pada retry: jangan kunci
@@ -2445,27 +2924,62 @@ public final class AppleArt {
             if (r.diag != null) {
                 r.diag.source = "lookup katalog baru, UPC dari"
                         + " kandidat terverifikasi";
+                r.diag.backgroundPending = false;
+                r.diag.incomplete = false;
+                r.diag.setStage("selesai barcode ketemu");
             }
+            diag.backgroundPending = false;
             recordInfoDiag(app, key, identity,
                     "ketemu", r.diag);
-            return r.info;
+            return new InfoSyncResult(r.info, false);
+        }
+        if (mode == MODE_FAST
+                && r.status != ST_DEFINITIVE) {
+            // Hasil jalur cepat belum final: jangan kunci
+            // negatif, fallback exhaustive lanjut di latar
+            // dan callback dipanggil lagi bila UPC ketemu.
+            Diag outDiag = r.diag == null ? diag : r.diag;
+            outDiag.backgroundPending = true;
+            outDiag.setStage("fallback exhaustive barcode");
+            outDiag.extra = (outDiag.extra.isEmpty() ? ""
+                    : outDiag.extra + "; ")
+                    + "jalur cepat: "
+                    + motionStatusName(r.status)
+                    + ", fallback latar lanjut";
+            diag.backgroundPending = true;
+            diag.incomplete = outDiag.incomplete;
+            diag.seedUsed = outDiag.seedUsed;
+            diag.setStage("fallback exhaustive barcode");
+            recordInfoDiag(app, key, identity,
+                    "sedang dicari (fallback latar)", outDiag);
+            return new InfoSyncResult(null, true);
         }
         if (r.status == ST_TOKEN_FAIL) {
             // v1.27.4: kegagalan token bukan bukti rilisan;
             // negatif barcode TIDAK ditulis.
+            diag.backgroundPending = false;
+            if (r.diag != null) {
+                r.diag.backgroundPending = false;
+                r.diag.setStage("selesai barcode " + motionStatusName(r.status));
+            }
             recordInfoDiag(app, key, identity,
                     "token-gagal, negatif tidak ditulis"
                             + " (throttle token saja)", r.diag);
-            return null;
+            return new InfoSyncResult(null, false);
         }
         if (r.status == ST_VERIFIED_PARTIAL) {
             // Rilisan persis terverifikasi di inti, UPC
             // kosong, storefront tambahan belum menjawab:
             // jangan kunci negatif.
+            diag.backgroundPending = false;
+            if (r.diag != null) {
+                r.diag.backgroundPending = false;
+                r.diag.setStage("selesai barcode " + motionStatusName(r.status));
+            }
             recordInfoDiag(app, key, identity,
                     "terverifikasi-parsial, negatif tidak"
                             + " ditulis", r.diag);
-            return null;
+            return new InfoSyncResult(null, false);
         }
         // v1.29: kandidat 0 bukan bukti ketiadaan
         // (indeks pencarian bolong/varian judul), jadi
@@ -2478,20 +2992,30 @@ public final class AppleArt {
             // identitas/katalog) bukan bukti UPC kosong.
             // Jangan kunci; buka berikutnya mencari lagi
             // lewat jalur alternatif.
+            diag.backgroundPending = false;
+            if (r.diag != null) {
+                r.diag.backgroundPending = false;
+                r.diag.setStage("selesai barcode " + motionStatusName(r.status));
+            }
             recordInfoDiag(app, key, identity,
                     "tidak-cocok/kosong, negatif tidak ditulis",
                     r.diag);
-            return null;
+            return new InfoSyncResult(null, false);
         }
         // Beta v1.29.20: sementara-gagal/kandidat-belum-
         // habis (429/jaringan/query gagal) tidak dikunci;
         // buka berikutnya mencari lagi. Hanya definitif
         // UPC kosong yang tetap pendek 30 menit.
         if (r.status == ST_TRANSIENT || r.status == ST_SHORT) {
+            diag.backgroundPending = false;
+            if (r.diag != null) {
+                r.diag.backgroundPending = false;
+                r.diag.setStage("selesai barcode " + motionStatusName(r.status));
+            }
             recordInfoDiag(app, key, identity,
                     motionStatusName(r.status)
                             + ", negatif tidak ditulis", r.diag);
-            return null;
+            return new InfoSyncResult(null, false);
         }
         long duration = NEG_TRANSIENT_MS;
         p.edit().putLong(key + ":negAt", System.currentTimeMillis())
@@ -2503,9 +3027,14 @@ public final class AppleArt {
                                         ? ": " + r.diag.extra
                                         : ""))
                 .apply();
-        recordInfoDiag(app, key, identity,
+        diag.backgroundPending = false;
+            if (r.diag != null) {
+                r.diag.backgroundPending = false;
+                r.diag.setStage("selesai barcode " + motionStatusName(r.status));
+            }
+            recordInfoDiag(app, key, identity,
                 motionStatusName(r.status), r.diag);
-        return null;
+        return new InfoSyncResult(null, false);
     }
 
     /**
@@ -3147,7 +3676,7 @@ public final class AppleArt {
                     revalidateLegacyMotion(app, cacheKey,
                             file, identity);
                 } catch (Throwable ignored) {}
-            });
+            }, PRI_REVALIDATE, 0L);
         } catch (Throwable ignored) {}
     }
 
@@ -3285,11 +3814,14 @@ public final class AppleArt {
                         : "cache lama salah diganti", r.diag);
     }
 
-    private static String motionFileSync(Context app, String key,
-                                         String albumPart,
-                                         String artistPart,
-                                         ReleaseIdentity identity,
-                                         boolean allowNetwork) {
+    private static MotionSyncResult motionFileSync(
+            Context app, String key, String albumPart,
+            String artistPart, ReleaseIdentity identity,
+            boolean allowNetwork, int mode, Diag diag) {
+        appCtx = app.getApplicationContext();
+        if (mode == MODE_FULL) {
+            diag.setStage("fallback exhaustive cover");
+        }
         File dir = new File(app.getCacheDir(), "apple_motion");
         if (!dir.exists()) dir.mkdirs();
         File out = new File(dir, sha256Hex(key) + ".mp4");
@@ -3306,12 +3838,14 @@ public final class AppleArt {
                     albumPart, artistPart, identity, key);
         }
         if (!cached.isEmpty()) {
-            Diag diag = new Diag();
             String src = MOTION_CACHE_SOURCE.get();
             diag.source = src == null || src.isEmpty()
                     ? "file cache lokal" : src;
             diag.download = "file cache lokal (tidak unduh, "
                     + new File(cached).length() + " byte)";
+            diag.backgroundPending = false;
+            diag.incomplete = false;
+            diag.setStage("selesai file cache lokal");
             recordMotionDiag(app, key, identity,
                     "file cache lokal", diag);
             if (allowNetwork) {
@@ -3320,17 +3854,18 @@ public final class AppleArt {
                         ck == null || ck.isEmpty() ? key : ck,
                         cached, identity);
             }
-            return cached;
+            return new MotionSyncResult(cached, false);
         }
         if (!allowNetwork) {
-            Diag diag = new Diag();
             diag.source = "belum ada file lokal; lookup baru"
                     + " ditahan hemat data";
             diag.download = "ditahan hemat data";
+            diag.backgroundPending = false;
+            diag.setStage("selesai ditahan hemat data");
             recordMotionDiag(app, key, identity,
                     "ditahan hemat data, belum ada file lokal",
                     diag);
-            return ""; // hemat data: lokal saja
+            return new MotionSyncResult("", false);
         }
         if (out.exists()) out.delete(); // partial/corrupt, refetch
         SharedPreferences p = prefs(app);
@@ -3338,18 +3873,19 @@ public final class AppleArt {
         long negAt = p.getLong(key + ":negAt", 0);
         long negMs = p.getLong(key + ":negMs", 0);
         if (negAt > 0 && System.currentTimeMillis() - negAt < negMs) {
-            Diag diag = new Diag();
             String why = p.getString(key + ":negWhy", "");
             diag.source = "kunci negatif cover (lookup tidak"
                     + " diulang sampai sisa habis)"
                     + (why == null || why.isEmpty()
                             ? "" : "; alasan=" + why);
             diag.download = "tidak diunduh";
+            diag.backgroundPending = false;
+            diag.setStage("selesai kunci negatif cover");
             recordMotionDiag(app, key, identity,
                     "kunci negatif masih aktif", diag);
-            return "";
+            return new MotionSyncResult("", false);
         }
-        MotionResult r = fetchMotion(identity);
+        MotionResult r = fetchMotion(identity, mode, diag);
         if (r.status != ST_FOUND
                 && r.status != ST_DEFINITIVE
                 && r.status != ST_VERIFIED_PARTIAL
@@ -3375,7 +3911,13 @@ public final class AppleArt {
             noTrack.edition = identity.edition;
             noTrack.explicitState = identity.explicitState;
             noTrack.artwork = identity.artwork;
-            MotionResult retry = fetchMotion(noTrack);
+            Diag retryDiag = new Diag();
+            retryDiag.startedAt = diag.startedAt;
+            retryDiag.record = diag.record;
+            retryDiag.setStage("retry cover tanpa bukti lagu");
+            diag.setStage("retry cover tanpa bukti lagu");
+            MotionResult retry = fetchMotion(
+                    noTrack, mode, retryDiag);
             if (retry.status == ST_FOUND
                     || retry.status == ST_VERIFIED_PARTIAL
                     || retry.status == ST_TOKEN_FAIL) {
@@ -3399,6 +3941,10 @@ public final class AppleArt {
         }
         boolean downloaded = false;
         if (r.status == ST_FOUND) {
+            diag.setStage("unduh editorial cover");
+            if (r.diag != null) {
+                r.diag.setStage("unduh editorial cover");
+            }
             // Coba semua URL editorial rilisan persis ini
             // (persegi dulu, lalu tall) sebelum menyerah:
             // satu URL/varian gagal tidak boleh membuat
@@ -3439,37 +3985,77 @@ public final class AppleArt {
             if (r.diag != null) {
                 r.diag.source = "unduhan baru editorial dari"
                         + " kandidat terverifikasi";
+                r.diag.backgroundPending = false;
+                r.diag.incomplete = false;
+                r.diag.setStage("selesai cover ketemu");
             }
+            diag.backgroundPending = false;
             recordMotionDiag(app, key, identity,
                     "ketemu", r.diag);
-            return out.getAbsolutePath();
+            return new MotionSyncResult(
+                    out.getAbsolutePath(), false);
+        }
+        if (mode == MODE_FAST
+                && r.status != ST_DEFINITIVE) {
+            Diag outDiag = r.diag == null ? diag : r.diag;
+            outDiag.backgroundPending = true;
+            outDiag.setStage("fallback exhaustive cover");
+            outDiag.extra = (outDiag.extra.isEmpty() ? ""
+                    : outDiag.extra + "; ")
+                    + "jalur cepat: "
+                    + (r.status == ST_FOUND
+                            ? "editorial ketemu, unduhan gagal"
+                            : motionStatusName(r.status))
+                    + ", fallback latar lanjut";
+            diag.backgroundPending = true;
+            diag.incomplete = outDiag.incomplete;
+            diag.seedUsed = outDiag.seedUsed;
+            diag.setStage("fallback exhaustive cover");
+            recordMotionDiag(app, key, identity,
+                    "sedang dicari (fallback latar)", outDiag);
+            return new MotionSyncResult("", true);
         }
         if (r.status == ST_TOKEN_FAIL) {
             // v1.27.4: kegagalan token bukan bukti rilisan;
             // negatif cover TIDAK ditulis, hanya throttle
             // token yang menahan percobaan berikutnya.
+            diag.backgroundPending = false;
+            if (r.diag != null) {
+                r.diag.backgroundPending = false;
+                r.diag.setStage("selesai cover " + motionStatusName(r.status));
+            }
             recordMotionDiag(app, key, identity,
                     "token-gagal, negatif tidak ditulis"
                             + " (throttle token saja)", r.diag);
-            return "";
+            return new MotionSyncResult("", false);
         }
         if (r.status == ST_VERIFIED_PARTIAL) {
             // Rilisan persis terverifikasi kosong di
             // storefront inti, storefront tambahan belum
             // menjawab: jangan kunci negatif; buka
             // berikutnya mencoba storefront tambahan lagi.
+            diag.backgroundPending = false;
+            if (r.diag != null) {
+                r.diag.backgroundPending = false;
+                r.diag.setStage("selesai cover " + motionStatusName(r.status));
+            }
             recordMotionDiag(app, key, identity,
                     "terverifikasi-parsial, negatif tidak"
                             + " ditulis", r.diag);
-            return "";
+            return new MotionSyncResult("", false);
         }
         // v1.29: kandidat 0 bukan bukti ketiadaan, tidak
         // dikunci negatif (lihat barcode).
         if (r.status == ST_NO_MATCH) {
+            diag.backgroundPending = false;
+            if (r.diag != null) {
+                r.diag.backgroundPending = false;
+                r.diag.setStage("selesai cover " + motionStatusName(r.status));
+            }
             recordMotionDiag(app, key, identity,
                     "tidak-cocok/kosong, negatif tidak ditulis",
                     r.diag);
-            return "";
+            return new MotionSyncResult("", false);
         }
         // Beta v1.29.20: sementara-gagal, kandidat-belum-
         // habis, dan unduhan editorial gagal tidak dikunci
@@ -3477,12 +4063,17 @@ public final class AppleArt {
         // terverifikasi-kosong definitif yang dikunci.
         if (r.status == ST_FOUND || r.status == ST_TRANSIENT
                 || r.status == ST_SHORT) {
+            diag.backgroundPending = false;
+            if (r.diag != null) {
+                r.diag.backgroundPending = false;
+                r.diag.setStage("selesai cover " + motionStatusName(r.status));
+            }
             recordMotionDiag(app, key, identity,
                     (r.status == ST_FOUND
                             ? "editorial ketemu, unduhan gagal"
                             : motionStatusName(r.status))
                             + ", negatif tidak ditulis", r.diag);
-            return "";
+            return new MotionSyncResult("", false);
         }
         long duration = NEG_DEFINITIVE_MS;
         p.edit().putLong(key + ":negAt", System.currentTimeMillis())
@@ -3496,11 +4087,16 @@ public final class AppleArt {
                                         ? ": " + r.diag.extra
                                         : ""))
                 .apply();
-        recordMotionDiag(app, key, identity,
+        diag.backgroundPending = false;
+            if (r.diag != null) {
+                r.diag.backgroundPending = false;
+                r.diag.setStage("selesai cover " + motionStatusName(r.status));
+            }
+            recordMotionDiag(app, key, identity,
                 r.status == ST_FOUND
                         ? "editorial ketemu, unduhan gagal"
                         : motionStatusName(r.status), r.diag);
-        return "";
+        return new MotionSyncResult("", false);
     }
 
     private static String sha256Hex(String s) {
@@ -3931,6 +4527,7 @@ public final class AppleArt {
         int titleScore = 0;
         int explicitState = -1;
         String artwork = "";
+        boolean verified = false;
     }
 
     // v1.27.3: kandidat yang sama dipakai cover bergerak
@@ -3964,13 +4561,6 @@ public final class AppleArt {
     // 429. Penunggu menerima hasil yang sama persis
     // (termasuk hasil gagal; hasil gagal tetap tidak masuk
     // CAND_CACHE, jadi buka berikutnya mencari lagi).
-    private static final class CandFlight {
-        final CountDownLatch done = new CountDownLatch(1);
-        volatile SearchState result;
-    }
-
-    private static final Map<String, CandFlight> CAND_INFLIGHT =
-            new HashMap<>();
     // Beta v1.29.19 percepat barcode: retry tanpa bukti
     // lagu memakai kandidat pencarian berbukti lagu yang
     // baru saja jalan untuk rilisan yang sama, bukan
@@ -3994,12 +4584,41 @@ public final class AppleArt {
                 + edition + "|" + id.explicitState;
     }
 
+    /** Beta v1.29.27: satu job kandidat dibagi cover
+     *  dan barcode. Fase cepat selesai/ditunggu lebih
+     *  dulu; fase exhaustive job yang sama lanjut di
+     *  latar tanpa mengulang query berhasil. */
+    private static final class CandJob {
+        final String key;
+        final ReleaseIdentity identity;
+        final SearchState state = new SearchState();
+        final CountDownLatch fastDone = new CountDownLatch(1);
+        final CountDownLatch fullDone = new CountDownLatch(1);
+        volatile boolean cancelled = false;
+        volatile boolean fastSubmitted = false;
+        volatile boolean fullSubmitted = false;
+        volatile boolean fastFinished = false;
+        volatile boolean fullFinished = false;
+        volatile boolean seedUsed = false;
+        volatile String stage = "antre jalur cepat";
+        volatile int priority = PRI_NORMAL;
+        volatile long seq = 0;
+
+        CandJob(String key, ReleaseIdentity identity) {
+            this.key = key;
+            this.identity = identity;
+        }
+    }
+
+    private static final Map<String, CandJob> CAND_JOBS =
+            new HashMap<>();
+
     /** Kandidat judul+artis persis sudah ketemu: berhenti
      *  mencari, jangan bakar kuota iTunes untuk query
      *  redundan yang bisa 429 dan mengunci hasil. */
     private static boolean hasExactCandidate(SearchState st,
                                              ReleaseIdentity id) {
-        for (Candidate c : st.cands.values()) {
+        for (Candidate c : st.candidateList()) {
             // Jumlah lagu wajib kompatibel: Single 1 lagu
             // setitle+seartis bukan bukti rilisan 6 lagu
             // sudah ketemu; berhenti mencari di situ bisa
@@ -4027,39 +4646,115 @@ public final class AppleArt {
 
     private static final class SearchState {
         /** collectionId -> best candidate, first-seen order kept. */
-        final LinkedHashMap<Long, Candidate> cands = new LinkedHashMap<>();
-        int failCount = 0;
+        final LinkedHashMap<Long, Candidate> cands =
+                new LinkedHashMap<>();
+        volatile int failCount = 0;
         /** "ID:429, US:0" ringkas untuk diagnostik tahap. */
         final List<String> queryFails = new ArrayList<>();
-        // v1.27.6 diagnostik cover+barcode: kandidat dekat
-        // yang ditolak gerbang identitas sebelum katalog,
-        // supaya alasan (judul/artis/edisi/tipe/tahun) bisa
-        // dibaca Denny tanpa menebak. Hanya yang dekat
-        // (judul/artis mirip) dan dibatasi 12 teratas.
         final List<String> rejected = new ArrayList<>();
         final List<Integer> rejectedRank = new ArrayList<>();
         final Set<String> rejectedSeen = new HashSet<>();
+        // Beta v1.29.27: query yang sudah berhasil tidak
+        // diulang fase exhaustive; query yang sedang jalan
+        // tidak diduplikasi race/fallback. Set ini dibagi
+        // state pecahan race yang sama.
+        Set<String> queryOk = Collections.synchronizedSet(
+                new HashSet<String>());
+        Set<String> queryInflight = Collections.synchronizedSet(
+                new HashSet<String>());
+        volatile boolean incomplete = false;
+        volatile boolean seedUsed = false;
+        volatile String stage = "";
+
+        SearchState part() {
+            SearchState part = new SearchState();
+            part.queryOk = queryOk;
+            part.queryInflight = queryInflight;
+            return part;
+        }
+
+        boolean claimQuery(String key) {
+            synchronized (queryOk) {
+                if (queryOk.contains(key)
+                        || queryInflight.contains(key)) {
+                    return false;
+                }
+                queryInflight.add(key);
+                return true;
+            }
+        }
+
+        void finishQuery(String key, boolean ok) {
+            synchronized (queryOk) {
+                queryInflight.remove(key);
+                if (ok) queryOk.add(key);
+            }
+        }
 
         void add(Candidate cand) {
-            if (cand == null || cand.id <= 0 || cand.score < 0) return;
-            Candidate old = cands.get(cand.id);
-            if (old == null || cand.score > old.score) {
-                cands.put(cand.id, cand);
+            if (cand == null || cand.id <= 0
+                    || cand.score < 0) return;
+            synchronized (this) {
+                Candidate old = cands.get(cand.id);
+                if (old == null || cand.score > old.score
+                        || (cand.verified && !old.verified)) {
+                    if (old != null && old.verified) {
+                        cand.verified = true;
+                    }
+                    cands.put(cand.id, cand);
+                }
             }
         }
 
         void addRejected(long id, int rank, String text) {
             String seenKey = id + "|" + text;
-            if (id <= 0 || !rejectedSeen.add(seenKey)) return;
-            int at = 0;
-            while (at < rejectedRank.size()
-                    && rejectedRank.get(at) >= rank) at++;
-            rejected.add(at, text);
-            rejectedRank.add(at, rank);
-            while (rejected.size() > 12) {
-                rejected.remove(rejected.size() - 1);
-                rejectedRank.remove(rejectedRank.size() - 1);
+            synchronized (this) {
+                if (id <= 0 || !rejectedSeen.add(seenKey)) {
+                    return;
+                }
+                int at = 0;
+                while (at < rejectedRank.size()
+                        && rejectedRank.get(at) >= rank) at++;
+                rejected.add(at, text);
+                rejectedRank.add(at, rank);
+                while (rejected.size() > 12) {
+                    rejected.remove(rejected.size() - 1);
+                    rejectedRank.remove(
+                            rejectedRank.size() - 1);
+                }
             }
+        }
+
+        boolean hasCandidates() {
+            synchronized (this) { return !cands.isEmpty(); }
+        }
+
+        int candidateCount() {
+            synchronized (this) { return cands.size(); }
+        }
+
+        List<Candidate> candidateList() {
+            synchronized (this) {
+                return new ArrayList<>(cands.values());
+            }
+        }
+
+        SearchState snapshot() {
+            SearchState out = new SearchState();
+            synchronized (this) {
+                out.cands.putAll(cands);
+                out.failCount = failCount;
+                out.queryFails.addAll(queryFails);
+                out.rejected.addAll(rejected);
+                out.rejectedRank.addAll(rejectedRank);
+                out.rejectedSeen.addAll(rejectedSeen);
+                out.incomplete = incomplete;
+                out.seedUsed = seedUsed;
+                out.stage = stage;
+            }
+            out.queryOk = queryOk;
+            out.queryInflight = queryInflight;
+            return out;
         }
     }
 
@@ -4225,29 +4920,46 @@ public final class AppleArt {
     private static JSONArray itunesSearch(String term, String entity,
                                           String country,
                                           SearchState st) {
-        Http h = getHttpRetry("https://itunes.apple.com/search?term="
-                + enc(term) + "&entity=" + entity
-                + "&limit=100&country=" + country, null, 1024 * 1024);
+        String queryKey = "itunes|" + entity + "|" + country
+                + "|" + term;
+        if (!st.claimQuery(queryKey)) return new JSONArray();
+        Http h = getHttpSearch(
+                "https://itunes.apple.com/search?term="
+                        + enc(term) + "&entity=" + entity
+                        + "&limit=100&country=" + country);
         if (h.code != 200) {
-            st.failCount++;
-            if (st.queryFails.size() < 12) {
-                st.queryFails.add(country + ":" + h.code);
+            st.finishQuery(queryKey, false);
+            synchronized (st) {
+                st.failCount++;
+                if (st.queryFails.size() < 12) {
+                    st.queryFails.add(country + ":" + h.code);
+                }
             }
             return null;
         }
         try {
-            JSONArray rs = new JSONObject(h.body).optJSONArray("results");
+            JSONArray rs = new JSONObject(h.body)
+                    .optJSONArray("results");
             if (rs == null) {
-                st.failCount++;
-                if (st.queryFails.size() < 12) {
-                    st.queryFails.add(country + ":tanpa-results");
+                st.finishQuery(queryKey, false);
+                synchronized (st) {
+                    st.failCount++;
+                    if (st.queryFails.size() < 12) {
+                        st.queryFails.add(
+                                country + ":tanpa-results");
+                    }
                 }
+            } else {
+                st.finishQuery(queryKey, true);
             }
             return rs;
         } catch (Throwable t) {
-            st.failCount++;
-            if (st.queryFails.size() < 12) {
-                st.queryFails.add(country + ":parse-gagal");
+            st.finishQuery(queryKey, false);
+            synchronized (st) {
+                st.failCount++;
+                if (st.queryFails.size() < 12) {
+                    st.queryFails.add(country + ":parse-gagal");
+                }
             }
             return null;
         }
@@ -4408,17 +5120,28 @@ public final class AppleArt {
     private static void fillCandDiag(Diag diag, SearchState st,
                                      String source) {
         if (diag == null || st == null) return;
-        diag.candCount = st.cands.size();
+        diag.candCount = st.candidateCount();
         diag.failCount = st.failCount;
         diag.candSource = source;
+        diag.incomplete = st.incomplete;
+        diag.seedUsed = st.seedUsed;
+        if (st.stage != null && !st.stage.isEmpty()) {
+            diag.stage = st.stage;
+        }
+        List<String> failsCopy;
+        List<String> rejectedCopy;
+        synchronized (st) {
+            failsCopy = new ArrayList<>(st.queryFails);
+            rejectedCopy = new ArrayList<>(st.rejected);
+        }
         StringBuilder sb = new StringBuilder();
-        for (String f : st.queryFails) {
+        for (String f : failsCopy) {
             if (sb.length() > 0) sb.append(", ");
             sb.append(f);
         }
         diag.queryFails = sb.toString();
         List<Candidate> ordered =
-                new ArrayList<>(st.cands.values());
+                st.candidateList();
         Collections.sort(ordered,
                 (x, y) -> Integer.compare(y.score, x.score));
         StringBuilder cb = new StringBuilder();
@@ -4432,7 +5155,7 @@ public final class AppleArt {
         }
         diag.candidates = cb.toString();
         StringBuilder rb = new StringBuilder();
-        for (String r : st.rejected) {
+        for (String r : rejectedCopy) {
             if (rb.length() > 0) rb.append(" ;; ");
             rb.append(r);
         }
@@ -4441,6 +5164,11 @@ public final class AppleArt {
 
     private static SearchState collectCandidates(ReleaseIdentity id,
                                                  Diag diag) {
+        return collectCandidates(id, diag, MODE_FULL);
+    }
+
+    private static SearchState collectCandidates(
+            ReleaseIdentity id, Diag diag, int mode) {
         String cacheKey = candidateCacheKey(id);
         if (id.title.isEmpty() && !id.album.isEmpty()) {
             synchronized (CAND_BY_RELEASE) {
@@ -4450,93 +5178,164 @@ public final class AppleArt {
                 if (hit != null && at != null
                         && System.currentTimeMillis() - at
                                 < 10L * 60 * 1000
-                        && !hit.cands.isEmpty()) {
-                    fillCandDiag(diag, hit,
+                        && hit.hasCandidates()) {
+                    SearchState snap = hit.snapshot();
+                    snap.incomplete = false;
+                    fillCandDiag(diag, snap,
                             "cache kandidat (retry tanpa"
                                     + " bukti lagu)");
-                    return hit;
+                    return snap;
                 }
             }
         }
-        while (true) {
-            synchronized (CAND_CACHE) {
-                SearchState hit = CAND_CACHE.get(cacheKey);
-                Long at = CAND_CACHE_AT.get(cacheKey);
-                if (hit != null && at != null
-                        && System.currentTimeMillis() - at
-                                < 10L * 60 * 1000) {
-                    fillCandDiag(diag, hit, "cache kandidat");
-                    return hit;
-                }
+        synchronized (CAND_CACHE) {
+            SearchState hit = CAND_CACHE.get(cacheKey);
+            Long at = CAND_CACHE_AT.get(cacheKey);
+            if (hit != null && at != null
+                    && System.currentTimeMillis() - at
+                            < 10L * 60 * 1000) {
+                SearchState snap = hit.snapshot();
+                snap.incomplete = false;
+                fillCandDiag(diag, snap, "cache kandidat");
+                return snap;
             }
-            CandFlight flight;
-            boolean owner;
-            synchronized (CAND_INFLIGHT) {
-                flight = CAND_INFLIGHT.get(cacheKey);
-                if (flight == null) {
-                    flight = new CandFlight();
-                    CAND_INFLIGHT.put(cacheKey, flight);
-                    owner = true;
-                } else {
-                    owner = false;
-                }
+        }
+        CandJob job;
+        synchronized (CAND_JOBS) {
+            job = CAND_JOBS.get(cacheKey);
+            if (job == null || job.cancelled
+                    || job.fullFinished) {
+                job = new CandJob(cacheKey, id);
+                job.priority = currentPriority();
+                job.seq = currentWorkSeq();
+                CAND_JOBS.put(cacheKey, job);
+            } else if (currentPriority() < job.priority) {
+                job.priority = currentPriority();
+                job.seq = currentWorkSeq();
             }
-            if (!owner) {
-                // Lookup kandidat rilisan yang sama sedang
-                // jalan (motion/barcode): tunggu hasilnya,
-                // jangan query iTunes kedua kalinya. Batas
-                // tunggu longgar; pemilik yang macet di
-                // jaringan akhirnya ditinggal dan dicari
-                // sendiri daripada menggantung selamanya.
-                boolean finished = false;
-                try {
-                    finished = flight.done.await(
-                            240, TimeUnit.SECONDS);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                }
-                if (finished && flight.result != null) {
-                    fillCandDiag(diag, flight.result,
-                            "dedup in-flight motion/barcode");
-                    return flight.result;
-                }
-                if (!finished) {
-                    // Pemilik belum selesai: cari sendiri
-                    // tanpa mendaftar flight baru.
-                    SearchState own = collectCandidatesFresh(id);
-                    fillCandDiag(diag, own,
-                            "cari sendiri (dedup timeout)");
-                    return own;
-                }
-                continue; // pemilik gagal total: coba jadi pemilik
-            }
+        }
+        ensureCandidatePhases(job, mode);
+        CountDownLatch latch = mode == MODE_FAST
+                ? job.fastDone : job.fullDone;
+        long deadline = System.currentTimeMillis()
+                + (mode == MODE_FAST ? 8000L : 300000L);
+        boolean finished = false;
+        while (System.currentTimeMillis() < deadline) {
+            if (diag != null) diag.setStage(job.stage);
             try {
-                SearchState st = collectCandidatesFresh(id);
-                if (!id.title.isEmpty() && !st.cands.isEmpty()) {
-                    synchronized (CAND_BY_RELEASE) {
-                        String rk = releaseCacheKey(id);
-                        CAND_BY_RELEASE.put(rk, st);
-                        CAND_BY_RELEASE_AT.put(rk,
-                                System.currentTimeMillis());
-                    }
-                }
-                if (st.failCount == 0 && !st.cands.isEmpty()) {
-                    synchronized (CAND_CACHE) {
-                        CAND_CACHE.put(cacheKey, st);
-                        CAND_CACHE_AT.put(cacheKey,
-                                System.currentTimeMillis());
-                    }
-                }
-                flight.result = st;
-                fillCandDiag(diag, st, "pencarian baru");
-                return st;
-            } finally {
-                synchronized (CAND_INFLIGHT) {
-                    if (CAND_INFLIGHT.get(cacheKey) == flight) {
-                        CAND_INFLIGHT.remove(cacheKey);
-                    }
-                }
-                flight.done.countDown();
+                finished = latch.await(250,
+                        TimeUnit.MILLISECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+            if (finished) break;
+        }
+        SearchState snap = job.state.snapshot();
+        snap.incomplete = !job.fullFinished;
+        snap.seedUsed = job.seedUsed || snap.seedUsed;
+        snap.stage = job.stage;
+        if (diag != null) {
+            diag.setStage(job.stage);
+            diag.seedUsed = snap.seedUsed;
+        }
+        fillCandDiag(diag, snap,
+                snap.seedUsed && snap.hasCandidates()
+                        ? "kandidat persisten + jalur cepat"
+                : mode == MODE_FAST
+                        ? "jalur cepat (judul persis + race)"
+                        : "fallback lengkap latar");
+        return snap;
+    }
+
+    private static void ensureCandidatePhases(
+            CandJob job, int mode) {
+        boolean submitFast = false;
+        boolean submitFull = false;
+        synchronized (job) {
+            if (job.cancelled || job.fullFinished) return;
+            if (!job.fastSubmitted) {
+                job.fastSubmitted = true;
+                submitFast = true;
+            }
+            if (mode == MODE_FULL && !job.fullSubmitted) {
+                job.fullSubmitted = true;
+                submitFull = true;
+            }
+        }
+        final CandJob fJob = job;
+        if (submitFast) {
+            submitPriority(CAND_IO, job.priority, job.seq,
+                    () -> {
+                        try {
+                            runCandidateFast(fJob);
+                        } catch (Throwable t) {
+                            synchronized (fJob.state) {
+                                fJob.state.failCount++;
+                            }
+                        } finally {
+                            fJob.fastFinished = true;
+                            fJob.fastDone.countDown();
+                            persistStrongCandidates(
+                                    fJob.identity, fJob.state);
+                        }
+                    });
+        }
+        if (submitFull) {
+            submitPriority(CAND_IO, PRI_BACKGROUND, job.seq,
+                    () -> {
+                        try {
+                            // Exhaustive menunggu fase cepat
+                            // job yang sama, lalu lanjut tanpa
+                            // query berhasil diulang.
+                            fJob.fastDone.await();
+                            if (!fJob.cancelled) {
+                                runCandidateFull(fJob);
+                            }
+                        } catch (Throwable t) {
+                            synchronized (fJob.state) {
+                                fJob.state.failCount++;
+                            }
+                        } finally {
+                            fJob.fullFinished = true;
+                            fJob.state.incomplete = false;
+                            if (!fJob.cancelled) {
+                                fJob.stage =
+                                        "pencarian kandidat selesai";
+                                fJob.state.stage = fJob.stage;
+                            }
+                            persistStrongCandidates(
+                                    fJob.identity, fJob.state);
+                            cacheCandidateResult(fJob);
+                            synchronized (CAND_JOBS) {
+                                if (CAND_JOBS.get(fJob.key)
+                                        == fJob) {
+                                    CAND_JOBS.remove(fJob.key);
+                                }
+                            }
+                            fJob.fullDone.countDown();
+                        }
+                    });
+        }
+    }
+
+    private static void cacheCandidateResult(CandJob job) {
+        ReleaseIdentity id = job.identity;
+        SearchState st = job.state.snapshot();
+        st.incomplete = false;
+        if (!id.title.isEmpty() && st.hasCandidates()) {
+            synchronized (CAND_BY_RELEASE) {
+                String rk = releaseCacheKey(id);
+                CAND_BY_RELEASE.put(rk, st);
+                CAND_BY_RELEASE_AT.put(rk,
+                        System.currentTimeMillis());
+            }
+        }
+        if (st.failCount == 0 && st.hasCandidates()) {
+            synchronized (CAND_CACHE) {
+                CAND_CACHE.put(job.key, st);
+                CAND_CACHE_AT.put(job.key,
+                        System.currentTimeMillis());
             }
         }
     }
@@ -4564,6 +5363,154 @@ public final class AppleArt {
             }
         }
         return false;
+    }
+
+    // Beta v1.29.27: kandidat kuat/terverifikasi katalog
+    // disimpan persisten. Membuka album lagi langsung
+    // verifikasi katalog kandidat itu di jalur cepat,
+    // tidak mengulang pencarian semua storefront dari
+    // nol. Seed tetap dinilai ulang releaseScore dan
+    // catalogMatches; kandidat lemah/kembaran tahun
+    // selisih tidak pernah disimpan sebagai seed.
+    private static final long CAND_PERSIST_MS =
+            30L * 24 * 3600 * 1000;
+
+    private static List<String> persistentCandidateKeys(
+            ReleaseIdentity id) {
+        LinkedHashSet<String> keys = new LinkedHashSet<>();
+        keys.add("cand1:" + sha256Hex(releaseCacheKey(id)));
+        keys.add("cand1:" + sha256Hex(candidateCacheKey(id)));
+        return new ArrayList<>(keys);
+    }
+
+    private static void persistCandidate(ReleaseIdentity id,
+                                         Candidate cand,
+                                         boolean verified) {
+        Context ctx = appCtx;
+        if (ctx == null || cand == null || cand.id <= 0) {
+            return;
+        }
+        if (!verified && !strongCandidate(cand, id)) return;
+        try {
+            SharedPreferences p = prefs(ctx);
+            for (String key : persistentCandidateKeys(id)) {
+                LinkedHashMap<Long, JSONObject> byId =
+                        new LinkedHashMap<>();
+                String raw = p.getString(key, "");
+                if (raw != null && !raw.isEmpty()) {
+                    try {
+                        JSONArray arr = new JSONObject(raw)
+                                .optJSONArray("cands");
+                        if (arr != null) {
+                            for (int i = 0; i < arr.length(); i++) {
+                                JSONObject o =
+                                        arr.optJSONObject(i);
+                                if (o != null
+                                        && o.optLong("id") > 0) {
+                                    byId.put(o.optLong("id"), o);
+                                }
+                            }
+                        }
+                    } catch (Throwable ignored) {}
+                }
+                JSONObject old = byId.get(cand.id);
+                boolean wasVerified = old != null
+                        && old.optBoolean("verified");
+                JSONObject o = new JSONObject();
+                o.put("id", cand.id);
+                o.put("name", cand.name);
+                o.put("artist", cand.artist);
+                o.put("trackCount", cand.trackCount);
+                o.put("year", cand.year);
+                o.put("type", cand.type);
+                o.put("explicitState", cand.explicitState);
+                o.put("verified", verified || wasVerified
+                        || cand.verified);
+                byId.remove(cand.id);
+                byId.put(cand.id, o);
+                JSONArray arr = new JSONArray();
+                int n = 0;
+                List<JSONObject> values =
+                        new ArrayList<>(byId.values());
+                for (int i = values.size() - 1;
+                        i >= 0 && n < 4; i--, n++) {
+                    arr.put(values.get(i));
+                }
+                JSONObject root = new JSONObject();
+                root.put("at", System.currentTimeMillis());
+                root.put("cands", arr);
+                p.edit().putString(key, root.toString()).apply();
+            }
+            cand.verified = cand.verified || verified;
+        } catch (Throwable ignored) {}
+    }
+
+    private static void persistStrongCandidates(
+            ReleaseIdentity id, SearchState st) {
+        for (Candidate cand : st.candidateList()) {
+            if (cand.verified || strongCandidate(cand, id)) {
+                persistCandidate(id, cand, cand.verified);
+            }
+        }
+    }
+
+    private static boolean loadPersistentCandidates(
+            ReleaseIdentity id, SearchState st) {
+        Context ctx = appCtx;
+        if (ctx == null) return false;
+        boolean seeded = false;
+        try {
+            SharedPreferences p = prefs(ctx);
+            for (String key : persistentCandidateKeys(id)) {
+                String raw = p.getString(key, "");
+                if (raw == null || raw.isEmpty()) continue;
+                JSONObject root;
+                try {
+                    root = new JSONObject(raw);
+                } catch (Throwable t) {
+                    continue;
+                }
+                long at = root.optLong("at");
+                if (at <= 0 || System.currentTimeMillis() - at
+                        > CAND_PERSIST_MS) {
+                    p.edit().remove(key).apply();
+                    continue;
+                }
+                JSONArray arr = root.optJSONArray("cands");
+                if (arr == null) continue;
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject o = arr.optJSONObject(i);
+                    if (o == null) continue;
+                    Candidate cand = new Candidate();
+                    cand.id = o.optLong("id");
+                    cand.name = o.optString("name");
+                    cand.artist = o.optString("artist");
+                    cand.trackCount = o.optInt("trackCount");
+                    cand.year = o.optInt("year");
+                    cand.type = o.optInt("type", TYPE_UNKNOWN);
+                    cand.explicitState =
+                            o.optInt("explicitState", -1);
+                    cand.verified = o.optBoolean("verified");
+                    cand.titleScore = releaseTitleScore(
+                            cand.name,
+                            !id.album.isEmpty()
+                                    ? id.album : id.title);
+                    cand.score = releaseScore(cand.name,
+                            cand.artist, cand.trackCount,
+                            cand.type == TYPE_SINGLE, cand.year,
+                            cand.explicitState, id);
+                    if (cand.score < 0) continue;
+                    if (!cand.verified
+                            && !strongCandidate(cand, id)) {
+                        continue;
+                    }
+                    st.add(cand);
+                    seeded = true;
+                }
+            }
+        } catch (Throwable ignored) {}
+        if (seeded) st.seedUsed = true;
+        return seeded;
     }
 
     /** Kandidat kuat: identitas persis termasuk tahun
@@ -4619,7 +5566,7 @@ public final class AppleArt {
 
     private static boolean hasStrongCandidate(SearchState st,
                                               ReleaseIdentity id) {
-        for (Candidate c : st.cands.values()) {
+        for (Candidate c : st.candidateList()) {
             if (strongCandidate(c, id)) return true;
         }
         return false;
@@ -4631,7 +5578,7 @@ public final class AppleArt {
      *  belum terbukti) tetap memicu fallback v1.29. */
     private static boolean hasCompleteCandidate(SearchState st,
                                                 ReleaseIdentity id) {
-        for (Candidate c : st.cands.values()) {
+        for (Candidate c : st.candidateList()) {
             if (strongCandidate(c, id)) return true;
             if (c.titleScore >= 90
                     && artistScore(c.artist, id.artist) >= 70
@@ -4791,23 +5738,35 @@ public final class AppleArt {
     private static JSONArray itunesLookup(String query,
                                           String country,
                                           SearchState st) {
-        Http h = getHttpRetry("https://itunes.apple.com/lookup?"
-                + query + "&country=" + country, null,
-                1024 * 1024);
+        String queryKey = "lookup|" + country + "|" + query;
+        if (!st.claimQuery(queryKey)) return new JSONArray();
+        Http h = getHttpSearch(
+                "https://itunes.apple.com/lookup?" + query
+                        + "&country=" + country);
         if (h.code != 200) {
-            st.failCount++;
-            if (st.queryFails.size() < 12) {
-                st.queryFails.add(country + ":lookup" + h.code);
+            st.finishQuery(queryKey, false);
+            synchronized (st) {
+                st.failCount++;
+                if (st.queryFails.size() < 12) {
+                    st.queryFails.add(
+                            country + ":lookup" + h.code);
+                }
             }
             return null;
         }
         try {
             JSONArray rs = new JSONObject(h.body)
                     .optJSONArray("results");
-            if (rs == null) st.failCount++;
+            if (rs == null) {
+                st.finishQuery(queryKey, false);
+                synchronized (st) { st.failCount++; }
+            } else {
+                st.finishQuery(queryKey, true);
+            }
             return rs;
         } catch (Throwable t) {
-            st.failCount++;
+            st.finishQuery(queryKey, false);
+            synchronized (st) { st.failCount++; }
             return null;
         }
     }
@@ -4824,6 +5783,12 @@ public final class AppleArt {
      *  berhenti sesudah batch bila kandidat lengkap. */
     private static void artistLookupAlbums(ReleaseIdentity id,
                                            SearchState st) {
+        artistLookupAlbums(id, st, () -> false);
+    }
+
+    private static void artistLookupAlbums(
+            ReleaseIdentity id, SearchState st,
+            java.util.function.BooleanSupplier cancelled) {
         String artistFirst = firstArtistRaw(id.artist);
         String artistFull = artistQueryTerm(id.artist);
         LinkedHashSet<String> countries = new LinkedHashSet<>(
@@ -4833,6 +5798,7 @@ public final class AppleArt {
         LinkedHashSet<Long> artistIds = new LinkedHashSet<>();
         for (String term : dedupeTerms(artistFull, artistFirst)) {
             for (String country : countries) {
+                if (cancelled.getAsBoolean()) return;
                 JSONArray rs = itunesSearch(term, "musicArtist",
                         country, st);
                 if (rs == null) continue;
@@ -4875,27 +5841,39 @@ public final class AppleArt {
         }
         runSearchBatches(st, tasks, 3,
                 () -> hasCompleteCandidate(st, id)
-                        || st.failCount >= 3);
+                        || st.failCount >= 3,
+                PRI_BACKGROUND, currentWorkSeq(), 0L,
+                cancelled);
     }
 
-    /** Gabung hasil pencarian paralel satu storefront ke
-     *  state utama (hanya di thread pemanggil). */
+    /** Gabung hasil pencarian paralel ke state job.
+     *  Aman dipanggil race terlambat sesudah pemanggil
+     *  jalur cepat sudah lanjut verifikasi katalog. */
     private static void mergeSearch(SearchState into,
                                     SearchState part) {
-        if (part == null) return;
-        for (Candidate c : part.cands.values()) into.add(c);
-        into.failCount += part.failCount;
-        for (String f : part.queryFails) {
-            if (into.queryFails.size() < 12) {
-                into.queryFails.add(f);
+        if (part == null || part == into) return;
+        for (Candidate c : part.candidateList()) into.add(c);
+        List<String> fails;
+        List<String> rejected;
+        List<Integer> ranks;
+        synchronized (part) {
+            fails = new ArrayList<>(part.queryFails);
+            rejected = new ArrayList<>(part.rejected);
+            ranks = new ArrayList<>(part.rejectedRank);
+        }
+        synchronized (into) {
+            into.failCount += part.failCount;
+            for (String f : fails) {
+                if (into.queryFails.size() < 12) {
+                    into.queryFails.add(f);
+                }
             }
         }
-        for (int i = 0; i < part.rejected.size(); i++) {
+        for (int i = 0; i < rejected.size(); i++) {
             into.addRejected(
-                    Math.abs((long) part.rejected.get(i)
+                    Math.abs((long) rejected.get(i)
                             .hashCode()) + 1L,
-                    part.rejectedRank.get(i),
-                    part.rejected.get(i));
+                    ranks.get(i), rejected.get(i));
         }
     }
 
@@ -4917,27 +5895,46 @@ public final class AppleArt {
             SearchState st, List<SearchTask> tasks,
             int batchSize,
             java.util.function.BooleanSupplier stopAfterBatch) {
+        runSearchBatches(st, tasks, batchSize, stopAfterBatch,
+                currentPriority(), currentWorkSeq(), 0L,
+                () -> false);
+    }
+
+    private static void runSearchBatches(
+            SearchState st, List<SearchTask> tasks,
+            int batchSize,
+            java.util.function.BooleanSupplier stopAfterBatch,
+            int priority, long seq, long deadlineMs,
+            java.util.function.BooleanSupplier cancelled) {
         for (int from = 0; from < tasks.size();
                 from += batchSize) {
+            if (cancelled.getAsBoolean()) return;
             int to = Math.min(tasks.size(), from + batchSize);
             List<Future<SearchState>> futures = new ArrayList<>();
             for (int i = from; i < to; i++) {
                 final SearchTask task = tasks.get(i);
-                futures.add(SEARCH_IO.submit(
-                        (Callable<SearchState>) () -> {
-                    SearchState part = new SearchState();
+                futures.add(submitPriority(SEARCH_IO, priority,
+                        seq, (Callable<SearchState>) () -> {
+                    SearchState part = st.part();
                     task.run(part);
                     return part;
                 }));
             }
             for (Future<SearchState> f : futures) {
                 try {
-                    mergeSearch(st, f.get(120, TimeUnit.SECONDS));
+                    long waitMs = deadlineMs > 0
+                            ? Math.max(1L, deadlineMs
+                                    - System.currentTimeMillis())
+                            : 120000L;
+                    mergeSearch(st, f.get(waitMs,
+                            TimeUnit.MILLISECONDS));
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
-                    st.failCount++;
+                    synchronized (st) { st.failCount++; }
+                    return;
                 } catch (Throwable t) {
-                    st.failCount++;
+                    synchronized (st) { st.failCount++; }
+                    f.cancel(true);
                 }
             }
             if (stopAfterBatch != null
@@ -4945,6 +5942,63 @@ public final class AppleArt {
                 return;
             }
         }
+    }
+
+    /** Beta v1.29.27 race jalur cepat: semua tugas
+     *  dikirim sekaligus ke pool prioritas, hasil
+     *  digabung urutan selesai. Berhenti menunggu
+     *  begitu kandidat kuat/lengkap ketemu atau batas
+     *  jalur cepat habis; tugas antre dibatalkan,
+     *  tugas yang sudah jalan boleh menggabung hasil
+     *  terlambat ke job yang sama untuk fallback. */
+    private static void raceSearch(
+            SearchState st, List<SearchTask> tasks,
+            int priority, long seq, long deadlineMs,
+            java.util.function.BooleanSupplier stop,
+            java.util.function.BooleanSupplier cancelled) {
+        List<Future<SearchState>> pending = new ArrayList<>();
+        for (SearchTask taskBox : tasks) {
+            if (cancelled.getAsBoolean()
+                    || stop.getAsBoolean()) break;
+            final SearchTask task = taskBox;
+            pending.add(submitPriority(
+                    SEARCH_IO, priority, seq,
+                    (Callable<SearchState>) () -> {
+                SearchState part = st.part();
+                task.run(part);
+                mergeSearch(st, part);
+                return part;
+            }));
+        }
+        while (!pending.isEmpty()
+                && !stop.getAsBoolean()
+                && !cancelled.getAsBoolean()) {
+            long waitMs = deadlineMs > 0
+                    ? deadlineMs - System.currentTimeMillis()
+                    : 120000L;
+            if (waitMs <= 0) break;
+            boolean progressed = false;
+            for (int i = pending.size() - 1; i >= 0; i--) {
+                Future<SearchState> f = pending.get(i);
+                if (f.isDone()) {
+                    pending.remove(i);
+                    progressed = true;
+                    try { f.get(); }
+                    catch (Throwable ignored) {}
+                }
+            }
+            if (!progressed) {
+                try { Thread.sleep(40); }
+                catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+        }
+        // Antre dibatalkan; yang sudah jalan tidak bisa
+        // dihentikan aman dan hasil terlambatnya tetap
+        // masuk job yang sama lewat mergeSearch di atas.
+        for (Future<SearchState> f : pending) f.cancel(false);
     }
 
     /** Beta v1.29.22: indeks iTunes Search melewatkan
@@ -4967,19 +6021,38 @@ public final class AppleArt {
      *  refresh sekali (dedup antar-thread) lalu hanya
      *  tugas yang ditolak diulang. */
     private static final class CatalogSearchPart {
-        final SearchState part = new SearchState();
+        final SearchState part;
         int code = 0;
         String store = "";
         String term = "";
+
+        CatalogSearchPart() { this(new SearchState()); }
+
+        CatalogSearchPart(SearchState shared) {
+            part = shared == null
+                    ? new SearchState() : shared.part();
+        }
     }
 
     private static CatalogSearchPart catalogSearchOne(
             ReleaseIdentity id, String store, String term,
             String tok) {
-        CatalogSearchPart out = new CatalogSearchPart();
+        return catalogSearchOne(id, store, term, tok, null);
+    }
+
+    private static CatalogSearchPart catalogSearchOne(
+            ReleaseIdentity id, String store, String term,
+            String tok, SearchState shared) {
+        CatalogSearchPart out = new CatalogSearchPart(shared);
         out.store = store;
         out.term = term;
         SearchState st = out.part;
+        String queryKey = "catalog-search|" + store
+                + "|" + term;
+        if (!st.claimQuery(queryKey)) {
+            out.code = 200;
+            return out;
+        }
         String url = "https://amp-api.music.apple.com"
                 + "/v1/catalog/" + store
                 + "/search?term=" + enc(term)
@@ -4987,6 +6060,7 @@ public final class AppleArt {
         Http h = getHttpCatalog(url, tok);
         out.code = h.code;
         if (h.code != 200) {
+            st.finishQuery(queryKey, false);
             st.failCount++;
             if (st.queryFails.size() < 12) {
                 st.queryFails.add(store + ":katalog" + h.code);
@@ -5000,7 +6074,10 @@ public final class AppleArt {
                     : results.optJSONObject("albums");
             JSONArray data = albums == null ? null
                     : albums.optJSONArray("data");
-            if (data == null) return out;
+            if (data == null) {
+                st.finishQuery(queryKey, true);
+                return out;
+            }
             for (int i = 0; i < data.length(); i++) {
                 JSONObject item = data.optJSONObject(i);
                 JSONObject attrs = item == null ? null
@@ -5036,6 +6113,19 @@ public final class AppleArt {
                     int as = artistScore(cand.artist, id.artist);
                     if (ts >= 60 || as >= 70) {
                         cand.titleScore = ts;
+                        if (shared != null) {
+                            shared.addRejected(cand.id,
+                                    ts * 10 + Math.max(as, 0),
+                                    candidateText(cand)
+                                            + " alasan="
+                                            + rejectReason(cand.name,
+                                                    cand.artist,
+                                                    cand.trackCount,
+                                                    attrs.optBoolean(
+                                                            "isSingle"),
+                                                    cand.year, id)
+                                            + " (pencarian katalog)");
+                        }
                         st.addRejected(cand.id,
                                 ts * 10 + Math.max(as, 0),
                                 candidateText(cand)
@@ -5054,8 +6144,11 @@ public final class AppleArt {
                         !id.album.isEmpty() ? id.album : id.title);
                 cand.score = score;
                 st.add(cand);
+                if (shared != null) shared.add(cand);
             }
+            st.finishQuery(queryKey, true);
         } catch (Throwable t) {
+            st.finishQuery(queryKey, false);
             st.failCount++;
             if (st.queryFails.size() < 12) {
                 st.queryFails.add(store + ":katalog-parse-gagal");
@@ -5066,24 +6159,39 @@ public final class AppleArt {
 
     private static List<CatalogSearchPart> catalogSearchBatch(
             ReleaseIdentity id, List<String[]> jobs, String tok) {
+        return catalogSearchBatch(id, jobs, tok, null,
+                currentPriority(), currentWorkSeq(), 0L);
+    }
+
+    private static List<CatalogSearchPart> catalogSearchBatch(
+            ReleaseIdentity id, List<String[]> jobs, String tok,
+            SearchState shared, int priority, long seq,
+            long deadlineMs) {
         List<Future<CatalogSearchPart>> futures = new ArrayList<>();
         for (String[] job : jobs) {
             final String store = job[0];
             final String term = job[1];
-            futures.add(SEARCH_IO.submit(
+            futures.add(submitPriority(SEARCH_IO, priority, seq,
                     (Callable<CatalogSearchPart>) () ->
-                            catalogSearchOne(id, store, term, tok)));
+                            catalogSearchOne(id, store, term,
+                                    tok, shared)));
         }
         List<CatalogSearchPart> parts = new ArrayList<>();
         for (int i = 0; i < futures.size(); i++) {
             try {
-                parts.add(futures.get(i).get(
-                        120, TimeUnit.SECONDS));
+                long waitMs = deadlineMs > 0
+                        ? Math.max(1L, deadlineMs
+                                - System.currentTimeMillis())
+                        : 120000L;
+                parts.add(futures.get(i).get(waitMs,
+                        TimeUnit.MILLISECONDS));
             } catch (Throwable t) {
                 if (t instanceof InterruptedException) {
                     Thread.currentThread().interrupt();
                 }
-                CatalogSearchPart failed = new CatalogSearchPart();
+                futures.get(i).cancel(false);
+                CatalogSearchPart failed =
+                        new CatalogSearchPart(shared);
                 failed.store = jobs.get(i)[0];
                 failed.term = jobs.get(i)[1];
                 failed.part.failCount++;
@@ -5095,11 +6203,22 @@ public final class AppleArt {
 
     private static void catalogSearchAlbums(ReleaseIdentity id,
                                             SearchState st) {
+        catalogSearchAlbums(id, st, () -> false,
+                currentPriority(), currentWorkSeq(), 0L);
+    }
+
+    private static void catalogSearchAlbums(
+            ReleaseIdentity id, SearchState st,
+            java.util.function.BooleanSupplier stop,
+            int priority, long seq, long deadlineMs) {
+        if (stop.getAsBoolean()) return;
         String tok = appleToken(false, null);
         if (tok.isEmpty()) {
-            st.failCount++;
-            if (st.queryFails.size() < 12) {
-                st.queryFails.add("katalog:token-gagal");
+            synchronized (st) {
+                st.failCount++;
+                if (st.queryFails.size() < 12) {
+                    st.queryFails.add("katalog:token-gagal");
+                }
             }
             return;
         }
@@ -5115,31 +6234,47 @@ public final class AppleArt {
                 stores.add(gl.toLowerCase(Locale.ROOT));
             }
         } catch (Throwable ignored) {}
+        // Beta v1.29.27: judul persis istilah pertama,
+        // lalu judul persis + kredit khas, lalu judul
+        // bersih + artis penuh. Job istilah-dulu lintas
+        // storefront, bukan storefront-dulu istilah lemah.
         List<String> terms = new ArrayList<>();
         if (!id.album.isEmpty()) {
-            terms.add(id.album.trim());
-            String clean = cleanTerm(id.album);
-            if (!clean.equals(id.album.trim())) {
-                terms.add(clean + " " + firstArtistRaw(id.artist));
-            }
+            String raw = id.album.trim();
+            terms = dedupeTerms(raw,
+                    raw + " " + distinctArtistRaw(id.artist),
+                    cleanTerm(id.album) + " "
+                            + artistQueryTerm(id.artist));
         } else if (!id.title.isEmpty()) {
-            terms.add(cleanTerm(id.title) + " "
-                    + firstArtistRaw(id.artist));
+            terms = dedupeTerms(
+                    cleanTerm(id.title) + " "
+                            + distinctArtistRaw(id.artist),
+                    cleanTerm(id.title) + " "
+                            + artistQueryTerm(id.artist));
+        }
+        List<String> storeList = new ArrayList<>();
+        for (String store : stores) {
+            if (storeList.size() >= 6) break;
+            storeList.add(store);
         }
         List<String[]> jobs = new ArrayList<>();
-        int storeTried = 0;
-        for (String store : stores) {
-            if (++storeTried > 6) break;
-            for (String term : terms) {
+        for (String term : terms) {
+            for (String store : storeList) {
                 jobs.add(new String[]{store, term});
             }
         }
         boolean tokenRefreshed = false;
         for (int from = 0; from < jobs.size(); from += 3) {
+            if (stop.getAsBoolean()
+                    || hasStrongCandidate(st, id)
+                    || st.failCount >= 18) {
+                return;
+            }
             List<String[]> batch = jobs.subList(from,
                     Math.min(jobs.size(), from + 3));
             List<CatalogSearchPart> parts =
-                    catalogSearchBatch(id, batch, tok);
+                    catalogSearchBatch(id, batch, tok, st,
+                            priority, seq, deadlineMs);
             boolean anyReject = false;
             for (CatalogSearchPart part : parts) {
                 if (part.code == 401 || part.code == 403) {
@@ -5155,9 +6290,12 @@ public final class AppleArt {
                             mergeSearch(st, part.part);
                         }
                     }
-                    st.failCount++;
-                    if (st.queryFails.size() < 12) {
-                        st.queryFails.add("katalog:token-gagal");
+                    synchronized (st) {
+                        st.failCount++;
+                        if (st.queryFails.size() < 12) {
+                            st.queryFails.add(
+                                    "katalog:token-gagal");
+                        }
                     }
                     return;
                 }
@@ -5172,7 +6310,8 @@ public final class AppleArt {
                     }
                 }
                 List<CatalogSearchPart> retried =
-                        catalogSearchBatch(id, retryJobs, tok);
+                        catalogSearchBatch(id, retryJobs, tok, st,
+                                priority, seq, deadlineMs);
                 for (int i = 0; i < retried.size(); i++) {
                     parts.set(retryAt.get(i), retried.get(i));
                 }
@@ -5187,32 +6326,171 @@ public final class AppleArt {
         }
     }
 
-    private static SearchState collectCandidatesFresh(
-            ReleaseIdentity id) {
-        // Beta v1.29.26: token katalog dipanaskan
-        // bersamaan pencarian kandidat iTunes (yang tidak
-        // butuh token), jadi fase katalog tidak lagi
-        // menunggu scrape bundle sesudah pencarian selesai.
+    /** Beta v1.29.27 jalur cepat semua album:
+     *  kandidat persisten kuat/terverifikasi dulu,
+     *  lalu race judul persis + kredit khas ID/US,
+     *  judul bersih + artis penuh + tahun, lagu persis,
+     *  dan pencarian katalog judul persis bersamaan.
+     *  Token katalog dipanaskan bersamaan; iTunes tidak
+     *  menunggu token. Berhenti menunggu begitu kandidat
+     *  kuat ketemu, supaya verifikasi katalog langsung
+     *  jalan tanpa fallback exhaustive. */
+    private static void runCandidateFast(CandJob job) {
+        ReleaseIdentity id = job.identity;
+        SearchState st = job.state;
         warmTokenAsync();
-        SearchState st = new SearchState();
+        job.stage = "kandidat persisten";
+        st.stage = job.stage;
+        job.seedUsed = loadPersistentCandidates(id, st);
+        st.seedUsed = job.seedUsed;
+        if (job.cancelled
+                || hasStrongCandidate(st, id)
+                || hasCompleteCandidate(st, id)) {
+            job.stage = job.seedUsed
+                    ? "kandidat persisten ketemu"
+                    : "jalur cepat selesai";
+            st.stage = job.stage;
+            return;
+        }
+        long started = System.currentTimeMillis();
+        long deadline = started + 6500L;
+        job.stage = "jalur cepat judul persis";
+        st.stage = job.stage;
+        String album = id.album;
+        String title = id.title;
+        boolean albumKnown = !album.isEmpty();
+        boolean titleKnown = !title.isEmpty();
+        String artistFull = artistQueryTerm(id.artist);
+        String distinct = distinctArtistRaw(id.artist);
+        List<SearchTask> tasks = new ArrayList<>();
+        if (albumKnown) {
+            String exact = album.trim() + " " + distinct;
+            String cleanYear = cleanTerm(album) + " "
+                    + artistFull
+                    + (id.year > 0 ? " " + id.year : "");
+            tasks.add(part -> searchAlbums(
+                    exact, "ID", id, part));
+            tasks.add(part -> searchAlbums(
+                    exact, "US", id, part));
+            tasks.add(part -> searchAlbums(
+                    cleanYear, "ID", id, part));
+            tasks.add(part -> searchAlbums(
+                    cleanYear, "US", id, part));
+            if (titleKnown) {
+                String song = cleanTerm(title) + " " + distinct;
+                tasks.add(part -> searchSongs(
+                        song, "ID", id, part));
+                tasks.add(part -> searchSongs(
+                        song, "US", id, part));
+            }
+        } else if (titleKnown) {
+            String exactSong = cleanTerm(title) + " " + distinct;
+            String fullSong = cleanTerm(title) + " " + artistFull;
+            tasks.add(part -> searchSongs(
+                    exactSong, "ID", id, part));
+            tasks.add(part -> searchSongs(
+                    exactSong, "US", id, part));
+            tasks.add(part -> searchSongs(
+                    fullSong, "ID", id, part));
+            tasks.add(part -> searchSongs(
+                    fullSong, "US", id, part));
+        }
+        java.util.function.BooleanSupplier stop = () ->
+                job.cancelled
+                        || hasStrongCandidate(st, id)
+                        || (hasCompleteCandidate(st, id)
+                                && System.currentTimeMillis()
+                                        - started > 2500L);
+        Future<?> catalogFuture = submitPriority(
+                CAND_IO, job.priority, job.seq, () -> {
+            catalogSearchAlbums(id, st,
+                    () -> job.cancelled
+                            || hasStrongCandidate(st, id)
+                            || System.currentTimeMillis()
+                                    > deadline,
+                    job.priority, job.seq, deadline);
+            return null;
+        });
+        raceSearch(st, tasks, job.priority, job.seq,
+                deadline, stop, () -> job.cancelled);
+        while (!catalogFuture.isDone()
+                && !stop.getAsBoolean()
+                && System.currentTimeMillis() < deadline) {
+            try { Thread.sleep(40); }
+            catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+        if (!hasStrongCandidate(st, id) && !job.cancelled
+                && System.currentTimeMillis() < deadline) {
+            LinkedHashSet<String> countries =
+                    new LinkedHashSet<>(scriptCountries(
+                            album + " " + title + " "
+                                    + id.artist));
+            try {
+                String gl = ContentLocale.gl();
+                if (gl != null && gl.length() == 2) {
+                    countries.add(gl.toUpperCase(Locale.ROOT));
+                }
+            } catch (Throwable ignored) {}
+            countries.remove("ID");
+            countries.remove("US");
+            if (!countries.isEmpty()) {
+                job.stage = "jalur cepat storefront bahasa";
+                st.stage = job.stage;
+                String exact = albumKnown
+                        ? album.trim() + " " + distinct
+                        : cleanTerm(title) + " " + distinct;
+                List<SearchTask> scriptTasks = new ArrayList<>();
+                for (String countryBox : countries) {
+                    final String country = countryBox;
+                    scriptTasks.add(part -> {
+                        if (albumKnown) {
+                            searchAlbums(exact, country,
+                                    id, part);
+                        } else {
+                            searchSongs(exact, country,
+                                    id, part);
+                        }
+                    });
+                }
+                raceSearch(st, scriptTasks, job.priority,
+                        job.seq, deadline, stop,
+                        () -> job.cancelled);
+            }
+        }
+        job.stage = hasStrongCandidate(st, id)
+                ? "kandidat kuat ketemu"
+                : "jalur cepat selesai, fallback latar";
+        st.stage = job.stage;
+    }
+
+    /** Beta v1.29.27 fallback exhaustive latar:
+     *  cakupan lama dipertahankan (istilah generik,
+     *  katalog, storefront tambahan, varian judul,
+     *  diskografi artis, semua storefront), tetapi
+     *  prioritas latar, query berhasil jalur cepat
+     *  tidak diulang, dan berhenti antar fase/batch
+     *  bila hasil sudah ketemu. Gerbang identitas
+     *  persis tidak berubah. */
+    private static void runCandidateFull(CandJob job) {
+        ReleaseIdentity id = job.identity;
+        SearchState st = job.state;
+        if (job.cancelled) return;
+        warmTokenAsync();
         String album = id.album;
         String title = id.title;
         boolean albumKnown = !album.isEmpty();
         boolean titleKnown = !title.isEmpty();
         String artistFull = artistQueryTerm(id.artist);
         String artistFirst = firstArtistRaw(id.artist);
-
-        // Beta v1.29.26: pasangan ID+US per istilah jalan
-        // paralel (dulu berurutan; album soundtrack
-        // Deluxe seperti Frozen 2 membayar dua RTT penuh
-        // per istilah sebelum kandidat pertama dinilai).
-        // Set query dan gerbang persis sama; berhenti
-        // sesudah pasangan bila kandidat persis ketemu.
+        java.util.function.BooleanSupplier cancelled =
+                () -> job.cancelled;
+        job.stage = "fallback latar istilah inti";
+        st.stage = job.stage;
         if (albumKnown) {
             String cleanAlbum = cleanTerm(album);
-            // Known year goes in the query itself: Aladdin has
-            // many soundtrack versions and only the exact year
-            // (2019) may supply the cover, never a neighbour.
             List<String> terms = id.year > 0
                     ? dedupeTerms(
                             cleanAlbum + " " + artistFirst
@@ -5223,16 +6501,19 @@ public final class AppleArt {
                             cleanAlbum + " " + artistFull,
                             cleanAlbum + " " + artistFirst);
             for (String termBox : terms) {
+                if (job.cancelled
+                        || hasExactCandidate(st, id)) break;
                 final String term = termBox;
                 runSearchBatches(st, Arrays.asList(
                         part -> searchAlbums(term, "ID", id, part),
                         part -> searchAlbums(term, "US", id, part)),
-                        2, null);
-                if (hasExactCandidate(st, id)) break;
+                        2, null, PRI_BACKGROUND, job.seq, 0L,
+                        cancelled);
             }
-            if (st.cands.isEmpty() && st.failCount < 3) {
+            if (!job.cancelled && !st.hasCandidates()
+                    && st.failCount < 3) {
                 searchAlbums(terms.get(0), "GB", id, st);
-                if (st.cands.isEmpty()) {
+                if (!st.hasCandidates()) {
                     runSearchBatches(st, Arrays.asList(
                             part -> searchAlbums(cleanAlbum,
                                     "ID", id, part),
@@ -5240,39 +6521,37 @@ public final class AppleArt {
                                     "US", id, part),
                             part -> searchAlbums(cleanAlbum,
                                     "GB", id, part)),
-                            3, null);
+                            3, null, PRI_BACKGROUND, job.seq,
+                            0L, cancelled);
                 }
-                if (st.cands.isEmpty()
+                if (!st.hasCandidates()
                         && !cleanAlbum.equals(album.trim())) {
                     final String raw = album.trim() + " "
                             + artistFirst;
                     runSearchBatches(st, Arrays.asList(
                             part -> searchAlbums(raw, "ID", id, part),
                             part -> searchAlbums(raw, "US", id, part)),
-                            2, null);
+                            2, null, PRI_BACKGROUND, job.seq,
+                            0L, cancelled);
                 }
             }
-            if (titleKnown && st.failCount < 3
+            if (!job.cancelled && titleKnown
+                    && st.failCount < 3
                     && !hasExactCandidate(st, id)) {
-                // Song search finds the exact collection through
-                // the track itself (Prince Ali by Will Smith ->
-                // Aladdin 2019, Dance The Night -> Barbie The
-                // Album), where album search by song artist
-                // misses or ranks another version first. Every
-                // result still passes the same strict release
-                // identity and catalog track verification.
                 List<String> songTerms = dedupeTerms(
                         cleanTerm(title) + " " + artistFull,
                         cleanTerm(title) + " " + artistFirst);
                 for (String termBox : songTerms) {
+                    if (job.cancelled
+                            || hasExactCandidate(st, id)) break;
                     final String term = termBox;
                     runSearchBatches(st, Arrays.asList(
                             part -> searchSongs(term, "ID", id, part),
                             part -> searchSongs(term, "US", id, part)),
-                            2, null);
-                    if (hasExactCandidate(st, id)) break;
+                            2, null, PRI_BACKGROUND, job.seq,
+                            0L, cancelled);
                 }
-                if (st.cands.isEmpty()) {
+                if (!st.hasCandidates()) {
                     searchSongs(songTerms.get(0), "GB", id, st);
                 }
             }
@@ -5282,39 +6561,43 @@ public final class AppleArt {
                     cleanTitle + " " + artistFull,
                     cleanTitle + " " + artistFirst);
             for (String termBox : terms) {
+                if (job.cancelled
+                        || hasExactCandidate(st, id)) break;
                 final String term = termBox;
                 runSearchBatches(st, Arrays.asList(
                         part -> searchSongs(term, "ID", id, part),
                         part -> searchSongs(term, "US", id, part)),
-                        2, null);
-                if (hasExactCandidate(st, id)) break;
+                        2, null, PRI_BACKGROUND, job.seq, 0L,
+                        cancelled);
             }
-            if (st.cands.isEmpty() && st.failCount < 3) {
+            if (!job.cancelled && !st.hasCandidates()
+                    && st.failCount < 3) {
                 searchSongs(terms.get(0), "GB", id, st);
-                if (st.cands.isEmpty()) {
+                if (!st.hasCandidates()) {
                     runSearchBatches(st, Arrays.asList(
                             part -> searchSongs(cleanTitle,
                                     "ID", id, part),
                             part -> searchSongs(cleanTitle,
                                     "US", id, part)),
-                            2, null);
+                            2, null, PRI_BACKGROUND, job.seq,
+                            0L, cancelled);
                 }
             }
         }
-
-        // Kembaran Deluxe/bahasa/komposer yang hilang
-        // dari indeks iTunes dicari di katalog Apple
-        // dulu, sebelum storefront tambahan/semua
-        // storefront. Kandidat kuat tahun persis yang
-        // sudah ada tidak diubah jalurnya.
-        if (!hasStrongCandidate(st, id)
+        if (!job.cancelled && !hasStrongCandidate(st, id)
                 && st.failCount < 18) {
-            catalogSearchAlbums(id, st);
+            job.stage = "fallback latar pencarian katalog";
+            st.stage = job.stage;
+            catalogSearchAlbums(id, st, cancelled,
+                    PRI_BACKGROUND, job.seq, 0L);
         }
-
-        if (!hasCompleteCandidate(st, id) && st.failCount < 18) {
+        if (!job.cancelled && !hasCompleteCandidate(st, id)
+                && st.failCount < 18) {
+            job.stage = "fallback latar storefront tambahan";
+            st.stage = job.stage;
             String gl = "";
-            try { gl = ContentLocale.gl(); } catch (Throwable ignored) {}
+            try { gl = ContentLocale.gl(); }
+            catch (Throwable ignored) {}
             LinkedHashSet<String> extra = new LinkedHashSet<>(
                     Arrays.asList("JP", "KR", gl));
             extra.addAll(scriptCountries(album + " " + title
@@ -5328,6 +6611,10 @@ public final class AppleArt {
             for (String countryBox : extra) {
                 final String country = countryBox;
                 tasks.add(part -> {
+                    if (job.cancelled
+                            || hasCompleteCandidate(st, id)) {
+                        return;
+                    }
                     if (albumKnown) {
                         searchAlbums(term, country, id, part);
                     } else {
@@ -5336,19 +6623,13 @@ public final class AppleArt {
                 });
             }
             runSearchBatches(st, tasks, 3,
-                    () -> hasCompleteCandidate(st, id));
+                    () -> hasCompleteCandidate(st, id),
+                    PRI_BACKGROUND, job.seq, 0L, cancelled);
         }
-        // v1.29 fallback umum kandidat kosong/bolong, semua
-        // artis/negara: varian istilah judul (pecahan
-        // kurung/dash/colon) lalu diskografi artis. Urutan
-        // ini menemukan 뛰어(JUMP), In Your Area, Snow
-        // White Mandarin, Dead End/Lost Edition, DEADLINE
-        // hitam, dan rilisan lama BTS/BLACKPINK yang tidak
-        // muncul di indeks pencarian. Penerimaan tidak
-        // dilonggarkan: semua lewat gerbang yang sama.
-        // Beta v1.29.26: varian x negara x album/lagu
-        // jalan paralel batch 3, gabung urutan asal.
-        if (!hasCompleteCandidate(st, id) && st.failCount < 18) {
+        if (!job.cancelled && !hasCompleteCandidate(st, id)
+                && st.failCount < 18) {
+            job.stage = "fallback latar varian judul";
+            st.stage = job.stage;
             LinkedHashSet<String> countries =
                     new LinkedHashSet<>(Arrays.asList("ID", "US"));
             countries.addAll(scriptCountries(album + " " + title
@@ -5363,48 +6644,44 @@ public final class AppleArt {
                 for (String countryBox : countries) {
                     final String country = countryBox;
                     if (albumKnown) {
-                        tasks.add(part -> searchAlbums(
-                                variant + " " + artistFirst,
-                                country, id, part));
+                        tasks.add(part -> {
+                            if (!job.cancelled
+                                    && !hasCompleteCandidate(
+                                            st, id)) {
+                                searchAlbums(
+                                        variant + " " + artistFirst,
+                                        country, id, part);
+                            }
+                        });
                     }
                     if (titleKnown) {
-                        tasks.add(part -> searchSongs(
-                                variant + " " + artistFirst,
-                                country, id, part));
+                        tasks.add(part -> {
+                            if (!job.cancelled
+                                    && !hasCompleteCandidate(
+                                            st, id)) {
+                                searchSongs(
+                                        variant + " " + artistFirst,
+                                        country, id, part);
+                            }
+                        });
                     }
                 }
             }
             runSearchBatches(st, tasks, 3,
                     () -> hasCompleteCandidate(st, id)
-                            || st.failCount >= 3);
+                            || st.failCount >= 3,
+                    PRI_BACKGROUND, job.seq, 0L, cancelled);
         }
-        if (!hasCompleteCandidate(st, id) && st.failCount < 18) {
-            artistLookupAlbums(id, st);
+        if (!job.cancelled && !hasCompleteCandidate(st, id)
+                && st.failCount < 18) {
+            job.stage = "fallback latar diskografi artis";
+            st.stage = job.stage;
+            artistLookupAlbums(id, st, cancelled);
         }
-        // Beta v1.29.19 jalur alternatif umum: rilisan
-        // persis bisa hilang/berubah jumlah lagu di
-        // storefront inti (MAYHEM 14 lagu vs edisi
-        // diperluas) tetapi masih persis di storefront
-        // lain, dan rilisan bahasa (OST Korea 86 lagu,
-        // Snow White Mandarin) hanya ada di storefront
-        // bahasanya. Denny: semua storefront. Dicari
-        // paralel 3 sekaligus (6 memicu 429) (barcode tidak menunggu
-        // ratusan query berurutan), skrip/bahasa judul
-        // paling depan, berhenti begitu kandidat lengkap
-        // ketemu; gerbang identitas persis yang sama,
-        // edisi tetangga tetap tidak bisa masuk.
-        // Beta v1.29.26: jendela geser 3, bukan batch
-        // kaku: storefront lambat tidak lagi menahan
-        // pengiriman storefront berikutnya (dulu batch
-        // menunggu yang paling lambat dari 3, tiap negara
-        // sampai 3 query berurutan). Set query, urutan
-        // pengiriman (skrip/bahasa, locale, lalu daftar
-        // utama) dan batas gagal sama; hasil digabung
-        // urutan selesai, berhenti mengirim begitu
-        // kandidat lengkap ketemu atau gagal >= 18
-        // (429 beruntun: berhenti membakar kuota, hasil
-        // yang sudah ada tetap dipakai, tidak dikunci).
-        if (!hasCompleteCandidate(st, id) && st.failCount < 18) {
+        if (!job.cancelled && !hasCompleteCandidate(st, id)
+                && st.failCount < 18) {
+            job.stage = "fallback latar semua storefront";
+            st.stage = job.stage;
             LinkedHashSet<String> countries =
                     new LinkedHashSet<>(scriptCountries(
                             album + " " + title + " "
@@ -5427,57 +6704,73 @@ public final class AppleArt {
                     ? cleanTerm(title) + " " + artistFirst : "";
             List<String> orderedCountries =
                     new ArrayList<>(countries);
-            CompletionService<SearchState> done =
-                    new ExecutorCompletionService<>(SEARCH_IO);
             List<Future<SearchState>> pending = new ArrayList<>();
             int submitted = 0;
             while ((submitted < orderedCountries.size()
                             || !pending.isEmpty())
+                    && !job.cancelled
                     && !hasCompleteCandidate(st, id)
                     && st.failCount < 18) {
                 while (pending.size() < 3
-                        && submitted < orderedCountries.size()) {
+                        && submitted < orderedCountries.size()
+                        && !job.cancelled) {
                     final String country =
                             orderedCountries.get(submitted++);
-                    pending.add(done.submit(
+                    pending.add(submitPriority(
+                            SEARCH_IO, PRI_BACKGROUND, job.seq,
                             (Callable<SearchState>) () -> {
-                        SearchState part = new SearchState();
-                        if (albumKnown) {
+                        SearchState part = st.part();
+                        if (!job.cancelled && albumKnown
+                                && !hasCompleteCandidate(st, id)) {
                             searchAlbums(albumTerm,
                                     country, id, part);
                         }
-                        if (!hasCompleteCandidate(part, id)
+                        if (!job.cancelled
+                                && !hasCompleteCandidate(part, id)
+                                && !hasCompleteCandidate(st, id)
                                 && titleKnown) {
                             searchSongs(songTerm,
                                     country, id, part);
                         }
-                        if (part.cands.isEmpty()
+                        if (!job.cancelled
+                                && !part.hasCandidates()
                                 && albumKnown
                                 && !albumOnly.equals(albumTerm)) {
                             searchAlbums(albumOnly,
                                     country, id, part);
                         }
+                        mergeSearch(st, part);
                         return part;
                     }));
                 }
                 if (pending.isEmpty()) break;
-                try {
-                    Future<SearchState> finished = done.take();
-                    pending.remove(finished);
-                    mergeSearch(st, finished.get());
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    st.failCount++;
-                    break;
-                } catch (Throwable t) {
-                    st.failCount++;
+                boolean progressed = false;
+                for (int i = pending.size() - 1; i >= 0; i--) {
+                    Future<SearchState> f = pending.get(i);
+                    if (f.isDone()) {
+                        pending.remove(i);
+                        progressed = true;
+                        try { f.get(); }
+                        catch (Throwable t) {
+                            synchronized (st) {
+                                st.failCount++;
+                            }
+                        }
+                    }
+                }
+                if (!progressed) {
+                    try { Thread.sleep(40); }
+                    catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        synchronized (st) { st.failCount++; }
+                        break;
+                    }
                 }
             }
             for (Future<SearchState> f : pending) {
-                f.cancel(true);
+                f.cancel(false);
             }
         }
-        return st;
     }
 
     private static String verifiedText(Candidate cand,
@@ -5707,106 +7000,144 @@ public final class AppleArt {
         return storeSet.toArray(new String[0]);
     }
 
+    private static final class CatalogPending {
+        final String store;
+        final Future<Http> future;
+        final String tok;
+        CatalogPending(String store, Future<Http> future,
+                       String tok) {
+            this.store = store;
+            this.future = future;
+            this.tok = tok;
+        }
+    }
+
+    /** Beta v1.29.27: storefront katalog di-hedge.
+     *  Storefront pertama jalan; bila 1,5 detik belum
+     *  selesai storefront berikut ikut jalan, maksimal
+     *  3 bersamaan. Hasil diproses urutan selesai dan
+     *  editorial/UPC terverifikasi pertama langsung
+     *  dipakai. Storefront US yang macet tidak lagi
+     *  menahan ID/GB. Batas 36 panggilan sesi, refresh
+     *  token sekali, klasifikasi kosong/parsial/token
+     *  sama seperti sebelumnya. */
     private static CatalogWalk walkCatalog(
             ReleaseIdentity id, Candidate cand,
             boolean wantEditorial, CatalogSession session,
             Diag diag) {
         CatalogWalk w = new CatalogWalk();
         String[] stores = catalogStores(id);
+        List<CatalogPending> pending = new ArrayList<>();
         int idx = 0;
-        while (idx < stores.length) {
-            int remaining = 36 - session.calls;
-            if (remaining <= 0) {
-                diag.catalogAdd(stores[idx] + ":batas-katalog");
-                w.capHit = true;
+        long lastLaunch = 0L;
+        while (idx < stores.length || !pending.isEmpty()) {
+            boolean launch = false;
+            if (idx < stores.length && session.calls < 36
+                    && pending.size() < 3
+                    && (pending.isEmpty()
+                            || System.currentTimeMillis()
+                                    - lastLaunch >= 1500L)) {
+                launch = true;
+            }
+            if (launch) {
+                final String store = stores[idx++];
+                final String tokAtLaunch = session.tok;
+                session.calls++;
+                lastLaunch = System.currentTimeMillis();
+                diag.setStage("cek katalog " + store
+                        + " kandidat id=" + cand.id);
+                pending.add(new CatalogPending(store,
+                        submitPriority(CATALOG_IO,
+                                currentPriority(),
+                                currentWorkSeq(),
+                                (Callable<Http>) () ->
+                                        fetchCatalogAlbum(store,
+                                                cand.id,
+                                                tokAtLaunch)),
+                        tokAtLaunch));
+                continue;
+            }
+            if (pending.isEmpty()) {
+                if (idx < stores.length) {
+                    diag.catalogAdd(stores[idx]
+                            + ":batas-katalog");
+                    w.capHit = true;
+                }
                 return w;
             }
-            int batchSize = idx == 0 ? 1 : 3;
-            int to = Math.min(stores.length,
-                    idx + Math.min(batchSize, remaining));
-            List<String> batchStores = new ArrayList<>();
-            List<Future<Http>> futures = new ArrayList<>();
-            final String tokAtLaunch = session.tok;
-            for (int i = idx; i < to; i++) {
-                final String store = stores[i];
-                batchStores.add(store);
-                session.calls++;
-                futures.add(CATALOG_IO.submit(
-                        (Callable<Http>) () -> fetchCatalogAlbum(
-                                store, cand.id, tokAtLaunch)));
-            }
-            Http[] results = new Http[batchStores.size()];
-            for (int i = 0; i < futures.size(); i++) {
+            boolean progressed = false;
+            for (int i = pending.size() - 1; i >= 0; i--) {
+                CatalogPending p = pending.get(i);
+                if (!p.future.isDone()) continue;
+                pending.remove(i);
+                progressed = true;
+                Http h;
                 try {
-                    results[i] = futures.get(i).get(
-                            120, TimeUnit.SECONDS);
+                    h = p.future.get();
                 } catch (Throwable t) {
                     if (t instanceof InterruptedException) {
                         Thread.currentThread().interrupt();
                     }
-                    results[i] = new Http(0, "");
+                    h = new Http(0, "");
                 }
-            }
-            // Token ditolak di batch: refresh sekali untuk
-            // sesi ini (dedup antar cover/barcode), ulangi
-            // hanya storefront yang ditolak.
-            int firstReject = -1;
-            for (int i = 0; i < results.length; i++) {
-                if (results[i].code == 401
-                        || results[i].code == 403) {
-                    firstReject = i;
-                    break;
-                }
-            }
-            if (firstReject >= 0 && !session.tokenRefreshed) {
-                diag.catalogAdd(batchStores.get(firstReject)
-                        + ":" + results[firstReject].code
-                        + "-token-ditolak,refresh");
-                session.tokenRefreshed = true;
-                String fresh = refreshTokenAfterReject(
-                        session.tok, diag);
-                if (fresh.isEmpty()) {
-                    w.tokenFail = true;
-                    return w;
-                }
-                session.tok = fresh;
-                List<Integer> retryAt = new ArrayList<>();
-                List<Future<Http>> retryFutures =
-                        new ArrayList<>();
-                for (int i = 0; i < results.length; i++) {
-                    if (results[i].code == 401
-                            || results[i].code == 403) {
-                        final String store = batchStores.get(i);
-                        retryAt.add(i);
-                        retryFutures.add(CATALOG_IO.submit(
-                                (Callable<Http>) () ->
-                                        fetchCatalogAlbum(store,
-                                                cand.id, fresh)));
-                    }
-                }
-                for (int i = 0; i < retryFutures.size(); i++) {
-                    try {
-                        results[retryAt.get(i)] =
-                                retryFutures.get(i).get(
-                                        120, TimeUnit.SECONDS);
-                    } catch (Throwable t) {
-                        if (t instanceof InterruptedException) {
-                            Thread.currentThread().interrupt();
-                        }
-                        results[retryAt.get(i)] =
-                                new Http(0, "");
-                    }
-                }
-            }
-            // Proses urutan storefront asal: diagnostik dan
-            // titik berhenti sama seperti berurutan.
-            for (int i = 0; i < batchStores.size(); i++) {
-                String store = batchStores.get(i);
-                Http h = results[i];
+                String store = p.store;
+                diag.setStage("cek katalog " + store
+                        + " kandidat id=" + cand.id);
                 if (h.code == 401 || h.code == 403) {
-                    // Token hasil refresh pun ditolak:
-                    // berhenti, jangan bakar katalog dengan
-                    // token mati dan jangan kunci negatif.
+                    if (!p.tok.equals(session.tok)) {
+                        // Diluncurkan token lama sebelum
+                        // refresh: ulangi storefront ini
+                        // token segar, bukan token gagal.
+                        if (session.calls >= 36) {
+                            w.capHit = true;
+                            return w;
+                        }
+                        final String fresh = session.tok;
+                        session.calls++;
+                        lastLaunch = System.currentTimeMillis();
+                        pending.add(new CatalogPending(store,
+                                submitPriority(CATALOG_IO,
+                                        currentPriority(),
+                                        currentWorkSeq(),
+                                        (Callable<Http>) () ->
+                                                fetchCatalogAlbum(
+                                                        store,
+                                                        cand.id,
+                                                        fresh)),
+                                fresh));
+                        continue;
+                    }
+                    if (!session.tokenRefreshed) {
+                        diag.catalogAdd(store + ":" + h.code
+                                + "-token-ditolak,refresh");
+                        session.tokenRefreshed = true;
+                        diag.setStage(
+                                "refresh token katalog");
+                        String fresh = refreshTokenAfterReject(
+                                session.tok, diag);
+                        if (fresh.isEmpty()) {
+                            w.tokenFail = true;
+                            return w;
+                        }
+                        session.tok = fresh;
+                        if (session.calls >= 36) {
+                            w.capHit = true;
+                            return w;
+                        }
+                        session.calls++;
+                        lastLaunch = System.currentTimeMillis();
+                        pending.add(new CatalogPending(store,
+                                submitPriority(CATALOG_IO,
+                                        currentPriority(),
+                                        currentWorkSeq(),
+                                        (Callable<Http>) () ->
+                                                fetchCatalogAlbum(
+                                                        store,
+                                                        cand.id,
+                                                        fresh)),
+                                fresh));
+                        continue;
+                    }
                     diag.catalogAdd(store + ":" + h.code
                             + "-token-ditolak");
                     invalidateToken(session.tok);
@@ -5815,11 +7146,6 @@ public final class AppleArt {
                 }
                 diag.catalogAdd(store + ":" + h.code);
                 if (h.code == 429) {
-                    // 429 satu storefront tidak membatalkan
-                    // storefront lain; editorial/UPC
-                    // terverifikasi di storefront mana pun
-                    // tetap dipakai, kosong terverifikasi +
-                    // unknown = parsial tanpa kunci negatif.
                     w.unknownStore = true;
                     w.transientFail = true;
                     continue;
@@ -5841,9 +7167,6 @@ public final class AppleArt {
                         String catalogReject = catalogRejectReason(
                                 albumObj, attrs, id);
                         if (!catalogReject.isEmpty()) {
-                            // Search metadata and catalog
-                            // identity disagree: never take
-                            // this cover/UPC.
                             diag.catalogAdd(store
                                     + ":identitas-ditolak(id="
                                     + cand.id + " " + cand.name
@@ -5853,6 +7176,8 @@ public final class AppleArt {
                             continue;
                         }
                         w.successData = true;
+                        cand.verified = true;
+                        persistCandidate(id, cand, true);
                         diag.verified = verifiedText(cand, attrs)
                                 + " storefront=" + store;
                         List<String> videos = editorialUrls(attrs);
@@ -5876,6 +7201,9 @@ public final class AppleArt {
                             w.videos = videos;
                             w.upc = upc;
                             w.attrs = attrs;
+                            for (CatalogPending other : pending) {
+                                other.future.cancel(false);
+                            }
                             return w;
                         }
                     } catch (Throwable t) {
@@ -5885,13 +7213,19 @@ public final class AppleArt {
                 } else if (h.code == 404) {
                     w.notFound = true;
                 } else {
-                    // 5xx/jaringan tambahan tidak membatalkan
-                    // inti; US+ID gagal pun GB/JP/KR dicoba.
                     w.unknownStore = true;
                     w.transientFail = true;
                 }
             }
-            idx = to;
+            if (!progressed) {
+                try { Thread.sleep(40); }
+                catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    w.unknownStore = true;
+                    w.transientFail = true;
+                    return w;
+                }
+            }
         }
         return w;
     }
@@ -5899,22 +7233,33 @@ public final class AppleArt {
     private static MotionResult fetchMotion(ReleaseIdentity id) {
         Diag diag = new Diag();
         diag.source = "lookup katalog baru (belum ada file lokal)";
-        MotionResult r = fetchMotionInner(id, diag);
+        MotionResult r = fetchMotionInner(id, diag, MODE_FULL);
+        r.diag = diag;
+        return r;
+    }
+
+    private static MotionResult fetchMotion(
+            ReleaseIdentity id, int mode, Diag diag) {
+        MotionResult r = fetchMotionInner(id, diag, mode);
         r.diag = diag;
         return r;
     }
 
     private static MotionResult fetchMotionInner(
-            ReleaseIdentity id, Diag diag) {
-        SearchState st = collectCandidates(id, diag);
+            ReleaseIdentity id, Diag diag, int mode) {
+        diag.setStage(mode == MODE_FAST
+                ? "jalur cepat kandidat"
+                : "fallback latar kandidat");
+        SearchState st = collectCandidates(id, diag, mode);
         boolean titleKnown = !id.title.isEmpty();
-        if (st.cands.isEmpty()) {
+        if (!st.hasCandidates()) {
             diag.token = "belum diminta (tidak ada kandidat)";
             return new MotionResult(
-                    st.failCount > 0 ? ST_TRANSIENT : ST_NO_MATCH, "");
+                    st.incomplete || st.failCount > 0
+                            ? ST_TRANSIENT : ST_NO_MATCH, "");
         }
 
-        List<Candidate> ordered = new ArrayList<>(st.cands.values());
+        List<Candidate> ordered = st.candidateList();
         // Stable sort: equal scores keep first-seen (query) order.
         Collections.sort(ordered,
                 (x, y) -> Integer.compare(y.score, x.score));
@@ -5952,12 +7297,13 @@ public final class AppleArt {
                 diag.token = "belum diminta (tipe ambigu)";
                 diag.extra = "tipe kandidat ambigu, tidak ditebak";
                 return new MotionResult(
-                        st.failCount > 0
+                        st.incomplete || st.failCount > 0
                                 ? ST_TRANSIENT : ST_NO_MATCH,
                         "");
             }
         }
 
+        diag.setStage("menunggu token katalog");
         String tok = appleToken(false, diag);
         if (tok.isEmpty()) {
             return new MotionResult(ST_TOKEN_FAIL, "");
@@ -6047,7 +7393,8 @@ public final class AppleArt {
             }
         }
 
-        if (verifiedComplete && !verifiedUnknown && !untried
+        if (!st.incomplete && verifiedComplete
+                && !verifiedUnknown && !untried
                 && st.failCount == 0) {
             if (diag.extra.isEmpty()) {
                 diag.extra = "kandidat persis terverifikasi"
@@ -6073,7 +7420,8 @@ public final class AppleArt {
         // punya motion (identitas/metadata bisa saja yang
         // meleset), jadi jangan dikunci berhari-hari.
         return new MotionResult(
-                st.failCount > 0 ? ST_TRANSIENT : ST_NO_MATCH,
+                st.incomplete || st.failCount > 0
+                        ? ST_TRANSIENT : ST_NO_MATCH,
                 "");
     }
 
@@ -6104,21 +7452,32 @@ public final class AppleArt {
     private static InfoResult fetchReleaseInfo(ReleaseIdentity id) {
         Diag diag = new Diag();
         diag.source = "lookup katalog baru (belum ada cache UPC)";
-        InfoResult r = fetchReleaseInfoInner(id, diag);
+        InfoResult r = fetchReleaseInfoInner(id, diag, MODE_FULL);
+        r.diag = diag;
+        return r;
+    }
+
+    private static InfoResult fetchReleaseInfo(
+            ReleaseIdentity id, int mode, Diag diag) {
+        InfoResult r = fetchReleaseInfoInner(id, diag, mode);
         r.diag = diag;
         return r;
     }
 
     private static InfoResult fetchReleaseInfoInner(
-            ReleaseIdentity id, Diag diag) {
-        SearchState st = collectCandidates(id, diag);
-        if (st.cands.isEmpty()) {
+            ReleaseIdentity id, Diag diag, int mode) {
+        diag.setStage(mode == MODE_FAST
+                ? "jalur cepat kandidat"
+                : "fallback latar kandidat");
+        SearchState st = collectCandidates(id, diag, mode);
+        if (!st.hasCandidates()) {
             diag.token = "belum diminta (tidak ada kandidat)";
             return new InfoResult(
-                    st.failCount > 0 ? ST_TRANSIENT : ST_NO_MATCH,
+                    st.incomplete || st.failCount > 0
+                            ? ST_TRANSIENT : ST_NO_MATCH,
                     null);
         }
-        List<Candidate> ordered = new ArrayList<>(st.cands.values());
+        List<Candidate> ordered = st.candidateList();
         Collections.sort(ordered,
                 (x, y) -> Integer.compare(y.score, x.score));
         int bestTitle = 0;
@@ -6139,11 +7498,12 @@ public final class AppleArt {
                 diag.token = "belum diminta (tipe ambigu)";
                 diag.extra = "tipe kandidat ambigu, tidak ditebak";
                 return new InfoResult(
-                        st.failCount > 0
+                        st.incomplete || st.failCount > 0
                                 ? ST_TRANSIENT : ST_NO_MATCH,
                         null);
             }
         }
+        diag.setStage("menunggu token katalog");
         String tok = appleToken(false, diag);
         if (tok.isEmpty()) {
             return new InfoResult(ST_TOKEN_FAIL, null);
@@ -6218,8 +7578,8 @@ public final class AppleArt {
         if (verifiedPartial) {
             return new InfoResult(ST_VERIFIED_PARTIAL, null);
         }
-        if (verifiedKey != null && st.failCount == 0
-                && !transientFail) {
+        if (!st.incomplete && verifiedKey != null
+                && st.failCount == 0 && !transientFail) {
             // Rilisan persis terverifikasi, UPC kosong di
             // semua storefront yang menjawab: definitif
             // kosong (pemanggil tetap negatif pendek
@@ -6234,7 +7594,8 @@ public final class AppleArt {
             return new InfoResult(ST_DEFINITIVE, null);
         }
         return new InfoResult(
-                transientFail || verifiedKey != null
+                st.incomplete || transientFail
+                        || verifiedKey != null
                         ? ST_TRANSIENT : ST_NO_MATCH, null);
     }
 
