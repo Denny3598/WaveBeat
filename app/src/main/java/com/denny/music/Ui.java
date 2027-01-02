@@ -442,10 +442,18 @@ public final class Ui {
     private static void pageSeal(PageAnimState st, View v) {
         if (v == null || v.getWidth() <= 0
                 || v.getHeight() <= 0) return;
-        st.saved.add(new Object[]{v, v.getClipBounds(),
+        Rect savedClip = v.getClipBounds();
+        st.saved.add(new Object[]{v, savedClip,
                 v.getLayerType()});
-        v.setClipBounds(new Rect(0, 0,
-                v.getWidth(), v.getHeight()));
+        Rect seal = new Rect(0, 0,
+                v.getWidth(), v.getHeight());
+        // Beta v1.29.39: clip yang sudah dipasang
+        // pemanggil (halaman detail dipotong di atas
+        // area bottom/minibar supaya area itu tidak ikut
+        // meluncur) dipertahankan sebagai irisan segel,
+        // bukan ditimpa segel layar penuh.
+        if (savedClip != null) seal.intersect(savedClip);
+        v.setClipBounds(seal);
         v.setLayerType(View.LAYER_TYPE_HARDWARE, null);
     }
 

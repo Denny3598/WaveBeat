@@ -136,6 +136,7 @@ public class DetailActivity extends Activity implements Host {
     // + meredup di belakang halaman ini persis mock
     // Pengaturan, dipakai lagi terbalik saat kembali.
     private ImageView pageUnderImg;
+    private FrameLayout pageUnderHolder;
     private boolean pageEnterPending = false;
     private boolean pageClosing = false;
     private int pageBgColor = 0;
@@ -509,10 +510,28 @@ public class DetailActivity extends Activity implements Host {
                     ? root.getHeight()
                     : getResources().getDisplayMetrics()
                             .heightPixels;
-            int cropTop = bottomBar != null
-                    && bottomBar.getTop() > 0
-                    ? bottomBar.getTop() : rootH;
+            // Beta v1.29.39 (Denny: bottom/minibar harus
+            // yang sama, bukan bottom/minibar baru):
+            // cropTop lama membaca bottomBar.getTop()
+            // sebelum layout (0), jadi gambar halaman lama
+            // utuh termasuk bottom/minibar lamanya ikut
+            // bergeser di belakang bottom/minibar halaman
+            // ini -- dobel dan kelihatan meluncur. Sekarang
+            // area bottom/minibar dikeluarkan dari luncuran
+            // seluruhnya: gambar lama + redup dipotong di
+            // atas area itu, halaman ini dipotong di atas
+            // area itu, dan bottom/minibar halaman ini
+            // disembunyikan selama luncuran sehingga yang
+            // terlihat benar-benar bottom/minibar yang sama
+            // dari halaman sebelumnya, diam di tempatnya.
+            // Sesudah mendarat bottom halaman ini tampil di
+            // posisi yang persis sama. Animasi halamannya
+            // sendiri tidak diubah.
+            int cropTop = dockZoneTop(rootH);
+            clipPageAboveDock(cropTop);
+            setDockShownForPageAnim(false);
             FrameLayout underHolder = Ui.pageUnderHolder(this);
+            pageUnderHolder = underHolder;
             FrameLayout.LayoutParams ulp =
                     new FrameLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -543,9 +562,63 @@ public class DetailActivity extends Activity implements Host {
                 if (pageBlocker != null) {
                     pageBlocker.setVisibility(View.GONE);
                 }
+                // Mendarat: bottom/minibar halaman ini
+                // tampil di posisi yang sama persis dengan
+                // yang tadi diam, potongan area dock dilepas.
+                setDockShownForPageAnim(true);
+                if (pageWrap != null) {
+                    pageWrap.setClipBounds(null);
+                }
                 getWindow().setBackgroundDrawable(
                         new ColorDrawable(pageBgColor));
             }, underHolder);
+        }
+    }
+
+    /** Tepi atas area bottom/minibar: mini 58 + jarak 8
+     *  + dock 64 + jarak 10 (+ inset bawah), atau dock
+     *  saja bila tidak ada lagu. Dihitung dari geometri
+     *  tetap, bukan getTop() sebelum layout. Sedikit
+     *  lebih tinggi (6dp) supaya tepi atas minibar lama
+     *  tidak ikut terpotong masuk gambar yang bergeser. */
+    private int dockZoneTop(int rootH) {
+        int zone = PlayerService.currentSong() != null
+                ? Ui.dp(this, 146) : Ui.dp(this, 80);
+        int top = rootH - insetBottomPx - zone;
+        return Math.max(Ui.dp(this, 120),
+                Math.min(rootH, top));
+    }
+
+    /** Potong halaman yang meluncur sebatas area di atas
+     *  bottom/minibar selama animasi masuk/kembali. */
+    private void clipPageAboveDock(int cropTop) {
+        if (pageWrap == null) return;
+        int w = pageWrap.getWidth() > 0
+                ? pageWrap.getWidth()
+                : getResources().getDisplayMetrics()
+                        .widthPixels;
+        pageWrap.setClipBounds(new android.graphics.Rect(
+                0, 0, w, cropTop));
+    }
+
+    /** Bottom/minibar halaman ini selama luncuran:
+     *  disembunyikan supaya yang terlihat bottom/minibar
+     *  yang sama dari halaman sebelumnya, diam; tampil
+     *  lagi sesudah mendarat di posisi yang sama persis,
+     *  keadaan menyusut dipertahankan. */
+    private void setDockShownForPageAnim(boolean shown) {
+        if (bottomBar != null) {
+            bottomBar.setVisibility(shown
+                    ? View.VISIBLE : View.INVISIBLE);
+        }
+        for (FrameLayout c : new FrameLayout[]{
+                compactActiveCircle, compactSearchCircle}) {
+            if (c == null) continue;
+            c.setVisibility(shown && compactProgress > 0f
+                    ? View.VISIBLE : View.INVISIBLE);
+            if (shown && compactProgress <= 0f) {
+                c.setVisibility(View.GONE);
+            }
         }
     }
 
@@ -562,21 +635,47 @@ public class DetailActivity extends Activity implements Host {
         pageClosing = true;
         getWindow().setBackgroundDrawable(
                 new ColorDrawable(Color.TRANSPARENT));
+        // Beta v1.29.39: kembali juga bottom/minibar yang
+        // sama diam -- halaman meluncur hanya di atas area
+        // bottom/minibar, bottom halaman ini disembunyikan
+        // sehingga bottom halaman sebelumnya yang terlihat
+        // diam, gambar lama + redup sebatas area di atasnya.
+        int rootH = root != null && root.getHeight() > 0
+                ? root.getHeight()
+                : getResources().getDisplayMetrics()
+                        .heightPixels;
+        int cropTop = dockZoneTop(rootH);
+        clipPageAboveDock(cropTop);
+        setDockShownForPageAnim(false);
+        if (pageDim != null) {
+            FrameLayout.LayoutParams dlp =
+                    new FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            cropTop);
+            dlp.gravity = Gravity.TOP;
+            pageDim.setLayoutParams(dlp);
+        }
+        if (pageUnderHolder != null) {
+            FrameLayout.LayoutParams ulp =
+                    new FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            cropTop);
+            ulp.gravity = Gravity.TOP;
+            pageUnderHolder.setLayoutParams(ulp);
+        }
         if (pageBlocker != null) {
             pageBlocker.setVisibility(View.VISIBLE);
             pageBlocker.bringToFront();
         }
         // Wadah halaman lama (induk pageUnderImg) yang
         // bergeser kembali, bukan gambarnya sendiri.
-        View under = pageUnderImg != null
+        View under = pageUnderHolder != null
+                ? pageUnderHolder
+                : pageUnderImg != null
                 && pageUnderImg.getParent() instanceof View
                 ? (View) pageUnderImg.getParent()
                 : pageUnderImg;
-        if (under == null && root != null
-                && root.getChildCount() > 0) {
-            // Gambar belum tiba: wadah adalah anak pertama.
-            under = root.getChildAt(0);
-        }
+        if (under == pageDim) under = null;
         Ui.pageExitActivity(this, pageWrap, pageDim,
                 this::finish, under);
     }
