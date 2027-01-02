@@ -208,6 +208,66 @@ public class DetailActivity extends Activity implements Host {
                     return size() > 8;
                 }
             };
+    // Beta v1.29.31: generasi hapus cache yang sudah
+    // diterapkan ke cache hero statis di atas. Hapus
+    // cache dari Pengaturan tidak punya receiver di
+    // halaman ini (broadcast CLEAR_MEMORY_CACHES tidak
+    // didengar DetailActivity), dan instance baru yang
+    // dibuka sesudah hapus cache lahir dengan
+    // seenCacheGen = generasi kini sehingga onResume
+    // tidak melihat perubahan apa pun. Tanpa penanda
+    // statis ini bitmap hero terbaru sebelum hapus
+    // tetap hidup di memori dan dipakai lagi seolah
+    // cache tidak pernah dihapus. Rekonsiliasi jalan
+    // di render/beginArtistHeroSequence/onResume:
+    // semua entri statis dibuang, kecuali satu seed
+    // foto LAMA artis yang sedang dibuka -- seed itu
+    // justru tahap pertama urutan v1.29.24 (foto lama
+    // HD + latar blur berwarna sinkron, tidak putih),
+    // sedangkan foto terbaru dan video tetap diminta
+    // ulang dari jaringan sesudahnya.
+    private static long heroStaticsCacheGen =
+            AppleArt.cacheGeneration();
+
+    private static void reconcileHeroStatics(
+            String... keepOldCovers) {
+        long gen = AppleArt.cacheGeneration();
+        synchronized (HERO_PROCESSED) {
+            if (heroStaticsCacheGen == gen) return;
+            heroStaticsCacheGen = gen;
+            // URL foto lama bisa beda antar render
+            // (thumbnail item -> cover header halaman);
+            // semua varian seed foto lama artis ini
+            // dipertahankan, entri foto terbaru/album
+            // sebelum hapus cache dibuang.
+            java.util.Map<String, Bitmap[]> keep =
+                    new java.util.HashMap<>();
+            if (keepOldCovers != null) {
+                for (String cover : keepOldCovers) {
+                    if (cover == null || cover.isEmpty()) {
+                        continue;
+                    }
+                    String key = cover + "|false|false";
+                    Bitmap[] v = HERO_PROCESSED.get(key);
+                    if (v == null) continue;
+                    boolean valid = true;
+                    for (Bitmap b : v) {
+                        if (b == null || b.isRecycled()) {
+                            valid = false;
+                            break;
+                        }
+                    }
+                    if (valid) keep.put(key, v);
+                }
+            }
+            HERO_PROCESSED.clear();
+            HERO_PROCESSED.putAll(keep);
+        }
+        synchronized (ARTIST_HERO_LATEST) {
+            ARTIST_HERO_LATEST.clear();
+        }
+    }
+
     private String artistHeroSeedSource = "";
     private boolean artistHeroSeedApple = false;
     // Beta v1.29.24 (Denny): urutan hero artis semua
@@ -299,6 +359,18 @@ public class DetailActivity extends Activity implements Host {
     // sebenarnya masih untuk artis yang sama.
     private int artistPhotoState = 0;
     private int artistPhotoSeq = 0;
+    // Beta v1.29.31: video artis sama seperti foto --
+    // permintaan awal sebelum lagu/bukti tampil (sesudah
+    // hapus cache snapshot halaman ikut hilang, jadi
+    // render pertama memang tanpa lagu) tidak boleh
+    // mengunci dedupe. Dulu render final ter-dedupe
+    // oleh permintaan tanpa bukti itu, lalu callback
+    // kosongnya membersihkan kunci tanpa ada yang
+    // meminta ulang: video tidak pernah dicari lagi.
+    // Token sendiri juga membuang callback basi
+    // permintaan sebelumnya/sebelum hapus cache.
+    private boolean artistMotionHadProof = false;
+    private int artistMotionSeq = 0;
     private String artistBgDiagSource = "";
     private String artistPhotoUrl = "";
     private int photoDominantColor = 0;
@@ -412,19 +484,72 @@ public class DetailActivity extends Activity implements Host {
         // Pengaturan -> state halaman ini direset dan
         // cover/barcode/logo/foto mencari ulang, bukan
         // mempertahankan player/path/dedupe lama.
+        // Beta v1.29.31: reset itu belum menyentuh tahap
+        // hero artis. artistOldShown/artistNewestShown/
+        // artistNewestFinal dan artistPhotoUrl lama tetap
+        // true/terisi, jadi urutan terkonfirmasi
+        // v1.29.24 (foto lama HD -> foto terbaru ->
+        // video, latar mengikuti) tidak diulang: video
+        // hasil lookup baru langsung jalan di atas foto
+        // lama yang belum tampil lagi dan foto terbaru
+        // tidak ditahan tahap sebelumnya. Sekarang tahap
+        // diulang dari foto lama: seed foto lama HD yang
+        // bitmapnya sudah terdecode dipasang sinkron
+        // (hero + latar blur berwarna, tidak putih dan
+        // thumbnail kecil tidak direntang), dedupe
+        // foto/video/logo dibuang, lalu render meminta
+        // foto terbaru dan video lagi untuk semua artis.
+        // Seed tidak ada (sudah terevict): gambar dan
+        // latar berwarna yang sedang tampil dipertahankan
+        // sebagai penahan selagi foto lama HD diunduh
+        // ulang, tidak dikosongkan ke putih.
         if (seenCacheGen != AppleArt.cacheGeneration()) {
             seenCacheGen = AppleArt.cacheGeneration();
-            synchronized (HERO_PROCESSED) {
-                HERO_PROCESSED.clear();
+            Bitmap[] oldSeed = null;
+            if (pageIsArtist && !artistOldCover.isEmpty()) {
+                oldSeed = heroProcessedGet(
+                        artistOldCover + "|false|false");
+                if (oldSeed != null
+                        && Math.max(oldSeed[0].getWidth(),
+                                oldSeed[0].getHeight())
+                                < 400) {
+                    oldSeed = null;
+                }
+                if (oldSeed == null
+                        && artistOldCover.equals(
+                                artistHeroSeedSource)
+                        && heroRawBitmap != null
+                        && !heroRawBitmap.isRecycled()
+                        && heroFadedBitmap != null
+                        && !heroFadedBitmap.isRecycled()
+                        && heroBackdropPhoto != null
+                        && !heroBackdropPhoto.isRecycled()
+                        && Math.max(heroRawBitmap.getWidth(),
+                                heroRawBitmap.getHeight())
+                                >= 400) {
+                    oldSeed = new Bitmap[]{heroRawBitmap,
+                            heroFadedBitmap,
+                            heroBackdropPhoto};
+                }
             }
-            synchronized (ARTIST_HERO_LATEST) {
-                ARTIST_HERO_LATEST.clear();
-            }
+            reconcileHeroStatics(pageIsArtist
+                    ? new String[]{artistOldCover,
+                            detailCoverUrl, item.thumbnail,
+                            detail == null ? ""
+                                    : detail.thumbnail}
+                    : new String[0]);
             signatureBitmap = null;
             signatureBitmapFor = "";
             signatureFor = "";
             signatureUrl = "";
+            signatureColor = 0;
             heroBitmapKey = "";
+            heroBitmapRetry = 0;
+            heroBitmapRetryKey = "";
+            // Callback bitmap hero sebelum hapus cache
+            // tidak boleh memasang foto terbaru lama
+            // mendahului tahap foto lama.
+            heroGen++;
             barcodeCacheKey = "";
             barcodeCacheInfo = null;
             barcodeRequestedKey = "";
@@ -439,6 +564,18 @@ public class DetailActivity extends Activity implements Host {
             artistPhotoState = 0;
             artistPhotoSeq++;
             artistPhotoRequestedFor = "";
+            artistPhotoHadProof = false;
+            artistPhotoUrl = "";
+            artistMotionSeq++;
+            artistMotionHadProof = false;
+            artistOldShown = false;
+            artistNewestShown = false;
+            artistNewestFinal = false;
+            artistHeroSeedSource = "";
+            artistHeroSeedApple = false;
+            artistBgDiagSource = "";
+            artistBackdropAvg = 0;
+            photoDominantColor = 0;
             pendingArtistPhotoUrl = "";
             pendingArtistMotionPath = "";
             pendingArtistMotionKey = "";
@@ -446,9 +583,50 @@ public class DetailActivity extends Activity implements Host {
                     pendingArtistPhotoTimeout);
             mainHandler.removeCallbacks(
                     pendingArtistMotionTimeout);
+            if (pageIsArtist) heroMotionArgs = null;
             stopHeroMotion();
+            if (pageIsArtist && oldSeed != null) {
+                installArtistHeroSeed(
+                        firstNonEmpty(artistStageTitle,
+                                heroTitle, item.title),
+                        artistOldCover, false,
+                        oldSeed[0], oldSeed[1], oldSeed[2]);
+                artistOldShown = true;
+                ImageView heroImg = findHeroImage();
+                if (heroImg != null) {
+                    heroImg.animate().cancel();
+                    heroImg.setImageBitmap(oldSeed[1]);
+                }
+            }
+            if (pageIsArtist && heroContainer != null) {
+                // Signature lama dari cache yang dihapus
+                // tidak dipertahankan: nama tampil lagi
+                // selagi signature dicari ulang, crossfade
+                // seperti biasa saat tiba.
+                for (int i = 0;
+                        i < heroContainer.getChildCount();
+                        i++) {
+                    View c = heroContainer.getChildAt(i);
+                    if ("artistLogo".equals(c.getTag())) {
+                        c.animate().cancel();
+                        ((ImageView) c).setImageBitmap(null);
+                        c.setAlpha(1f);
+                        c.setVisibility(View.GONE);
+                    } else if ("artistName".equals(
+                            c.getTag())) {
+                        c.animate().cancel();
+                        c.setAlpha(1f);
+                        c.setVisibility(View.VISIBLE);
+                    }
+                }
+            }
             if (detail != null && !offlineBlocked) {
                 render(detail, false);
+                if (pageIsArtist && oldSeed != null) {
+                    applyDynamicContrast(oldSeed[0]);
+                    applyArtistNameContrast(oldSeed[0]);
+                    applyArtistPlayColor();
+                }
             }
         }
         refreshDetailMini();
@@ -457,8 +635,37 @@ public class DetailActivity extends Activity implements Host {
             barcodePendingArgs = null;
             requestBarcode(a[0], a[1], a[2], a[3], a[4]);
         }
+        // Beta v1.29.31: kembali ke halaman artis (dari
+        // Pengaturan/pemutar/halaman lain) meminta lagi
+        // foto/video yang belum selesai. onPause selalu
+        // menghentikan player video dan membersihkan
+        // kunci permintaannya, tetapi dulu onResume
+        // hanya memulai ulang cover bergerak album
+        // (heroMotionArgs), jadi video artis tidak
+        // pernah jalan lagi sampai render berikutnya --
+        // termasuk sesudah hapus cache. Foto yang sudah
+        // selesai tidak diminta ulang (tidak crossfade
+        // ke gambar yang sama); dedupe berbukti di
+        // loadArtistMotion menahan permintaan ganda.
+        if (pageIsArtist && detail != null
+                && !offlineBlocked && !destroyed) {
+            String artistTitle = firstNonEmpty(
+                    detail.title, item.title, heroTitle);
+            if (artistPhotoState == 0
+                    && !artistTitle.isEmpty()) {
+                loadArtistPhoto(artistTitle,
+                        firstNonEmpty(detailCoverUrl,
+                                detail.thumbnail,
+                                item.thumbnail));
+            }
+            if (heroMotionPlayer == null
+                    && !artistTitle.isEmpty()) {
+                loadArtistMotion(artistTitle);
+            }
+        }
         // Cover bergerak hanya jalan saat halaman terlihat.
-        if (heroMotionArgs != null && heroMotionPlayer == null
+        if (!pageIsArtist && heroMotionArgs != null
+                && heroMotionPlayer == null
                 && !offlineBlocked) {
             loadHeroMotion(heroMotionArgs[0], heroMotionArgs[1],
                     heroMotionArgs[2], heroMotionArgs[3]);
@@ -1287,6 +1494,18 @@ public class DetailActivity extends Activity implements Host {
         // sama-sama true; artis tetap false.
         coverBlendPage = isAlbum || isPlaylist || isPodcast;
         updateBgFade();
+        // Beta v1.29.31: halaman yang dibuka lagi
+        // sesudah hapus cache (instance baru, onResume
+        // tidak melihat generasi berubah) tetap
+        // membuang cache hero statis sebelum hapus,
+        // kecuali seed foto lama artis ini. Foto
+        // terbaru/video sesudah itu diminta ulang oleh
+        // loadArtistPhoto/loadArtistMotion di bawah
+        // karena state/dedupe instance ini masih awal.
+        reconcileHeroStatics(isArtist
+                ? new String[]{cover, artistOldCover,
+                        item.thumbnail}
+                : new String[0]);
 
         // Update progresif (daftar lagu ditukar/dilengkapi,
         // meta menyusul) TIDAK membangun ulang hero: subtree
@@ -2524,12 +2743,19 @@ public class DetailActivity extends Activity implements Host {
             if (!nz(s.album).isEmpty()) titles.add(s.album);
         }
         final int gen = loadGen;
+        // Beta v1.29.31: generasi hapus cache ikut
+        // kunci + guard callback, supaya signature
+        // dari sebelum hapus tidak terpasang lagi dan
+        // render sesudah hapus benar-benar mencari
+        // ulang walau judul/loadGen sama.
+        final long cacheGen = AppleArt.cacheGeneration();
         String logoKey = title + "|" + titles.hashCode()
-                + "|" + gen;
+                + "|" + gen + "|" + cacheGen;
         if (logoKey.equals(logoRequestedKey)) return;
         logoRequestedKey = logoKey;
         AppleArt.artistLogo(this, title, titles, url -> {
             if (destroyed || url.isEmpty() || gen != loadGen
+                    || cacheGen != AppleArt.cacheGeneration()
                     || !title.equals(firstNonEmpty(
                             detail == null ? "" : detail.title,
                             item.title))) return;
@@ -2558,7 +2784,9 @@ public class DetailActivity extends Activity implements Host {
                 return;
             }
             Img.load(url, 1000, bmp -> {
-                if (bmp == null || destroyed || gen != loadGen) {
+                if (bmp == null || destroyed || gen != loadGen
+                        || cacheGen
+                                != AppleArt.cacheGeneration()) {
                     return;
                 }
                 applySignature(title, url, bmp, hero, lg, nm,
@@ -2647,6 +2875,9 @@ public class DetailActivity extends Activity implements Host {
         artistHeroSeedSource = source;
         artistHeroSeedApple = apple;
         if (apple) artistPhotoUrl = source;
+        // Warna Putar mengikuti tahap yang tampil:
+        // foto lama dulu, lalu diperbarui foto terbaru.
+        photoDominantColor = dominantColor(raw);
         if (bgBlur != null && blurred != null
                 && !blurred.isRecycled()) {
             bgBlur.animate().cancel();
@@ -2666,10 +2897,25 @@ public class DetailActivity extends Activity implements Host {
      *  kunjungan sebelumnya tidak dipasang duluan. */
     private void beginArtistHeroSequence(
             String title, String cover) {
+        // Beta v1.29.31: buka lagi sesudah hapus cache
+        // membuang hero statis sebelum hapus kecuali
+        // seed foto lama ini (lihat reconcileHeroStatics).
+        reconcileHeroStatics(cover, item.thumbnail);
         mainHandler.removeCallbacks(
                 pendingArtistPhotoTimeout);
         mainHandler.removeCallbacks(
                 pendingArtistMotionTimeout);
+        // Hero dibangun ulang selagi video tidak jalan
+        // (mis. player dihentikan onPause): kunci
+        // permintaan video lama tidak boleh menahan
+        // permintaan baru di render ini. Video yang
+        // sedang jalan tidak disentuh.
+        if (heroMotionPlayer == null) {
+            heroMotionFor = "";
+            heroMotionRequestedKey = "";
+            artistMotionHadProof = false;
+            artistMotionSeq++;
+        }
         artistStageTitle = nz(title);
         artistOldCover = nz(cover);
         artistOldShown = false;
@@ -2736,7 +2982,25 @@ public class DetailActivity extends Activity implements Host {
                 return true;
             }
         }
+        // Beta v1.29.31: thumbnail yang sama bisa
+        // tersimpan di ukuran kartu (160) sesudah
+        // hapus cache lalu pengguna menelusuri lagi ke
+        // artis ini; cari semua ukuran kecil yang
+        // mungkin supaya latar blur berwarna tetap
+        // terpasang sinkron, bukan putih menunggu
+        // unduhan foto lama HD. Thumbnail kecil ini
+        // hanya jadi latar blur, tidak direntang jadi
+        // hero.
         Bitmap small = Img.peekDisk(cover, 320);
+        if (small == null || small.isRecycled()) {
+            small = Img.peekDisk(cover, 160);
+        }
+        if (small == null || small.isRecycled()) {
+            small = Img.peek(Img.thumb(cover, 160));
+        }
+        if (small == null || small.isRecycled()) {
+            small = Img.peek(Img.thumb(cover, 320));
+        }
         if (small != null && !small.isRecycled()) {
             float seamF = (float) getResources()
                     .getDisplayMetrics().widthPixels
@@ -3456,8 +3720,10 @@ public class DetailActivity extends Activity implements Host {
         artistPhotoHadProof = !titles.isEmpty();
         artistPhotoState = 1;
         final int seq = ++artistPhotoSeq;
+        final long cacheGen = AppleArt.cacheGeneration();
         AppleArt.artistPhotoUrl(this, title, titles, url -> {
             if (destroyed || seq != artistPhotoSeq
+                    || cacheGen != AppleArt.cacheGeneration()
                     || !pageIsArtist
                     || !title.equals(artistPhotoRequestedFor)) {
                 return;
@@ -3629,8 +3895,18 @@ public class DetailActivity extends Activity implements Host {
     }
 
     private void loadArtistMotion(String title) {
+        // Halaman artis tidak memakai args cover
+        // bergerak album; args basi tidak boleh
+        // memulai video album di atas hero artis
+        // saat onResume.
+        heroMotionArgs = null;
         final String key = "artist|" + nz(title).trim()
                 .toLowerCase(java.util.Locale.ROOT);
+        List<String> titles = new ArrayList<>();
+        for (Api.Item song : originalSongs) {
+            if (!nz(song.title).isEmpty()) titles.add(song.title);
+            if (!nz(song.album).isEmpty()) titles.add(song.album);
+        }
         if (key.equals(heroMotionFor)
                 && heroMotionPlayer != null
                 && !heroMotionPath.isEmpty()
@@ -3649,8 +3925,17 @@ public class DetailActivity extends Activity implements Host {
             }
             return;
         }
+        // Beta v1.29.31: dedupe hanya untuk permintaan
+        // berbukti (atau bukti memang belum ada).
+        // Permintaan pertama tanpa judul bukti --
+        // render memuat sesudah hapus cache, snapshot
+        // halaman ikut hilang -- dijawab kosong oleh
+        // AppleArt; render final berbukti harus naik
+        // jadi permintaan baru, bukan ter-dedupe lalu
+        // ditinggal callback kosong permintaan pertama.
         if (key.equals(heroMotionRequestedKey)
                 && key.equals(heroMotionFor)
+                && (artistMotionHadProof || titles.isEmpty())
                 && resumed && !destroyed && !offlineBlocked) {
             attachHeroSurfaceListener();
             flushPendingArtistMotion(false);
@@ -3660,15 +3945,23 @@ public class DetailActivity extends Activity implements Host {
         if (!resumed || destroyed || offlineBlocked) return;
         heroMotionFor = key;
         heroMotionRequestedKey = key;
-        List<String> titles = new ArrayList<>();
-        for (Api.Item song : originalSongs) {
-            if (!nz(song.title).isEmpty()) titles.add(song.title);
-            if (!nz(song.album).isEmpty()) titles.add(song.album);
-        }
+        artistMotionHadProof = !titles.isEmpty();
+        final int seq = ++artistMotionSeq;
+        final long cacheGen = AppleArt.cacheGeneration();
         AppleArt.artistMotionFile(this, title, titles, path -> {
+            // Callback permintaan yang sudah digantikan
+            // (bukti tiba / hapus cache / hero dibangun
+            // ulang) tidak boleh membersihkan kunci
+            // permintaan kini atau memasang file video
+            // dari cache yang sudah dihapus.
+            if (seq != artistMotionSeq
+                    || cacheGen != AppleArt.cacheGeneration()) {
+                return;
+            }
             if (path.isEmpty()
                     && key.equals(heroMotionRequestedKey)) {
                 heroMotionRequestedKey = "";
+                artistMotionHadProof = false;
             }
             if (destroyed || !resumed || path.isEmpty()
                     || !key.equals(heroMotionFor)
