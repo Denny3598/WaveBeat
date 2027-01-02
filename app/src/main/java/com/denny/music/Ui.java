@@ -319,6 +319,26 @@ public final class Ui {
         return img;
     }
 
+    /** Wadah gambar halaman lama: dipasang dan mulai
+     *  bergeser bersama luncuran masuk SEBELUM tangkapan
+     *  PixelCopy selesai (Beta v1.29.38, jahitan awal:
+     *  menunggu tangkapan membuat halaman lama diam
+     *  terang lalu halaman baru tiba-tiba hampir penuh,
+     *  tidak seperti mock Pengaturan yang mulai di frame
+     *  yang sama saat diketuk). Gambar yang tiba
+     *  belakangan dimasukkan ke wadah ini, jadi posisinya
+     *  selalu persis mengikuti fraksi luncuran yang
+     *  sedang berjalan, termasuk bila kembali ditekan di
+     *  tengah luncuran masuk. */
+    public static FrameLayout pageUnderHolder(Context ctx) {
+        FrameLayout holder = new FrameLayout(ctx);
+        holder.setClickable(false);
+        holder.setFocusable(false);
+        holder.setImportantForAccessibility(
+                View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        return holder;
+    }
+
     /** Daur ulang gambar halaman lama milik activity. */
     public static void recyclePageUnder(ImageView img) {
         if (img != null && img.getTag() instanceof Bitmap) {
@@ -429,11 +449,16 @@ public final class Ui {
         v.setLayerType(View.LAYER_TYPE_HARDWARE, null);
     }
 
-    /** mode: 0 masuk, 1 keluar, 2 kembali-tampil. */
+    /** mode: 0 masuk, 1 keluar, 2 kembali-tampil.
+     *  keepSealed: segel clip/lapisan TIDAK dilepas
+     *  sebelum end berjalan (keluar antar-activity:
+     *  end = finish(); melepas segel dulu membuat latar
+     *  berwarna menjulur lagi satu frame sesudah halaman
+     *  lama tampil penuh -- jahitan akhir video Denny). */
     private static void pageAnim(final Context ctx,
             final View main, final View dim,
             final Runnable end, final View[] under,
-            final int mode) {
+            final int mode, final boolean keepSealed) {
         if (main == null) {
             if (end != null) end.run();
             return;
@@ -540,7 +565,9 @@ public final class Ui {
                     if (PAGE_ANIMS.get(main) == st) {
                         PAGE_ANIMS.remove(main);
                     }
-                    st.restore();
+                    if (!keepSealed || cancelled[0]) {
+                        st.restore();
+                    }
                     if (!cancelled[0]) {
                         applyFinal.run();
                         if (end != null) end.run();
@@ -593,21 +620,33 @@ public final class Ui {
     public static void pageEnter(Context ctx, View entering,
                                  View dim, Runnable end,
                                  View... under) {
-        pageAnim(ctx, entering, dim, end, under, 0);
+        pageAnim(ctx, entering, dim, end, under, 0, false);
     }
 
     /** Halaman kembali: kebalikan persis pageEnter. */
     public static void pageExit(Context ctx, View exiting,
                                 View dim, Runnable end,
                                 View... under) {
-        pageAnim(ctx, exiting, dim, end, under, 1);
+        pageAnim(ctx, exiting, dim, end, under, 1, false);
+    }
+
+    /** Keluar antar-activity: segel tetap terpasang
+     *  sampai end (finish) berjalan, latar jendela tetap
+     *  transparan, dan transisi sistem dimatikan
+     *  SEBELUM finish oleh pemanggil -- tidak ada
+     *  snapshot jendela sistem yang menganimasikan
+     *  bidang berwarna sesudah luncuran selesai. */
+    public static void pageExitActivity(Context ctx,
+            View exiting, View dim, Runnable end,
+            View... under) {
+        pageAnim(ctx, exiting, dim, end, under, 1, true);
     }
 
     /** Halaman lama kembali tampil dari geseran 25%
      *  kiri + alpha 0,55 ke tempatnya. */
     public static void pageReturn(Context ctx, View v,
                                   Runnable end) {
-        pageAnim(ctx, v, null, end, null, 2);
+        pageAnim(ctx, v, null, end, null, 2, false);
     }
 
     /** Halaman lama dipulihkan seketika (overlay ditutup

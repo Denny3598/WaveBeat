@@ -140,28 +140,36 @@ public class SettingsActivity extends Activity {
                 1f - old.getTranslationX() / Math.max(1,
                         getResources().getDisplayMetrics()
                                 .widthPixels))));
-        if (pageUnderImg != null) {
-            if (pageUnderImg.getParent()
+        View underView = pageUnderImg != null
+                && pageUnderImg.getParent() instanceof View
+                ? (View) pageUnderImg.getParent()
+                : pageUnderImg;
+        if (underView != null) {
+            if (underView.getParent()
                     instanceof ViewGroup) {
-                ((ViewGroup) pageUnderImg.getParent())
-                        .removeView(pageUnderImg);
+                ((ViewGroup) underView.getParent())
+                        .removeView(underView);
             }
-            stage.addView(pageUnderImg, Ui.matchParent());
+            stage.addView(underView, Ui.matchParent());
         }
         stage.addView(dim, Ui.matchParent());
         stage.addView(old, Ui.matchParent());
         stage.addView(Ui.pageBlocker(this), Ui.matchParent());
         setContentView(stage);
-        Ui.pageExit(this, old, dim, this::finish,
-                pageUnderImg);
+        View under = pageUnderImg != null
+                && pageUnderImg.getParent() instanceof View
+                ? (View) pageUnderImg.getParent()
+                : pageUnderImg;
+        Ui.pageExitActivity(this, old, dim, this::finish,
+                under);
     }
 
     @Override
     public void finish() {
-        super.finish();
-        // Animasi halaman level konten; jendela tidak
-        // ikut beranimasi sistem.
+        // Transisi sistem dimatikan SEBELUM finish
+        // (Beta v1.29.38 jahitan akhir).
         Ui.noWindowTransition(this);
+        super.finish();
     }
 
     @Override
@@ -471,41 +479,44 @@ public class SettingsActivity extends Activity {
             FrameLayout stage = new FrameLayout(this);
             View dim = Ui.pageDim(this);
             pageUnderDim = dim;
+            // Beta v1.29.38: luncuran mulai sekarang,
+            // wadah halaman lama bergeser sejak frame
+            // pertama; gambar PixelCopy yang tiba
+            // belakangan masuk ke wadah yang sama.
+            FrameLayout underHolder = Ui.pageUnderHolder(this);
+            stage.addView(underHolder, Ui.matchParent());
             stage.addView(dim, Ui.matchParent());
             stage.addView(root, Ui.matchParent());
-            stage.addView(Ui.pageBlocker(this),
-                    Ui.matchParent());
-            // Di luar kanan sejak frame pertama selagi
-            // gambar halaman lama diambil.
+            View enterBlocker = Ui.pageBlocker(this);
+            stage.addView(enterBlocker, Ui.matchParent());
             root.setTranslationX(getResources()
                     .getDisplayMetrics().widthPixels);
             setContentView(stage);
             Ui.takePageUnder(bmp -> {
-                if (pageClosing || isFinishing()) {
-                    if (bmp != null) bmp.recycle();
+                if (bmp == null) return;
+                if (isFinishing()) {
+                    bmp.recycle();
                     return;
                 }
-                if (bmp != null) {
-                    pageUnderImg = Ui.pageUnderImage(this,
-                            bmp, 0, 0);
-                    stage.addView(pageUnderImg, 0,
-                            Ui.matchParent());
-                }
-                Ui.pageEnter(this, root, dim, () -> {
-                    if (currentRoot == root) {
-                        if (root.getParent()
-                                instanceof ViewGroup)
-                            ((ViewGroup) root.getParent())
-                                    .removeView(root);
-                        setContentView(root);
-                        getWindow().setBackgroundDrawable(
-                                new android.graphics.drawable
-                                        .ColorDrawable(
-                                                dark ? p.bg
-                                                : 0xFFF5F5F7));
-                    }
-                }, pageUnderImg);
+                pageUnderImg = Ui.pageUnderImage(this,
+                        bmp, 0, 0);
+                underHolder.addView(pageUnderImg,
+                        Ui.matchParent());
             });
+            Ui.pageEnter(this, root, dim, () -> {
+                enterBlocker.setVisibility(View.GONE);
+                if (currentRoot == root && !pageClosing) {
+                    // Wadah + redup tetap di belakang root
+                    // untuk luncuran kembali; root tidak
+                    // dipindah keluar stage (memindah
+                    // membuang wadah halaman lama).
+                    getWindow().setBackgroundDrawable(
+                            new android.graphics.drawable
+                                    .ColorDrawable(
+                                            dark ? p.bg
+                                            : 0xFFF5F5F7));
+                }
+            }, underHolder);
         } else {
             setContentView(root);
         }
@@ -599,21 +610,13 @@ public class SettingsActivity extends Activity {
         }
     }
     private void categoryHeader(LinearLayout col) {
-        FrameLayout back = circleBtn(Ui.IconView.CHEVRON_LEFT);
-        back.setOnClickListener(v -> { navAnimDir = -1; build(); });
-        LinearLayout head = new LinearLayout(this);
-        head.setOrientation(LinearLayout.HORIZONTAL);
-        head.addView(back, new LinearLayout.LayoutParams(Ui.dp(this,42), Ui.dp(this,42)));
-        // Kepala setinggi tombol kembali persis; judul di
-        // bawahnya dengan jarak lega supaya tidak tertutup
-        // tombol kembali yang menetap (sticky) saat halaman
-        // baru dibuka / scroll dipulihkan.
-        col.addView(head, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this,42)));
-        Ui.stickyHeaderButtons(head);
+        // Denny (2027-01-02): tombol kembali di setiap
+        // halaman Pengaturan dihilangkan, kembali pakai
+        // sistem. Judul langsung di atas.
         TextView title = Ui.text(this, titleCaseWords(categoryTitle()), 32, true, p.text);
         title.setIncludeFontPadding(true);
         title.setPadding(0, Ui.dp(this,4), 0, Ui.dp(this,2));
-        col.addView(title, topLp(16));
+        col.addView(title, topLp(6));
         TextView sub = Ui.text(this, categorySubtitle(), 14.5f, false, p.muted);
         sub.setIncludeFontPadding(true);
         col.addView(sub, topLp(2));
@@ -1264,6 +1267,8 @@ public class SettingsActivity extends Activity {
         LinearLayout pillRow = new LinearLayout(this); pillRow.setGravity(Gravity.CENTER); pillRow.addView(pill);
         col.addView(pillRow, topLp(10));
         String[][] points = {
+            {"\uD83C\uDFAC", t("Jahitan Animasi Album Dibenerin","Album Animation Seam Fixed"), t("Buka album sekarang meluncur dari frame pertama seperti mock, halaman lama langsung ikut bergeser dan meredup tanpa diam terang dulu, dan pas kembali bidang berwarna tidak muncul lagi sesudah Perpustakaan tampil penuh. Berlaku semua halaman antar-activity: album, artis, playlist, podcast, Pengaturan, dan login; dock dan minibar tetap diam, Kurangi animasi tetap tanpa animasi.", "Opening an album now slides from the first frame like the mock, the old page shifts and dims right away instead of staying bright first, and on return the coloured field no longer reappears after the Library is fully shown. This applies to every cross-activity page: albums, artists, playlists, podcasts, Settings, and login; the dock and minibar stay still, and reduce animation still means no animation.")},
+            {"\u2B05\uFE0F", t("Tombol Kembali Pengaturan Dihilangkan","Settings Back Button Removed"), t("Semua halaman Pengaturan tidak lagi punya tombol kembali di atas, karena kembali sudah bisa pakai sistem. Judul halaman langsung di atas tanpa jarak kosong bekas tombol.", "Every Settings page no longer has a back button at the top, because going back already works with the system. Page titles sit right at the top with no empty gap left by the button.")},
             {"\uD83C\uDFAC", t("Animasi Halaman Sama Banget Seperti Pengaturan","Page Animation Exactly Like Settings"), t("Masuk halaman baru meluncur dari kanan, halaman lama ikut bergeser ke kiri dan meredup, kembali terbalik persis, sama banget seperti mock Pengaturan untuk semua halaman: album, artis, playlist, podcast, Lihat semua, Pengaturan, dan login. Latar dan isi tidak lagi berpisah jadi bidang berwarna kosong, dock dan minibar tetap diam, Kurangi animasi tetap tanpa animasi.","A new page slides in from the right, the old page shifts left and dims, and going back reverses it exactly, just like the Settings mock on every page: albums, artists, playlists, podcasts, see-all pages, Settings, and login. Background and content no longer separate into an empty coloured field, the dock and minibar stay still, and reduce animation still means no animation.")},
             {"\uD83C\uDFAC", t("Animasi Halaman Benar-Benar Bersih","Page Animation Truly Clean"), t("Masuk dan kembali semua halaman kini meluncur sebagai satu gambar utuh seperti Pengaturan, tanpa bidang berwarna kosong tertinggal, isi hilang duluan, atau halaman bertumpuk. Berlaku album, artis, playlist, podcast, Lihat semua, Pengaturan, dan login; dock dan minibar tetap diam.","Entering and leaving every page now slides as one whole picture like Settings, with no empty coloured field left behind, content vanishing first, or overlapping pages. This applies to albums, artists, playlists, podcasts, see-all pages, Settings, and login; the dock and minibar stay still.")},
             {"\uD83E\uDD91", t("Squid Game 1-3 Dikenali","Squid Game 1-3 Recognised"), t("Cover bergerak dan barcode Squid Game 1, 2, dan 3 kini dikenali walau nama artisnya beda spasi dan label tipenya tertulis Single untuk album 20 lagu. Musim, tahun, jumlah lagu, dan lagunya tetap dibedakan, jadi tidak tertukar ke musim sebelah atau Single aslinya.","Animated cover and barcode for Squid Game 1, 2, and 3 are now recognised even though the artist name spacing differs and the type label says Single for a 20-track album. Season, year, track count, and songs still distinguish them, so they never swap to a neighbouring season or the real single.")},
@@ -3354,16 +3359,13 @@ public class SettingsActivity extends Activity {
         LinearLayout head = new LinearLayout(this);
         head.setOrientation(LinearLayout.HORIZONTAL);
         head.setGravity(Gravity.CENTER_VERTICAL);
-        FrameLayout back = circleBtn(Ui.IconView.CHEVRON_LEFT);
-        back.setOnClickListener(v -> { navAnimDir = -1; build(); });
-        head.addView(back, new LinearLayout.LayoutParams(
-                Ui.dp(this, 42), Ui.dp(this, 42)));
+        // Tanpa tombol kembali (Denny, 2027-01-02).
         LinearLayout headMeta = new LinearLayout(this);
         headMeta.setOrientation(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams headMetaLp =
                 new LinearLayout.LayoutParams(0,
                         ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        headMetaLp.leftMargin = Ui.dp(this, 14);
+        headMetaLp.leftMargin = 0;
         headMeta.addView(Ui.oneLine(Ui.text(this,
                 titleCaseWords(t("Ikon aplikasi", "App icon")), 24, true, p.text)));
         headMeta.addView(Ui.oneLine(Ui.text(this,
@@ -3559,22 +3561,11 @@ public class SettingsActivity extends Activity {
         diagrams.clear();
         LinearLayout col = pageRoot();
 
-        LinearLayout head = new LinearLayout(this);
-        head.setOrientation(LinearLayout.HORIZONTAL);
-        head.setGravity(Gravity.CENTER_VERTICAL);
-        FrameLayout back = circleBtn(Ui.IconView.CHEVRON_LEFT);
-        back.setOnClickListener(v -> { navAnimDir = -1; build(); });
-        head.addView(back, new LinearLayout.LayoutParams(
-                Ui.dp(this, 42), Ui.dp(this, 42)));
+        // Tanpa tombol kembali (Denny, 2027-01-02):
+        // judul tengah langsung, kembali pakai sistem.
         TextView titleTv = Ui.text(this, titleCaseWords(title), 25, true, p.text);
         titleTv.setGravity(Gravity.CENTER);
-        titleTv.setTag(Ui.STICKY_SCROLL_AWAY_TAG);
-        head.addView(titleTv, new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        head.addView(new View(this), new LinearLayout.LayoutParams(
-                Ui.dp(this, 42), Ui.dp(this, 42)));
-        col.addView(head);
-        Ui.stickyHeaderButtons(head);
+        col.addView(titleTv, topLp(6));
         return col;
     }
 
@@ -3593,25 +3584,12 @@ public class SettingsActivity extends Activity {
         diagrams.clear();
         fxRowRefreshers.clear();
         LinearLayout col = pageRoot();
-        FrameLayout back = circleBtn(Ui.IconView.CHEVRON_LEFT);
-        back.setOnClickListener(v -> { navAnimDir = -1; build(); });
-        // Wadah header setinggi tombol kembali persis,
-        // supaya tombolnya menetap saat scroll tanpa
-        // mengubah posisi/ukuran dan latar lingkarannya
-        // tidak ikut dinolkan helper sticky.
-        LinearLayout head = new LinearLayout(this);
-        head.setOrientation(LinearLayout.HORIZONTAL);
-        head.addView(back, new LinearLayout.LayoutParams(
-                Ui.dp(this, 42), Ui.dp(this, 42)));
-        col.addView(head, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                Ui.dp(this, 42)));
-        Ui.stickyHeaderButtons(head);
+        // Tanpa tombol kembali (Denny, 2027-01-02).
         TextView pageTitle = Ui.text(this,
                 t("Equalizer", "Equalizer"), 32, true, p.text);
         pageTitle.setIncludeFontPadding(true);
         pageTitle.setPadding(0, Ui.dp(this,4), 0, Ui.dp(this,2));
-        col.addView(pageTitle, topLp(16));
+        col.addView(pageTitle, topLp(6));
         TextView eqSub = Ui.text(this,
                 t("Bass, vokal, treble, dan efek suara.",
                   "Bass, vocals, treble, and sound effects."),

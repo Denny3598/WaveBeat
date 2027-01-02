@@ -495,46 +495,57 @@ public class DetailActivity extends Activity implements Host {
             // mulai: halaman lama bergeser 25% + meredup,
             // halaman ini masuk dari kanan -- persis mock
             // Pengaturan. Urutan hero artis tidak diubah.
+            // Beta v1.29.38 jahitan awal: luncuran mulai
+            // SEKARANG, tidak menunggu tangkapan PixelCopy
+            // halaman lama (menunggu membuat Perpustakaan
+            // diam terang lalu album tiba-tiba hampir
+            // penuh). Wadah halaman lama ikut bergeser
+            // sejak frame pertama; gambar yang tiba
+            // belakangan masuk ke wadah yang sama sehingga
+            // selalu sefraksi dengan luncuran, persis mock
+            // Pengaturan/album. Dock/minibar tetap diam:
+            // wadah + redup hanya sebatas area di atasnya.
+            int rootH = root.getHeight() > 0
+                    ? root.getHeight()
+                    : getResources().getDisplayMetrics()
+                            .heightPixels;
+            int cropTop = bottomBar != null
+                    && bottomBar.getTop() > 0
+                    ? bottomBar.getTop() : rootH;
+            FrameLayout underHolder = Ui.pageUnderHolder(this);
+            FrameLayout.LayoutParams ulp =
+                    new FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            cropTop);
+            ulp.gravity = Gravity.TOP;
+            root.addView(underHolder, 0, ulp);
+            if (pageDim != null) {
+                FrameLayout.LayoutParams dlp =
+                        new FrameLayout.LayoutParams(
+                                ViewGroup.LayoutParams
+                                        .MATCH_PARENT,
+                                cropTop);
+                dlp.gravity = Gravity.TOP;
+                pageDim.setLayoutParams(dlp);
+            }
             Ui.takePageUnder(bmp -> {
-                if (pageClosing || isFinishing()) {
-                    if (bmp != null) bmp.recycle();
+                if (bmp == null) return;
+                if (isFinishing()) {
+                    bmp.recycle();
                     return;
                 }
-                int rootH = root.getHeight() > 0
-                        ? root.getHeight()
-                        : getResources().getDisplayMetrics()
-                                .heightPixels;
-                int cropTop = bottomBar != null
-                        && bottomBar.getTop() > 0
-                        ? bottomBar.getTop() : rootH;
-                if (bmp != null) {
-                    pageUnderImg = Ui.pageUnderImage(this,
-                            bmp, cropTop, rootH);
-                    FrameLayout.LayoutParams ulp =
-                            new FrameLayout.LayoutParams(
-                                    ViewGroup.LayoutParams
-                                            .MATCH_PARENT,
-                                    cropTop);
-                    ulp.gravity = Gravity.TOP;
-                    root.addView(pageUnderImg, 0, ulp);
-                }
-                if (pageDim != null) {
-                    FrameLayout.LayoutParams dlp =
-                            new FrameLayout.LayoutParams(
-                                    ViewGroup.LayoutParams
-                                            .MATCH_PARENT,
-                                    cropTop);
-                    dlp.gravity = Gravity.TOP;
-                    pageDim.setLayoutParams(dlp);
-                }
-                Ui.pageEnter(this, pageWrap, pageDim, () -> {
-                    if (pageBlocker != null) {
-                        pageBlocker.setVisibility(View.GONE);
-                    }
-                    getWindow().setBackgroundDrawable(
-                            new ColorDrawable(pageBgColor));
-                }, pageUnderImg);
+                pageUnderImg = Ui.pageUnderImage(this,
+                        bmp, cropTop, rootH);
+                underHolder.addView(pageUnderImg,
+                        Ui.matchParent());
             });
+            Ui.pageEnter(this, pageWrap, pageDim, () -> {
+                if (pageBlocker != null) {
+                    pageBlocker.setVisibility(View.GONE);
+                }
+                getWindow().setBackgroundDrawable(
+                        new ColorDrawable(pageBgColor));
+            }, underHolder);
         }
     }
 
@@ -555,8 +566,19 @@ public class DetailActivity extends Activity implements Host {
             pageBlocker.setVisibility(View.VISIBLE);
             pageBlocker.bringToFront();
         }
-        Ui.pageExit(this, pageWrap, pageDim, this::finish,
-                pageUnderImg);
+        // Wadah halaman lama (induk pageUnderImg) yang
+        // bergeser kembali, bukan gambarnya sendiri.
+        View under = pageUnderImg != null
+                && pageUnderImg.getParent() instanceof View
+                ? (View) pageUnderImg.getParent()
+                : pageUnderImg;
+        if (under == null && root != null
+                && root.getChildCount() > 0) {
+            // Gambar belum tiba: wadah adalah anak pertama.
+            under = root.getChildAt(0);
+        }
+        Ui.pageExitActivity(this, pageWrap, pageDim,
+                this::finish, under);
     }
 
     @Override
@@ -897,9 +919,13 @@ public class DetailActivity extends Activity implements Host {
 
     @Override
     public void finish() {
-        super.finish();
-        // v1.2.0: dock+mini diam saat halaman ditutup.
+        // Beta v1.29.38 jahitan akhir: transisi jendela
+        // sistem dimatikan SEBELUM finish. Sesudah finish
+        // sistem masih sempat menganimasikan snapshot
+        // jendela album (bidang kuning muncul lagi di atas
+        // Perpustakaan yang sudah tampil penuh).
         Ui.noWindowTransition(this);
+        super.finish();
     }
 
     @Override

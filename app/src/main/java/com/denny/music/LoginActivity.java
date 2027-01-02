@@ -223,36 +223,36 @@ public class LoginActivity extends Activity {
             FrameLayout stage = new FrameLayout(this);
             View dim = Ui.pageDim(this);
             pageUnderDim = dim;
+            FrameLayout underHolder = Ui.pageUnderHolder(this);
+            stage.addView(underHolder, Ui.matchParent());
             stage.addView(dim, Ui.matchParent());
             stage.addView(scroll, Ui.matchParent());
-            stage.addView(Ui.pageBlocker(this),
-                    Ui.matchParent());
+            View enterBlocker = Ui.pageBlocker(this);
+            stage.addView(enterBlocker, Ui.matchParent());
             scroll.setTranslationX(getResources()
                     .getDisplayMetrics().widthPixels);
             setContentView(stage);
+            // Luncuran mulai sekarang, gambar halaman lama
+            // masuk wadah yang sudah bergeser (v1.29.38).
             Ui.takePageUnder(bmp -> {
-                if (pageClosing || isFinishing()) {
-                    if (bmp != null) bmp.recycle();
+                if (bmp == null) return;
+                if (isFinishing()) {
+                    bmp.recycle();
                     return;
                 }
-                if (bmp != null) {
-                    pageUnderImg = Ui.pageUnderImage(this,
-                            bmp, 0, 0);
-                    stage.addView(pageUnderImg, 0,
-                            Ui.matchParent());
-                }
-                Ui.pageEnter(this, scroll, dim, () -> {
-                    if (scroll.getParent()
-                            instanceof ViewGroup) {
-                        ((ViewGroup) scroll.getParent())
-                                .removeView(scroll);
-                    }
-                    setContentView(scroll);
+                pageUnderImg = Ui.pageUnderImage(this,
+                        bmp, 0, 0);
+                underHolder.addView(pageUnderImg,
+                        Ui.matchParent());
+            });
+            Ui.pageEnter(this, scroll, dim, () -> {
+                enterBlocker.setVisibility(View.GONE);
+                if (!pageClosing) {
                     getWindow().setBackgroundDrawable(
                             new android.graphics.drawable
                                     .ColorDrawable(pageBg));
-                }, pageUnderImg);
-            });
+                }
+            }, underHolder);
         } else {
             setContentView(scroll);
         }
@@ -260,8 +260,10 @@ public class LoginActivity extends Activity {
     }
 
     private void finishNow() {
-        super.finish();
+        // Transisi sistem dimatikan SEBELUM finish
+        // (Beta v1.29.38 jahitan akhir).
         Ui.noWindowTransition(this);
+        super.finish();
     }
 
     @Override
@@ -290,20 +292,28 @@ public class LoginActivity extends Activity {
                 1f - old.getTranslationX() / Math.max(1,
                         getResources().getDisplayMetrics()
                                 .widthPixels))));
-        if (pageUnderImg != null) {
-            if (pageUnderImg.getParent()
+        View underView = pageUnderImg != null
+                && pageUnderImg.getParent() instanceof View
+                ? (View) pageUnderImg.getParent()
+                : pageUnderImg;
+        if (underView != null) {
+            if (underView.getParent()
                     instanceof ViewGroup) {
-                ((ViewGroup) pageUnderImg.getParent())
-                        .removeView(pageUnderImg);
+                ((ViewGroup) underView.getParent())
+                        .removeView(underView);
             }
-            stage.addView(pageUnderImg, Ui.matchParent());
+            stage.addView(underView, Ui.matchParent());
         }
         stage.addView(dim, Ui.matchParent());
         stage.addView(old, Ui.matchParent());
         stage.addView(Ui.pageBlocker(this), Ui.matchParent());
         setContentView(stage);
-        Ui.pageExit(this, old, dim, this::finishNow,
-                pageUnderImg);
+        View under = pageUnderImg != null
+                && pageUnderImg.getParent() instanceof View
+                ? (View) pageUnderImg.getParent()
+                : pageUnderImg;
+        Ui.pageExitActivity(this, old, dim, this::finishNow,
+                under);
     }
 
     @Override
