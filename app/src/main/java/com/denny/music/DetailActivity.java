@@ -124,6 +124,17 @@ public class DetailActivity extends Activity implements Host {
     private int invalidTrackCount;
 
     private FrameLayout root;
+    // Animasi masuk/kembali halaman (Beta v1.29.32):
+    // konten halaman (pageWrap) meluncur dari kanan
+    // seperti subhalaman Pengaturan, dock+mini di root
+    // tetap diam; pageDim meredupkan halaman lama di
+    // belakang jendela translusen ini.
+    private FrameLayout pageWrap;
+    private View pageDim;
+    private View pageBlocker;
+    private boolean pageEnterPending = false;
+    private boolean pageClosing = false;
+    private int pageBgColor = 0;
     private ImageView bgBlur;
     private ImageView bgBlurNext;
     private View bgFade;
@@ -438,6 +449,10 @@ public class DetailActivity extends Activity implements Host {
                 : Math.max(0, Math.min(4,
                         getIntent().getIntExtra("tab", 0)));
         insetTopPx = statusBarHeight();
+        // Masuk halaman baru beranimasi; recreate/restore
+        // (tema/bahasa/proses mati) tidak.
+        pageEnterPending = savedInstanceState == null
+                && Ui.pageAnimEnabled(this);
         setupWindow();
         buildShell();
         if (AudioFx.isOfflineMode(this)) {
@@ -454,6 +469,42 @@ public class DetailActivity extends Activity implements Host {
             }
             load();
         }
+        if (pageEnterPending && pageWrap != null) {
+            // Konten sudah digeser keluar layar di
+            // buildShell; luncuran mulai frame pertama.
+            // Urutan hero artis tidak diubah: foto lama HD
+            // tetap tahap pertama, hanya ikut meluncur.
+            pageWrap.post(() -> {
+                if (pageClosing || isFinishing()) return;
+                Ui.pageEnter(this, pageWrap, pageDim, () -> {
+                    if (pageBlocker != null) {
+                        pageBlocker.setVisibility(View.GONE);
+                    }
+                    getWindow().setBackgroundDrawable(
+                            new ColorDrawable(pageBgColor));
+                });
+            });
+        }
+    }
+
+    /** Kembali dari halaman detail: konten meluncur
+     *  keluar ke kanan, halaman lama di belakang
+     *  kembali terang; dock+mini tetap diam sampai
+     *  activity selesai. Kurangi animasi = langsung. */
+    private void closePage() {
+        if (pageClosing) return;
+        if (!Ui.pageAnimEnabled(this) || pageWrap == null) {
+            finish();
+            return;
+        }
+        pageClosing = true;
+        getWindow().setBackgroundDrawable(
+                new ColorDrawable(Color.TRANSPARENT));
+        if (pageBlocker != null) {
+            pageBlocker.setVisibility(View.VISIBLE);
+            pageBlocker.bringToFront();
+        }
+        Ui.pageExit(this, pageWrap, pageDim, this::finish);
     }
 
     @Override
@@ -679,6 +730,10 @@ public class DetailActivity extends Activity implements Host {
         // Hero tidak jalan di latar (baterai/decoder).
         stopHeroMotion();
         super.onPause();
+        // Keluar halaman yang sedang meluncur diselesaikan
+        // sekarang (Home/dialog di tengah luncuran tidak
+        // meninggalkan halaman setengah pergi).
+        if (pageClosing && !isFinishing()) finish();
     }
 
     /** Pesan simple mode offline + arah ke unduhan/Perpus. */
@@ -782,7 +837,7 @@ public class DetailActivity extends Activity implements Host {
             return;
         }
         if (explorePages != null && explorePages.handleBack()) return;
-        super.onBackPressed();
+        closePage();
     }
 
     @Override
@@ -880,7 +935,13 @@ public class DetailActivity extends Activity implements Host {
     private void setupWindow() {
         Window w = getWindow();
         Ui.P p = Ui.palette(darkTheme);
-        w.setBackgroundDrawable(new ColorDrawable(p.bg));
+        pageBgColor = p.bg;
+        // Transparan hanya selagi konten meluncur masuk
+        // (halaman lama terlihat meredup di belakang);
+        // sesudahnya opak lagi supaya recreate tidak
+        // mengedipkan halaman lama.
+        w.setBackgroundDrawable(new ColorDrawable(
+                pageEnterPending ? Color.TRANSPARENT : p.bg));
         w.setStatusBarColor(Color.TRANSPARENT);
         w.setNavigationBarColor(Color.TRANSPARENT);
         if (Build.VERSION.SDK_INT >= 30) {
@@ -963,7 +1024,17 @@ public class DetailActivity extends Activity implements Host {
         miniForVid = ""; // v1.5.7 mini baru harus terisi lagi
         Ui.P p = Ui.palette(darkTheme);
         root = new FrameLayout(this);
-        root.setBackgroundColor(p.bg);
+        // Root transparan: latar halaman ada di pageWrap
+        // (yang meluncur), pageDim di belakangnya
+        // meredupkan halaman lama selagi meluncur.
+        // Dock+mini ditambah ke root sesudahnya, diam.
+        pageDim = Ui.pageDim(this);
+        root.addView(pageDim, Ui.matchParent());
+        pageWrap = new FrameLayout(this);
+        pageWrap.setBackgroundColor(p.bg);
+        pageWrap.setClipChildren(false);
+        pageWrap.setClipToPadding(false);
+        root.addView(pageWrap, Ui.matchParent());
 
         // Latar dinamis v1.0.10: blur warna cover mengisi SELURUH
         // halaman (seperti referensi Jamila Denny), bukan cuma strip
@@ -976,7 +1047,7 @@ public class DetailActivity extends Activity implements Host {
         // Slight overscale so blur edges never show.
         bgBlur.setScaleX(1.18f);
         bgBlur.setScaleY(1.18f);
-        root.addView(bgBlur, Ui.matchParent());
+        pageWrap.addView(bgBlur, Ui.matchParent());
         // Lapisan crossfade latar video artis v1.29.4:
         // frame baru memudar masuk di atas latar lama,
         // tidak ada kedip/ganti mendadak.
@@ -985,10 +1056,10 @@ public class DetailActivity extends Activity implements Host {
         bgBlurNext.setAlpha(0f);
         bgBlurNext.setScaleX(1.18f);
         bgBlurNext.setScaleY(1.18f);
-        root.addView(bgBlurNext, Ui.matchParent());
+        pageWrap.addView(bgBlurNext, Ui.matchParent());
         bgFade = new View(this);
         updateBgFade();
-        root.addView(bgFade, Ui.matchParent());
+        pageWrap.addView(bgFade, Ui.matchParent());
 
         scroll = new ScrollView(this);
         scroll.setVerticalScrollBarEnabled(false);
@@ -1003,7 +1074,7 @@ public class DetailActivity extends Activity implements Host {
         scroll.addView(content, new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
-        root.addView(scroll, Ui.matchParent());
+        pageWrap.addView(scroll, Ui.matchParent());
 
         // Denny: tombol ATAS kembali/berbagi/sortir lebih
         // kecil (visual 45dp, sentuh 48dp) dan kacanya
@@ -1012,13 +1083,13 @@ public class DetailActivity extends Activity implements Host {
         backBtn = glassButton(Ui.IconView.CHEVRON_LEFT, 45,
                 v -> {
                     if (explorePages == null
-                            || !explorePages.handleBack()) finish();
+                            || !explorePages.handleBack()) closePage();
                 });
         FrameLayout.LayoutParams backLp = new FrameLayout.LayoutParams(
                 Ui.dp(this, 48), Ui.dp(this, 48));
         backLp.gravity = Gravity.TOP | Gravity.START;
         backLp.leftMargin = Ui.dp(this, 21);
-        root.addView(backBtn, backLp);
+        pageWrap.addView(backBtn, backLp);
 
         // v1.8.5 (Denny foto Jennie): tombol share pojok
         // kanan atas halaman artis, ala liquid glass.
@@ -1031,7 +1102,7 @@ public class DetailActivity extends Activity implements Host {
         shareBtn.setVisibility("artist".equals(item.kind)
                 || nz(item.browseId).startsWith("UC")
                 ? View.VISIBLE : View.GONE);
-        root.addView(shareBtn, shareLp);
+        pageWrap.addView(shareBtn, shareLp);
 
         sortBtn = glassButton(Ui.IconView.SORT, 45, v -> showSortMenu());
         FrameLayout.LayoutParams sortLp = new FrameLayout.LayoutParams(
@@ -1039,11 +1110,11 @@ public class DetailActivity extends Activity implements Host {
         sortLp.gravity = Gravity.TOP | Gravity.END;
         sortLp.rightMargin = Ui.dp(this, 21);
         sortBtn.setVisibility(View.GONE);
-        root.addView(sortBtn, sortLp);
+        pageWrap.addView(sortBtn, sortLp);
 
         // Halaman semua isi section artis (Lihat semua):
         // overlay di atas konten, di bawah dock/mini.
-        explorePages = new ExplorePages(this, root);
+        explorePages = new ExplorePages(this, pageWrap);
         explorePages.setStackListener(empty -> {
             if (!empty) {
                 // Simpan keadaan asli hanya pada transisi
@@ -1062,6 +1133,17 @@ public class DetailActivity extends Activity implements Host {
             }
         });
         buildBottomBar(p);
+        pageBlocker = Ui.pageBlocker(this);
+        pageBlocker.setVisibility(View.GONE);
+        root.addView(pageBlocker, Ui.matchParent());
+        if (pageEnterPending) {
+            // Keadaan awal luncuran masuk sebelum frame
+            // pertama: konten di luar kanan, halaman lama
+            // meredup, sentuhan ditahan sampai mendarat.
+            pageWrap.setTranslationX(getResources()
+                    .getDisplayMetrics().widthPixels);
+            pageBlocker.setVisibility(View.VISIBLE);
+        }
         setContentView(root);
         applyInsets();
         Ui.pullRefresh(this, scroll, () -> load(true));
@@ -3319,8 +3401,8 @@ public class DetailActivity extends Activity implements Host {
                 }
             }
             refreshDetailFrosted();
-        } else if (heroFadeColor != 0) {
-            root.setBackgroundColor(heroFadeColor);
+        } else if (heroFadeColor != 0 && pageWrap != null) {
+            pageWrap.setBackgroundColor(heroFadeColor);
         }
         if (pageIsArtist) {
             // Foto lama tampil -> foto terbaru yang

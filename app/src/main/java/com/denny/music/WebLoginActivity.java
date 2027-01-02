@@ -6,6 +6,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.view.Gravity;
+import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
 import android.webkit.WebSettings;
@@ -13,6 +14,7 @@ import android.webkit.WebView;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -44,6 +46,11 @@ public class WebLoginActivity extends Activity {
     // mengarahkan kembali ke music.youtube.com.
     private String initialSapisid = "";
     private boolean loginLoaded = false;
+    // Animasi masuk/kembali halaman seperti Pengaturan
+    // (Beta v1.29.32); kembali di dalam WebView tetap
+    // riwayat web, tanpa animasi halaman.
+    private boolean pageEnterPending = false;
+    private boolean pageClosing = false;
 
     private static final int INK = Color.rgb(29, 29, 31);
     private static final int CONTROL = Color.rgb(242, 242, 247);
@@ -60,6 +67,12 @@ public class WebLoginActivity extends Activity {
             finished = savedInstanceState.getBoolean("finished");
         }
 
+        pageEnterPending = savedInstanceState == null
+                && Ui.pageAnimEnabled(this);
+        getWindow().setBackgroundDrawable(
+                new android.graphics.drawable.ColorDrawable(
+                        pageEnterPending ? Color.TRANSPARENT
+                                : Color.WHITE));
         // Halaman login Google berlatar putih: ikon hitam.
         Ui.applySystemBars(getWindow(), false);
         LinearLayout root = new LinearLayout(this);
@@ -117,7 +130,30 @@ public class WebLoginActivity extends Activity {
 
         web = createWebView();
         root.addView(web);
-        setContentView(root);
+        if (pageEnterPending) {
+            FrameLayout stage = new FrameLayout(this);
+            View dim = Ui.pageDim(this);
+            stage.addView(dim, Ui.matchParent());
+            stage.addView(root, Ui.matchParent());
+            stage.addView(Ui.pageBlocker(this),
+                    Ui.matchParent());
+            setContentView(stage);
+            root.post(() -> {
+                if (pageClosing || isFinishing()) return;
+                Ui.pageEnter(this, root, dim, () -> {
+                    if (root.getParent() instanceof ViewGroup) {
+                        ((ViewGroup) root.getParent())
+                                .removeView(root);
+                    }
+                    setContentView(root);
+                    getWindow().setBackgroundDrawable(
+                            new android.graphics.drawable
+                                    .ColorDrawable(Color.WHITE));
+                });
+            });
+        } else {
+            setContentView(root);
+        }
 
         // Sisa logout (clear async belum tuntas / cookie
         // lama tanpa sesi tersimpan): hapus dan TUNGGU
@@ -266,10 +302,44 @@ public class WebLoginActivity extends Activity {
         if (web != null) web.saveState(out);
     }
 
+    private void finishNow() {
+        super.finish();
+        overridePendingTransition(0, 0);
+    }
+
+    @Override
+    public void finish() {
+        if (pageClosing) return;
+        if (!Ui.pageAnimEnabled(this) || rootView == null) {
+            finishNow();
+            return;
+        }
+        pageClosing = true;
+        getWindow().setBackgroundDrawable(
+                new android.graphics.drawable.ColorDrawable(
+                        Color.TRANSPARENT));
+        View old = rootView;
+        if (old.getParent() instanceof ViewGroup) {
+            ((ViewGroup) old.getParent()).removeView(old);
+        }
+        FrameLayout stage = new FrameLayout(this);
+        View dim = Ui.pageDim(this);
+        dim.setAlpha(0.45f * Math.max(0f, Math.min(1f,
+                1f - old.getTranslationX() / Math.max(1,
+                        getResources().getDisplayMetrics()
+                                .widthPixels))));
+        stage.addView(dim, Ui.matchParent());
+        stage.addView(old, Ui.matchParent());
+        stage.addView(Ui.pageBlocker(this), Ui.matchParent());
+        setContentView(stage);
+        Ui.pageExit(this, old, dim, this::finishNow);
+    }
+
     @Override
     protected void onPause() {
         if (web != null) web.onPause();
         super.onPause();
+        if (pageClosing && !isFinishing()) finishNow();
     }
 
     @Override

@@ -226,6 +226,8 @@ public final class TabsExploreRadio {
         private final LinearLayout column;
         private final LinearLayout body;
 
+        private final ScrollView exploreScroll;
+
         // in-tab mood page (overlay inside the tab)
         private final FrameLayout moodPage;
         private final LinearLayout moodColumn;
@@ -280,6 +282,7 @@ public final class TabsExploreRadio {
                     View.ACCESSIBILITY_LIVE_REGION_POLITE);
             column.addView(body);
             ScrollView scroll = scrollOf(ctx, column);
+            exploreScroll = scroll;
             root.addView(scroll, Ui.matchParent());
             Ui.stickyHeaderButtons(exploreHeader);
             h.registerScroll(scroll);
@@ -307,9 +310,8 @@ public final class TabsExploreRadio {
         @Override public View view() { return root; }
 
         @Override public boolean handleBack() {
-            if (moodPage.getVisibility() == View.VISIBLE
-                    && !moodClosing) {
-                closeMood();
+            if (moodPage.getVisibility() == View.VISIBLE) {
+                if (!moodClosing) closeMood();
                 return true;
             }
             return false;
@@ -327,8 +329,10 @@ public final class TabsExploreRadio {
                 moodClosing = false;
                 moodPage.animate().cancel();
                 moodPage.setVisibility(View.GONE);
+                moodPage.setTranslationX(0);
                 moodPage.setTranslationY(0);
                 moodPage.setAlpha(1f);
+                Ui.pageUnderReset(null, exploreScroll);
                 currentMood = null;
                 currentSections = null;
                 moodBody.removeAllViews();
@@ -639,23 +643,22 @@ public final class TabsExploreRadio {
             renderMoodHead();
             moodBody.removeAllViews();
             moodPage.setVisibility(View.VISIBLE);
-            moodPage.setAlpha(1f);
+            moodPage.setClickable(true);
+            if (moodScroll != null) moodScroll.setClickable(true);
+            moodPage.setTranslationY(0);
             moodPage.setImportantForAccessibility(
                     View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
             if (moodScroll != null) moodScroll.scrollTo(0, 0);
-            int h = root.getHeight();
-            if (h > 0) {
-                moodPage.setTranslationY(h);
-                moodPage.animate().translationY(0)
-                        .setDuration(Ui.animMs(host.ctx(), 380))
-                        .withEndAction(null).start();
-            } else {
-                moodPage.setTranslationY(0);
-            }
+            // Masuk seperti subhalaman Pengaturan (Beta
+            // v1.29.32): dari kanan, grid Jelajahi bergeser
+            // 25% ke kiri + meredup.
+            Ui.pageEnter(ctx, moodPage, null, null,
+                    exploreScroll);
             loadMood(mood, false);
         }
 
         private void closeMood() {
+            if (moodClosing) return;
             final int myGen = ++moodGen; // drop in-flight result
             currentMood = null;
             currentSections = null;
@@ -666,23 +669,22 @@ public final class TabsExploreRadio {
             // openMood tidak boleh menghapus halaman baru).
             moodPage.setImportantForAccessibility(
                     View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-            moodPage.animate().cancel();
-            int h = root.getHeight();
-            if (h > 0 && moodPage.getVisibility() == View.VISIBLE) {
-                moodPage.animate().translationY(h)
-                        .setDuration(Ui.animMs(host.ctx(), 320))
-                        .withEndAction(() -> {
-                            if (myGen != moodGen) return;
-                            moodClosing = false;
-                            moodPage.setVisibility(View.GONE);
-                            moodPage.setTranslationY(0);
-                            moodBody.removeAllViews();
-                        }).start();
+            Ui.disableTouchRecursive(moodPage);
+            if (moodPage.getVisibility() == View.VISIBLE) {
+                // Kembali terbalik persis ke grid Jelajahi.
+                Ui.pageExit(ctx, moodPage, null, () -> {
+                    if (myGen != moodGen) return;
+                    moodClosing = false;
+                    moodPage.setVisibility(View.GONE);
+                    moodPage.setTranslationX(0);
+                    moodBody.removeAllViews();
+                }, exploreScroll);
             } else {
                 moodClosing = false;
                 moodPage.setVisibility(View.GONE);
-                moodPage.setTranslationY(0);
+                moodPage.setTranslationX(0);
                 moodBody.removeAllViews();
+                Ui.pageUnderReset(null, exploreScroll);
             }
         }
 

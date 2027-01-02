@@ -28,6 +28,14 @@ public final class ExplorePages {
     private final Host host;
     private final Context ctx;
     private final FrameLayout overlay;
+    // Lapisan redup di atas halaman lama, di bawah
+    // halaman yang meluncur masuk (Beta v1.29.32).
+    private final View dim;
+    // Isi halaman di bawah overlay (Beranda/Detail)
+    // saat overlay dibuat: bergeser 25% + meredup
+    // selagi halaman pertama meluncur masuk.
+    private final List<View> underViews = new ArrayList<>();
+    private int exiting = 0;
     private final List<View> stack = new ArrayList<>();
     private int gen = 0;
     // Generasi muatan per halaman: hasil lama halaman yang
@@ -66,9 +74,16 @@ public final class ExplorePages {
     public ExplorePages(Host host, FrameLayout parent) {
         this.host = host;
         this.ctx = host.ctx();
+        for (int i = 0; i < parent.getChildCount(); i++) {
+            underViews.add(parent.getChildAt(i));
+        }
         overlay = new FrameLayout(ctx);
-        overlay.setBackgroundColor(Ui.palette(host.dark()).bg);
+        // Transparan: halaman lama terlihat bergeser +
+        // meredup di sisi kiri selagi halaman baru
+        // meluncur; latar opak ada di halaman itu sendiri.
         overlay.setVisibility(View.GONE);
+        dim = Ui.pageDim(ctx);
+        overlay.addView(dim, Ui.matchParent());
         parent.addView(overlay, Ui.matchParent());
     }
 
@@ -93,7 +108,13 @@ public final class ExplorePages {
         // Halaman Eksplorasi yang sedang tersembunyi (tab
         // lain aktif / overlay tidak tampil) tidak boleh
         // menelan tombol kembali.
-        if (!isOpen()) return false;
+        if (!isOpen()) {
+            // Halaman terakhir sedang meluncur keluar:
+            // kembali ditelan sampai luncuran selesai.
+            return exiting > 0
+                    && overlay.getVisibility() == View.VISIBLE
+                    && overlay.isShown();
+        }
         pop();
         return true;
     }
@@ -116,7 +137,6 @@ public final class ExplorePages {
 
     private LinearLayout pushPage(String title, String subtitle) {
         Ui.P p = Ui.palette(host.dark());
-        overlay.setBackgroundColor(p.bg);
         FrameLayout page = new FrameLayout(ctx);
         page.setBackgroundColor(p.bg);
         ScrollView scroll = new Ui.StickyScrollView(ctx);
@@ -158,16 +178,24 @@ public final class ExplorePages {
         col.addView(head);
         Ui.stickyHeaderButtons(head);
 
+        View under = stack.isEmpty() ? null
+                : stack.get(stack.size() - 1);
         overlay.addView(page, Ui.matchParent());
         overlay.setVisibility(View.VISIBLE);
         stack.add(page);
         notifyStack();
-        int w = overlay.getWidth();
-        if (w > 0 && stack.size() > 1) {
-            page.setTranslationX(w * 0.35f);
-            page.setAlpha(0f);
-            page.animate().translationX(0).alpha(1f)
-                    .setDuration(Ui.animMs(ctx, 260)).start();
+        // Masuk seperti subhalaman Pengaturan (Beta
+        // v1.29.32): dari kanan penuh 320ms, halaman lama
+        // bergeser 25% ke kiri + meredup -- halaman
+        // pertama di atas isi Beranda/Detail (redup lewat
+        // lapisan dim, alpha lapisan latar lama tidak
+        // diubah), halaman berikutnya di atas halaman
+        // sebelumnya (alpha-nya sendiri).
+        if (under == null) {
+            Ui.pageEnter(ctx, page, dim, null,
+                    underViews.toArray(new View[0]));
+        } else {
+            Ui.pageEnter(ctx, page, null, null, under);
         }
         return col;
     }
@@ -177,35 +205,27 @@ public final class ExplorePages {
         gen++; // buang hasil muatan halaman yang ditutup
         View page = stack.remove(stack.size() - 1);
         notifyStack();
-        if (stack.isEmpty()) {
-            overlay.setVisibility(View.GONE);
+        // Halaman yang sedang keluar tidak boleh menelan
+        // ketukan/fokus halaman di bawahnya.
+        page.setImportantForAccessibility(
+                View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        Ui.disableTouchRecursive(page);
+        exiting++;
+        Runnable end = () -> {
+            exiting--;
             overlay.removeView(page);
-        } else {
-            // Halaman yang sedang keluar tidak boleh
-            // menelan ketukan/fokus halaman di bawahnya.
-            page.setClickable(false);
-            page.setFocusable(false);
-            page.setImportantForAccessibility(
-                    View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-            disableTouch(page);
-            page.animate().cancel();
-            page.animate().translationX(overlay.getWidth() * 0.35f)
-                    .alpha(0f).setDuration(Ui.animMs(ctx, 220))
-                    .withEndAction(() -> overlay.removeView(page))
-                    .start();
-        }
-    }
-
-    private void disableTouch(View v) {
-        if (v == null) return;
-        v.setClickable(false);
-        v.setLongClickable(false);
-        v.setFocusable(false);
-        if (v instanceof ViewGroup) {
-            ViewGroup g = (ViewGroup) v;
-            for (int i = 0; i < g.getChildCount(); i++) {
-                disableTouch(g.getChildAt(i));
+            if (stack.isEmpty() && exiting == 0) {
+                overlay.setVisibility(View.GONE);
             }
+        };
+        // Kembali terbalik persis: keluar ke kanan penuh,
+        // halaman lama kembali dari geseran/redup.
+        if (stack.isEmpty()) {
+            Ui.pageExit(ctx, page, dim, end,
+                    underViews.toArray(new View[0]));
+        } else {
+            Ui.pageExit(ctx, page, null, end,
+                    stack.get(stack.size() - 1));
         }
     }
 

@@ -2,8 +2,8 @@
 <!-- WaveBeat v1.21 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.denny.music"
-    android:versionCode="183"
-    android:versionName="1.29.31">
+    android:versionCode="184"
+    android:versionName="1.29.32">
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
 
@@ -599,6 +599,7 @@
 
         <activity
             android:name=".DetailActivity"
+            android:theme="@style/PageTheme"
             android:exported="false"
             android:configChanges="orientation|screenSize|keyboardHidden|uiMode"
             android:screenOrientation="portrait"
@@ -613,6 +614,7 @@
 
         <activity
             android:name=".SettingsActivity"
+            android:theme="@style/PageTheme"
             android:exported="false"
             android:configChanges="orientation|screenSize|keyboardHidden|uiMode"
             android:screenOrientation="portrait"
@@ -620,6 +622,7 @@
 
         <activity
             android:name=".WebLoginActivity"
+            android:theme="@style/PageTheme"
             android:exported="false"
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:screenOrientation="portrait"
@@ -627,6 +630,7 @@
 
         <activity
             android:name=".LoginActivity"
+            android:theme="@style/PageTheme"
             android:exported="false"
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:screenOrientation="portrait"

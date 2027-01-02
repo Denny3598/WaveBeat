@@ -482,11 +482,15 @@ public final class TabsLibrarySearch {
     private static class Overlay {
         final Host host;
         final FrameLayout root;
+        // Halaman tab di bawah overlay: bergeser 25% +
+        // meredup selagi overlay meluncur masuk.
+        final View under;
         boolean open = false;
         private int gen = 0;
 
-        Overlay(Host host) {
+        Overlay(Host host, View under) {
             this.host = host;
+            this.under = under;
             root = new FrameLayout(host.ctx());
             root.setBackgroundColor(Ui.palette(host.dark()).bg);
             root.setVisibility(View.GONE);
@@ -495,9 +499,11 @@ public final class TabsLibrarySearch {
         /** Show a fresh scroll page; returns its content column. */
         LinearLayout show() {
             Context ctx = host.ctx();
+            boolean wasOpen = open;
             gen++;
             root.animate().cancel();
             root.removeAllViews();
+            root.setOnClickListener(null);
             ScrollView scroll = new Ui.StickyScrollView(ctx);
             scroll.setVerticalScrollBarEnabled(false);
             LinearLayout content = col(ctx);
@@ -509,12 +515,17 @@ public final class TabsLibrarySearch {
             root.setImportantForAccessibility(
                     View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
             scroll.scrollTo(0, 0);
-            root.setAlpha(0f);
-            root.setTranslationX(dp(host, 36));
-            root.animate().alpha(1f).translationX(0f)
-                    .setDuration(Ui.animMs(host.ctx(), 220))
-                    .withEndAction(null).start();
             open = true;
+            if (wasOpen) {
+                // Isi diganti di halaman yang sama:
+                // bukan masuk halaman baru, tanpa animasi.
+                root.setAlpha(1f);
+                root.setTranslationX(0f);
+            } else {
+                // Masuk seperti subhalaman Pengaturan
+                // (Beta v1.29.32).
+                Ui.pageEnter(ctx, root, null, null, under);
+            }
             return content;
         }
 
@@ -528,18 +539,17 @@ public final class TabsLibrarySearch {
             // overlay baru yang dibuka sesudahnya.
             root.setImportantForAccessibility(
                     View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            Ui.disableTouchRecursive(root);
+            root.setClickable(true);
             root.setOnClickListener(v -> {});
-            root.animate().cancel();
-            root.animate().alpha(0f).translationX(dp(host, 36))
-                    .setDuration(Ui.animMs(host.ctx(), 180))
-                    .withEndAction(() -> {
-                        if (myGen != gen) return;
-                        root.setVisibility(View.GONE);
-                        root.removeAllViews();
-                        root.setAlpha(1f);
-                        root.setTranslationX(0);
-                        root.setOnClickListener(null);
-                    }).start();
+            Ui.pageExit(host.ctx(), root, null, () -> {
+                if (myGen != gen) return;
+                root.setVisibility(View.GONE);
+                root.removeAllViews();
+                root.setAlpha(1f);
+                root.setTranslationX(0);
+                root.setOnClickListener(null);
+            }, under);
         }
 
         void hideNow() {
@@ -551,6 +561,7 @@ public final class TabsLibrarySearch {
             root.setAlpha(1f);
             root.setTranslationX(0);
             root.setOnClickListener(null);
+            Ui.pageUnderReset(null, under);
         }
     }
 
@@ -903,7 +914,7 @@ fadeBody.addView(wrap);
             favoritesWrap = col(ctx);
             fadeBody.addView(favoritesWrap);
 
-            overlay = new Overlay(host);
+            overlay = new Overlay(host, scroll);
             // Pull-to-refresh first so its indicator sits under overlay.
             Ui.pullRefresh(host, scroll, () -> refresh(true));
             root.addView(overlay.root, Ui.matchParent());
@@ -2904,6 +2915,7 @@ fadeBody.addView(wrap);
         private int allSeq = 0;
         private Runnable pendingSearch = null;
         private boolean inAllResults = false;
+        private boolean allResultsClosing = false;
         private ScrollView searchScroll;
         private View avatarSlot;
         private LinearLayout topRow;
@@ -3094,14 +3106,37 @@ fadeBody.addView(wrap);
             } else renderRecent();
         }
 
+        /** Isi Cari dibangun ulang (ketik/segarkan/ganti
+         *  akun): luncuran halaman dibatalkan, isi baru
+         *  tampil di tempatnya tanpa sisa geseran. */
+        private void resetResultsAnim() {
+            allResultsClosing = false;
+            if (results == null) return;
+            results.animate().cancel();
+            results.setTranslationX(0f);
+            results.setAlpha(1f);
+        }
+
         @Override public boolean handleBack() {
+            if (allResultsClosing) return true;
             if (inAllResults) {
                 inAllResults = false;
-                allSeq++;
-                renderSections(lastSections, lastQuery);
-                if (searchScroll != null) {
-                    searchScroll.scrollTo(0, 0);
-                }
+                final int mySeq = ++allSeq;
+                allResultsClosing = true;
+                // Kembali seperti subhalaman Pengaturan
+                // (Beta v1.29.32): semua hasil meluncur
+                // keluar ke kanan, hasil pencarian kembali
+                // dari geseran 25% + redup. Pill cari tetap.
+                Ui.disableTouchRecursive(results);
+                Ui.pageExit(host.ctx(), results, null, () -> {
+                    allResultsClosing = false;
+                    if (mySeq != allSeq) return;
+                    renderSections(lastSections, lastQuery);
+                    if (searchScroll != null) {
+                        searchScroll.scrollTo(0, 0);
+                    }
+                    Ui.pageReturn(host.ctx(), results, null);
+                });
                 return true;
             }
             return false;
@@ -3149,6 +3184,7 @@ fadeBody.addView(wrap);
         private void renderRecent() {
             showingResults = false;
             if (results == null) return;
+            resetResultsAnim();
             Context ctx = host.ctx();
             Ui.P p = Ui.palette(host.dark());
             results.removeAllViews();
@@ -3343,6 +3379,9 @@ fadeBody.addView(wrap);
                 renderRecent();
                 return;
             }
+            resetResultsAnim();
+            allSeq++; // pencarian baru membatalkan akhir
+            // luncuran keluar semua hasil yang sedang jalan
             if (AudioFx.isOfflineMode(host.ctx())) {
                 showingResults = true;
                 inAllResults = false;
@@ -3388,8 +3427,8 @@ fadeBody.addView(wrap);
                         lastSections = sections;
                         lastQuery = q;
                         // Hasil progresif tidak menimpa halaman
-                        // Lihat Semua yang sedang dibuka.
-                        if (!inAllResults) {
+                        // Lihat Semua yang sedang dibuka/ditutup.
+                        if (!inAllResults && !allResultsClosing) {
                             renderSections(sections, q);
                         }
                     })));
@@ -3398,6 +3437,7 @@ fadeBody.addView(wrap);
         private void renderSections(List<Api.Section> sections, String q) {
             showingResults = true;
             if (results == null) return;
+            resetResultsAnim();
             results.removeAllViews();
             List<Api.Section> usable = new ArrayList<>();
             if (sections != null) {
@@ -3598,6 +3638,7 @@ fadeBody.addView(wrap);
                     || allSongs(section.items);
             boolean artistSection = title.equalsIgnoreCase("Artis");
             final int mySeq = ++allSeq;
+            boolean wasInAll = inAllResults;
             inAllResults = true;
             if (searchScroll != null) searchScroll.scrollTo(0, 0);
             results.removeAllViews();
@@ -3620,6 +3661,15 @@ fadeBody.addView(wrap);
             results.addView(body);
             renderAllBody(body, section.items, songSection,
                     artistSection);
+            if (wasInAll) {
+                // Coba lagi di halaman yang sama: tanpa
+                // animasi masuk lagi.
+                resetResultsAnim();
+            } else {
+                // Masuk seperti subhalaman Pengaturan
+                // (Beta v1.29.32); pill cari tetap diam.
+                Ui.pageEnter(ctx, results, null, null);
+            }
             // Ambil semua hasil section ini dari server
             // (continuation), gabung tanpa duplikat.
             Ui.io(() -> {

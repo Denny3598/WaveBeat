@@ -137,6 +137,275 @@ public final class Ui {
                 ? Math.min(normalMs, 60L) : normalMs;
     }
 
+    // ---- animasi masuk/kembali halaman (Denny, Beta
+    // v1.29.32): SEMUA halaman seperti subhalaman
+    // Pengaturan -- halaman baru meluncur dari kanan
+    // 320ms decelerate, halaman lama bergeser 25% ke
+    // kiri dan meredup (alpha 0,55), kembali terbalik
+    // persis. Kurangi animasi = tanpa animasi sama
+    // sekali (sama seperti Pengaturan), bukan
+    // dipersingkat. Rebuild/resume biasa tidak memanggil
+    // helper ini, jadi tidak beranimasi.
+    //
+    // Animasi level KONTEN, bukan jendela: dock + mini
+    // bar tetap diam di tempatnya (aturan v1.2.0) dan
+    // morph pemutar tidak disentuh. Antar-activity
+    // jendela halaman baru translusen + lapisan redup
+    // (dim) di belakang kontennya, jadi halaman lama
+    // terlihat meredup di sisi kiri selagi halaman baru
+    // meluncur; halaman lama sendiri tidak bisa digeser
+    // dari activity lain, redupnya yang meniru. Di dalam
+    // satu activity (overlay tab) halaman lama benar-
+    // benar bergeser 25% + meredup.
+    public static final long PAGE_ANIM_MS = 320L;
+
+    public static boolean pageAnimEnabled(Context ctx) {
+        return !reduceAnimations(ctx);
+    }
+
+    /** Lapisan redup halaman lama (alpha 0,45 = halaman
+     *  lama terlihat 0,55). Tidak menerima sentuhan. */
+    public static View pageDim(Context ctx) {
+        View dim = new View(ctx);
+        dim.setBackgroundColor(0xFF000000);
+        dim.setAlpha(0f);
+        dim.setClickable(false);
+        dim.setFocusable(false);
+        dim.setImportantForAccessibility(
+                View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        return dim;
+    }
+
+    /** Penahan sentuhan transparan selama halaman
+     *  meluncur masuk/keluar antar-activity: ketukan di
+     *  tengah luncuran tidak membuka halaman lain /
+     *  memutar lagu dari halaman yang sedang pergi. */
+    public static View pageBlocker(Context ctx) {
+        View blocker = new View(ctx);
+        blocker.setClickable(true);
+        blocker.setFocusable(false);
+        blocker.setImportantForAccessibility(
+                View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        return blocker;
+    }
+
+    private static int pageWidth(Context ctx, View v) {
+        int w = v == null ? 0 : v.getWidth();
+        if (w <= 0 && ctx != null) {
+            w = ctx.getResources().getDisplayMetrics()
+                    .widthPixels;
+        }
+        return Math.max(1, w);
+    }
+
+    private static android.view.animation.Interpolator
+            pageInterpolator() {
+        return new android.view.animation
+                .DecelerateInterpolator(1.6f);
+    }
+
+    /** Akhir animasi hanya jalan bila tidak dibatalkan
+     *  animasi berikutnya (mis. kembali di tengah
+     *  luncuran masuk membatalkan akhir masuknya). */
+    private static void pageAnimEnd(View v,
+                                    final Runnable end) {
+        if (end == null) return;
+        final boolean[] cancelled = {false};
+        v.animate().setListener(
+                new android.animation.AnimatorListenerAdapter() {
+            @Override public void onAnimationCancel(
+                    android.animation.Animator a) {
+                cancelled[0] = true;
+            }
+            @Override public void onAnimationEnd(
+                    android.animation.Animator a) {
+                v.animate().setListener(null);
+                if (!cancelled[0]) end.run();
+            }
+        });
+    }
+
+    /** Halaman masuk: entering dari kanan penuh ke
+     *  tempatnya; under (halaman lama, boleh banyak
+     *  lapisan) bergeser 25% ke kiri dan meredup --
+     *  lewat alpha-nya sendiri bila dim null, lewat
+     *  lapisan dim (alpha 0 -> 0,45) bila dim ada
+     *  (lapisan lama yang alpha-nya bermakna, mis.
+     *  crossfade latar Detail, tidak diubah). */
+    public static void pageEnter(Context ctx, View entering,
+                                 View dim, Runnable end,
+                                 View... under) {
+        if (entering == null) {
+            if (end != null) end.run();
+            return;
+        }
+        int w = pageWidth(ctx, entering);
+        entering.animate().cancel();
+        if (dim != null) dim.animate().cancel();
+        if (under != null) {
+            for (View u : under) {
+                if (u != null) u.animate().cancel();
+            }
+        }
+        if (!pageAnimEnabled(ctx)) {
+            entering.setTranslationX(0f);
+            entering.setAlpha(1f);
+            if (dim != null) dim.setAlpha(0.45f);
+            if (under != null) {
+                for (View u : under) {
+                    if (u == null) continue;
+                    u.setTranslationX(-w * 0.25f);
+                    if (dim == null) u.setAlpha(0.55f);
+                }
+            }
+            if (end != null) end.run();
+            return;
+        }
+        entering.setTranslationX(w);
+        entering.setAlpha(1f);
+        pageAnimEnd(entering, end);
+        entering.animate().translationX(0f)
+                .setDuration(PAGE_ANIM_MS)
+                .setInterpolator(pageInterpolator())
+                .start();
+        if (dim != null) {
+            // Halaman lama meredup selagi tertutup
+            // halaman baru (0 -> 0,45).
+            dim.animate().alpha(0.45f)
+                    .setDuration(PAGE_ANIM_MS)
+                    .setInterpolator(pageInterpolator())
+                    .start();
+        }
+        if (under != null) {
+            for (View u : under) {
+                if (u == null) continue;
+                android.view.ViewPropertyAnimator a =
+                        u.animate().translationX(-w * 0.25f)
+                        .setDuration(PAGE_ANIM_MS)
+                        .setInterpolator(pageInterpolator());
+                if (dim == null) a.alpha(0.55f);
+                a.start();
+            }
+        }
+    }
+
+    /** Halaman kembali: kebalikan persis pageEnter --
+     *  exiting meluncur keluar ke kanan penuh, under
+     *  kembali dari geseran 25%/redup ke tempatnya. */
+    public static void pageExit(Context ctx, View exiting,
+                                View dim, Runnable end,
+                                View... under) {
+        if (exiting == null) {
+            if (end != null) end.run();
+            return;
+        }
+        int w = pageWidth(ctx, exiting);
+        exiting.animate().cancel();
+        if (dim != null) dim.animate().cancel();
+        if (under != null) {
+            for (View u : under) {
+                if (u != null) u.animate().cancel();
+            }
+        }
+        if (!pageAnimEnabled(ctx)) {
+            exiting.setTranslationX(w);
+            if (dim != null) dim.setAlpha(0f);
+            if (under != null) {
+                for (View u : under) {
+                    if (u == null) continue;
+                    u.setTranslationX(0f);
+                    if (dim == null) u.setAlpha(1f);
+                }
+            }
+            if (end != null) end.run();
+            return;
+        }
+        pageAnimEnd(exiting, end);
+        exiting.animate().translationX(w)
+                .setDuration(PAGE_ANIM_MS)
+                .setInterpolator(pageInterpolator())
+                .start();
+        if (dim != null) {
+            // Halaman lama kembali terang selagi
+            // terungkap lagi (0,45 -> 0).
+            dim.animate().alpha(0f)
+                    .setDuration(PAGE_ANIM_MS)
+                    .setInterpolator(pageInterpolator())
+                    .start();
+        }
+        if (under != null) {
+            for (View u : under) {
+                if (u == null) continue;
+                android.view.ViewPropertyAnimator a =
+                        u.animate().translationX(0f)
+                        .setDuration(PAGE_ANIM_MS)
+                        .setInterpolator(pageInterpolator());
+                if (dim == null) a.alpha(1f);
+                a.start();
+            }
+        }
+    }
+
+    /** Halaman lama kembali tampil sesudah halaman di
+     *  atasnya pergi, untuk isi yang dibangun ulang di
+     *  tempat (semua hasil Cari): dari geseran 25% kiri
+     *  + alpha 0,55 ke tempatnya, 320ms decelerate. */
+    public static void pageReturn(Context ctx, View v,
+                                  Runnable end) {
+        if (v == null) {
+            if (end != null) end.run();
+            return;
+        }
+        int w = pageWidth(ctx, v);
+        v.animate().cancel();
+        if (!pageAnimEnabled(ctx)) {
+            v.setTranslationX(0f);
+            v.setAlpha(1f);
+            if (end != null) end.run();
+            return;
+        }
+        v.setTranslationX(-w * 0.25f);
+        v.setAlpha(0.55f);
+        pageAnimEnd(v, end);
+        v.animate().translationX(0f).alpha(1f)
+                .setDuration(PAGE_ANIM_MS)
+                .setInterpolator(pageInterpolator())
+                .start();
+    }
+
+    /** Halaman lama dipulihkan seketika (overlay ditutup
+     *  paksa: ganti akun/rebuild), tanpa animasi. */
+    public static void pageUnderReset(View dim,
+                                      View... under) {
+        if (dim != null) {
+            dim.animate().cancel();
+            dim.setAlpha(0f);
+        }
+        if (under != null) {
+            for (View u : under) {
+                if (u == null) continue;
+                u.animate().cancel();
+                u.setTranslationX(0f);
+                if (dim == null) u.setAlpha(1f);
+            }
+        }
+    }
+
+    /** Matikan sentuhan seluruh subtree (halaman yang
+     *  sedang meluncur keluar tidak menelan ketukan). */
+    public static void disableTouchRecursive(View v) {
+        if (v == null) return;
+        v.setClickable(false);
+        v.setLongClickable(false);
+        v.setFocusable(false);
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                disableTouchRecursive(g.getChildAt(i));
+            }
+        }
+    }
+
     public static P palette(boolean dark) { return new P(dark); }
 
     // ---- ripple sentuh (mock v1.21 #3, disetujui Denny) ----

@@ -14,6 +14,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -55,6 +56,12 @@ public class LoginActivity extends Activity {
     private int CODE_BG = Color.rgb(242, 242, 247);
     private int pageBg = Color.WHITE;
 
+    // Animasi masuk/kembali halaman seperti Pengaturan
+    // (Beta v1.29.32).
+    private View pageRootView;
+    private boolean pageEnterPending = false;
+    private boolean pageClosing = false;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -66,9 +73,16 @@ public class LoginActivity extends Activity {
         GREY = pal.muted;
         CODE_BG = pal.surface2;
         pageBg = pal.bg;
+        pageEnterPending = savedInstanceState == null
+                && Ui.pageAnimEnabled(this);
+        getWindow().setBackgroundDrawable(
+                new android.graphics.drawable.ColorDrawable(
+                        pageEnterPending ? Color.TRANSPARENT
+                                : pageBg));
         Ui.applySystemBars(getWindow(), dark);
 
         ScrollView scroll = new ScrollView(this);
+        pageRootView = scroll;
         scroll.setBackgroundColor(pageBg);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -202,8 +216,71 @@ public class LoginActivity extends Activity {
         newCodeButton.setOnClickListener(v -> { autoRenewals = 0; startFlow(); });
         root.addView(newCodeButton);
 
-        setContentView(scroll);
+        if (pageEnterPending) {
+            FrameLayout stage = new FrameLayout(this);
+            View dim = Ui.pageDim(this);
+            stage.addView(dim, Ui.matchParent());
+            stage.addView(scroll, Ui.matchParent());
+            stage.addView(Ui.pageBlocker(this),
+                    Ui.matchParent());
+            setContentView(stage);
+            scroll.post(() -> {
+                if (pageClosing || isFinishing()) return;
+                Ui.pageEnter(this, scroll, dim, () -> {
+                    if (scroll.getParent() instanceof ViewGroup) {
+                        ((ViewGroup) scroll.getParent())
+                                .removeView(scroll);
+                    }
+                    setContentView(scroll);
+                    getWindow().setBackgroundDrawable(
+                            new android.graphics.drawable
+                                    .ColorDrawable(pageBg));
+                });
+            });
+        } else {
+            setContentView(scroll);
+        }
         startFlow();
+    }
+
+    private void finishNow() {
+        super.finish();
+        overridePendingTransition(0, 0);
+    }
+
+    @Override
+    public void finish() {
+        if (pageClosing) return;
+        if (!Ui.pageAnimEnabled(this)
+                || pageRootView == null) {
+            finishNow();
+            return;
+        }
+        pageClosing = true;
+        getWindow().setBackgroundDrawable(
+                new android.graphics.drawable.ColorDrawable(
+                        Color.TRANSPARENT));
+        View old = pageRootView;
+        if (old.getParent() instanceof ViewGroup) {
+            ((ViewGroup) old.getParent()).removeView(old);
+        }
+        FrameLayout stage = new FrameLayout(this);
+        View dim = Ui.pageDim(this);
+        dim.setAlpha(0.45f * Math.max(0f, Math.min(1f,
+                1f - old.getTranslationX() / Math.max(1,
+                        getResources().getDisplayMetrics()
+                                .widthPixels))));
+        stage.addView(dim, Ui.matchParent());
+        stage.addView(old, Ui.matchParent());
+        stage.addView(Ui.pageBlocker(this), Ui.matchParent());
+        setContentView(stage);
+        Ui.pageExit(this, old, dim, this::finishNow);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        if (pageClosing && !isFinishing()) finishNow();
     }
 
     private View step(String number, String body) {

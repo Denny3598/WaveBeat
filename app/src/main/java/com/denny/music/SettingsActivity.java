@@ -65,6 +65,10 @@ public class SettingsActivity extends Activity {
     private int displayedPage = -1;
     private View currentRoot;
     private int navAnimDir = 0; // 1 maju, -1 kembali, 0 tanpa animasi
+    // Masuk/keluar activity beranimasi sama seperti
+    // subhalaman (Beta v1.29.32); recreate/resume tidak.
+    private boolean pageEnterPending = false;
+    private boolean pageClosing = false;
     private ScrollView currentScroll;
     // Denny, 2026-12-29: Pengaturan yang dibuka dari awal
     // selalu scroll 0; membuka pilihan/halaman turunan lalu
@@ -98,8 +102,58 @@ public class SettingsActivity extends Activity {
             navAnimDir = -1;
             build();
         } else {
-            super.onBackPressed();
+            closePage();
         }
+    }
+
+    /** Kembali dari Pengaturan utama: halaman meluncur
+     *  keluar ke kanan, halaman lama di belakang kembali
+     *  terang. Kurangi animasi = langsung selesai. */
+    private void closePage() {
+        if (pageClosing) return;
+        if (!Ui.pageAnimEnabled(this) || currentRoot == null) {
+            finish();
+            return;
+        }
+        pageClosing = true;
+        getWindow().setBackgroundDrawable(
+                new android.graphics.drawable.ColorDrawable(
+                        Color.TRANSPARENT));
+        View old = currentRoot;
+        if (old.getParent() instanceof ViewGroup) {
+            ((ViewGroup) old.getParent()).removeView(old);
+        }
+        FrameLayout stage = new FrameLayout(this);
+        View dim = Ui.pageDim(this);
+        // Redup mengikuti posisi luncuran saat ini
+        // (kembali di tengah luncuran masuk tidak lompat).
+        dim.setAlpha(0.45f * Math.max(0f, Math.min(1f,
+                1f - old.getTranslationX() / Math.max(1,
+                        getResources().getDisplayMetrics()
+                                .widthPixels))));
+        stage.addView(dim, Ui.matchParent());
+        stage.addView(old, Ui.matchParent());
+        stage.addView(Ui.pageBlocker(this), Ui.matchParent());
+        setContentView(stage);
+        Ui.pageExit(this, old, dim, this::finish);
+    }
+
+    @Override
+    public void finish() {
+        super.finish();
+        // Animasi halaman level konten; jendela tidak
+        // ikut beranimasi sistem.
+        overridePendingTransition(0, 0);
+    }
+
+    @Override
+    public void startActivityForResult(Intent intent,
+                                       int requestCode) {
+        super.startActivityForResult(intent, requestCode);
+        // Halaman login meluncur masuk sendiri (level
+        // konten); pemilih dokumen (71/72) tetap animasi
+        // sistem.
+        if (requestCode == 42) overridePendingTransition(0, 0);
     }
 
     @Override
@@ -131,6 +185,7 @@ public class SettingsActivity extends Activity {
     protected void onPause() {
         super.onPause();
         for (Fx8dView d : diagrams) d.setRunning(false);
+        if (pageClosing && !isFinishing()) finish();
     }
 
     @Override
@@ -233,6 +288,8 @@ public class SettingsActivity extends Activity {
         dark = NativeData.isDark(this);
         langCode = Lang.code(this);
         p = Ui.palette(dark);
+        pageEnterPending = savedInstanceState == null
+                && Ui.pageAnimEnabled(this);
         setupWindow();
         if (savedInstanceState != null) {
             // Recreate/restore activity yang sama (pilihan
@@ -271,6 +328,13 @@ public class SettingsActivity extends Activity {
 
     private void setupWindow() {
         Window w = getWindow();
+        // Transparan hanya selagi halaman meluncur masuk;
+        // sesudahnya opak lagi (recreate tidak mengedipkan
+        // halaman lama).
+        w.setBackgroundDrawable(
+                new android.graphics.drawable.ColorDrawable(
+                        pageEnterPending ? Color.TRANSPARENT
+                                : (dark ? p.bg : 0xFFF5F5F7)));
         w.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
         w.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS);
         w.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION);
@@ -342,33 +406,65 @@ public class SettingsActivity extends Activity {
         int dir = navAnimDir; navAnimDir = 0;
         currentRoot = root;
         if (dir != 0 && oldRoot != null && oldRoot != root
-                && !Ui.reduceAnimations(this)) {
+                && Ui.pageAnimEnabled(this)) {
             if (oldRoot.getParent() instanceof ViewGroup)
                 ((ViewGroup) oldRoot.getParent()).removeView(oldRoot);
             FrameLayout stage = new FrameLayout(this);
             stage.setBackgroundColor(dark ? p.bg : 0xFFF5F5F7);
-            stage.addView(oldRoot, Ui.matchParent());
+            Runnable end = () -> {
+                if (currentRoot == root) {
+                    if (root.getParent() instanceof ViewGroup)
+                        ((ViewGroup) root.getParent()).removeView(root);
+                    setContentView(root);
+                    getWindow().setBackgroundDrawable(
+                            new android.graphics.drawable
+                                    .ColorDrawable(dark ? p.bg
+                                            : 0xFFF5F5F7));
+                }
+            };
+            if (dir > 0) {
+                stage.addView(oldRoot, Ui.matchParent());
+                stage.addView(root, Ui.matchParent());
+                setContentView(stage);
+                Ui.pageEnter(this, root, null, end, oldRoot);
+            } else {
+                // Kembali terbalik persis (Beta v1.29.32):
+                // subhalaman meluncur keluar ke kanan,
+                // halaman utama kembali dari geseran 25%
+                // kiri + alpha 0,55 di bawahnya.
+                int w = getResources().getDisplayMetrics()
+                        .widthPixels;
+                root.setTranslationX(-w * 0.25f);
+                root.setAlpha(0.55f);
+                stage.addView(root, Ui.matchParent());
+                stage.addView(oldRoot, Ui.matchParent());
+                setContentView(stage);
+                Ui.pageExit(this, oldRoot, null, end, root);
+            }
+        } else if (pageEnterPending && oldRoot == null) {
+            // Masuk Pengaturan dari halaman lain: sama
+            // seperti masuk subhalaman, halaman lama di
+            // belakang jendela translusen meredup.
+            pageEnterPending = false;
+            FrameLayout stage = new FrameLayout(this);
+            View dim = Ui.pageDim(this);
+            stage.addView(dim, Ui.matchParent());
             stage.addView(root, Ui.matchParent());
+            stage.addView(Ui.pageBlocker(this),
+                    Ui.matchParent());
             setContentView(stage);
-            int w = getResources().getDisplayMetrics().widthPixels;
-            root.setTranslationX(dir * w);
-            root.setAlpha(1f);
-            oldRoot.setTranslationX(0);
-            oldRoot.setAlpha(1f);
-            long dur = Ui.animMs(this, 320);
-            root.animate().translationX(0).setDuration(dur)
-                .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f))
-                .withEndAction(() -> {
-                    if (currentRoot == root) {
-                        if (root.getParent() instanceof ViewGroup)
-                            ((ViewGroup) root.getParent()).removeView(root);
-                        setContentView(root);
-                    }
-                }).start();
-            oldRoot.animate().translationX(-dir * w * 0.25f)
-                .alpha(0.55f).setDuration(dur)
-                .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f))
-                .start();
+            Ui.pageEnter(this, root, dim, () -> {
+                if (currentRoot == root) {
+                    if (root.getParent() instanceof ViewGroup)
+                        ((ViewGroup) root.getParent())
+                                .removeView(root);
+                    setContentView(root);
+                    getWindow().setBackgroundDrawable(
+                            new android.graphics.drawable
+                                    .ColorDrawable(dark ? p.bg
+                                            : 0xFFF5F5F7));
+                }
+            });
         } else {
             setContentView(root);
         }
@@ -1127,6 +1223,8 @@ public class SettingsActivity extends Activity {
         LinearLayout pillRow = new LinearLayout(this); pillRow.setGravity(Gravity.CENTER); pillRow.addView(pill);
         col.addView(pillRow, topLp(10));
         String[][] points = {
+            {"\uD83C\uDFAC", t("Animasi Masuk dan Kembali Semua Halaman","Enter and Back Animation on Every Page"), t("Membuka halaman dan kembali kini meluncur halus seperti di Pengaturan, untuk semua halaman. Kurangi animasi tetap dihormati.","Opening a page and going back now slide smoothly like in Settings, on every page. Reduce animation is still respected.")},
+            {"\uD83C\uDF4B", t("Soundtrack TV dan Franchise Dikenali","TV Soundtracks and Franchises Recognised"), t("Album seperti Lemonade Mouth kini dikenali walau judulnya memakai Original TV Movie Soundtrack dan artisnya nama filmnya sedangkan Apple mengkredit pemerannya. Judul, tahun, jumlah lagu, edisi, dan lagu di katalog tetap harus persis, jadi kembaran lain tetap ditolak dan cover serta barcode keluar cepat.","Albums like Lemonade Mouth are now recognised even when the title says Original TV Movie Soundtrack and the artist is the film name while Apple credits the cast. Title, year, track count, edition, and the catalogue song must still match exactly, so other twins stay rejected and cover and barcode appear quickly.")},
             {"\uD83C\uDFAD", t("Kredit Cast Dikenali Semua Pola","Cast Credits Recognised in Every Pattern"), t("Album cast seperti High School Musical 1, 2, dan 3 kini dikenali walau urutan kreditnya beda, misalnya High School Musical Cast dan The Cast of High School Musical. Musim, tahun, jumlah lagu, dan lagunya tetap dibedakan, jadi cover dan barcode tidak tertukar ke musim sebelah.","Cast albums like High School Musical 1, 2, and 3 are now recognised even when the credit order differs, such as High School Musical Cast and The Cast of High School Musical. Season, year, track count, and songs still distinguish them, so cover and barcode never swap to a neighbouring season.")},
             {"\u26A1", t("Barcode Langsung Keluar","Barcode Appears Right Away"), t("Barcode semua album dibuat seperti membuka di Apple Music: hasil verifikasi yang sudah terbukti disimpan dan dipakai lagi, kandidat yang sama tidak dicek berulang ke banyak storefront, dan album yang dibuka didahulukan. Identitas rilisan persis tidak dilonggarkan.","Every album barcode is made to feel like opening in Apple Music: proven verification results are kept and reused, the same candidate is not rechecked across many storefronts, and the opened album goes first. Exact-release identity is not loosened.")},
             {"\uD83D\uDCF8", t("Hapus Cache Artis Memuat Lagi","Artist Cache Clear Loads Again"), t("Sesudah cache dihapus, halaman artis memuat lagi foto terbaru dan video cover-nya. Urutannya tetap sama: foto lama HD dulu dengan latar seperti biasa, lalu foto terbaru, lalu video, tanpa latar putih.","After clearing cache, artist pages load the latest photo and video cover again. The order stays the same: old HD photo first with the usual background, then the latest photo, then video, with no white background.")},
@@ -1420,7 +1518,8 @@ public class SettingsActivity extends Activity {
             g1.addView(logoValueRowCompact(0xFFF97316, 0xFF8B5CF6,
                     t("Ikon aplikasi", "App icon"),
                     t("Ikon WaveBeat di layar utama", "WaveBeat icon on the home screen"),
-                    AppIcons.currentLabel(this), this::showAppIconsPage));
+                    AppIcons.currentLabel(this),
+                    () -> { navAnimDir = 1; showAppIconsPage(); }));
             g1.addView(divider(true));
             g1.addView(switchRowCompact(Ui.IconView.DISC, 0xFFEC4899, 0xFF8B5CF6,
                     t("Cover bergerak", "Animated cover"),
@@ -1668,7 +1767,8 @@ public class SettingsActivity extends Activity {
             View downloadsRow = valueRow(Ui.IconView.DOWNLOAD, 0xFF2563EB, 0xFF06B6D4,
                     t("Unduhan offline", "Offline downloads"),
                     t("Lihat dan kelola lagu tersimpan", "View and manage saved songs"),
-                    "\u2026", this::showDownloadsPage);
+                    "\u2026",
+                    () -> { navAnimDir = 1; showDownloadsPage(); });
             gDl.addView(downloadsRow);
             asyncRowValue(downloadsRow, () -> {
                 java.util.List<InnerTube.Song> downloaded = Downloads.list(this);

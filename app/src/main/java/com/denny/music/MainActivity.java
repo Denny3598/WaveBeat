@@ -745,6 +745,16 @@ public class MainActivity extends Activity implements Host {
     }
 
     @Override
+    public void startActivityForResult(Intent intent,
+                                       int requestCode) {
+        super.startActivityForResult(intent, requestCode);
+        // Halaman login meluncur masuk sendiri (level
+        // konten, Beta v1.29.32); jendela tidak ikut
+        // beranimasi sistem.
+        if (requestCode == 42) overridePendingTransition(0, 0);
+    }
+
+    @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == 42) {

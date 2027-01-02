@@ -1161,6 +1161,11 @@ public final class SongMenu {
                 i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             }
             host.ctx().startActivity(i);
+            // Login meluncur masuk sendiri (level konten).
+            if (host.ctx() instanceof android.app.Activity) {
+                ((android.app.Activity) host.ctx())
+                        .overridePendingTransition(0, 0);
+            }
         } catch (Throwable t) {
             host.avatarClicked();
         }

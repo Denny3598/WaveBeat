@@ -16,6 +16,16 @@
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowDrawsSystemBarBackgrounds">true</item>
     </style>
+    <!-- Halaman yang meluncur masuk/keluar di atas halaman
+         lama (Beta v1.29.32): jendela translusen supaya
+         halaman lama terlihat meredup di belakang konten
+         yang meluncur; latar jendela diatur kode (transparan
+         selagi meluncur, opak sesudahnya). -->
+    <style name="PageTheme" parent="@style/AppTheme">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:backgroundDimEnabled">false</item>
+    </style>
     <!-- Splash dihapus: latar jendela pembuka putih Beranda -->
     <style name="MainTheme" parent="@style/AppTheme">
         <item name="android:windowBackground">#FFFFFF</item>
