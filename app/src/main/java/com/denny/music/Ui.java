@@ -191,32 +191,136 @@ public final class Ui {
         } catch (Throwable ignored) {}
     }
 
-    /** Halaman yang meluncur dirender sebagai SATU lapisan
-     *  utuh selama luncuran (Beta v1.29.33): latar blur,
-     *  gradasi, dan isi scroll tidak bisa bergerak dengan
-     *  kecepatan berbeda / terpisah seperti bidang kuning
-     *  kosong di video Denny. Lapisan dibangun sebelum
-     *  luncuran mulai supaya frame pertama sudah utuh,
-     *  dan dilepas lagi sesudahnya supaya tampilan diam
-     *  (lebur hero, clipChildren=false, video cover)
-     *  persis seperti sebelumnya. */
-    public static void pageLayerOn(View v) {
-        if (v == null) return;
-        try {
-            if (v.getLayerType() != View.LAYER_TYPE_HARDWARE) {
-                v.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+    /** Snapshot halaman sebagai SATU bitmap yang meluncur
+     *  menutupi halaman aslinya selama luncuran (Beta
+     *  v1.29.35). Akar bidang merah/kuning kosong di video
+     *  Denny: latar blur + gradasi halaman detail adalah
+     *  lapisan kompositor terpisah dari isi scroll-nya
+     *  (clipChildren=false, bgBlur diskala 1,18, backdrop
+     *  frosted), dan lapisan hardware v1.29.33 hanya
+     *  menangkap latarnya saja -- isi hilang, bidang
+     *  berwarna tertinggal meluncur sendiri di atas grid.
+     *  Bitmap tidak bisa terpisah: latar, cover, judul,
+     *  daftar lagu, dan tombol meluncur sebagai satu
+     *  gambar utuh persis seperti subhalaman Pengaturan.
+     *  Halaman asli tetap meluncur di bawahnya dengan
+     *  nilai yang sama (backdrop frosted dock tetap
+     *  mengikuti), snapshot dibuang begitu mendarat /
+     *  dibatalkan, jadi tampilan diam (lebur hero, video
+     *  cover, clipChildren=false) persis seperti
+     *  sebelumnya. Halaman yang belum ter-layout (root
+     *  Pengaturan/overlay baru) atau induknya bukan
+     *  FrameLayout tidak di-snapshot: halaman opak polos
+     *  seperti itu sudah bersih tanpa snapshot. */
+    private static class PageSnap {
+        ImageView img;
+        Bitmap bmp;
+        void cleanup() {
+            try {
+                if (img != null
+                        && img.getParent() instanceof ViewGroup) {
+                    ((ViewGroup) img.getParent()).removeView(img);
+                }
+            } catch (Throwable ignored) {}
+            img = null;
+            if (bmp != null) {
+                try { bmp.recycle(); } catch (Throwable ignored) {}
+                bmp = null;
             }
-            v.buildLayer();
-        } catch (Throwable ignored) {}
+        }
     }
 
-    private static void pageLayerOff(View v) {
-        if (v == null) return;
+    private static PageSnap pageSnapshot(Context ctx, View v,
+                                         float startX,
+                                         float startAlpha) {
         try {
-            if (v.getLayerType() == View.LAYER_TYPE_HARDWARE) {
-                v.setLayerType(View.LAYER_TYPE_NONE, null);
+            if (v == null
+                    || !(v.getParent() instanceof FrameLayout)) {
+                return null;
             }
-        } catch (Throwable ignored) {}
+            int w = v.getWidth(), h = v.getHeight();
+            if (w <= 0 || h <= 0
+                    || (long) w * h > 12000000L) return null;
+            Bitmap bmp = Bitmap.createBitmap(w, h,
+                    Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(bmp);
+            canvas.clipRect(0, 0, w, h);
+            v.draw(canvas);
+            FrameLayout parent = (FrameLayout) v.getParent();
+            ImageView img = new ImageView(ctx);
+            img.setScaleType(ImageView.ScaleType.FIT_XY);
+            img.setImageBitmap(bmp);
+            img.setClickable(false);
+            img.setFocusable(false);
+            img.setImportantForAccessibility(
+                    View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            img.setTranslationX(startX);
+            img.setAlpha(startAlpha);
+            FrameLayout.LayoutParams lp =
+                    new FrameLayout.LayoutParams(w, h);
+            lp.gravity = Gravity.TOP | Gravity.START;
+            lp.leftMargin = v.getLeft();
+            lp.topMargin = v.getTop();
+            parent.addView(img, parent.indexOfChild(v) + 1, lp);
+            PageSnap snap = new PageSnap();
+            snap.img = img;
+            snap.bmp = bmp;
+            return snap;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static void pageSnapAnimate(PageSnap snap, float toX,
+                                        Float toAlpha) {
+        if (snap == null || snap.img == null) return;
+        android.view.ViewPropertyAnimator a = snap.img.animate()
+                .translationX(toX)
+                .setDuration(PAGE_ANIM_MS)
+                .setInterpolator(pageInterpolator());
+        if (toAlpha != null) a.alpha(toAlpha);
+        a.start();
+    }
+
+    /** Selama luncuran halaman dipotong persis di tepi
+     *  halamannya: bgBlur yang diskala 1,18 dan isi
+     *  clipChildren=false tidak boleh menjulur ke sisi
+     *  kiri halaman yang sedang pergi/masuk (bidang
+     *  berwarna tertinggal di atas halaman lama).
+     *  Keadaan clip asli dipulihkan sesudahnya. */
+    private static Runnable pageClipOn(View... views) {
+        final java.util.ArrayList<Object[]> saved =
+                new java.util.ArrayList<>();
+        if (views != null) {
+            for (View v : views) {
+                if (v instanceof ViewGroup) {
+                    ViewGroup g = (ViewGroup) v;
+                    saved.add(new Object[]{g,
+                            g.getClipChildren(),
+                            g.getClipToPadding()});
+                    g.setClipChildren(true);
+                    g.setClipToPadding(true);
+                }
+            }
+        }
+        return () -> {
+            for (Object[] s : saved) {
+                ViewGroup g = (ViewGroup) s[0];
+                g.setClipChildren((Boolean) s[1]);
+                g.setClipToPadding((Boolean) s[2]);
+            }
+        };
+    }
+
+    private static View[] pageClipViews(View main,
+                                        View... under) {
+        java.util.ArrayList<View> out =
+                new java.util.ArrayList<>();
+        if (main != null) out.add(main);
+        if (under != null) {
+            for (View u : under) if (u != null) out.add(u);
+        }
+        return out.toArray(new View[0]);
     }
 
     /** Lapisan redup halaman lama (alpha 0,45 = halaman
@@ -265,7 +369,7 @@ public final class Ui {
      *  luncuran masuk membatalkan akhir masuknya). */
     private static void pageAnimEnd(View v,
                                     final Runnable end,
-                                    final View... layerViews) {
+                                    final Runnable cleanup) {
         final boolean[] cancelled = {false};
         v.animate().setListener(
                 new android.animation.AnimatorListenerAdapter() {
@@ -276,26 +380,13 @@ public final class Ui {
             @Override public void onAnimationEnd(
                     android.animation.Animator a) {
                 v.animate().setListener(null);
-                // Lapisan utuh dilepas walau dibatalkan:
+                // Snapshot + clip dibuang walau dibatalkan:
                 // animasi berikutnya memasangnya lagi
                 // sesudah cancel ini, jadi tidak tertimpa.
-                if (layerViews != null) {
-                    for (View lv : layerViews) pageLayerOff(lv);
-                }
+                if (cleanup != null) cleanup.run();
                 if (!cancelled[0] && end != null) end.run();
             }
         });
-    }
-
-    private static View[] pageLayerViews(View main,
-                                         View... under) {
-        java.util.ArrayList<View> out =
-                new java.util.ArrayList<>();
-        if (main != null) out.add(main);
-        if (under != null) {
-            for (View u : under) if (u != null) out.add(u);
-        }
-        return out.toArray(new View[0]);
     }
 
     /** Halaman masuk: entering dari kanan penuh ke
@@ -336,9 +427,14 @@ public final class Ui {
         }
         entering.setTranslationX(w);
         entering.setAlpha(1f);
-        View[] layers = pageLayerViews(entering, under);
-        for (View lv : layers) pageLayerOn(lv);
-        pageAnimEnd(entering, end, layers);
+        final Runnable unclip = pageClipOn(
+                pageClipViews(entering, under));
+        final PageSnap snap = pageSnapshot(ctx, entering, w, 1f);
+        pageAnimEnd(entering, end, () -> {
+            if (snap != null) snap.cleanup();
+            unclip.run();
+        });
+        pageSnapAnimate(snap, 0f, null);
         entering.animate().translationX(0f)
                 .setDuration(PAGE_ANIM_MS)
                 .setInterpolator(pageInterpolator())
@@ -395,9 +491,15 @@ public final class Ui {
             if (end != null) end.run();
             return;
         }
-        View[] layers = pageLayerViews(exiting, under);
-        for (View lv : layers) pageLayerOn(lv);
-        pageAnimEnd(exiting, end, layers);
+        final Runnable unclip = pageClipOn(
+                pageClipViews(exiting, under));
+        final PageSnap snap = pageSnapshot(ctx, exiting,
+                exiting.getTranslationX(), exiting.getAlpha());
+        pageAnimEnd(exiting, end, () -> {
+            if (snap != null) snap.cleanup();
+            unclip.run();
+        });
+        pageSnapAnimate(snap, w, null);
         exiting.animate().translationX(w)
                 .setDuration(PAGE_ANIM_MS)
                 .setInterpolator(pageInterpolator())
@@ -443,8 +545,14 @@ public final class Ui {
         }
         v.setTranslationX(-w * 0.25f);
         v.setAlpha(0.55f);
-        pageLayerOn(v);
-        pageAnimEnd(v, end, v);
+        final Runnable unclip = pageClipOn(v);
+        final PageSnap snap = pageSnapshot(ctx, v,
+                -w * 0.25f, 0.55f);
+        pageAnimEnd(v, end, () -> {
+            if (snap != null) snap.cleanup();
+            unclip.run();
+        });
+        pageSnapAnimate(snap, 0f, 1f);
         v.animate().translationX(0f).alpha(1f)
                 .setDuration(PAGE_ANIM_MS)
                 .setInterpolator(pageInterpolator())

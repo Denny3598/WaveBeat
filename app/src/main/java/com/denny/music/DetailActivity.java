@@ -1162,10 +1162,12 @@ public class DetailActivity extends Activity implements Host {
             // meredup, sentuhan ditahan sampai mendarat.
             pageWrap.setTranslationX(getResources()
                     .getDisplayMetrics().widthPixels);
-            // Satu lapisan utuh sejak frame pertama:
-            // latar blur/gradasi dan isi tidak terpisah
-            // selagi meluncur masuk (Beta v1.29.33).
-            Ui.pageLayerOn(pageWrap);
+            // Snapshot satu bitmap diambil pageEnter
+            // (Beta v1.29.35): latar blur/gradasi dan isi
+            // meluncur sebagai satu gambar utuh, tidak
+            // terpisah seperti bidang merah/kuning kosong
+            // di video Denny. Lapisan hardware lama hanya
+            // menangkap latarnya saja, jadi dibuang.
             pageBlocker.setVisibility(View.VISIBLE);
         }
         setContentView(root);
