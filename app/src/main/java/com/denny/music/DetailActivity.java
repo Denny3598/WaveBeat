@@ -427,6 +427,7 @@ public class DetailActivity extends Activity implements Host {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        Ui.noWindowTransition(this);
         Ui.refreshAccent(this);
         try {
             darkTheme = NativeData.isDark(this);
@@ -844,7 +845,7 @@ public class DetailActivity extends Activity implements Host {
     public void finish() {
         super.finish();
         // v1.2.0: dock+mini diam saat halaman ditutup.
-        overridePendingTransition(0, 0);
+        Ui.noWindowTransition(this);
     }
 
     @Override
@@ -1142,6 +1143,10 @@ public class DetailActivity extends Activity implements Host {
             // meredup, sentuhan ditahan sampai mendarat.
             pageWrap.setTranslationX(getResources()
                     .getDisplayMetrics().widthPixels);
+            // Satu lapisan utuh sejak frame pertama:
+            // latar blur/gradasi dan isi tidak terpisah
+            // selagi meluncur masuk (Beta v1.29.33).
+            Ui.pageLayerOn(pageWrap);
             pageBlocker.setVisibility(View.VISIBLE);
         }
         setContentView(root);

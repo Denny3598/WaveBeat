@@ -58,6 +58,7 @@ public class WebLoginActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        Ui.noWindowTransition(this);
         getWindow().addFlags(
                 android.view.WindowManager.LayoutParams.FLAG_SECURE);
         if (savedInstanceState != null) {
@@ -304,7 +305,7 @@ public class WebLoginActivity extends Activity {
 
     private void finishNow() {
         super.finish();
-        overridePendingTransition(0, 0);
+        Ui.noWindowTransition(this);
     }
 
     @Override

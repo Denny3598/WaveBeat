@@ -143,7 +143,7 @@ public class SettingsActivity extends Activity {
         super.finish();
         // Animasi halaman level konten; jendela tidak
         // ikut beranimasi sistem.
-        overridePendingTransition(0, 0);
+        Ui.noWindowTransition(this);
     }
 
     @Override
@@ -283,6 +283,7 @@ public class SettingsActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        Ui.noWindowTransition(this);
         Ui.refreshAccent(this);
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
         dark = NativeData.isDark(this);
@@ -1223,6 +1224,7 @@ public class SettingsActivity extends Activity {
         LinearLayout pillRow = new LinearLayout(this); pillRow.setGravity(Gravity.CENTER); pillRow.addView(pill);
         col.addView(pillRow, topLp(10));
         String[][] points = {
+            {"\uD83C\uDFAC", t("Animasi Halaman Bersih Seperti Pengaturan","Page Animation Clean Like Settings"), t("Animasi masuk dan kembali semua halaman dibenerin: latar dan isi halaman kini meluncur sebagai satu kesatuan bersih seperti di Pengaturan, tidak ada lagi bidang kosong berwarna tertinggal di sisi kiri dan halaman di bawahnya tidak bertumpuk. Berlaku untuk album, artis, playlist, podcast, Lihat semua, Pengaturan, dan login; Kurangi animasi tetap dihormati dan animasi pemutar tidak diganti.","Enter and back animation on every page is fixed: the page background and content now slide as one clean unit like in Settings, with no empty coloured field left behind on the left and no overlap with the page underneath. This applies to albums, artists, playlists, podcasts, see-all pages, Settings, and login; reduce animation is still respected and the player animation is unchanged.")},
             {"\uD83C\uDFAC", t("Animasi Masuk dan Kembali Semua Halaman","Enter and Back Animation on Every Page"), t("Membuka halaman dan kembali kini meluncur halus seperti di Pengaturan, untuk semua halaman. Kurangi animasi tetap dihormati.","Opening a page and going back now slide smoothly like in Settings, on every page. Reduce animation is still respected.")},
             {"\uD83C\uDF4B", t("Soundtrack TV dan Franchise Dikenali","TV Soundtracks and Franchises Recognised"), t("Album seperti Lemonade Mouth kini dikenali walau judulnya memakai Original TV Movie Soundtrack dan artisnya nama filmnya sedangkan Apple mengkredit pemerannya. Judul, tahun, jumlah lagu, edisi, dan lagu di katalog tetap harus persis, jadi kembaran lain tetap ditolak dan cover serta barcode keluar cepat.","Albums like Lemonade Mouth are now recognised even when the title says Original TV Movie Soundtrack and the artist is the film name while Apple credits the cast. Title, year, track count, edition, and the catalogue song must still match exactly, so other twins stay rejected and cover and barcode appear quickly.")},
             {"\uD83C\uDFAD", t("Kredit Cast Dikenali Semua Pola","Cast Credits Recognised in Every Pattern"), t("Album cast seperti High School Musical 1, 2, dan 3 kini dikenali walau urutan kreditnya beda, misalnya High School Musical Cast dan The Cast of High School Musical. Musim, tahun, jumlah lagu, dan lagunya tetap dibedakan, jadi cover dan barcode tidak tertukar ke musim sebelah.","Cast albums like High School Musical 1, 2, and 3 are now recognised even when the credit order differs, such as High School Musical Cast and The Cast of High School Musical. Season, year, track count, and songs still distinguish them, so cover and barcode never swap to a neighbouring season.")},

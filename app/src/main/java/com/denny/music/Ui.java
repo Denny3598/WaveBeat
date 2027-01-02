@@ -1,5 +1,6 @@
 package com.denny.music;
 
+import android.app.Activity;
 import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
@@ -163,6 +164,61 @@ public final class Ui {
         return !reduceAnimations(ctx);
     }
 
+    /** Matikan animasi jendela sistem untuk halaman yang
+     *  meluncur sendiri level konten (Beta v1.29.33).
+     *  overridePendingTransition saja tidak cukup di
+     *  Android 14+: sistem masih bisa meluncurkan
+     *  jendelanya sendiri, jadi isi halaman bergerak dua
+     *  kali (jendela + konten) sedangkan latarnya tertinggal
+     *  sebagai bidang kosong berwarna di sisi kiri --
+     *  persis video Denny di album Lemonade Mouth kuning.
+     *  API 34+ memakai overrideActivityTransition untuk
+     *  buka DAN tutup; di bawahnya cara lama. Dipanggil
+     *  di onCreate (buka) dan finish (tutup) tiap halaman
+     *  antar-activity: Detail, Pengaturan, Login, WebLogin.
+     *  Pemutar tidak disentuh (morph-nya sendiri). */
+    public static void noWindowTransition(Activity a) {
+        if (a == null) return;
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 34) {
+                a.overrideActivityTransition(
+                        Activity.OVERRIDE_TRANSITION_OPEN, 0, 0);
+                a.overrideActivityTransition(
+                        Activity.OVERRIDE_TRANSITION_CLOSE, 0, 0);
+            } else {
+                a.overridePendingTransition(0, 0);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    /** Halaman yang meluncur dirender sebagai SATU lapisan
+     *  utuh selama luncuran (Beta v1.29.33): latar blur,
+     *  gradasi, dan isi scroll tidak bisa bergerak dengan
+     *  kecepatan berbeda / terpisah seperti bidang kuning
+     *  kosong di video Denny. Lapisan dibangun sebelum
+     *  luncuran mulai supaya frame pertama sudah utuh,
+     *  dan dilepas lagi sesudahnya supaya tampilan diam
+     *  (lebur hero, clipChildren=false, video cover)
+     *  persis seperti sebelumnya. */
+    public static void pageLayerOn(View v) {
+        if (v == null) return;
+        try {
+            if (v.getLayerType() != View.LAYER_TYPE_HARDWARE) {
+                v.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+            }
+            v.buildLayer();
+        } catch (Throwable ignored) {}
+    }
+
+    private static void pageLayerOff(View v) {
+        if (v == null) return;
+        try {
+            if (v.getLayerType() == View.LAYER_TYPE_HARDWARE) {
+                v.setLayerType(View.LAYER_TYPE_NONE, null);
+            }
+        } catch (Throwable ignored) {}
+    }
+
     /** Lapisan redup halaman lama (alpha 0,45 = halaman
      *  lama terlihat 0,55). Tidak menerima sentuhan. */
     public static View pageDim(Context ctx) {
@@ -208,8 +264,8 @@ public final class Ui {
      *  animasi berikutnya (mis. kembali di tengah
      *  luncuran masuk membatalkan akhir masuknya). */
     private static void pageAnimEnd(View v,
-                                    final Runnable end) {
-        if (end == null) return;
+                                    final Runnable end,
+                                    final View... layerViews) {
         final boolean[] cancelled = {false};
         v.animate().setListener(
                 new android.animation.AnimatorListenerAdapter() {
@@ -220,9 +276,26 @@ public final class Ui {
             @Override public void onAnimationEnd(
                     android.animation.Animator a) {
                 v.animate().setListener(null);
-                if (!cancelled[0]) end.run();
+                // Lapisan utuh dilepas walau dibatalkan:
+                // animasi berikutnya memasangnya lagi
+                // sesudah cancel ini, jadi tidak tertimpa.
+                if (layerViews != null) {
+                    for (View lv : layerViews) pageLayerOff(lv);
+                }
+                if (!cancelled[0] && end != null) end.run();
             }
         });
+    }
+
+    private static View[] pageLayerViews(View main,
+                                         View... under) {
+        java.util.ArrayList<View> out =
+                new java.util.ArrayList<>();
+        if (main != null) out.add(main);
+        if (under != null) {
+            for (View u : under) if (u != null) out.add(u);
+        }
+        return out.toArray(new View[0]);
     }
 
     /** Halaman masuk: entering dari kanan penuh ke
@@ -263,7 +336,9 @@ public final class Ui {
         }
         entering.setTranslationX(w);
         entering.setAlpha(1f);
-        pageAnimEnd(entering, end);
+        View[] layers = pageLayerViews(entering, under);
+        for (View lv : layers) pageLayerOn(lv);
+        pageAnimEnd(entering, end, layers);
         entering.animate().translationX(0f)
                 .setDuration(PAGE_ANIM_MS)
                 .setInterpolator(pageInterpolator())
@@ -320,7 +395,9 @@ public final class Ui {
             if (end != null) end.run();
             return;
         }
-        pageAnimEnd(exiting, end);
+        View[] layers = pageLayerViews(exiting, under);
+        for (View lv : layers) pageLayerOn(lv);
+        pageAnimEnd(exiting, end, layers);
         exiting.animate().translationX(w)
                 .setDuration(PAGE_ANIM_MS)
                 .setInterpolator(pageInterpolator())
@@ -366,7 +443,8 @@ public final class Ui {
         }
         v.setTranslationX(-w * 0.25f);
         v.setAlpha(0.55f);
-        pageAnimEnd(v, end);
+        pageLayerOn(v);
+        pageAnimEnd(v, end, v);
         v.animate().translationX(0f).alpha(1f)
                 .setDuration(PAGE_ANIM_MS)
                 .setInterpolator(pageInterpolator())
