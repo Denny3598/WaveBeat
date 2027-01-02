@@ -350,6 +350,14 @@ public class DetailActivity extends Activity implements Host {
             builtLang = Lang.code(this);
         } catch (Throwable ignored) {}
         item = itemFromIntent(getIntent());
+        // Beta v1.29.30: album/EP/Single diketuk -> token
+        // katalog barcode dipanaskan bersamaan halaman
+        // dimuat, bukan menunggu render selesai.
+        if ("album".equals(item.kind)
+                || nz(item.browseId).startsWith("MPRE")
+                || nz(item.albumId).startsWith("MPRE")) {
+            AppleArt.prefetchToken(this);
+        }
         // v1.6.8 (Denny): sort by diingat per playlist, keluar
         // masuk halaman tidak balik ke urutan asli lagi.
         String savedSort = NativeData.playlistSort(this, sortKey());

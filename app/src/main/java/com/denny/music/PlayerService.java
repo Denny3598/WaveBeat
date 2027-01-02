@@ -114,6 +114,16 @@ public class PlayerService extends Service {
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final ExecutorService resolveIo = Executors.newFixedThreadPool(6);
     private final ExecutorService preloadIo = Executors.newSingleThreadExecutor();
+    // Beta v1.29.30: target preload lagu berikutnya. Generasi
+    // naik tiap target berganti supaya tugas antre lama yang
+    // belum jalan dibatalkan, bukan menahan target baru di
+    // belakang resolve/unduhan lagu basi. Unduhan file lagu
+    // berikut jalan di hlsIo, bukan preloadIo, jadi resolve
+    // target berikutnya tidak menunggu unduhan selesai.
+    private volatile int preloadGeneration = 0;
+    private volatile String preloadTargetVideoId = "";
+    private final Set<String> preloadInFlight =
+            Collections.synchronizedSet(new HashSet<>());
     // v1.2.5: HLS segment downloads (current song + next prefetch).
     private final ExecutorService hlsIo = Executors.newFixedThreadPool(4, r -> {
         Thread th = new Thread(r, "hls-download");
@@ -1991,14 +2001,98 @@ public class PlayerService extends Service {
         }
     }
 
+    /** Indeks lagu berikutnya menurut mode sekarang, atau
+     *  -1. Caller memegang lock queue. consume=false:
+     *  shuffle hanya diintip, tidak dikonsumsi. */
+    private int nextTargetIndexLocked() {
+        if (index < 0 || queue.isEmpty()) return -1;
+        int target;
+        if (!playNextSongs.isEmpty()) {
+            target = queue.indexOf(playNextSongs.peek());
+            if (target < 0) target = index + 1;
+        } else if (shuffle) {
+            target = shuffleTargetLocked(false);
+        } else if (index + 1 < queue.size()) {
+            target = index + 1;
+        } else if (repeat == 1) {
+            target = 0;
+        } else {
+            return -1;
+        }
+        if (target < 0 || target >= queue.size()
+                || target == index) return -1;
+        return target;
+    }
+
+    /** Lagu ini masih target preload (lagu berikutnya)
+     *  atau sudah jadi lagu sekarang? Unduhan preload
+     *  berhenti bila antrean/mode sudah pindah target. */
+    private boolean isPreloadRelevant(String videoId) {
+        if (videoId == null || videoId.isEmpty()) return false;
+        if (videoId.equals(currentVideoId)) return true;
+        synchronized (queue) {
+            int target = nextTargetIndexLocked();
+            return target >= 0
+                    && videoId.equals(queue.get(target).videoId);
+        }
+    }
+
+    /** Siapkan file lagu berikutnya dari kandidat yang
+     *  sudah ada: HLS diunduh utuh seperti sebelumnya,
+     *  progressive kini juga diunduh utuh di latar
+     *  (sebelumnya hanya resolve, jadi pindah lagu
+     *  progressive tetap menunggu chunk pertama).
+     *  Jalan di hlsIo supaya preloadIo bebas me-resolve
+     *  target baru. Dedupe per lagu+jenis file. */
+    private void preloadNextFile(InnerTube.Song nextSong,
+                                 List<InnerTube.Stream> candidates) {
+        if (nextSong == null || candidates == null
+                || candidates.isEmpty()) return;
+        InnerTube.Stream chosen = null;
+        for (InnerTube.Stream st : candidates) {
+            if (st != null && st.isHls) { chosen = st; break; }
+        }
+        if (chosen == null) chosen = candidates.get(0);
+        if (chosen == null) return;
+        final InnerTube.Stream stream = chosen;
+        final String vid = nextSong.videoId;
+        final int dur = nextSong.durationSec;
+        String key = vid + (stream.isHls ? "|hls" : "|prog");
+        synchronized (preloadInFlight) {
+            if (!preloadInFlight.add(key)) return;
+        }
+        try {
+            hlsIo.execute(() -> {
+                try {
+                    if (!isPreloadRelevant(vid)) return;
+                    if (stream.isHls) {
+                        downloadHlsFile(vid, stream, false, dur, true);
+                    } else {
+                        downloadProgressiveFile(vid, stream, dur,
+                                true);
+                    }
+                } finally {
+                    preloadInFlight.remove(key);
+                }
+            });
+        } catch (Throwable t) {
+            preloadInFlight.remove(key);
+        }
+    }
+
     /**
-     * Pre-resolve the next queue song's stream in the background so
-     * next/auto-advance starts from cache. Runs after the current song
-     * starts (onPrepared), delayed after a queue is set, and whenever
-     * the queue/modes change what "next" is. Never touches playback
-     * state or the alternate-version logic; failures just leave the
-     * cache empty for the normal layered path when the song plays.
-     * Shuffle is skipped: the next song is random there.
+     * Muat lagu berikutnya di latar belakang selagi lagu
+     * sekarang bunyi, supaya pindah lagu tidak lama
+     * memuat: cover diam disiapkan, stream di-resolve,
+     * dan file audionya (HLS maupun progressive) diunduh
+     * duluan ke cache. Lagu berikutnya yang masih harus
+     * ditukar ke versi audio ditukar duluan di latar,
+     * lalu hasil tukarnya yang di-preload. Jalan sesudah
+     * lagu sekarang mulai (onPrepared), tertunda sesudah
+     * antrean dipasang, dan tiap antrean/mode mengubah
+     * lagu berikutnya. Tidak menyentuh keadaan pemutaran
+     * lagu sekarang; gagal preload hanya membiarkan
+     * jalur normal bekerja saat lagu itu tiba.
      */
     private void preloadNext() {
         if (stopped) return;
@@ -2014,32 +2108,89 @@ public class PlayerService extends Service {
         // berikut tetap dimuat saat gilirannya tiba.
         if (AudioFx.dataSaverOnMobile(this)) return;
         final InnerTube.Song nextSong;
+        final int targetIdx;
         synchronized (queue) {
-            if (index < 0 || queue.isEmpty()) return;
-            int target;
-            if (!playNextSongs.isEmpty()) {
-                target = queue.indexOf(playNextSongs.peek());
-                if (target < 0) target = index + 1;
-            } else if (shuffle) {
-                // Kantong adil membuat lagu berikut bisa
-                // diprediksi & di-preload.
-                target = shuffleTargetLocked(false);
-            } else if (index + 1 < queue.size()) {
-                target = index + 1;
-            } else if (repeat == 1) {
-                target = 0;
-            } else {
-                return;
-            }
-            if (target < 0 || target >= queue.size()
-                    || target == index) return;
-            nextSong = queue.get(target);
+            targetIdx = nextTargetIndexLocked();
+            if (targetIdx < 0) return;
+            nextSong = queue.get(targetIdx);
         }
         if (nextSong == null || nextSong.videoId.isEmpty()
                 || nextSong.videoId.equals(currentVideoId)) return;
-        // Jangan preload stream video: swap di gerbang
-        // loadAndPlay saat gilirannya tiba.
-        if (needsAudioSwap(nextSong)) return;
+        // Target berganti: tugas preload lama yang belum
+        // jalan tidak boleh menahan target baru.
+        final int gen;
+        if (!nextSong.videoId.equals(preloadTargetVideoId)) {
+            preloadTargetVideoId = nextSong.videoId;
+            gen = ++preloadGeneration;
+        } else {
+            gen = preloadGeneration;
+        }
+        // Cover diam lagu berikutnya disiapkan duluan
+        // (cache gambar yang sama dengan pemutar), jadi
+        // pindah lagu tidak menunggu cover dimuat.
+        if (nextSong.thumbnail != null
+                && !nextSong.thumbnail.isEmpty()) {
+            Img.load(nextSong.thumbnail, 800, bmp -> {});
+        }
+        // Lagu berikutnya masih versi video / swap
+        // tertunda: tukar ke versi audio resmi di latar
+        // sekarang, bukan menunggu gerbang saat pindah
+        // lagu. Hasil tukar menggantikan antrean di
+        // indeks yang sama (hanya bila belum berubah),
+        // lalu lagu audionya di-preload seperti biasa.
+        if (needsAudioSwap(nextSong)) {
+            String key = nextSong.videoId + "|swap";
+            synchronized (preloadInFlight) {
+                if (!preloadInFlight.add(key)) return;
+            }
+            preloadIo.execute(() -> {
+                try {
+                    if (gen != preloadGeneration
+                            || !isPreloadRelevant(
+                                    nextSong.videoId)) {
+                        return;
+                    }
+                    InnerTube.Song audio = null;
+                    try {
+                        audio = InnerTube.searchAudioVersion(
+                                nextSong.title, nextSong.artist,
+                                nextSong.album, nextSong.videoId,
+                                nextSong.durationSec,
+                                nextSong.artistId,
+                                nextSong.albumId, 15000L);
+                    } catch (Throwable ignored) {}
+                    if (audio == null || audio.videoId == null
+                            || audio.videoId.isEmpty()
+                            || audio.videoId.equals(
+                                    nextSong.videoId)) {
+                        return;
+                    }
+                    boolean replaced = false;
+                    synchronized (queue) {
+                        if (targetIdx >= 0
+                                && targetIdx < queue.size()
+                                && targetIdx != index
+                                && queue.get(targetIdx).videoId
+                                        .equals(nextSong.videoId)) {
+                            queue.set(targetIdx, swappedSong(
+                                    nextSong, audio));
+                            queueVersion++;
+                            replaced = true;
+                        }
+                    }
+                    if (!replaced) return;
+                    emit("queue");
+                    main.post(() -> {
+                        savePlayerState(false);
+                        updateSessionAndNotification();
+                        preloadNext();
+                    });
+                } finally {
+                    preloadInFlight.remove(key);
+                }
+            });
+            return;
+        }
         boolean useAuth = hasAuthSession();
         // v1.1.1 preload labelling: a signed-out-only "|u" pool is
         // NOT good enough when signed in — keep preloading so the
@@ -2047,46 +2198,51 @@ public class PlayerService extends Service {
         // pool (or any pool when signed out) skips the preload.
         Resolved peeked = peekCache(nextSong.videoId, useAuth, !useAuth);
         if (peeked != null) {
-            // v1.2.5: candidates cached; still pre-download the
-            // HLS segments so next starts instantly from file.
-            if (!peeked.candidates.isEmpty()
-                    && peeked.candidates.get(0).isHls) {
-                final InnerTube.Stream hls = peeked.candidates.get(0);
-                preloadIo.execute(() -> downloadHlsFile(
-                        nextSong.videoId, hls, false, nextSong.durationSec));
-            }
+            // Kandidat sudah ada: siapkan file audionya
+            // sekarang (HLS/progressive), bukan hanya
+            // resolve-nya.
+            preloadNextFile(nextSong, peeked.candidates);
             return;
         }
         synchronized (cacheLock) {
             if (resolveInFlight.containsKey(
-                    nextSong.videoId + (useAuth ? "|a" : "|u"))) return;
+                    nextSong.videoId + (useAuth ? "|a" : "|u"))
+                    || resolveInFlight.containsKey(
+                    nextSong.videoId + (useAuth ? "|a|q" : "|u|q"))) {
+                return;
+            }
+        }
+        String key = nextSong.videoId + "|resolve";
+        synchronized (preloadInFlight) {
+            if (!preloadInFlight.add(key)) return;
         }
         preloadIo.execute(() -> {
-            // Queue may have moved on while this waited; only spend
-            // network if it is still next (or already current, in which
-            // case the foreground resolve joins this via dedupe).
-            synchronized (queue) {
-                boolean stillQueued = false;
-                for (InnerTube.Song q : queue) {
-                    if (q.videoId.equals(nextSong.videoId)) {
-                        stillQueued = true;
-                        break;
-                    }
-                }
-                if (!stillQueued && !nextSong.videoId.equals(currentVideoId)) {
+            try {
+                // Antrean/mode sudah pindah target selagi
+                // tugas ini menunggu: jangan bakar jaringan
+                // untuk lagu basi di depan target baru.
+                if (gen != preloadGeneration
+                        && !isPreloadRelevant(nextSong.videoId)) {
                     return;
                 }
-            }
-            Resolved r = resolveCached(nextSong.videoId, useAuth, false, true);
-            if (r != null && !r.candidates.isEmpty()
-                    && r.candidates.get(0).isHls) {
-                downloadHlsFile(nextSong.videoId,
-                        r.candidates.get(0), false, nextSong.durationSec);
-            }
-            if ((r == null || r.candidates.isEmpty()) && useAuth) {
-                // Signed-in resolve refused: pre-warm the signed-out
-                // URLs too so the next song is still instant.
-                resolveCached(nextSong.videoId, false, false, true);
+                Resolved r = resolveCached(nextSong.videoId,
+                        useAuth, false, true);
+                if (r != null && !r.candidates.isEmpty()) {
+                    preloadNextFile(nextSong, r.candidates);
+                }
+                if ((r == null || r.candidates.isEmpty()) && useAuth
+                        && isPreloadRelevant(nextSong.videoId)) {
+                    // Signed-in resolve refused: pre-warm the
+                    // signed-out URLs too so the next song is
+                    // still instant.
+                    Resolved r2 = resolveCached(nextSong.videoId,
+                            false, false, true);
+                    if (r2 != null && !r2.candidates.isEmpty()) {
+                        preloadNextFile(nextSong, r2.candidates);
+                    }
+                }
+            } finally {
+                preloadInFlight.remove(key);
             }
         });
     }
@@ -2497,6 +2653,19 @@ public class PlayerService extends Service {
     private File downloadProgressiveFile(String videoId,
                                          InnerTube.Stream stream,
                                          int durationSec) {
+        return downloadProgressiveFile(videoId, stream,
+                durationSec, false);
+    }
+
+    /** preloadNextSong=true: unduhan file lagu berikutnya
+     *  di latar; lanjut selagi lagu itu masih target
+     *  berikutnya (atau sudah jadi lagu sekarang), berhenti
+     *  bila antrean/mode pindah target. Jalur lagu sekarang
+     *  (false) tidak berubah. */
+    private File downloadProgressiveFile(String videoId,
+                                         InnerTube.Stream stream,
+                                         int durationSec,
+                                         boolean preloadNextSong) {
         File out = progCacheFile(videoId);
         if (validCacheFile(out, false, durationSec)) return out;
         // Audit27: dedupe+lock per lagu sama seperti HLS;
@@ -2528,10 +2697,15 @@ public class PlayerService extends Service {
                     while (true) {
                         if (gen != cacheDownloadGeneration
                                 || AudioFx.isOfflineMode(this)
-                                || !videoId.equals(
-                                        currentVideoId)) {
+                                || (preloadNextSong
+                                        ? !isPreloadRelevant(
+                                                videoId)
+                                        : !videoId.equals(
+                                                currentVideoId))) {
                             // Skip/stop/offline membatalkan
-                            // unduhan latar lagu lama (B4).
+                            // unduhan latar lagu lama (B4);
+                            // preload lagu berikut berhenti
+                            // bila targetnya sudah berganti.
                             tmp.delete();
                             return null;
                         }
@@ -2823,6 +2997,19 @@ public class PlayerService extends Service {
                                  InnerTube.Stream stream,
                                  boolean reportDiag,
                                  int durationSec) {
+        return downloadHlsFile(videoId, stream, reportDiag,
+                durationSec, false);
+    }
+
+    /** preloadNextSong=true: berhenti di tengah bila
+     *  target lagu berikutnya sudah berganti, supaya
+     *  unduhan basi tidak menahan bandwidth target baru.
+     *  Jalur lagu sekarang tidak berubah. */
+    private File downloadHlsFile(String videoId,
+                                 InnerTube.Stream stream,
+                                 boolean reportDiag,
+                                 int durationSec,
+                                 boolean preloadNextSong) {
         File out = hlsCacheFile(videoId);
         if (validCacheFile(out, true, durationSec)) {
             if (reportDiag) InnerTube.noteHlsDownload(
@@ -2873,7 +3060,10 @@ public class PlayerService extends Service {
                 try (FileOutputStream fos =
                              new FileOutputStream(tmp)) {
                     for (Future<byte[]> fu : futures) {
-                        if (gen != cacheDownloadGeneration) {
+                        if (gen != cacheDownloadGeneration
+                                || (preloadNextSong
+                                        && !isPreloadRelevant(
+                                                videoId))) {
                             pool.shutdownNow();
                             tmp.delete();
                             return null;
